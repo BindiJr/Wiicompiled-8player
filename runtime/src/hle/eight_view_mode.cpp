@@ -892,13 +892,16 @@ std::vector<std::pair<uint32_t, uint32_t>> g_spectatorLakituModels;
 std::array<bool, 4> g_spectatorLakituVisible{};
 
 bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show); // with the POW code below
+bool GessoSpectatorVisibility(uint32_t md, uint32_t screen, bool& show); // with the Blooper code below
 
 // ModelDirector::UpdateVisibility(md, screen).
 extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
     {
         bool show = false;
-        if (g_state.active && ctx->gpr[4] < 8 && PowSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show)) {
-            // A screens 4-7 POW block: on its own screen as the game asked, nowhere else (checked
+        if (g_state.active && ctx->gpr[4] < 8 &&
+            (PowSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show) ||
+             GessoSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show))) {
+            // A screens 4-7 POW block or Blooper squid: on its own screen as the game asked, nowhere else (checked
             // as screen 0 with bit 16 set or clear; see the POW code).
             const uint32_t md = ctx->gpr[3];
             const uint32_t flags = Memory::Read32(md + kModelScreenMask);
@@ -3103,6 +3106,8 @@ uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
 // operator new: only changes the ItemWarningMgr allocation, while CreateInstance runs.
 bool GrowPowMgrAllocation(CpuContext* ctx); // with the POW code below
 void PowMgrAllocated(uint32_t mgr);         // with the POW code below
+bool GrowGessoMgrAllocation(CpuContext* ctx); // with the Blooper code below
+void GessoMgrAllocated(uint32_t mgr);
 
 extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
     if (g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize) {
@@ -3110,9 +3115,13 @@ extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
         ctx->gpr[3] = kItemWarningMgrSize8;
     }
     const bool pow = GrowPowMgrAllocation(ctx);
+    const bool gesso = GrowGessoMgrAllocation(ctx);
     MKW_GUEST_NEXT(80229DCC)(ctx);
     if (pow) {
         PowMgrAllocated(ctx->gpr[3]);
+    }
+    if (gesso) {
+        GessoMgrAllocated(ctx->gpr[3]);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229dcc");
@@ -3318,6 +3327,109 @@ bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
     return false;
 }
 
+// ---- Bloopers for 8 screens --------------------------------------------------------------------
+// Item::GessoMgr (84 bytes: +0 screen count, +4 user, +8 active, +0x44 one GessoScreen* per
+// screen) is made by GessoMgr::CreateInstance (USA 0x807D5CC4), which allocates room for 4
+// screens but builds one GessoScreen per race screen: with 8 screens it wrote pointers 5-8 past
+// the end of the object. So while CreateInstance runs, its allocation grows to hold 8.
+//
+// Each GessoScreen (+0 state: 3 idle, 0 starting, 1 flying; +4 ModelDirector of the squid; +8
+// screen; +0xE racer it flies for, 12 = none) is shown on its screen with the ModelDirector bit
+// 0x10000 << screen, which UseBlooper and GessoScreen::UpdateModel set and clear. For screens 4-7
+// the visibility check is folded onto screens 0-3, and three of those bits are default flags, so
+// as with the POW block the bits are put back to their defaults after the game's calls and
+// ModelDirector::UpdateVisibility shows a screens 4-7 squid on its own screen while it flies for a
+// racer.
+namespace {
+constexpr uint32_t kGessoMgrSize = 84;
+constexpr uint32_t kGessoScreens = 0x44;
+constexpr uint32_t kGessoMgrSize8 = kGessoScreens + 8 * 4;
+constexpr uint32_t kGessoIdle = 3;
+constexpr uint16_t kGessoNoRacer = 12;
+bool g_growGessoMgr = false;
+uint32_t g_gessoMgr8 = 0;
+std::array<uint32_t, 4> g_gessoModels{};  // screens 4-7: the squid's ModelDirector
+std::array<bool, 4> g_gessoDefaultBit{};  // screens 4-7: the flag bit's value when created
+
+uint32_t GessoScreenAt(uint32_t screen) {
+    return IsGuestPointer(g_gessoMgr8) && screen < Memory::Read32(g_gessoMgr8) && screen < 8
+               ? Memory::Read32(g_gessoMgr8 + kGessoScreens + screen * 4)
+               : 0;
+}
+
+void RestoreGessoSpectatorBits() {
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t md = g_gessoModels[s - 4];
+        if (!IsGuestPointer(md)) {
+            continue;
+        }
+        const uint32_t bit = 0x10000u << s;
+        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+        Memory::Write32(md + kModelScreenMask, g_gessoDefaultBit[s - 4] ? (flags | bit) : (flags & ~bit));
+    }
+}
+} // namespace
+
+// For ModelDirector::UpdateVisibility: whether md is a screens 4-7 squid, and if so whether it
+// shows on this screen.
+bool GessoSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
+    for (uint32_t s = 4; s < 8; ++s) {
+        if (g_gessoModels[s - 4] != 0 && g_gessoModels[s - 4] == md) {
+            const uint32_t gs = GessoScreenAt(s);
+            show = screen == s && IsGuestPointer(gs) && Memory::Read32(gs) != kGessoIdle &&
+                   Memory::Read16(gs + 0xE) < kGessoNoRacer;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Item::Player::UseBlooper (USA 0x807D4F74) and Item::GessoScreen::UpdateModel (USA 0x807D5510)
+// set or clear the squid's screen bit.
+extern "C" void Item_Player_UseBlooper_807a81b4(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807A81B4)(ctx);
+    RestoreGessoSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A81B4, Item_Player_UseBlooper_807a81b4, "Item_Player_UseBlooper_807a81b4");
+
+extern "C" void Item_GessoScreen_UpdateModel_807a8750(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807A8750)(ctx);
+    RestoreGessoSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A8750, Item_GessoScreen_UpdateModel_807a8750, "Item_GessoScreen_UpdateModel_807a8750");
+
+bool GrowGessoMgrAllocation(CpuContext* ctx) {
+    if (g_growGessoMgr && ctx->gpr[3] == kGessoMgrSize) {
+        g_growGessoMgr = false;
+        ctx->gpr[3] = kGessoMgrSize8;
+        return true;
+    }
+    return false;
+}
+
+void GessoMgrAllocated(uint32_t mgr) { g_gessoMgr8 = mgr; }
+
+// Item::GessoMgr::CreateInstance (USA 0x807D5CC4).
+extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
+    g_gessoMgr8 = 0;
+    g_growGessoMgr = g_state.active && g_state.screens > 4;
+    g_gessoModels = {};
+    MKW_GUEST_NEXT(807A8F04)(ctx);
+    g_growGessoMgr = false;
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t gs = GessoScreenAt(s);
+        const uint32_t md = IsGuestPointer(gs) ? Memory::Read32(gs + 4) : 0;
+        if (IsGuestPointer(md)) {
+            g_gessoModels[s - 4] = md;
+            g_gessoDefaultBit[s - 4] = (Memory::Read32(md + kModelScreenMask) & (0x10000u << s)) != 0;
+        }
+    }
+    if (g_gessoMgr8 != 0) {
+        RT_LOGF("eight-view", "Blooper: room for %u screens%c", Memory::Read32(g_gessoMgr8), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A8F04, Item_GessoMgr_CreateInstance_807a8f04, "Item_GessoMgr_CreateInstance_807a8f04");
+
 // Test switch: MKW_EXP_POW_FRAME=<n> deploys a POW from racer 1 at PowMgr update n, then every 600
 // updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
 extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
@@ -3335,9 +3447,73 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         ctx->gpr[3] = mgr;
         RT_LOGF("eight-view", "test: POW deployed by racer 1%c", 10);
     }
+    // Test switch: MKW_EXP_THUNDER_SCREEN=<1-8> makes the racer on that screen strike lightning
+    // (Item::ObjThunder::ApplyToPlayers, USA 0x807A91C0) at update 700, then every 600 updates.
+    static const long thunderScreen = [] {
+        const char* v = std::getenv("MKW_EXP_THUNDER_SCREEN");
+        return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
+    }();
+    static long thunderFrames = 0;
+    if (thunderScreen >= 1 && thunderScreen <= 8 && ++thunderFrames >= 700 && (thunderFrames - 700) % 600 == 0) {
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+        const int8_t racer = IsGuestPointer(racedata)
+                                 ? static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(thunderScreen - 1)))
+                                 : -1;
+        if (racer >= 0) {
+            const SavedRegs regs = SaveRegisters(ctx);
+            const uint32_t self = ctx->gpr[3];
+            ctx->gpr[3] = static_cast<uint32_t>(racer);
+            MKW_GUEST_FUNC(807B7C20)(ctx);
+            RestoreRegisters(ctx, regs);
+            ctx->gpr[3] = self;
+            RT_LOGF("eight-view", "test: lightning from screen %ld (racer %d)%c", thunderScreen, racer + 1, 10);
+        }
+    }
+    // Test switch: MKW_EXP_ITEM=<bullet|blooper>:<screen 1-8> makes the racer on that screen use
+    // a Bullet Bill or Blooper at update 1000, then every 600 updates (Item::Player::UseBullet, USA
+    // 0x807D68BC; UseBlooper, USA 0x807D4F74; Item::Player = ItemDirector +0x14 [racer], 0x248
+    // bytes each). The item count (+0x88 +8) is set to 1 first, as the use takes one away.
+    static const std::pair<int, long> testItem = [] {
+        const char* v = std::getenv("MKW_EXP_ITEM");
+        if (v == nullptr) {
+            return std::pair<int, long>{0, 0};
+        }
+        const std::string text(v);
+        const size_t colon = text.find(':');
+        const std::string kind = text.substr(0, colon);
+        const long screen = colon != std::string::npos ? std::strtol(text.c_str() + colon + 1, nullptr, 10) : 0;
+        return std::pair<int, long>{kind == "bullet" ? 1 : kind == "blooper" ? 2 : 0, screen};
+    }();
+    static long itemFrames = 0;
+    if (testItem.first != 0 && testItem.second >= 1 && testItem.second <= 8 && ++itemFrames >= 1000 &&
+        (itemFrames - 1000) % 600 == 0) {
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+        const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
+        const int8_t racer = IsGuestPointer(racedata)
+                                 ? static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(testItem.second - 1)))
+                                 : -1;
+        const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
+        if (racer >= 0 && IsGuestPointer(players)) {
+            const uint32_t player = players + static_cast<uint32_t>(racer) * 0x248u;
+            Memory::Write32(player + 0x88 + 8, 1);
+            const SavedRegs regs = SaveRegisters(ctx);
+            const uint32_t self = ctx->gpr[3];
+            ctx->gpr[3] = player;
+            if (testItem.first == 1) {
+                MKW_GUEST_FUNC(807A9AFC)(ctx);
+            } else {
+                MKW_GUEST_FUNC(807A81B4)(ctx);
+            }
+            RestoreRegisters(ctx, regs);
+            ctx->gpr[3] = self;
+            RT_LOGF("eight-view", "test: %s used by screen %ld (racer %d)%c", testItem.first == 1 ? "bullet" : "blooper",
+                    testItem.second, racer + 1, 10);
+        }
+    }
     MKW_GUEST_NEXT(807B22F8)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
+
 
 
 // ---- Results rows for players 5-8 --------------------------------------------------------------
