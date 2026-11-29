@@ -2724,3 +2724,49 @@ extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x806F80AC, ItemWarningMgr_dt_806f80ac, "ItemWarningMgr_dt_806f80ac");
 
 
+
+// ---- Stereo placement of per-player 2D sounds --------------------------------------------------
+// Audio::RSARPlayer::PlaySound(player, soundId, screen) (USA 0x8070CED8) plays the non-3D sounds a
+// player hears on their own screen (ids 116, 218, 227-230). With 2-4 audio screens it pans them by
+// screen for the 2x2 layout: screens 0 and 2 to one side, 1 and 3 to the other (BasicSound::SetPan,
+// float at sound +0xA8; the sound is the one in the RSAR player's handle at +0xC). In the 4x2 grid
+// screen 1 is in the left half and screen 2 in the right, and screens 4-7 got no pan at all. After
+// the call the pan is set by the screen's column instead: columns 1-2 left, 3-4 right, using the
+// left and right values the game itself used for screens 0 and 1.
+namespace {
+const uint32_t kRsarPlayer = MKW_GADDR(809C2820); // Audio::RSARPlayer state; +0xC: SoundHandle
+constexpr uint32_t kSoundPan = 0xA8;
+float g_panLeft = -1.0f;  // learned from a screen 0 sound
+float g_panRight = 1.0f;  // learned from a screen 1 sound
+
+bool IsScreenPannedSound(uint32_t id) { return id == 116 || id == 218 || (id >= 227 && id <= 230); }
+} // namespace
+
+extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
+    const uint32_t soundId = ctx->gpr[4];
+    const uint32_t screen = ctx->gpr[5];
+    MKW_GUEST_NEXT(8071497C)(ctx);
+    if (!g_state.active || g_state.screens != 8 || !IsScreenPannedSound(soundId) || screen >= 8) {
+        return;
+    }
+    const uint32_t sound = Memory::Read32(kRsarPlayer + 0xC);
+    if (!IsGuestPointer(sound)) {
+        return;
+    }
+    const float pan = Memory::ReadFloat32(sound + kSoundPan);
+    if (screen == 0 && pan != 0.0f) {
+        g_panLeft = pan;
+    } else if (screen == 1 && pan != 0.0f) {
+        g_panRight = pan; // the game puts screen 1 on the right (2x2)
+    }
+    const bool left = (screen & 3u) < 2;
+    Memory::WriteFloat32(sound + kSoundPan, left ? g_panLeft : g_panRight);
+    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
+    static uint32_t s_logged = 0;
+    if (s_log && s_logged < 40) {
+        ++s_logged;
+        RT_LOGF("eight-view", "audio: 2D sound %u on screen %u: pan %.2f -> %.2f%c", soundId, screen + 1, pan,
+                left ? g_panLeft : g_panRight, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071497C, Audio_RSARPlayer_PlaySound_8071497c, "Audio_RSARPlayer_PlaySound_8071497c");
