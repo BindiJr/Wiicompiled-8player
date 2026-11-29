@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -964,6 +965,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x8006FA50, ScnRoot_CalcView_8006fa50, "ScnRoot_CalcV
 // clips what is off screen), and owner-only shadows are marked culled (no model is owned by a
 // spectator screen; the owner bits can't be cleared: 0x10000 << 5 is the 0x00200000 "on" switch).
 namespace {
+constexpr uint32_t kScnObjProcFlags = 0xCC;  // nw4r::g3d::ScnObj: G3dProc steps switched off
+constexpr uint32_t kScnObjNoCalcView = 0x8;  // 1 << (G3DPROC_CALC_VIEW - 1)
+
 template <uint32_t Address>
 void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
     (void)Address;
@@ -1047,7 +1051,15 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         ctx->gpr[6] = scratch + 0x10u;
         ctx->gpr[12] = proc;
         ctx->ctr = proc;
+        // G3dProc skips a step whose bit (1 << (step - 1)) is set in the ScnObj's flags (+0xCC);
+        // the game sets the CALC_VIEW bit (0x8) on shadows of karts culled for the screen slot it
+        // last set up. Those shadows then kept the view of their own screen, where the kart sits
+        // in front of the camera, so on screens 5-8 they all showed stacked under that screen's
+        // own kart. The bit is cleared for this call.
+        const uint32_t scnFlags = Memory::Read32(scnObj + kScnObjProcFlags);
+        Memory::Write32(scnObj + kScnObjProcFlags, scnFlags & ~kScnObjNoCalcView);
         InvokeIndirectCpu(proc, ctx);
+        Memory::Write32(scnObj + kScnObjProcFlags, scnFlags);
     }
     *ctx = savedCtx;
     // The draw itself keeps per-screen state for four screens, so it still runs as screen 0, with
