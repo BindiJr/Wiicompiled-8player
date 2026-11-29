@@ -8,6 +8,7 @@
 
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -31,6 +32,8 @@ constexpr uint32_t kPlayerCount = 12;
 constexpr uint32_t kSettingsOffset = 0xB48;
 
 constexpr uint32_t kSectionPadOffset = 0x34;
+constexpr uint32_t kGlobalContextOffset = 0x98;      // SectionMgr -> GlobalContext*
+constexpr uint32_t kGlobalContextLocalPlayers = 0x124; // u32, set by the multiplayer menus
 constexpr uint32_t kFirstGcnControllerId = 0x124;
 constexpr uint32_t kSectionP1Vs = 0x20;
 
@@ -60,6 +63,7 @@ constexpr std::array<Racer, 12> kRacers{{
 
 std::optional<uint32_t> g_course;
 bool g_cpuDriven = false;
+uint32_t g_localPlayers = 1; // --race-players=N: racers 0..N-1 are local (CPU driven)
 
 uint32_t ParseCourse(std::string_view text) {
     int base = 10;
@@ -85,7 +89,7 @@ void SetUpMenuScenario(uint32_t course) {
         const uint32_t player = scenario + kPlayersOffset + i * kPlayerSize;
         Memory::Write32(player + kPlayerKartOffset, kRacers[i].kart);
         Memory::Write32(player + kPlayerCharacterOffset, kRacers[i].character);
-        Memory::Write32(player + kPlayerTypeOffset, i == 0 ? kPlayerRealLocal : kPlayerCpu);
+        Memory::Write32(player + kPlayerTypeOffset, i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
     }
     const uint32_t settings = scenario + kSettingsOffset;
     Memory::Write32(settings + 0x00, course);
@@ -104,6 +108,19 @@ void SetUpMenuScenario(uint32_t course) {
 namespace BootRace {
 
 bool ParseArgument(std::string_view arg) {
+    if (arg.starts_with("--race-players=")) {
+        const std::string_view count = arg.substr(std::string_view("--race-players=").size());
+        if (count.size() != 1 || count[0] < '1' || count[0] > '4') {
+            throw std::invalid_argument("--race-players expects 1 to 4");
+        }
+        g_localPlayers = static_cast<uint32_t>(count[0] - '0');
+        // Only one controller is registered at boot, so extra local racers are CPU driven.
+        g_cpuDriven = true;
+        if (!g_course) {
+            g_course = kLuigiCircuit;
+        }
+        return true;
+    }
     if (arg == "--race-cpu") {
         g_cpuDriven = true;
         if (!g_course) {
@@ -152,8 +169,15 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
         MKW_GUEST_FUNC(8061B490)(ctx);
     }
 
-    RT_LOGF("boot-race", "booting into 1P VS on course 0x%02X%s\n", *g_course, g_cpuDriven ? " (CPU driven)" : "");
-    ctx->gpr[3] = kSectionP1Vs;
+    RT_LOGF("boot-race", "booting into VS with %u local racer(s) on course 0x%02X%s\n", g_localPlayers, *g_course,
+            g_cpuDriven ? " (CPU driven)" : "");
+    uint32_t section = kSectionP1Vs;
+    // Developer override for finding other race sections (e.g. the multiplayer VS ones).
+    if (const char* text = std::getenv("MKW_BOOT_SECTION"); text != nullptr) {
+        section = static_cast<uint32_t>(std::strtoul(text, nullptr, 16));
+        RT_LOGF("boot-race", "boot section overridden to 0x%02X\n", section);
+    }
+    ctx->gpr[3] = section;
 }
 REGISTER_NATIVE_FUNCTION_AS(0x805B9344, ArgumentParser_Parse_805b9344, "ArgumentParser_Parse_805b9344");
 
@@ -176,6 +200,14 @@ extern "C" void RacedataScenario_InitScreens_8052f4e8(CpuContext* ctx) {
         if (Memory::Read32(player + kPlayerTypeOffset) == kPlayerRealLocal) {
             Memory::Write8(player + kPlayerControllerChannelOffset, channels[i]);
         }
+    }
+    // The multiplayer menus record the local player count in the global context (+0x124). The
+    // race name balloons read it: with more than one local player a human racer is labelled with
+    // its character's name, otherwise with its Mii's name. A direct boot has no Miis, so set it.
+    const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
+    const uint32_t globalContext = sectionMgr != 0 ? Memory::Read32(sectionMgr + kGlobalContextOffset) : 0;
+    if (globalContext != 0 && g_localPlayers > 1) {
+        Memory::Write32(globalContext + kGlobalContextLocalPlayers, g_localPlayers);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8052F4E8, RacedataScenario_InitScreens_8052f4e8, "RacedataScenario_InitScreens_8052f4e8");

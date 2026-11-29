@@ -240,6 +240,8 @@ void WorkerMain() {
             }
             continue;
         }
+        const auto busyStart =
+            PerfStats::Enabled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         while (tail != head) {
             if (g_abandon.load(std::memory_order_acquire)) {
                 return;
@@ -270,6 +272,9 @@ void WorkerMain() {
                 g_testAccountedTail.store(tail, std::memory_order_release);
             }
 #endif
+        }
+        if (busyStart != std::chrono::steady_clock::time_point{}) {
+            PerfStats::AddGxWorkerBusy(std::chrono::steady_clock::now() - busyStart);
         }
     }
 }

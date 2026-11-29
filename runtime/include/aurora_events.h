@@ -147,7 +147,7 @@ inline bool BeginAuroraFrame() {
         GxWorker::Sync();
         bool begun = false;
         {
-            PerfStats::WaitScope wait;
+            PerfStats::WaitScope wait{PerfStats::Wait::Aurora};
             begun = aurora_begin_frame_window();
         }
         if (!begun) {
@@ -171,6 +171,7 @@ inline void EndAuroraFrame() {
     if (GxWorker::ShouldDefer()) {
         AuroraImguiFrame* imgui = aurora_end_frame_window();
         GxWorker::Submit([imgui] { GxWorkerEndFrame(imgui); });
+        PerfStats::GxEndScope endOfFrame;
         GxWorker::Sync();
         return;
     }

@@ -1,0 +1,1713 @@
+// Experimental 8-view split screen (docs/8-player/06-eight-view-mode.md).
+//
+// Set MKW_EIGHT_VIEW=1. When a multiplayer VS race starts (2-4 local players), the screen count is
+// doubled: 2 players get 4 screens, 3 or 4 players get 8. The extra screens spectate the first CPU
+// racers that have no screen. Each patch below works around one place the game assumes at most
+// four screens; see the doc for the evidence behind each one.
+
+#include "abi_bridge.h"
+#include "guest_abi/guest_region.h"
+#include "guest_function_imports.h"
+#include "memory.h"
+#include "runtime_log.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+void ClearHudControls();
+
+namespace {
+
+const uint32_t kRacedataPtr = MKW_GADDR(809BD728);
+// Copy of the race screen count written by ScnMgr::InitScn (USA 0x808B0540). It has no entry in
+// guest_versions.inc, so derive it from its neighbour: the GameScreen vtable (PAL 0x808B4C20,
+// USA 0x808B0570) sits 0x30 above it. ClipInfoMgr_Update checks the value before trusting it.
+const uint32_t kGlobalScreenCount = MKW_GADDR(808B4C20) - 0x30u;
+
+// Race scenario (Racedata+0x20) layout.
+constexpr uint32_t kRaceScenario = 0x20;
+constexpr uint32_t kScreenCount = 0x5;      // u8, also read as Racedata+0x25
+constexpr uint32_t kLocalCount = 0x6;       // u8
+constexpr uint32_t kPlayers = 0x8;
+constexpr uint32_t kPlayerSize = 0xF0;
+constexpr uint32_t kPlayerScreen = 0x5;     // s8, -1 when the racer has no screen
+constexpr uint32_t kPlayerType = 0x10;      // u32: 0 local, 1 CPU, 5 none
+constexpr uint32_t kGameMode = 0xB48 + 0x8; // settings.gameMode
+constexpr uint32_t kHudPlayerIds = 0xB64;   // u8[4]; [4..7] overlap settings.cupId
+constexpr uint32_t kCupId = 0xB68;          // u32
+constexpr uint32_t kPlayerCount = 12;
+constexpr uint32_t kGameModeVs = 1;
+constexpr uint32_t kTypeLocal = 0;
+constexpr uint32_t kTypeNone = 5;
+
+// Renderer node and GameScreen fields (docs/8-player/01-split-screen.md).
+constexpr uint32_t kRendererScreen = 0x10;
+constexpr uint32_t kScreenIndex = 0x68;
+constexpr uint32_t kScreenWidth = 0x08;
+constexpr uint32_t kScreenHeight = 0x0C;
+constexpr uint32_t kScreenX = 0x40;
+constexpr uint32_t kScreenY = 0x44;
+constexpr uint32_t kScreenFlags = 0x34;
+
+// ClipInfoMgr: +0x10 ClipInfo pool (0x24 bytes each), +0x18 used count; per-screen flags u8[4] at +0x20.
+constexpr uint32_t kClipPool = 0x10;
+constexpr uint32_t kClipUsed = 0x18;
+constexpr uint32_t kClipStride = 0x24;
+constexpr uint32_t kClipFlags = 0x20;
+constexpr uint32_t kClipMaxEntries = 512;
+constexpr uint32_t kClipFlagCulled = 0x01;
+
+// ModelDirector main screen mask: bit (16 + screen) in the u32 at +4.
+constexpr uint32_t kModelScreenMask = 0x4;
+
+bool Enabled() {
+    static const bool enabled = [] {
+        const char* text = std::getenv("MKW_EIGHT_VIEW");
+        const bool on = text != nullptr && std::strcmp(text, "0") != 0;
+        if (on) {
+            RT_LOGF("eight-view", "enabled: multiplayer VS races get doubled screens\n");
+        }
+        return on;
+    }();
+    return enabled;
+}
+
+struct State {
+    bool active = false;
+    bool assigned = false; // spectated racers' screens and hudPlayerIds[4..7] written
+    uint32_t nativeScreens = 0;
+    uint32_t screens = 0;
+    uint32_t savedCupId = 0;
+    std::array<uint8_t, kPlayerCount> spectated{}; // racers given a screen by this mode
+    uint32_t spectatedCount = 0;
+};
+State g_state;
+
+uint32_t Racedata() { return Memory::Read32(kRacedataPtr); }
+uint32_t RaceScenario() {
+    const uint32_t racedata = Racedata();
+    return racedata == 0 ? 0 : racedata + kRaceScenario;
+}
+uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return scenario + kPlayers + index * kPlayerSize; }
+
+bool IsLocalRacer(uint32_t index) {
+    const uint32_t scenario = RaceScenario();
+    return scenario != 0 && index < kPlayerCount &&
+           Memory::Read32(PlayerEntry(scenario, index) + kPlayerType) == kTypeLocal;
+}
+
+// Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
+// from it.
+template <typename Fn>
+void WithScreenCountCapped(Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        fn();
+        return;
+    }
+    const uint8_t saved = Memory::Read8(scenario + kScreenCount);
+    Memory::Write8(scenario + kScreenCount, 4);
+    fn();
+    Memory::Write8(scenario + kScreenCount, saved);
+}
+
+// Runs fn with the race scenario's real cupId in place of hudPlayerIds[4..7].
+template <typename Fn>
+void WithRealCupId(Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        fn();
+        return;
+    }
+    const uint32_t hud = Memory::Read32(scenario + kCupId);
+    Memory::Write32(scenario + kCupId, g_state.savedCupId);
+    fn();
+    Memory::Write32(scenario + kCupId, hud);
+}
+
+void Deactivate(const char* why) {
+    if (!g_state.active) {
+        return;
+    }
+    const uint32_t scenario = RaceScenario();
+    if (scenario != 0 && g_state.assigned) {
+        Memory::Write32(scenario + kCupId, g_state.savedCupId);
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, 0xFF);
+        }
+    }
+    g_state = {};
+    ClearHudControls();
+    RT_LOGF("eight-view", "deactivated (%s)\n", why);
+}
+
+// Gives the spectated racers their screens. Deferred until the camera manager is built: archive
+// loading and kart/driver setup treat any racer with a screen (racer+0x5 or hudPlayerIds) as one
+// that has hi-detail data loaded, which these CPUs do not.
+void AssignSpectatorScreens() {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || g_state.assigned || scenario == 0) {
+        return;
+    }
+    g_state.savedCupId = Memory::Read32(scenario + kCupId);
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        const uint32_t slot = g_state.nativeScreens + i;
+        Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, static_cast<uint8_t>(slot));
+        Memory::Write8(scenario + kHudPlayerIds + slot, g_state.spectated[i]);
+    }
+    g_state.assigned = true;
+    RT_LOGF("eight-view", "assigned screens %u-%u to spectated racers\n", g_state.nativeScreens,
+            g_state.nativeScreens + g_state.spectatedCount - 1);
+}
+
+void Activate() {
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0) {
+        return;
+    }
+    const uint32_t screens = Memory::Read8(scenario + kScreenCount);
+    const uint32_t locals = Memory::Read8(scenario + kLocalCount);
+    const uint32_t gameMode = Memory::Read32(scenario + kGameMode);
+    if (gameMode != kGameModeVs || locals < 2 || screens < 2 || screens > 4) {
+        RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS with 2-4 local players)\n",
+                gameMode, locals, screens);
+        return;
+    }
+    const uint32_t target = screens == 2 ? 4u : 8u;
+
+    State state;
+    state.nativeScreens = screens;
+    uint32_t slot = screens;
+    for (uint32_t i = 0; i < kPlayerCount && slot < target; ++i) {
+        const uint32_t player = PlayerEntry(scenario, i);
+        if (Memory::Read32(player + kPlayerType) == kTypeNone ||
+            static_cast<int8_t>(Memory::Read8(player + kPlayerScreen)) >= 0) {
+            continue;
+        }
+        state.spectated[state.spectatedCount++] = static_cast<uint8_t>(i);
+        ++slot;
+    }
+    if (slot == screens) {
+        RT_LOGF("eight-view", "not applied: no racer without a screen to spectate\n");
+        return;
+    }
+    // CalcDimensions has layouts for 1, 2, 3-4 and (ours) 8 screens; pad 5-7 up to the 8-grid.
+    state.screens = slot > 4 ? 8u : slot;
+    // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
+    // setting it to 8 crashed DriverController::LoadBones on a table read past its end.
+    Memory::Write8(scenario + kScreenCount, static_cast<uint8_t>(state.screens));
+    state.active = true;
+    g_state = state;
+    RT_LOGF("eight-view", "race screens %u -> %u (%u local players, %u spectated CPUs)\n", screens,
+            state.screens, locals, state.spectatedCount);
+}
+
+int32_t CurrentScreenIndex(uint32_t renderer) {
+    const uint32_t screen = Memory::Read32(renderer + kRendererScreen);
+    return screen == 0 ? -1 : static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
+}
+
+// For screens 4-7 the ModelDirector mask bits collide with unrelated flags. Map them onto screen
+// 0-3: a model visible on every human screen maps to one it is visible on, a screen-exclusive model
+// (a player's own Lakitu, ink, ...) maps to a screen it is hidden on.
+uint32_t RemapModelScreen(uint32_t modelDirector, uint32_t screen) {
+    const uint32_t bits = (Memory::Read32(modelDirector + kModelScreenMask) >> 16) & 0xFu;
+    if (bits == 0xFu) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < 4; ++i) {
+        if ((bits & (1u << i)) == 0) {
+            return i;
+        }
+    }
+    return screen & 3u;
+}
+
+} // namespace
+
+// Racedata::InitRace copies the menu scenario into the race scenario; the race is set up from
+// that copy, so this is the last point before RaceScene loads anything.
+extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
+    Deactivate("new race");
+    MKW_GUEST_NEXT(805302C4)(ctx);
+    if (Enabled()) {
+        Activate();
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_InitRace_805302c4");
+
+extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
+    Deactivate("race scene exit");
+    MKW_GUEST_NEXT(805549B0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805549B0, RaceScene_OnExit_805549b0, "RaceScene_OnExit_805549b0");
+
+// Racedata::HandleRaceFinish? reads the race cupId, which hudPlayerIds[4..7] overwrite.
+extern "C" void Racedata_HandleRaceFinish_80531f80(CpuContext* ctx) {
+    WithRealCupId([&] { MKW_GUEST_NEXT(80531F80)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80531F80, Racedata_HandleRaceFinish_80531f80, "Racedata_HandleRaceFinish_80531f80");
+
+// Racedata helper (MAP name "LoadNextGPTrack", PAL 0x80531FC8), called only by RaceCamera::Update
+// with the camera's screen index: it returns 1 ("automatic camera") unless hudPlayerIds[screen] is
+// a local racer. The automatic camera is the race-end TV camera that cuts between fixed track
+// cameras, so the spectated CPUs on screens 4-7 were often tiny or out of shot. Give them the
+// normal chase camera.
+extern "C" void Racedata_IsAutoCameraSlot_80531fc8(CpuContext* ctx) {
+    const uint32_t screen = ctx->gpr[4] & 0xFFu;
+    MKW_GUEST_NEXT(80531FC8)(ctx);
+    if (g_state.active && screen >= g_state.nativeScreens && screen < g_state.screens) {
+        ctx->gpr[3] = 0;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80531FC8, Racedata_IsAutoCameraSlot_80531fc8, "Racedata_IsAutoCameraSlot_80531fc8");
+
+// GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens.
+extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
+    const uint32_t screen = ctx->gpr[3];
+    const uint32_t count = ctx->gpr[4];
+    if (count != 8) {
+        MKW_GUEST_NEXT(80566E38)(ctx);
+        return;
+    }
+    ctx->gpr[4] = 1; // full-screen layout: fills in the TV-mode width and height
+    MKW_GUEST_NEXT(80566E38)(ctx);
+    const int32_t index = static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
+    if (index < 0 || index >= 8) {
+        return;
+    }
+    const float width = Memory::ReadFloat32(screen + kScreenWidth) / 4.0f;
+    const float height = Memory::ReadFloat32(screen + kScreenHeight) / 2.0f;
+    Memory::WriteFloat32(screen + kScreenWidth, width);
+    Memory::WriteFloat32(screen + kScreenHeight, height);
+    Memory::WriteFloat32(screen + kScreenX, width * static_cast<float>(index & 3));
+    Memory::WriteFloat32(screen + kScreenY, height * static_cast<float>(index >> 2));
+    Memory::Write16(screen + kScreenFlags, static_cast<uint16_t>(Memory::Read16(screen + kScreenFlags) | 1u));
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "GameScreen_CalcDimensions_80566e38");
+
+// Kart::Manager::__ct builds every kart and driver. Kart, model and driver setup check "does this
+// racer have a screen" in several places (BRRESHandle, DriverController::Load/LoadModels/
+// LoadBones, Kart::Part::CreateModelDirectors) and pick hi-detail data that RaceScene::OnEnter only
+// loaded for local humans. Build the spectated CPUs as the screenless CPUs they were loaded as, and
+// give them their screens back afterwards; cameras follow hudPlayerIds, not this field.
+extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        MKW_GUEST_NEXT(8058FB2C)(ctx);
+        return;
+    }
+    // Normally the screens are not assigned yet (see AssignSpectatorScreens); if the camera manager
+    // was built first, hide them for the duration.
+    const bool assigned = g_state.assigned;
+    std::array<uint8_t, kPlayerCount> screens{};
+    uint32_t hud = 0;
+    if (assigned) {
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            const uint32_t player = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen;
+            screens[i] = Memory::Read8(player);
+            Memory::Write8(player, 0xFF);
+        }
+        hud = Memory::Read32(scenario + kCupId);
+        Memory::Write32(scenario + kCupId, g_state.savedCupId);
+    }
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(8058FB2C)(ctx); });
+    if (assigned) {
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, screens[i]);
+        }
+        Memory::Write32(scenario + kCupId, hud);
+    }
+}
+
+// RaceScene::OnEnter loads the kart archives by racer type: local racers get the hi-detail archive
+// plus the "_4" one, CPUs only "_4". Spectated CPUs get a camera, and kart/driver setup then
+// treats them like screen owners (via the camera link, not just racer+0x5), so load their
+// archives as a local racer's. Native screen count for the rest of the LOD choice.
+extern "C" void RaceScene_OnEnter_80553c50(CpuContext* ctx) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        MKW_GUEST_NEXT(80553C50)(ctx);
+        return;
+    }
+    std::array<uint32_t, kPlayerCount> types{};
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        const uint32_t player = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType;
+        types[i] = Memory::Read32(player);
+        Memory::Write32(player, kTypeLocal);
+    }
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(80553C50)(ctx); });
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        Memory::Write32(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType, types[i]);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80553C50, RaceScene_OnEnter_80553c50, "RaceScene_OnEnter_80553c50");
+
+// RaceCameraMgr::__ct makes one camera per screen, following hudPlayerIds[screen].
+extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
+    AssignSpectatorScreens();
+    MKW_GUEST_NEXT(805A8468)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805A8468, RaceCameraMgr_ct_805a8468, "RaceCameraMgr_ct_805a8468");
+REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_ct_8058fb2c");
+
+// DriverController::Load: driver limb setup reads the global screen count too and panicked in
+// DriverLimbs::__ct at 8. Load drivers with the global count at four.
+extern "C" void DriverController_Load_807c8758(CpuContext* ctx) {
+    const uint32_t global = g_state.active ? Memory::Read32(kGlobalScreenCount) : 0;
+    if (global != g_state.screens || global <= 4) {
+        MKW_GUEST_NEXT(807C8758)(ctx);
+        return;
+    }
+    Memory::Write32(kGlobalScreenCount, 4);
+    MKW_GUEST_NEXT(807C8758)(ctx);
+    Memory::Write32(kGlobalScreenCount, global);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807C8758, DriverController_Load_807c8758, "DriverController_Load_807c8758");
+
+// Kart::BRRESHandle::__ct(handle, ..., playerId in r6). A screen owner gets two kart models, one
+// shown only on its own screen and one on every other screen, toggled with ModelDirector screen
+// bits that collide with flag bits above screen 3. Give spectated CPUs the single all-screens
+// model the game uses for its own 3-player filler screen. (Full detail for them was tried:
+// +0x11=0 with or without +0x12 crashes in Kart::BodyKart::UpdateMatrix on a missing model; see
+// docs/8-player/06-eight-view-mode.md.)
+extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
+    const uint32_t handle = ctx->gpr[3];
+    const uint32_t player = ctx->gpr[6] & 0xFFu;
+    MKW_GUEST_NEXT(80576B3C)(ctx);
+    if (g_state.active && !IsLocalRacer(player)) {
+        Memory::Write8(handle + 0x12, 0); // no second (hi-detail) model
+        Memory::Write8(handle + 0x11, 1); // LOD model only
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80576B3C, Kart_BRRESHandle_ct_80576b3c, "Kart_BRRESHandle_ct_80576b3c");
+
+// ---- Culling for screens 4-7 -------------------------------------------------------------------
+// ClipInfoMgr::Update builds one frustum per screen, for the global screen count of screens, into a
+// four-entry table (manager +0x1C, 96 bytes each), taking screen i's camera from a camera list
+// (PAL 0x809C1868: +4 count, +8 camera array). It then sets each object's ClipInfo flags[screen]
+// (u8[4] at ClipInfo +0x20, bit 0 = culled). Neither table has room for screens 4-7.
+//
+// So Update runs twice: first with the camera list shifted four entries on, which fills slots 0-3
+// with screens 4-7's culling, copied into g_spectatorClip; then normally, for screens 0-3. When a
+// model is drawn on screen 4-7 (SetDisableDrawScnOptionsFromClipInfo), its saved flag is put in the
+// slot the game reads for the duration of the call.
+//
+// MKW_EIGHT_VIEW_CULL=0 turns this off and clears every culled flag instead (nothing culled), the
+// earlier behaviour, for comparison.
+namespace {
+const uint32_t kCameraList = MKW_GADDR(809C1868);
+constexpr uint32_t kCameraListCount = 0x4;
+constexpr uint32_t kCameraListArray = 0x8;
+constexpr uint32_t kModelClipInfo = 0x44; // ModelDirector -> ClipInfo*
+
+bool CullingDisabled() {
+    static const bool off = [] {
+        const char* value = std::getenv("MKW_EIGHT_VIEW_CULL");
+        return value != nullptr && std::strcmp(value, "0") == 0;
+    }();
+    return off;
+}
+
+uint32_t g_clipPool = 0;
+std::vector<std::array<uint8_t, 4>> g_spectatorClip; // per ClipInfo, flags for screens 4-7
+bool g_spectatorClipValid = false;
+
+void ClearCulledFlags(uint32_t pool, uint32_t used) {
+    for (uint32_t i = 0; i < used && i < kClipMaxEntries; ++i) {
+        const uint32_t flags = pool + i * kClipStride + kClipFlags;
+        for (uint32_t s = 0; s < 4; ++s) {
+            const uint8_t value = Memory::Read8(flags + s);
+            if (value & kClipFlagCulled) {
+                Memory::Write8(flags + s, static_cast<uint8_t>(value & ~kClipFlagCulled));
+            }
+        }
+    }
+}
+
+} // namespace
+
+extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
+    g_spectatorClipValid = false;
+    if (!g_state.active || g_state.screens <= 4) {
+        MKW_GUEST_NEXT(80787774)(ctx);
+        return;
+    }
+    const uint32_t manager = ctx->gpr[3];
+    const uint32_t global = Memory::Read32(kGlobalScreenCount);
+    if (global != g_state.screens) {
+        static bool s_warned = false;
+        if (!s_warned) {
+            s_warned = true;
+            RT_LOGF("eight-view", "global screen count reads %u, expected %u; not clamping ClipInfoMgr\n", global,
+                    g_state.screens);
+        }
+        MKW_GUEST_NEXT(80787774)(ctx);
+        return;
+    }
+    const uint32_t cameraCount = Memory::Read32(kCameraList + kCameraListCount);
+    const uint32_t cameras = Memory::Read32(kCameraList + kCameraListArray);
+    const bool spectatorPass = !CullingDisabled() && cameras != 0 && cameraCount >= g_state.screens;
+    Memory::Write32(kGlobalScreenCount, 4);
+
+    if (spectatorPass) {
+        Memory::Write32(kCameraList + kCameraListArray, cameras + 4 * 4);
+        MKW_GUEST_NEXT(80787774)(ctx);
+        Memory::Write32(kCameraList + kCameraListArray, cameras);
+        const uint32_t pool = Memory::Read32(manager + kClipPool);
+        const uint32_t used = std::min(Memory::Read32(manager + kClipUsed), kClipMaxEntries);
+        g_clipPool = pool;
+        g_spectatorClip.resize(used);
+        for (uint32_t i = 0; i < used; ++i) {
+            const uint32_t flags = pool + i * kClipStride + kClipFlags;
+            for (uint32_t s = 0; s < 4; ++s) {
+                g_spectatorClip[i][s] = Memory::Read8(flags + s);
+            }
+        }
+        ctx->gpr[3] = manager;
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view", "culling screens 4-7 from cameras 4-7 (%u cameras, %u clip infos)\n", cameraCount,
+                    used);
+        }
+    } else if (!CullingDisabled()) {
+        static bool s_warned = false;
+        if (!s_warned) {
+            s_warned = true;
+            RT_LOGF("eight-view", "camera list has %u cameras (array %08X); screens 4-7 not culled\n", cameraCount,
+                    cameras);
+        }
+    }
+
+    MKW_GUEST_NEXT(80787774)(ctx);
+    Memory::Write32(kGlobalScreenCount, global);
+    g_spectatorClipValid = spectatorPass && g_clipPool != 0;
+
+    if (!spectatorPass) {
+        // No per-screen data for screens 4-7: draw everything everywhere rather than borrow
+        // another screen's culling.
+        const uint32_t pool = Memory::Read32(manager + kClipPool);
+        if (pool != 0) {
+            ClearCulledFlags(pool, Memory::Read32(manager + kClipUsed));
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80787774, ClipInfoMgr_Update_80787774, "ClipInfoMgr_Update_80787774");
+
+namespace {
+// Index of a ModelDirector's ClipInfo in the saved spectator flags, or -1.
+int32_t SpectatorClipIndex(uint32_t modelDirector) {
+    if (!g_spectatorClipValid) {
+        return -1;
+    }
+    const uint32_t clip = Memory::Read32(modelDirector + kModelClipInfo);
+    if (clip < g_clipPool || (clip - g_clipPool) % kClipStride != 0 ||
+        (clip - g_clipPool) / kClipStride >= g_spectatorClip.size()) {
+        return -1;
+    }
+    return static_cast<int32_t>((clip - g_clipPool) / kClipStride);
+}
+} // namespace
+
+// ModelDirector::SetAllScnOptionsFromClipInfo(md) reads flags[0..3] as one word: when the model is
+// culled on all four, it turns the model off entirely (no calc, no draw on any screen). A kart only
+// the spectator cameras can see would vanish, so treat it as visible while any of screens 4-7 sees it.
+extern "C" void ModelDirector_SetAllScnOptionsFromClipInfo_8055d448(CpuContext* ctx) {
+    const uint32_t md = ctx->gpr[3];
+    const int32_t index = g_state.active ? SpectatorClipIndex(md) : -1;
+    if (index < 0) {
+        MKW_GUEST_NEXT(8055D448)(ctx);
+        return;
+    }
+    bool seenBySpectator = false;
+    for (uint32_t s = 0; s + 4 < g_state.screens && s < 4; ++s) {
+        seenBySpectator |= (g_spectatorClip[index][s] & kClipFlagCulled) == 0;
+    }
+    const uint32_t byte = Memory::Read32(md + kModelClipInfo) + kClipFlags;
+    const uint8_t saved = Memory::Read8(byte);
+    if (seenBySpectator && (saved & kClipFlagCulled)) {
+        Memory::Write8(byte, static_cast<uint8_t>(saved & ~kClipFlagCulled));
+        MKW_GUEST_NEXT(8055D448)(ctx);
+        Memory::Write8(byte, saved);
+        return;
+    }
+    MKW_GUEST_NEXT(8055D448)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8055D448, ModelDirector_SetAllScnOptionsFromClipInfo_8055d448,
+                           "ModelDirector_SetAllScnOptionsFromClipInfo_8055d448");
+
+// ModelDirector::SetDisableDrawScnOptionsFromClipInfo(md, screen) reads flags[screen] of the
+// model's ClipInfo; for screens 4-7 hand it the saved flags of the spectator pass.
+extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuContext* ctx) {
+    const uint32_t screen = ctx->gpr[4];
+    if (!g_state.active || screen < 4) {
+        MKW_GUEST_NEXT(8055D554)(ctx);
+        return;
+    }
+    const uint32_t slot = screen & 3u;
+    ctx->gpr[4] = slot;
+    const int32_t index = SpectatorClipIndex(ctx->gpr[3]);
+    if (index < 0) {
+        MKW_GUEST_NEXT(8055D554)(ctx);
+        return;
+    }
+    const uint32_t byte = Memory::Read32(ctx->gpr[3] + kModelClipInfo) + kClipFlags + slot;
+    const uint8_t saved = Memory::Read8(byte);
+    Memory::Write8(byte, g_spectatorClip[index][screen - 4]);
+    MKW_GUEST_NEXT(8055D554)(ctx);
+    Memory::Write8(byte, saved);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8055D554, ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554,
+                           "ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554");
+
+// Item::ObjFIB per-screen colour update (unnamed, USA 0x8079ED84), screen index in r4.
+extern "C" void ObjFIB_PerScreen_807a7d90(CpuContext* ctx) {
+    if (g_state.active && ctx->gpr[4] >= 4) {
+        ctx->gpr[4] &= 3u;
+    }
+    MKW_GUEST_NEXT(807A7D90)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A7D90, ObjFIB_PerScreen_807a7d90, "ObjFIB_PerScreen_807a7d90");
+
+// Spectator Lakitu models (see "Lakitu for the spectator screens" below): model director -> the
+// screen it belongs to, and whether the game currently wants each spectator screen's Lakitu shown.
+std::vector<std::pair<uint32_t, uint32_t>> g_spectatorLakituModels;
+std::array<bool, 4> g_spectatorLakituVisible{};
+
+// ModelDirector::UpdateVisibility(md, screen).
+extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
+    if (g_state.active && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8) {
+        const uint32_t md = ctx->gpr[3];
+        const uint32_t screen = ctx->gpr[4];
+        for (const auto& [model, owner] : g_spectatorLakituModels) {
+            if (model != md) {
+                continue;
+            }
+            // Its own screen: visible as the game asked (its 4-7 mask bit collides with other flags,
+            // so check it as screen 0 with bit 16 set). Any other screen: hidden.
+            const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+            const bool show = owner == screen && g_spectatorLakituVisible[screen - 4];
+            Memory::Write32(md + kModelScreenMask, show ? (flags | 0x10000u) : (flags & ~0x10000u));
+            ctx->gpr[4] = 0;
+            MKW_GUEST_NEXT(8055CC0C)(ctx);
+            Memory::Write32(md + kModelScreenMask, flags);
+            return;
+        }
+        ctx->gpr[4] = RemapModelScreen(md, screen);
+    }
+    MKW_GUEST_NEXT(8055CC0C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8055CC0C, ModelDirector_UpdateVisibility_8055cc0c, "ModelDirector_UpdateVisibility_8055cc0c");
+
+// ShadowModelsMgr::Draw/Draw2 read the screen index from the GameScreen being drawn.
+namespace {
+template <uint32_t Address>
+void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
+    (void)Address;
+    const uint32_t registry = MKW_GADDR(809C1830);
+    const uint32_t node = g_state.active ? Memory::Read32(registry + 0x18) : 0;
+    const uint32_t screen = node != 0 ? Memory::Read32(node + kRendererScreen) : 0;
+    const int32_t index = screen != 0 ? static_cast<int32_t>(Memory::Read32(screen + kScreenIndex)) : -1;
+    if (index < 4) {
+        next(ctx);
+        return;
+    }
+    Memory::Write32(screen + kScreenIndex, 0);
+    next(ctx);
+    Memory::Write32(screen + kScreenIndex, static_cast<uint32_t>(index));
+}
+} // namespace
+
+extern "C" void ShadowModelsMgr_Draw_805b8e70(CpuContext* ctx) {
+    DrawShadowsWithScreenRemapped<0x805B8E70>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8E70)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805B8E70, ShadowModelsMgr_Draw_805b8e70, "ShadowModelsMgr_Draw_805b8e70");
+
+extern "C" void ShadowModelsMgr_Draw2_805b8f40(CpuContext* ctx) {
+    DrawShadowsWithScreenRemapped<0x805B8F40>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8F40)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805B8F40, ShadowModelsMgr_Draw2_805b8f40, "ShadowModelsMgr_Draw2_805b8f40");
+
+// Fixed four-entry arrays sized from the race screen count: run their setup with the count capped.
+extern "C" void Lakitu_Manager_CreatePlayers_8071e480(CpuContext* ctx) {
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(8071E480)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E480, Lakitu_Manager_CreatePlayers_8071e480, "Lakitu_Manager_CreatePlayers_8071e480");
+
+extern "C" void Item_GessoMgr_ct_807a90a0(CpuContext* ctx) {
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(807A90A0)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A90A0, Item_GessoMgr_ct_807a90a0, "Item_GessoMgr_ct_807a90a0");
+
+extern "C" void Item_PowMgr_ct_807b1d18(CpuContext* ctx) {
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(807B1D18)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1D18, Item_PowMgr_ct_807b1d18, "Item_PowMgr_ct_807b1d18");
+
+extern "C" void Audio_RaceMgr_ct_80710688(CpuContext* ctx) {
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(80710688)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80710688, Audio_RaceMgr_ct_80710688, "Audio_RaceMgr_ct_80710688");
+
+// ---------------------------------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------------------------------
+// The race HUD for players 1-4 is laid out by the 4-player HUD pages in the quadrants of the full
+// screen, not in the GameScreen cells. In the 4x2 layout, each human HUD is redrawn into its own
+// cell at half size, in three horizontal bands so it reads like a compact per-cell HUD: the top
+// third of the quadrant (item box) at the cell's top, the middle third (countdown, banners)
+// centred, the bottom third (lap, position) at the bottom.
+
+extern "C" void GX__SetViewport_801733b4(float l, float t, float w, float h, float nz, float fz);
+extern "C" void GX__SetScissor_80173430(uint32_t l, uint32_t t, uint32_t w, uint32_t h);
+extern float g_viewportState[6];
+extern float g_projectionVector[7];
+extern int32_t g_scissorLeft;
+extern int32_t g_scissorTop;
+extern int32_t g_scissorWidth;
+extern int32_t g_scissorHeight;
+
+// ---- Race HUD in the 4x2 grid --------------------------------------------------------------
+// The multiplayer VS HUD page has two kinds of layers (found with MKW_EIGHT_VIEW_HUDLOG):
+//  - the shared layer 0, drawn full-screen once per frame by RendererRaceUIOrtho. It holds every
+//    player's rank, lap, item window and countdown at that player's 4-player quadrant position,
+//    plus the minimap;
+//  - per-player layers 2-5, drawn by RendererRaceUIScreen with the player's screen as viewport
+//    and a projection the game already sizes to that screen. They hold the racer name balloons.
+//
+// Spectators: the page builds its per-player controls in a loop over the local player count and
+// loads each with the layout variant "CtrlRace<Name>_<count>_<slot>". Building with the count
+// raised to 8 makes controls for slots 4-7 too; their variant names are rewritten to a human
+// slot's (the only variants that exist), and they keep their own HUD slot (+0x190), so they
+// show hudPlayerIds[4..7].
+//
+// Placement: while the shared layer draws, each per-player control's root pane is moved and
+// scaled from its quadrant into its own cell, then put back. Controls are never clipped: they
+// keep their shape and are scaled uniformly by cell width / quadrant width, anchored to the top
+// or bottom edge they were designed against (the middle for the countdown). The minimap is
+// scaled down around the screen centre.
+namespace {
+constexpr uint32_t kCtrlPass = 0x84;     // u32, UIControl draw pass (the Section layer it draws in)
+constexpr uint32_t kCtrlRootPane = 0xBC; // nw4r::lyt::Pane*, LayoutUIControl
+constexpr uint32_t kPaneTrans = 0x2C;    // vec3
+constexpr uint32_t kPaneScale = 0x44;    // vec2
+// The minimap is shrunk around the screen centre so it stays off the karts in the middle cells.
+// The racer icons on it are child controls (CtrlRace2DMapCharacter) in the map control's own
+// group with panes of their own, so they are scaled the same way.
+constexpr float kMapScale = 0.55f;
+constexpr uint32_t kCtrlChildren = 0x68; // UIControl: ControlGroup of child controls
+// Cell layout after Mario Kart 8 Deluxe's 8-player HUD, in 4-player quadrant units before the
+// cell scale: the item window at the top and the place at the bottom with the lap counter under
+// it, all on the cell's outer side (left for the left half of the screen, right for the right
+// half), away from the minimap in the middle. Rank, lap and item are drawn a little larger than
+// half size so they stay readable. Margins come from the 4-player layout (rank 86 units from a
+// left quadrant's edge and 61 from a right one's, lap 91/66, item window 66).
+constexpr float kCellScale = 0.5f;    // positions: cell width / quadrant width
+constexpr float kElementScale = 0.62f; // size of rank, lap and item relative to the 4-player HUD
+constexpr float kRankFromLeft = 86.0f;
+constexpr float kRankFromRight = 61.0f;
+constexpr float kLapFromLeft = 91.0f;
+constexpr float kLapFromRight = 66.0f;
+constexpr float kItemFromSide = 70.0f;
+constexpr float kRankFromBottom = 105.0f;
+constexpr float kLapFromBottom = 32.0f;
+constexpr float kItemFromTop = 70.0f;
+
+struct HudControl {
+    uint32_t ctrl = 0;
+    std::string name;  // formatted layout variant or file name ("" if none)
+    int32_t owner = -1; // HUD slot whose cell the control belongs in, -1 for shared controls
+};
+
+bool g_hudBuild = false;
+uint32_t g_hudBuildLocals = 0;
+int32_t g_hudBuildSlot = -1; // slot of the per-player control group being built
+uint32_t g_hudPage = 0;      // Pages::RaceHUD instance the controls belong to
+std::vector<HudControl> g_hudControls;
+
+bool HudForSpectators() { return g_state.active && g_state.screens == 8 && g_state.spectatedCount > 0; }
+
+// The human slot whose layout variant (and so quadrant) a slot's controls use.
+uint32_t QuadrantOf(uint32_t slot) {
+    return slot < g_state.nativeScreens ? slot : (slot - g_state.nativeScreens) % g_state.nativeScreens;
+}
+
+bool IsSlotFormat(const std::string& fmt) { return fmt.size() > 6 && fmt.compare(fmt.size() - 6, 6, "_%d_%d") == 0; }
+
+std::string ReadGuestString(uint32_t address, uint32_t max = 48) {
+    std::string out;
+    for (uint32_t i = 0; i < max; ++i) {
+        const char c = static_cast<char>(Memory::Read8(address + i));
+        if (c == '\0') {
+            break;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+template <typename Fn>
+void WithHudLocalsRaised(bool build, Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    if (!HudForSpectators() || scenario == 0) {
+        fn();
+        return;
+    }
+    const uint8_t saved = Memory::Read8(scenario + kLocalCount);
+    Memory::Write8(scenario + kLocalCount, static_cast<uint8_t>(g_state.nativeScreens + g_state.spectatedCount));
+    if (build) {
+        g_hudControls.clear();
+        g_hudBuild = true;
+        g_hudBuildLocals = saved;
+        g_hudBuildSlot = -1;
+    }
+    fn();
+    g_hudBuild = false;
+    Memory::Write8(scenario + kLocalCount, saved);
+    if (build) {
+        RT_LOGF("eight-view", "race HUD built for %u slots (%zu controls)\n",
+                g_state.nativeScreens + g_state.spectatedCount, g_hudControls.size());
+    }
+}
+
+bool g_hudLogNow = false; // MKW_EIGHT_VIEW_HUDLOG: log this frame's placements
+
+struct Rect {
+    float x, top, w, h; // layout units, y up: the rect spans [x, x + w] x [top - h, top]
+};
+
+// Moves one control from its quadrant into a cell, uniformly scaled by k.
+void PlaceInCell(uint32_t pane, const Rect& quad, const Rect& cell, float k) {
+    const float x = Memory::ReadFloat32(pane + kPaneTrans);
+    const float y = Memory::ReadFloat32(pane + kPaneTrans + 4);
+    const float fromTop = quad.top - y;
+    float ny;
+    if (std::fabs(fromTop - quad.h / 2.0f) < 1.0f) {
+        ny = (cell.top - cell.h / 2.0f) + (y - (quad.top - quad.h / 2.0f)) * k; // centred (countdown)
+    } else if (fromTop < quad.h / 2.0f) {
+        ny = cell.top - fromTop * k; // designed against the top edge (item window)
+    } else {
+        ny = (cell.top - cell.h) + (y - (quad.top - quad.h)) * k; // bottom edge (rank, lap)
+    }
+    Memory::WriteFloat32(pane + kPaneTrans, cell.x + (x - quad.x) * k);
+    Memory::WriteFloat32(pane + kPaneTrans + 4, ny);
+    Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * k);
+    Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * k);
+}
+
+void ScaleAboutOrigin(uint32_t pane, float k) {
+    for (uint32_t off : {kPaneTrans, kPaneTrans + 4u, kPaneScale, kPaneScale + 4u}) {
+        Memory::WriteFloat32(pane + off, Memory::ReadFloat32(pane + off) * k);
+    }
+}
+
+// Positions for the rank, lap and item window (see the constants above); other per-player
+// controls (the countdown) keep the proportional placement from PlaceInCell.
+void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, uint32_t screen) {
+    const bool rank = name.rfind("CtrlRaceRankNum", 0) == 0;
+    const bool lap = name.rfind("CtrlRaceLap", 0) == 0;
+    const bool item = name.rfind("CtrlRaceItemWindow", 0) == 0;
+    if (!rank && !lap && !item) {
+        return;
+    }
+    const float k = kCellScale;
+    const bool leftHalf = (screen & 3u) < 2;
+    const float left = cell.x;
+    const float right = cell.x + cell.w;
+    const float top = cell.top;
+    const float bottom = cell.top - cell.h;
+    float x = 0.0f;
+    float y = 0.0f;
+    if (rank) {
+        x = leftHalf ? left + kRankFromLeft * k : right - kRankFromRight * k;
+        y = bottom + kRankFromBottom * k;
+    } else if (lap) {
+        x = leftHalf ? left + kLapFromLeft * k : right - kLapFromRight * k;
+        y = bottom + kLapFromBottom * k;
+    } else {
+        x = leftHalf ? left + kItemFromSide * k : right - kItemFromSide * k;
+        y = top - kItemFromTop * k;
+    }
+    Memory::WriteFloat32(pane + kPaneTrans, x);
+    Memory::WriteFloat32(pane + kPaneTrans + 4, y);
+    // PlaceInCell already scaled the pane by kCellScale; enlarge to kElementScale.
+    const float grow = kElementScale / kCellScale;
+    Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * grow);
+    Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * grow);
+}
+
+// Draws the HUD page's shared layer with every per-player control in its own cell.
+void DrawSharedHud(CpuContext* ctx) {
+    const uint32_t pass = ctx->gpr[4];
+    // Layout extent from the current orthographic projection (x_ndc = v1 * x + v2).
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 228.0f;
+    const auto quadrant = [&](uint32_t q) {
+        return Rect{(q & 1u) ? 0.0f : -halfW, (q < 2) ? halfH : 0.0f, halfW, halfH};
+    };
+    const auto cell = [&](uint32_t s) {
+        return Rect{-halfW + static_cast<float>(s & 3u) * halfW / 2.0f, (s < 4) ? halfH : 0.0f, halfW / 2.0f, halfH};
+    };
+
+    struct Saved {
+        uint32_t pane;
+        float v[4];
+    };
+    std::vector<Saved> saved;
+    saved.reserve(g_hudControls.size());
+    for (const HudControl& c : g_hudControls) {
+        if (Memory::Read32(c.ctrl + kCtrlPass) != pass) {
+            continue;
+        }
+        const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
+        if (pane == 0) {
+            continue;
+        }
+        const bool isMap = c.name.rfind("map_", 0) == 0;
+        if (c.owner < 0 && !isMap) {
+            continue;
+        }
+        Saved s{pane,
+                {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                 Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}};
+        saved.push_back(s);
+        if (isMap) {
+            ScaleAboutOrigin(pane, kMapScale);
+            const uint32_t group = c.ctrl + kCtrlChildren;
+            const uint32_t data = Memory::Read32(group);
+            const uint32_t count = Memory::Read32(group + 0x10);
+            for (uint32_t i = 0; data != 0 && i < count && i < 64; ++i) {
+                const uint32_t child = Memory::Read32(data + i * 4);
+                const uint32_t childPane = child != 0 ? Memory::Read32(child + kCtrlRootPane) : 0;
+                if (childPane == 0) {
+                    continue;
+                }
+                saved.push_back({childPane,
+                                 {Memory::ReadFloat32(childPane + kPaneTrans),
+                                  Memory::ReadFloat32(childPane + kPaneTrans + 4),
+                                  Memory::ReadFloat32(childPane + kPaneScale),
+                                  Memory::ReadFloat32(childPane + kPaneScale + 4)}});
+                ScaleAboutOrigin(childPane, kMapScale);
+            }
+        } else {
+            const uint32_t owner = static_cast<uint32_t>(c.owner);
+            const Rect q = quadrant(QuadrantOf(owner));
+            const Rect cl = cell(owner);
+            PlaceInCell(pane, q, cl, 0.5f);
+            PlaceOuterEdge(pane, c.name, cl, owner);
+        }
+        if (g_hudLogNow) {
+            RT_LOGF("eight-view", "  place %-26s owner %2d hidden %u (%.1f %.1f s %.2f) -> (%.1f %.1f s %.2f) children %u\n",
+                    c.name.c_str(), c.owner, Memory::Read8(c.ctrl + 0x80), s.v[0], s.v[1], s.v[2],
+                    Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                    Memory::ReadFloat32(pane + kPaneScale), Memory::Read32(c.ctrl + 0x68 + 0x4));
+        }
+    }
+    // Draw the page once per cell, clipped to that cell with only its controls visible, so
+    // nothing a control animates outside its own area (the item window parks itself 360 units
+    // up when empty, further than a half-height cell) shows up in a neighbour; then once more,
+    // unclipped, for the shared controls (minimap).
+    const uint32_t page = ctx->gpr[3];
+    const float vx = g_viewportState[0];
+    const float vy = g_viewportState[1];
+    const float vw = g_viewportState[2];
+    const float vh = g_viewportState[3];
+    const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
+    std::vector<uint8_t> hidden(g_hudControls.size());
+    for (size_t i = 0; i < g_hudControls.size(); ++i) {
+        hidden[i] = Memory::Read8(g_hudControls[i].ctrl + 0x80);
+    }
+    const auto drawWith = [&](int32_t owner) {
+        for (size_t i = 0; i < g_hudControls.size(); ++i) {
+            const bool mine = g_hudControls[i].owner == owner;
+            Memory::Write8(g_hudControls[i].ctrl + 0x80, mine ? hidden[i] : 1);
+        }
+        ctx->gpr[3] = page;
+        ctx->gpr[4] = pass;
+        MKW_GUEST_NEXT(8060235C)(ctx);
+    };
+    // The countdown (count_*) is only started for the human slots, and it is the same for every
+    // racer, so a spectator cell shows the countdown of the human slot whose layout it borrows.
+    const auto drawBorrowedCountdown = [&](uint32_t screen) {
+        const int32_t from = static_cast<int32_t>(QuadrantOf(screen));
+        bool any = false;
+        for (size_t i = 0; i < g_hudControls.size(); ++i) {
+            const HudControl& c = g_hudControls[i];
+            const bool borrow = c.owner == from && c.name.rfind("count", 0) == 0 &&
+                                Memory::Read32(c.ctrl + kCtrlPass) == pass;
+            Memory::Write8(c.ctrl + 0x80, borrow ? hidden[i] : 1);
+            if (!borrow) {
+                continue;
+            }
+            const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
+            for (const Saved& sv : saved) {
+                if (sv.pane != pane) {
+                    continue;
+                }
+                Memory::WriteFloat32(pane + kPaneTrans, sv.v[0]);
+                Memory::WriteFloat32(pane + kPaneTrans + 4, sv.v[1]);
+                Memory::WriteFloat32(pane + kPaneScale, sv.v[2]);
+                Memory::WriteFloat32(pane + kPaneScale + 4, sv.v[3]);
+                PlaceInCell(pane, quadrant(static_cast<uint32_t>(from)), cell(screen), 0.5f);
+                PlaceOuterEdge(pane, c.name, cell(screen), screen);
+                any = true;
+            }
+        }
+        if (any) {
+            ctx->gpr[3] = page;
+            ctx->gpr[4] = pass;
+            MKW_GUEST_NEXT(8060235C)(ctx);
+        }
+    };
+    for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
+        const float cw = vw / 4.0f;
+        const float ch = vh / 2.0f;
+        GX__SetScissor_80173430(static_cast<uint32_t>(vx + (screen & 3u) * cw + 0.5f),
+                                static_cast<uint32_t>(vy + (screen >> 2) * ch + 0.5f), static_cast<uint32_t>(cw + 0.5f),
+                                static_cast<uint32_t>(ch + 0.5f));
+        drawWith(static_cast<int32_t>(screen));
+        if (screen >= g_state.nativeScreens) {
+            drawBorrowedCountdown(screen);
+        }
+    }
+    GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
+                            static_cast<uint32_t>(sh));
+    drawWith(-1);
+    for (size_t i = 0; i < g_hudControls.size(); ++i) {
+        Memory::Write8(g_hudControls[i].ctrl + 0x80, hidden[i]);
+    }
+    for (const Saved& s : saved) {
+        Memory::WriteFloat32(s.pane + kPaneTrans, s.v[0]);
+        Memory::WriteFloat32(s.pane + kPaneTrans + 4, s.v[1]);
+        Memory::WriteFloat32(s.pane + kPaneScale, s.v[2]);
+        Memory::WriteFloat32(s.pane + kPaneScale + 4, s.v[3]);
+    }
+}
+
+bool g_drawingSharedHud = false; // inside RendererRaceUIOrtho::Draw with the 8-view HUD active
+
+// MKW_EIGHT_VIEW_HUDLOG=1: once the race has run a while, log every HUD control (developer aid).
+void DumpPaneTree(uint32_t pane, int depth) {
+    if (pane < 0x80000000u || depth > 5) {
+        return;
+    }
+    std::string name;
+    for (uint32_t i = 0; i < 16; ++i) {
+        const char c = static_cast<char>(Memory::Read8(pane + 0xBC + i));
+        if (c == '\0') {
+            break;
+        }
+        name.push_back(c);
+    }
+    RT_LOGF("eight-view", "    %*s%-16s vis %u alpha %3u pos %.1f %.1f scale %.2f %.2f size %.0f %.0f\n", depth * 2, "",
+            name.c_str(), Memory::Read8(pane + 0xBB) & 1u, Memory::Read8(pane + 0xB8), Memory::ReadFloat32(pane + 0x2C),
+            Memory::ReadFloat32(pane + 0x30), Memory::ReadFloat32(pane + 0x44), Memory::ReadFloat32(pane + 0x48),
+            Memory::ReadFloat32(pane + 0x4C), Memory::ReadFloat32(pane + 0x50));
+    const uint32_t count = Memory::Read32(pane + 0x10);
+    const uint32_t head = pane + 0x14;
+    uint32_t node = Memory::Read32(head);
+    for (uint32_t i = 0; i < count && i < 32 && node != head && node >= 0x80000000u; ++i) {
+        DumpPaneTree(node - 4, depth + 1);
+        node = Memory::Read32(node);
+    }
+}
+
+void DumpHudControls() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_HUDLOG");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    static uint32_t frames = 0;
+    ++frames;
+    if (enabled && (frames == 700 || frames == 1000 || frames == 1300)) {
+        for (const HudControl& c : g_hudControls) {
+            if (c.name.rfind("CtrlRaceItemWindow", 0) == 0 && (c.owner == 1 || c.owner == 5)) {
+                RT_LOGF("eight-view", "  item window owner %d (frame %u):\n", c.owner, frames);
+                DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
+            }
+        }
+    }
+    if (!enabled || frames != 600) {
+        return;
+    }
+    g_hudLogNow = true;
+    RT_LOGF("eight-view", "hud projection extent %.1f x %.1f\n",
+            g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 0.0f,
+            g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 0.0f);
+    for (size_t i = 0; i < g_hudControls.size(); ++i) {
+        const HudControl& c = g_hudControls[i];
+        const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
+        RT_LOGF("eight-view", "  ctrl %2zu %-26s owner %2d pass %u hidden %u pos %.1f %.1f scale %.3f %.3f\n", i,
+                c.name.c_str(), c.owner, Memory::Read32(c.ctrl + kCtrlPass), Memory::Read8(c.ctrl + 0x80),
+                pane ? Memory::ReadFloat32(pane + kPaneTrans) : 0.0f,
+                pane ? Memory::ReadFloat32(pane + kPaneTrans + 4) : 0.0f,
+                pane ? Memory::ReadFloat32(pane + kPaneScale) : 0.0f,
+                pane ? Memory::ReadFloat32(pane + kPaneScale + 4) : 0.0f);
+    }
+}
+} // namespace
+
+void ResetDivider();
+
+void ClearHudControls() {
+    g_hudControls.clear();
+    g_hudPage = 0;
+    ResetDivider();
+}
+
+// Pages::RaceHUD::GetCtrlRaceBaseCount / InitCtrlRaceBase: size and build the HUD for 8 slots.
+extern "C" void RaceHUD_GetCtrlRaceBaseCount_80857b08(CpuContext* ctx) {
+    WithHudLocalsRaised(false, [&] { MKW_GUEST_NEXT(80857B08)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80857B08, RaceHUD_GetCtrlRaceBaseCount_80857b08, "RaceHUD_GetCtrlRaceBaseCount_80857b08");
+
+extern "C" void RaceHUD_InitCtrlRaceBase_80857cc0(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    WithHudLocalsRaised(true, [&] { MKW_GUEST_NEXT(80857CC0)(ctx); });
+    g_hudPage = g_hudControls.empty() ? 0 : page;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80857CC0, RaceHUD_InitCtrlRaceBase_80857cc0, "RaceHUD_InitCtrlRaceBase_80857cc0");
+
+// Page::AddControl(page, index, control, ...): remember the HUD controls as they are built. Each
+// per-player group is added in slot order (rank, lap, item window, countdown x2); a control
+// belongs to the slot of the last per-player variant name formatted before it (see snprintf).
+extern "C" void Page_AddControl_8060246c(CpuContext* ctx) {
+    if (g_hudBuild && ctx->gpr[5] != 0) {
+        g_hudControls.push_back({ctx->gpr[5], {}, -1});
+    }
+    MKW_GUEST_NEXT(8060246C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8060246C, Page_AddControl_8060246c, "Page_AddControl_8060246c");
+
+// snprintf(buf, size, fmt, ...) while the HUD is built. "CtrlRace<Name>_%d_%d" (count, slot)
+// names a per-player control's layout variant: slots 4-7 have none of their own, so they get a
+// human slot's, and the real player count. Also records names and owning slots.
+extern "C" void snprintf_80011938(CpuContext* ctx) {
+    if (!g_hudBuild) {
+        MKW_GUEST_NEXT(80011938)(ctx);
+        return;
+    }
+    const std::string fmt = ReadGuestString(ctx->gpr[5]);
+    const bool slotFormat = IsSlotFormat(fmt);
+    int32_t slot = -1;
+    // Any count formatted into a variant name ("map_%d", "CtrlRace<Name>_%d_%d", ...) is the
+    // raised one; variants only exist for the real player count.
+    if (fmt.find("%d") != std::string::npos && ctx->gpr[6] == g_state.nativeScreens + g_state.spectatedCount) {
+        ctx->gpr[6] = g_hudBuildLocals;
+    }
+    if (slotFormat) {
+        slot = static_cast<int32_t>(ctx->gpr[7]);
+        if (ctx->gpr[7] >= g_state.nativeScreens && ctx->gpr[7] < g_state.screens) {
+            ctx->gpr[7] = QuadrantOf(ctx->gpr[7]);
+        }
+    }
+    const uint32_t buffer = ctx->gpr[3];
+    MKW_GUEST_NEXT(80011938)(ctx);
+    // A "CtrlRace..." variant names a per-player control; the countdown files that follow each
+    // group ("count_<n>.brctr") belong to the same slot; any other name is a shared control.
+    const std::string name = ReadGuestString(buffer);
+    if (slotFormat && fmt.rfind("CtrlRace", 0) == 0) {
+        g_hudBuildSlot = slot;
+    }
+    if (!g_hudControls.empty() && g_hudControls.back().name.empty()) {
+        HudControl& c = g_hudControls.back();
+        c.name = name;
+        if (slotFormat && fmt.rfind("CtrlRace", 0) == 0) {
+            c.owner = slot;
+        } else if (name.rfind("count", 0) == 0) {
+            c.owner = g_hudBuildSlot;
+        } else {
+            c.owner = -1;
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80011938, snprintf_80011938, "snprintf_80011938");
+
+// ---- Split-screen divider lines -------------------------------------------------------------
+// The 4-player section draws its "+" divider with a layout control (panes "tate_line", vertical,
+// and "yoko_line", horizontal) in a page drawn in the same layer as the HUD. In the 4x2 grid the
+// same control is drawn twice more with its root pane shifted a quarter of the screen left and
+// right, which adds the two missing vertical lines (the horizontal line just overdraws itself).
+namespace {
+constexpr uint32_t kGroupData = 0x0;   // ControlGroup: UIControl** controls
+constexpr uint32_t kGroupCount = 0x10; // ControlGroup: u32 count
+constexpr uint32_t kPageControls = 36; // Page: ControlGroup
+constexpr uint32_t kPaneChildCount = 0x10;
+constexpr uint32_t kPaneChildHead = 0x14; // ut::LinkList sentinel node; a child's node is pane+4
+constexpr uint32_t kPaneName = 0xBC;
+
+bool IsGuestPointer(uint32_t p) {
+    return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0xA0000000u);
+}
+
+bool PaneTreeHasName(uint32_t pane, const char* name, int depth) {
+    if (!IsGuestPointer(pane) || depth > 6) {
+        return false;
+    }
+    if (ReadGuestString(pane + kPaneName, 16) == name) {
+        return true;
+    }
+    const uint32_t count = Memory::Read32(pane + kPaneChildCount);
+    if (count > 64) {
+        return false;
+    }
+    const uint32_t head = pane + kPaneChildHead;
+    uint32_t node = Memory::Read32(head);
+    for (uint32_t i = 0; i < count && node != head && IsGuestPointer(node); ++i) {
+        if (PaneTreeHasName(node - 4, name, depth + 1)) {
+            return true;
+        }
+        node = Memory::Read32(node);
+    }
+    return false;
+}
+
+uint32_t g_dividerCtrl = 0;   // the partition_line control, once found
+uint32_t g_dividerPage = 0;
+std::vector<uint32_t> g_dividerSearched; // pages already searched
+
+void FindDivider(uint32_t page) {
+    if (g_dividerCtrl != 0 || std::find(g_dividerSearched.begin(), g_dividerSearched.end(), page) != g_dividerSearched.end()) {
+        return;
+    }
+    g_dividerSearched.push_back(page);
+    const uint32_t group = page + kPageControls;
+    const uint32_t data = Memory::Read32(group + kGroupData);
+    const uint32_t count = Memory::Read32(group + kGroupCount);
+    if (!IsGuestPointer(data) || count > 256) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t ctrl = Memory::Read32(data + i * 4);
+        if (!IsGuestPointer(ctrl)) {
+            continue;
+        }
+        const uint32_t root = Memory::Read32(ctrl + kCtrlRootPane);
+        if (PaneTreeHasName(root, "tate_line", 0)) {
+            g_dividerCtrl = ctrl;
+            g_dividerPage = page;
+            RT_LOGF("eight-view", "split-screen divider control found (page %08X control %u)\n", page, i);
+            return;
+        }
+    }
+}
+
+void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
+    if (g_dividerCtrl == 0 || Memory::Read32(g_dividerCtrl + kCtrlPass) != pass) {
+        return;
+    }
+    const uint32_t pane = Memory::Read32(g_dividerCtrl + kCtrlRootPane);
+    if (!IsGuestPointer(pane)) {
+        return;
+    }
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
+    const float x = Memory::ReadFloat32(pane + kPaneTrans);
+    for (const float dx : {-halfW / 2.0f, halfW / 2.0f}) {
+        Memory::WriteFloat32(pane + kPaneTrans, x + dx);
+        ctx->gpr[3] = g_dividerCtrl;
+        ctx->gpr[4] = pass;
+        MKW_GUEST_FUNC(8063DB84)(ctx); // LayoutUIControl::Draw
+    }
+    Memory::WriteFloat32(pane + kPaneTrans, x);
+}
+} // namespace
+
+void ResetDivider() {
+    g_dividerCtrl = 0;
+    g_dividerPage = 0;
+    g_dividerSearched.clear();
+}
+
+// ControlManipulator::GetHudSlotIdColor(slot, outA, outB): the HUD's two player colours (RGBA as
+// s16) for slots 0-3 (yellow, blue, red, green); any other slot gets a neutral default. Give
+// slots 4-7 the complements of the players above them in the grid: purple, orange, cyan and
+// magenta.
+// Set while a spectated racer's name balloon is updated: the colour lookup gets the racer's
+// screen instead of its racer index (see CtrlRaceNameBalloon_UpdateInfo below).
+static int32_t g_colourSlotOverride = -1;
+
+extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
+    if (g_colourSlotOverride >= 0) {
+        ctx->gpr[3] = static_cast<uint32_t>(g_colourSlotOverride);
+    }
+    const uint32_t slot = ctx->gpr[3];
+    if (!g_state.active || g_state.screens != 8 || slot < 4 || slot > 7) {
+        MKW_GUEST_NEXT(805F0440)(ctx);
+        return;
+    }
+    // Each bottom-row cell gets the complement of the player above it (yellow/purple,
+    // blue/orange, red/cyan, green/magenta), so stacked cells contrast most and neighbours differ.
+    static constexpr int16_t kColours[4][2][4] = {
+        {{150, 70, 255, 255}, {205, 165, 255, 255}}, // purple, under yellow
+        {{255, 140, 0, 255}, {255, 200, 90, 255}},   // orange, under blue
+        {{0, 210, 255, 255}, {150, 240, 255, 255}},  // cyan, under red
+        {{255, 60, 200, 255}, {255, 160, 225, 255}}, // magenta, under green
+    };
+    const auto& colour = kColours[slot - 4];
+    for (uint32_t i = 0; i < 4; ++i) {
+        Memory::Write16(ctx->gpr[4] + i * 2, static_cast<uint16_t>(colour[0][i]));
+        Memory::Write16(ctx->gpr[5] + i * 2, static_cast<uint16_t>(colour[1][i]));
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805F0440, ControlManipulator_GetHudSlotIdColor_805f0440,
+                           "ControlManipulator_GetHudSlotIdColor_805f0440");
+
+// Page::Draw(page, pass): the HUD page's shared layer is drawn with each control in its cell.
+// Incoming-item alerts (CtrlRaceItemBalloon, layout "chase_icon") in a per-player layer: the icon
+// pane (+0x190) is placed at the threat's projected position, and its scale is driven by the
+// pop/pulse animation, so the alert is shrunk at draw time through its root pane instead: scaled
+// by kItemAlertScale and shifted so the icon stays where the game put it.
+constexpr float kItemAlertScale = 0.6f;
+
+void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
+    const uint32_t pass = ctx->gpr[4];
+    struct Saved {
+        uint32_t pane;
+        float v[4];
+    };
+    std::vector<Saved> saved;
+    for (const HudControl& c : g_hudControls) {
+        if (c.name.rfind("chase_icon", 0) != 0 || Memory::Read32(c.ctrl + kCtrlPass) != pass) {
+            continue;
+        }
+        const uint32_t root = Memory::Read32(c.ctrl + kCtrlRootPane);
+        const uint32_t icon = Memory::Read32(c.ctrl + 0x190);
+        if (root == 0 || icon == 0) {
+            continue;
+        }
+        Saved sv{root,
+                 {Memory::ReadFloat32(root + kPaneTrans), Memory::ReadFloat32(root + kPaneTrans + 4),
+                  Memory::ReadFloat32(root + kPaneScale), Memory::ReadFloat32(root + kPaneScale + 4)}};
+        saved.push_back(sv);
+        const float k = kItemAlertScale;
+        const float ix = Memory::ReadFloat32(icon + kPaneTrans) * sv.v[2];
+        const float iy = Memory::ReadFloat32(icon + kPaneTrans + 4) * sv.v[3];
+        Memory::WriteFloat32(root + kPaneTrans, sv.v[0] + (1.0f - k) * ix);
+        Memory::WriteFloat32(root + kPaneTrans + 4, sv.v[1] + (1.0f - k) * iy);
+        Memory::WriteFloat32(root + kPaneScale, sv.v[2] * k);
+        Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * k);
+    }
+    MKW_GUEST_NEXT(8060235C)(ctx);
+    for (const Saved& sv : saved) {
+        Memory::WriteFloat32(sv.pane + kPaneTrans, sv.v[0]);
+        Memory::WriteFloat32(sv.pane + kPaneTrans + 4, sv.v[1]);
+        Memory::WriteFloat32(sv.pane + kPaneScale, sv.v[2]);
+        Memory::WriteFloat32(sv.pane + kPaneScale + 4, sv.v[3]);
+    }
+}
+
+extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
+    if (!g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] == g_hudPage) {
+        DrawPlayerLayerWithSmallAlerts(ctx);
+        return;
+    }
+    if (g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] != g_hudPage) {
+        // Another page in the shared layer: the one holding the divider gets two extra lines.
+        const uint32_t page = ctx->gpr[3];
+        const uint32_t pass = ctx->gpr[4];
+        FindDivider(page);
+        MKW_GUEST_NEXT(8060235C)(ctx);
+        if (page == g_dividerPage) {
+            DrawExtraDividers(ctx, pass);
+        }
+        return;
+    }
+    if (!g_drawingSharedHud || g_hudPage == 0 || ctx->gpr[3] != g_hudPage) {
+        MKW_GUEST_NEXT(8060235C)(ctx);
+        return;
+    }
+    DumpHudControls();
+    DrawSharedHud(ctx);
+    g_hudLogNow = false;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8060235C, Page_Draw_8060235c, "Page_Draw_8060235c");
+
+// ---- Name balloons for the spectated racers --------------------------------------------------
+// The HUD keeps one RaceBalloons manager per local slot (page +0x1D4, built for 8 slots above)
+// and GetCtrlRaceNameBalloonCount() name balloon controls: control i serves slot i % locals and
+// draws in per-player layer 2 + slot. VS multiplayer asks for 4, one per human. Asking for 16 gives
+// every slot two, slots 4-7 drawing in layers 6-9; the per-frame update loops over the local count, so it
+// runs with the count raised too, and spectator screens draw their own layer.
+namespace {
+int32_t g_spectatorLayer = -1; // layer RendererRaceUIScreen should draw for a spectator screen
+} // namespace
+
+// Name balloons per screen. Multiplayer VS has one per screen (single-player VS has 3), so each
+// screen could name only one racer; two give a second name, e.g. for another human player.
+constexpr uint32_t kBalloonsPerScreen = 2;
+
+// Pages::VSMultiHUD::GetCtrlRaceNameBalloonCount
+extern "C" void VSMultiHUD_GetCtrlRaceNameBalloonCount_806339f8(CpuContext* ctx) {
+    MKW_GUEST_NEXT(806339F8)(ctx);
+    if (HudForSpectators() && ctx->gpr[3] == g_state.nativeScreens) {
+        ctx->gpr[3] = kBalloonsPerScreen * (g_state.nativeScreens + g_state.spectatedCount);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806339F8, VSMultiHUD_GetCtrlRaceNameBalloonCount_806339f8,
+                           "VSMultiHUD_GetCtrlRaceNameBalloonCount_806339f8");
+
+// Pages::RaceHUD::UpdateRaceBalloons: updates RaceBalloons[0 .. locals).
+extern "C" void RaceHUD_UpdateRaceBalloons_80858ae4(CpuContext* ctx) {
+    if (g_hudPage == 0) {
+        MKW_GUEST_NEXT(80858AE4)(ctx);
+        return;
+    }
+    WithHudLocalsRaised(false, [&] { MKW_GUEST_NEXT(80858AE4)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80858AE4, RaceHUD_UpdateRaceBalloons_80858ae4, "RaceHUD_UpdateRaceBalloons_80858ae4");
+
+// CtrlRaceNameBalloon::UpdatePosition places the balloon's pane (+0x180) at the racer's projected
+// position each frame. Balloons are sized for a 4-player quadrant and long names ran past the
+// edge of a cell, so shrink the pane around that anchor point.
+constexpr float kBalloonScale = 0.65f;
+
+extern "C" void CtrlRaceNameBalloon_UpdatePosition_807f1094(CpuContext* ctx) {
+    const uint32_t balloon = ctx->gpr[3];
+    MKW_GUEST_NEXT(807F1094)(ctx);
+    if (g_hudPage == 0) {
+        return;
+    }
+    const uint32_t pane = Memory::Read32(balloon + 0x180);
+    if (pane != 0) {
+        Memory::WriteFloat32(pane + 0x44, kBalloonScale);
+        Memory::WriteFloat32(pane + 0x48, kBalloonScale);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807F1094, CtrlRaceNameBalloon_UpdatePosition_807f1094,
+                           "CtrlRaceNameBalloon_UpdatePosition_807f1094");
+
+
+
+// CtrlRaceNameBalloon::UpdateInfo(balloon, racer): a local racer's balloon is coloured with its
+// player colour (GetHudSlotIdColor(racer index)); CPUs keep the plain balloon. Spectated racers are
+// players 5-8 here, so update theirs as a local racer's, coloured by their screen.
+extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
+    const uint32_t racer = ctx->gpr[4];
+    const uint32_t scenario = RaceScenario();
+    int32_t screen = -1;
+    if (g_hudPage != 0 && scenario != 0) {
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            if (g_state.spectated[i] == racer) {
+                screen = static_cast<int32_t>(g_state.nativeScreens + i);
+            }
+        }
+    }
+    if (screen < 0) {
+        MKW_GUEST_NEXT(807F0044)(ctx);
+        return;
+    }
+    const uint32_t entry = PlayerEntry(scenario, racer) + kPlayerType;
+    const uint32_t type = Memory::Read32(entry);
+    Memory::Write32(entry, kTypeLocal);
+    g_colourSlotOverride = screen;
+    MKW_GUEST_NEXT(807F0044)(ctx);
+    g_colourSlotOverride = -1;
+    Memory::Write32(entry, type);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807F0044, CtrlRaceNameBalloon_UpdateInfo_807f0044, "CtrlRaceNameBalloon_UpdateInfo_807f0044");
+
+// Section::Draw(section, layer): RendererRaceUIScreen sends spectator screens to layer 2; send
+// them to their own per-player layer instead.
+extern "C" void Section_Draw_80622764(CpuContext* ctx) {
+    if (g_spectatorLayer >= 0) {
+        ctx->gpr[4] = static_cast<uint32_t>(g_spectatorLayer);
+    }
+    MKW_GUEST_NEXT(80622764)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80622764, Section_Draw_80622764, "Section_Draw_80622764");
+
+// RendererRaceUIScreen::Draw maps screens 0-3 to their per-player layers 2-5 (name balloons) and
+// anything else to player 1's. The game sizes each layer's projection to its screen, so human
+// screens draw unchanged; spectator screens draw their own layer 6-9 (see Section_Draw above).
+extern "C" void RendererRaceUIScreen_Draw_805b41ac(CpuContext* ctx) {
+    const int32_t screen = g_state.active ? CurrentScreenIndex(ctx->gpr[3]) : -1;
+    if (screen >= 4) {
+        if (g_hudPage == 0) {
+            return;
+        }
+        g_spectatorLayer = 2 + screen;
+        MKW_GUEST_NEXT(805B41AC)(ctx);
+        g_spectatorLayer = -1;
+        return;
+    }
+    MKW_GUEST_NEXT(805B41AC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805B41AC, RendererRaceUIScreen_Draw_805b41ac, "RendererRaceUIScreen_Draw_805b41ac");
+
+// RendererRaceUIOrtho::Draw: the full-screen shared layer (Section::Draw(0)).
+extern "C" void RendererRaceUIOrtho_Draw_805b42d8(CpuContext* ctx) {
+    if (!g_state.active || g_state.screens != 8) {
+        MKW_GUEST_NEXT(805B42D8)(ctx);
+        return;
+    }
+    g_drawingSharedHud = true;
+    MKW_GUEST_NEXT(805B42D8)(ctx);
+    g_drawingSharedHud = false;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805B42D8, RendererRaceUIOrtho_Draw_805b42d8, "RendererRaceUIOrtho_Draw_805b42d8");
+
+// ---- Lakitu for the spectator screens ----------------------------------------------------------
+// Lakitu::Manager::CreatePlayers (USA 0x8071A050) loops over the race screens, and for screen i
+// makes a Lakitu for the racer hudPlayerIds[i] only when its kart is local (in VS), loading its
+// graphics for screen i (Player::LoadGraphics enables model screen bit 16 + i, which
+// ModelDirector::UpdateVisibility checks, so a Lakitu only shows on its own screen). The manager is
+// a 40-byte object with room for four (players at +0x14, count at +0x24), and its disposer always
+// destroys the global instance, so a second real manager cannot be made safely.
+//
+// Instead the spectated racers' Lakitus live in a bare 40-byte holder: after the game's Init,
+// CreatePlayers runs on it with only the spectated karts marked local and each new Lakitu is
+// initialised, and the manager calls that just loop over the players (Update, StartCountdownAnm,
+// ToggleVisible) run on it too. DoEnableRespawnAction
+// is not forwarded, so a spectated CPU still respawns exactly as before, without Lakitu. The holder's
+// Lakitus are destroyed through their own virtual destructor just before the real manager's.
+namespace {
+const uint32_t kKartObjectManager = MKW_GADDR(809C18F8); // KartObjectManager*: +0x20 KartObject*[]
+constexpr uint32_t kLakituPlayers = 0x14;
+constexpr uint32_t kLakituCount = 0x24;
+constexpr uint32_t kLakituManagerSize = 0x28;
+constexpr uint32_t kKartLocalFlag = 0x2; // KartObject -> +0 -> +4 -> u32 flags at +0x14
+// Lakitu::Player keeps its ModelDirectors (Lakitu, signal board, ...) at +0x4..+0x24, as set up by
+// Player::LoadGraphics; +0x28 is its shadow, drawn by ShadowModelsMgr.
+constexpr uint32_t kLakituModels = 0x4;
+constexpr uint32_t kLakituModelSlots = 9;
+constexpr uint32_t kLakituScreen = 0x5D;     // u8, screen it is drawn on
+
+uint32_t g_lakituManager = 0; // the game's manager the holder is attached to
+uint32_t g_lakituHolder = 0;
+
+bool IsRamPointer(uint32_t p) { return p >= 0x80000000u && p < 0x81800000u; }
+
+uint32_t KartFlagsAddress(uint32_t playerId) {
+    const uint32_t manager = Memory::Read32(kKartObjectManager);
+    if (!IsRamPointer(manager)) {
+        return 0;
+    }
+    const uint32_t karts = Memory::Read32(manager + 0x20);
+    const uint32_t kart = IsRamPointer(karts) ? Memory::Read32(karts + playerId * 4) : 0;
+    const uint32_t link = IsRamPointer(kart) ? Memory::Read32(kart) : 0;
+    const uint32_t settings = IsRamPointer(link) ? Memory::Read32(link + 4) : 0;
+    return IsRamPointer(settings) ? settings + 0x14 : 0;
+}
+
+struct SavedRegs {
+    std::array<uint32_t, 32> gpr;
+    uint32_t lr;
+    uint32_t cr;
+};
+
+SavedRegs SaveRegisters(const CpuContext* ctx) {
+    SavedRegs s;
+    std::memcpy(s.gpr.data(), ctx->gpr, sizeof(uint32_t) * 32);
+    s.lr = ctx->lr;
+    s.cr = ctx->cr;
+    return s;
+}
+
+void RestoreRegisters(CpuContext* ctx, const SavedRegs& s) {
+    std::memcpy(ctx->gpr, s.gpr.data(), sizeof(uint32_t) * 32);
+    ctx->lr = s.lr;
+    ctx->cr = s.cr;
+}
+
+void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
+    const uint32_t scenario = RaceScenario();
+    if (!HudForSpectators() || !g_state.assigned || scenario == 0) {
+        RT_LOGF("eight-view", "Lakitu: spectator screens not ready (assigned %d); none made for them\n",
+                g_state.assigned ? 1 : 0);
+        return;
+    }
+    // Which karts count as local while CreatePlayers runs: the spectated racers on screens 4-7 only.
+    std::vector<std::pair<uint32_t, uint32_t>> savedFlags;
+    for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
+        const uint32_t playerId = Memory::Read8(scenario + kHudPlayerIds + screen);
+        const uint32_t address = playerId < kPlayerCount ? KartFlagsAddress(playerId) : 0;
+        if (address == 0) {
+            continue;
+        }
+        const uint32_t flags = Memory::Read32(address);
+        savedFlags.emplace_back(address, flags);
+        const bool local = screen >= g_state.nativeScreens;
+        Memory::Write32(address, local ? (flags | kKartLocalFlag) : (flags & ~kKartLocalFlag));
+    }
+
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = kLakituManagerSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t holder = ctx->gpr[3];
+    if (IsRamPointer(holder)) {
+        for (uint32_t off = 0; off < kLakituManagerSize; off += 4) {
+            Memory::Write32(holder + off, Memory::Read32(manager + off));
+        }
+        for (uint32_t off = kLakituPlayers; off <= kLakituCount; off += 4) {
+            Memory::Write32(holder + off, 0);
+        }
+        ctx->gpr[3] = holder;
+        MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
+    }
+    RestoreRegisters(ctx, regs);
+    for (const auto& [address, flags] : savedFlags) {
+        Memory::Write32(address, flags);
+    }
+    if (!IsRamPointer(holder)) {
+        RT_LOGF("eight-view", "Lakitu: could not allocate the spectator holder\n");
+        return;
+    }
+    g_lakituManager = manager;
+    g_lakituHolder = holder;
+    RT_LOGF("eight-view", "Lakitu: %u made for the spectator screens (game made %u)\n",
+            Memory::Read32(holder + kLakituCount), Memory::Read32(manager + kLakituCount));
+}
+
+// Runs fn with the spectated racers' karts flagged local (Lakitu checks its kart's flag).
+template <typename Fn>
+void WithSpectatorKartsLocal(Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    std::array<std::pair<uint32_t, uint32_t>, 8> saved{};
+    uint32_t n = 0;
+    for (uint32_t screen = g_state.nativeScreens; scenario != 0 && screen < g_state.screens && n < saved.size();
+         ++screen) {
+        const uint32_t playerId = Memory::Read8(scenario + kHudPlayerIds + screen);
+        const uint32_t address = playerId < kPlayerCount ? KartFlagsAddress(playerId) : 0;
+        if (address != 0) {
+            const uint32_t flags = Memory::Read32(address);
+            saved[n++] = {address, flags};
+            Memory::Write32(address, flags | kKartLocalFlag);
+        }
+    }
+    fn();
+    for (uint32_t i = 0; i < n; ++i) {
+        Memory::Write32(saved[i].first, saved[i].second);
+    }
+}
+
+// Runs a manager call, then the same call with the same arguments on the holder.
+void AlsoOnHolder(CpuContext* ctx, void (*next)(CpuContext*)) {
+    const uint32_t manager = ctx->gpr[3];
+    const SavedRegs before = SaveRegisters(ctx);
+    next(ctx);
+    if (g_lakituHolder == 0 || manager != g_lakituManager) {
+        return;
+    }
+    const SavedRegs after = SaveRegisters(ctx);
+    RestoreRegisters(ctx, before);
+    ctx->gpr[3] = g_lakituHolder;
+    WithSpectatorKartsLocal([&] { next(ctx); });
+    RestoreRegisters(ctx, after);
+}
+} // namespace
+
+// Lakitu::Manager::Init: CreatePlayers, then each Lakitu's Init (vtable +0xC). The spectator
+// Lakitus are made here, right after the game's own (Init's direct call to CreatePlayers is
+// bound to the translated function, so a CreatePlayers hook would not see it).
+extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    MKW_GUEST_NEXT(8071E638)(ctx);
+    g_lakituManager = 0;
+    g_lakituHolder = 0;
+    g_spectatorLakituModels.clear();
+    static const bool disabled = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_LAKITU");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    if (!g_state.active || disabled) {
+        return;
+    }
+    CreateSpectatorLakitus(ctx, manager);
+    if (g_lakituHolder == 0) {
+        return;
+    }
+    const SavedRegs regs = SaveRegisters(ctx);
+    const uint32_t count = std::min(Memory::Read32(g_lakituHolder + kLakituCount), 4u);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t player = Memory::Read32(g_lakituHolder + kLakituPlayers + i * 4);
+        const uint32_t vtable = IsRamPointer(player) ? Memory::Read32(player) : 0;
+        if (!IsRamPointer(vtable)) {
+            continue;
+        }
+        ctx->gpr[3] = player;
+        InvokeIndirectCpu(Memory::Read32(vtable + 0xC), ctx);
+        const uint32_t screen = Memory::Read8(player + kLakituScreen);
+        for (uint32_t m = 0; screen >= 4 && screen < 8 && m < kLakituModelSlots; ++m) {
+            const uint32_t md = Memory::Read32(player + kLakituModels + m * 4);
+            if (IsRamPointer(md)) {
+                g_spectatorLakituModels.emplace_back(md, screen);
+            }
+        }
+    }
+    g_spectatorLakituVisible.fill(true);
+    RestoreRegisters(ctx, regs);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E638, LakituManager_Init_8071e638, "LakituManager_Init_8071e638");
+
+extern "C" void LakituManager_Update_8071e6c0(CpuContext* ctx) {
+    AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E6C0)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E6C0, LakituManager_Update_8071e6c0, "LakituManager_Update_8071e6c0");
+
+// ToggleVisible(manager, playerId, visible): the race cameras show or hide each camera target's
+// Lakitu. For the spectator Lakitus the screen bit it toggles collides with other flags, so the
+// wanted state is remembered here and applied in ModelDirector::UpdateVisibility.
+extern "C" void LakituManager_ToggleVisible_8071e7ac(CpuContext* ctx) {
+    const uint32_t playerId = ctx->gpr[4];
+    const bool visible = (ctx->gpr[5] & 0xFF) != 0;
+    const uint32_t scenario = RaceScenario();
+    for (uint32_t screen = g_state.nativeScreens; g_lakituHolder != 0 && scenario != 0 && screen < g_state.screens;
+         ++screen) {
+        if (Memory::Read8(scenario + kHudPlayerIds + screen) == playerId && screen - 4 < 4) {
+            g_spectatorLakituVisible[screen - 4] = visible;
+        }
+    }
+    AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E7AC)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E7AC, LakituManager_ToggleVisible_8071e7ac, "LakituManager_ToggleVisible_8071e7ac");
+
+extern "C" void LakituManager_StartCountdownAnm_8071e8a4(CpuContext* ctx) {
+    AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E8A4)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E8A4, LakituManager_StartCountdownAnm_8071e8a4,
+                           "LakituManager_StartCountdownAnm_8071e8a4");
+
+// Lakitu::Manager::SetSignal (unnamed, USA 0x8071A4DC; r4 = lamp step): the race start code lights
+// the start lamps on every Lakitu's signal board through this, playing animation r4 of the board.
+extern "C" void LakituManager_SetSignal_8071e90c(CpuContext* ctx) {
+    AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E90C)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E90C, LakituManager_SetSignal_8071e90c, "LakituManager_SetSignal_8071e90c");
+
+// Lakitu::Manager::__dt: destroy the holder's Lakitus (virtual dtor at vtable +8, delete = 1) first.
+extern "C" void LakituManager_Destroy_8071e390(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    if (g_lakituHolder != 0 && manager == g_lakituManager) {
+        const uint32_t holder = g_lakituHolder;
+        g_lakituHolder = 0;
+        g_lakituManager = 0;
+        const SavedRegs regs = SaveRegisters(ctx);
+        const uint32_t count = std::min(Memory::Read32(holder + kLakituCount), 4u);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t player = Memory::Read32(holder + kLakituPlayers + i * 4);
+            const uint32_t vtable = IsRamPointer(player) ? Memory::Read32(player) : 0;
+            if (!IsRamPointer(vtable)) {
+                continue;
+            }
+            ctx->gpr[3] = player;
+            ctx->gpr[4] = 1;
+            InvokeIndirectCpu(Memory::Read32(vtable + 8), ctx);
+            Memory::Write32(holder + kLakituPlayers + i * 4, 0);
+        }
+        ctx->gpr[3] = holder;
+        MKW_GUEST_FUNC(80229E14)(ctx); // operator delete
+        RestoreRegisters(ctx, regs);
+        g_spectatorLakituModels.clear();
+        RT_LOGF("eight-view", "Lakitu: %u spectator Lakitus destroyed%c", count, 10);
+    }
+    MKW_GUEST_NEXT(8071E390)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E390, LakituManager_Destroy_8071e390, "LakituManager_Destroy_8071e390");

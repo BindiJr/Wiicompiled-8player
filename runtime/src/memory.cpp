@@ -369,7 +369,7 @@ Region& ResolveRegion(uint32_t address, size_t length) {
     if (auto* cpu = TryGetCpuContext()) {
         for (const int reg : {4, 5, 6, 7, 8, 26, 27, 28, 29, 30, 31}) {
             const uint32_t base = cpu->gpr[reg];
-            if (base < 0x80000000u || base >= 0x94000000u)
+            if (base < 0x80000000u || base >= 0xA0000000u)
                 continue;
             const uint32_t start = (base - 0x40u) & ~0xFu;
             RT_LOG(RT_TAG_MEMORY) << "hexdump around r" << reg << "=0x" << std::hex << base << ":" << std::endl;
