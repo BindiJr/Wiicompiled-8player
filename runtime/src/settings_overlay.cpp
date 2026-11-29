@@ -254,6 +254,56 @@ void SetTopBarVisible(bool visible) {
     g_topBarVisible = visible;
 }
 
+// Aurora's Xbox defaults copy the GameCube's button positions (GC B sits left of A, so Xbox X is
+// B and Xbox B is X). In Mario Kart that puts brake/drift on the X label and "look behind" on B,
+// and tricks only on the D-pad. For an Xbox pad with nothing configured on this port, use the
+// labels instead (indexed like kControllerButtons): B brakes and drifts (as does RT, the GC R),
+// X looks behind, RB also does tricks (D-pad up), and Z moves to View (it shares look-behind with
+// X in a race, and RB is taken). LT stays L (items).
+constexpr std::array<const char*, PAD_BUTTON_COUNT> kXboxRacePreset = {
+    "south",   // A
+    "east",    // B
+    "west",    // X
+    "north",   // Y
+    "start",   // Start
+    "back",    // Z
+    nullptr,   // L: keep aurora's (the analog trigger)
+    nullptr,   // R: keep aurora's (the analog trigger)
+    "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+};
+constexpr const char* kXboxTrickAlt = "right_shoulder"; // second button for D-pad up
+
+void ApplyXboxRaceDefaults(uint32_t port, uint32_t controllerIndex) {
+    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(controllerIndex);
+    const SDL_GamepadType type = gamepad != nullptr ? SDL_GetGamepadType(gamepad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    if (type != SDL_GAMEPAD_TYPE_XBOX360 && type != SDL_GAMEPAD_TYPE_XBOXONE) {
+        return;
+    }
+    for (size_t i = 0; i < kControllerButtons.size(); ++i) {
+        if (RuntimeConfigFile::PortControllerButton(port, i)) {
+            return; // the user set up this port's buttons; leave all of them to the config
+        }
+    }
+    for (size_t i = 0; i < kControllerButtons.size(); ++i) {
+        if (kXboxRacePreset[i] == nullptr) {
+            continue;
+        }
+        if (const NativeButtonItem* native = FindNativeButton(kXboxRacePreset[i])) {
+            PADSetButtonMapping(port, PADButtonMapping{native->nativeButton, kControllerButtons[i].padButton});
+        }
+        uint32_t alt = PAD_NATIVE_BUTTON_INVALID;
+        if (kControllerButtons[i].padButton == PAD_BUTTON_UP) {
+            if (const NativeButtonItem* native = FindNativeButton(kXboxTrickAlt)) {
+                alt = native->nativeButton;
+            }
+        }
+        PADSetAltButtonMapping(port, PADButtonMapping{alt, kControllerButtons[i].padButton});
+    }
+    RT_LOG(RT_TAG_CONFIG) << "port " << (port + 1)
+                          << ": Xbox pad, label-matched race layout (B brake/drift, X look behind, RB trick)"
+                          << std::endl;
+}
+
 void ApplyConfiguredMappings() {
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         const int32_t controllerIndex = PADGetIndexForPort(port);
@@ -278,6 +328,7 @@ void ApplyConfiguredMappings() {
         if (PADGetButtonMappings(port, &count) == nullptr || count != PAD_BUTTON_COUNT) {
             continue;
         }
+        ApplyXboxRaceDefaults(port, static_cast<uint32_t>(controllerIndex));
         for (size_t i = 0; i < kControllerButtons.size(); ++i) {
             const auto& configured = RuntimeConfigFile::PortControllerButton(port, i);
             if (!configured) {
