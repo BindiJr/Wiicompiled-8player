@@ -9,7 +9,9 @@
 
 namespace PerfStats {
 bool Enabled() noexcept { return false; }
-void AddWait(std::chrono::steady_clock::duration) noexcept {}
+void AddWait(Wait, std::chrono::steady_clock::duration) noexcept {}
+Wait CurrentGxWait() noexcept { return Wait::GxMid; }
+void AddGxWorkerBusy(std::chrono::steady_clock::duration) noexcept {}
 } // namespace PerfStats
 
 namespace {

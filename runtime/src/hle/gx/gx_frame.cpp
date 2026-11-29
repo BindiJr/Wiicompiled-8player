@@ -1,6 +1,8 @@
 #include "gx_internal.h"
+#include "perf_stats.h"
 #include "runtime_log.h"
 
+#include <chrono>
 #include <cstdio>
 
 GxDisplayListState g_dlRecordState{};
@@ -120,6 +122,11 @@ bool g_frameGxBegun = false;
 void SetAuroraFrameGxBegun(bool begun) { g_frameGxBegun = begun; }
 
 void GxWorkerBeginFrame() {
+    const auto timedStart = std::chrono::steady_clock::now();
+    struct Timed {
+        std::chrono::steady_clock::time_point start;
+        ~Timed() { PerfStats::AddGxWorkerFrameBegin(std::chrono::steady_clock::now() - start); }
+    } timed{timedStart};
     // gfx::begin_frame can briefly fail to map a staging buffer; retry like the inline path does.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
     while (!(g_frameGxBegun = aurora_begin_frame_gx()) && std::chrono::steady_clock::now() < deadline) {
@@ -131,6 +138,10 @@ void GxWorkerBeginFrame() {
 }
 
 void GxWorkerEndFrame(AuroraImguiFrame* imgui) {
+    struct Timed {
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~Timed() { PerfStats::AddGxWorkerFrameEnd(std::chrono::steady_clock::now() - start); }
+    } timed;
     if (g_frameGxBegun) {
         aurora_end_frame_gx(imgui);
     } else {
