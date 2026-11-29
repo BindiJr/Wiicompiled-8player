@@ -370,10 +370,20 @@ REGISTER_NATIVE_FUNCTION_AS(0x8061AF20, SectionPad_Update_8061af20, "SectionPad_
 // With MKW_HUMAN_PLAYERS=N the local players from N+1 on are driven by the CPU, so the race (and
 // the results screen) would wait for them; it ends once the first N have finished instead.
 // Raceinfo (USA 0x809B8F70): +0xC RaceinfoPlayer* per racer, +0x38 flags, 0x2 = finished.
+bool EightViewSpectatorsFinished(); // eight_view_mode.cpp
+
 extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
     MKW_GUEST_NEXT(80536054)(ctx);
     const int limit = HumanPlayerLimit();
-    if (ctx->gpr[3] != 0 || limit <= 0) {
+    if (limit <= 0) {
+        // With 8 screens the race waits for the spectated racers (screens 5-8) too, like it does
+        // for every local player.
+        if (ctx->gpr[3] != 0 && !EightViewSpectatorsFinished()) {
+            ctx->gpr[3] = 0;
+        }
+        return;
+    }
+    if (ctx->gpr[3] != 0) {
         return;
     }
     const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
