@@ -2052,6 +2052,30 @@ extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, CtrlRaceNameBalloon_UpdateInfo_807f0044, "CtrlRaceNameBalloon_UpdateInfo_807f0044");
 
+// CtrlRace2DMapCharacter::CalculatePosition (USA 0x807E1B20): a racer's minimap icon gets its
+// coloured cone (the player highlight, in its HUD colour) only when the racer is a local player
+// (race scenario player +0x10 type 0). For a spectated racer the type reads local for the call,
+// as for the name balloons; its colour comes from its screen (GetHudSlotIdColor, slots 4-7).
+extern "C" void CtrlRace2DMapCharacter_CalculatePosition_807eb3cc(CpuContext* ctx) {
+    const uint32_t racer = Memory::Read8(ctx->gpr[3] + 0x1B4);
+    const uint32_t scenario = RaceScenario();
+    bool spectated = false;
+    for (uint32_t i = 0; g_state.active && scenario != 0 && i < g_state.spectatedCount; ++i) {
+        spectated |= g_state.spectated[i] == racer;
+    }
+    if (!spectated) {
+        MKW_GUEST_NEXT(807EB3CC)(ctx);
+        return;
+    }
+    const uint32_t entry = PlayerEntry(scenario, racer) + kPlayerType;
+    const uint32_t type = Memory::Read32(entry);
+    Memory::Write32(entry, kTypeLocal);
+    MKW_GUEST_NEXT(807EB3CC)(ctx);
+    Memory::Write32(entry, type);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807EB3CC, CtrlRace2DMapCharacter_CalculatePosition_807eb3cc,
+                           "CtrlRace2DMapCharacter_CalculatePosition_807eb3cc");
+
 // Section::Draw(section, layer): RendererRaceUIScreen sends spectator screens to layer 2; send
 // them to their own per-player layer instead.
 extern "C" void Section_Draw_80622764(CpuContext* ctx) {
