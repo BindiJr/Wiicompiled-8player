@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -288,8 +289,10 @@ extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_InitRace_805302c4");
 
 void LogRaceEndSettings(const char* when);
+void ClearResultRows();
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
     LogRaceEndSettings("race scene exit");
+    ClearResultRows();
     Deactivate("race scene exit");
     MKW_GUEST_NEXT(805549B0)(ctx);
 }
@@ -1735,13 +1738,14 @@ extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
         MKW_GUEST_NEXT(805F0440)(ctx);
         return;
     }
-    // Each bottom-row cell gets the complement of the player above it (yellow/purple,
-    // blue/orange, red/cyan, green/magenta), so stacked cells contrast most and neighbours differ.
+    // Players 5-8 get colours unlike players 1-4's (yellow, blue, pink, green) and each other's,
+    // by hue, saturation and brightness, and from the screen above them: purple, brown, teal, silver. Same as the results rows
+    // (kSlotRgb).
     static constexpr int16_t kColours[4][2][4] = {
-        {{150, 70, 255, 255}, {205, 165, 255, 255}}, // purple, under yellow
-        {{255, 140, 0, 255}, {255, 200, 90, 255}},   // orange, under blue
-        {{0, 210, 255, 255}, {150, 240, 255, 255}},  // cyan, under red
-        {{255, 60, 200, 255}, {255, 160, 225, 255}}, // magenta, under green
+        {{150, 70, 255, 255}, {205, 165, 255, 255}}, // purple (under yellow)
+        {{150, 90, 40, 255}, {210, 165, 115, 255}},  // brown (under blue)
+        {{0, 190, 160, 255}, {120, 235, 215, 255}},  // teal (under red)
+        {{190, 195, 205, 255}, {240, 240, 245, 255}}, // silver (under green)
     };
     const auto& colour = kColours[slot - 4];
     for (uint32_t i = 0; i < 4; ++i) {
@@ -2664,10 +2668,54 @@ void CollectPanes(uint32_t pane, int depth, std::vector<uint32_t>& out) {
 }
 } // namespace
 
+// WipeControl::OnUpdate reads the racer's out-of-bounds wipe from its Kart::Link (KartObject ->
+// +0 -> +4): +0x90 state (-1 = none) and +0x98 animation frame. Test switch MKW_EXP_WIPE_FRAME=<f>
+// shows every screen's wipe at frame f, for checking where it is drawn without falling off.
+void RunWipeUpdate(CpuContext* ctx) {
+    static const float s_frame = [] {
+        const char* v = std::getenv("MKW_EXP_WIPE_FRAME");
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : -1.0f;
+    }();
+    uint32_t link = 0;
+    if (s_frame >= 0.0f) {
+        const uint32_t screen = Memory::Read32(ctx->gpr[3] + kWipeScreen) & 0xFFu;
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+        const uint32_t mgr = Memory::Read32(kKartObjectManager);
+        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < 8) {
+            const int8_t racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen));
+            const uint32_t list = Memory::Read32(mgr + 0x20);
+            const uint32_t obj = racer >= 0 && IsGuestPointer(list) ? Memory::Read32(list + racer * 4) : 0;
+            const uint32_t a = IsGuestPointer(obj) ? Memory::Read32(obj) : 0;
+            link = IsGuestPointer(a) ? Memory::Read32(a + 4) : 0;
+        }
+    }
+    if (!IsGuestPointer(link)) {
+        MKW_GUEST_NEXT(80651D8C)(ctx);
+        return;
+    }
+    const uint32_t state = Memory::Read32(link + 0x90);
+    const uint32_t frame = Memory::Read32(link + 0x98);
+    Memory::Write32(link + 0x90, 0);
+    // A frame past 1000 cycles through frames 0..(f - 1000) with time, for screenshot series.
+    float f = s_frame;
+    if (f >= 1000.0f) {
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        f = static_cast<float>(std::fmod(t * 60.0, static_cast<double>(f - 1000.0f)));
+        static int s_logged = 0;
+        if (s_logged++ % 600 == 0) {
+            RT_LOGF("eight-view", "test wipe: screen %u frame %.1f\n", Memory::Read32(ctx->gpr[3] + kWipeScreen), f);
+        }
+    }
+    Memory::WriteFloat32(link + 0x98, f);
+    MKW_GUEST_NEXT(80651D8C)(ctx);
+    Memory::Write32(link + 0x90, state);
+    Memory::Write32(link + 0x98, frame);
+}
+
 // WipeControl::OnUpdate: remember which controls are wipes, and for which screen.
 extern "C" void WipeControl_OnUpdate_80651d8c(CpuContext* ctx) {
     const uint32_t ctrl = ctx->gpr[3];
-    MKW_GUEST_NEXT(80651D8C)(ctx);
+    RunWipeUpdate(ctx);
     if (g_wipeRedrawing) {
         return;
     }
@@ -2684,8 +2732,219 @@ extern "C" void WipeControl_OnUpdate_80651d8c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80651D8C, WipeControl_OnUpdate_80651d8c, "WipeControl_OnUpdate_80651d8c");
 
+// Results rows of players 5-8: their row runs player 1's highlight animation (CtrlRaceResult_Fill),
+// and just before it is drawn every material colour that differs from a plain CPU row's (the
+// highlight's colours) is given the hue and saturation of the player's HUD colour, keeping its
+// brightness: purple, brown, teal and silver like their HUD (ControlManipulator_GetHudSlotIdColor).
+namespace {
+// Rows filled for spectated racers (row -> HUD slot 4-7), and one plain (CPU) row to compare with
+// (set by CtrlRaceResult_Fill below).
+std::vector<std::pair<uint32_t, uint32_t>> g_spectatorRows;
+uint32_t g_plainRow = 0;
+std::array<uint32_t, 4> g_humanRows{}; // rows of the local players on screens 0-3
+} // namespace
+void ClearResultRows() {
+    g_spectatorRows.clear();
+    g_plainRow = 0;
+    g_humanRows = {};
+}
+namespace {
+constexpr uint32_t kPaneMaterial = 0x28;  // nw4r::lyt::Pane: Material*
+constexpr uint32_t kMatTevColours = 0x10; // nw4r::lyt::Material: 3 x GXColorS10 (s16 RGBA)
+constexpr uint32_t kMatKColours = 0x28;   // 4 x GXColor (u8 RGBA)
+
+// HUD colours of slots 4-7 (same as ControlManipulator_GetHudSlotIdColor).
+constexpr int kSlotRgb[4][3] = {{150, 70, 255}, {150, 90, 40}, {0, 190, 160}, {190, 195, 205}};
+
+void RgbToHsv(float r, float g, float b, float& h, float& sat, float& v) {
+    const float mx = std::max({r, g, b});
+    const float mn = std::min({r, g, b});
+    v = mx;
+    const float d = mx - mn;
+    sat = mx > 0.0f ? d / mx : 0.0f;
+    if (d <= 0.0f) {
+        h = 0.0f;
+    } else if (mx == r) {
+        h = std::fmod((g - b) / d, 6.0f);
+    } else if (mx == g) {
+        h = (b - r) / d + 2.0f;
+    } else {
+        h = (r - g) / d + 4.0f;
+    }
+    if (h < 0.0f) {
+        h += 6.0f;
+    }
+}
+
+void HsvToRgb(float h, float sat, float v, float& r, float& g, float& b) {
+    const float c = v * sat;
+    const float x = c * (1.0f - std::fabs(std::fmod(h, 2.0f) - 1.0f));
+    const float m = v - c;
+    float rr = 0, gg = 0, bb = 0;
+    if (h < 1) { rr = c; gg = x; } else if (h < 2) { rr = x; gg = c; } else if (h < 3) { gg = c; bb = x; }
+    else if (h < 4) { gg = x; bb = c; } else if (h < 5) { rr = x; bb = c; } else { rr = c; bb = x; }
+    r = rr + m;
+    g = gg + m;
+    b = bb + m;
+}
+
+// Gives (r, g, b) the slot colour's hue, and its saturation and brightness scaled by the slot
+// colour's (so the gradient keeps its shape, and grey or dark slot colours come out grey or dark).
+void Retint(float& r, float& g, float& b, int slot) {
+    float h, sat, v, th, ts, tv;
+    RgbToHsv(r, g, b, h, sat, v);
+    if (sat < 0.15f) {
+        return; // white, black, grey: leave
+    }
+    RgbToHsv(static_cast<float>(kSlotRgb[slot][0]), static_cast<float>(kSlotRgb[slot][1]),
+             static_cast<float>(kSlotRgb[slot][2]), th, ts, tv);
+    HsvToRgb(th, sat * ts, v * (tv / 255.0f), r, g, b);
+}
+
+// Offset of a pane's vertex (or, for a TextBox, text) colours, found from which GetVtxColor its
+// vtable holds: Picture +0xD8, TextBox +0xDC, Window +0xE8; 0 for other panes.
+uint32_t VtxColourOffset(uint32_t pane) {
+    const uint32_t vtable = Memory::Read32(pane);
+    if (!IsGuestPointer(vtable)) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < 48; ++i) {
+        const uint32_t fn = Memory::Read32(vtable + i * 4);
+        if (fn == MKW_GADDR(8007B180)) return 0xD8;
+        if (fn == MKW_GADDR(8007B7B0)) return 0xDC;
+        if (fn == MKW_GADDR(8007D110)) return 0xE8;
+    }
+    return 0;
+}
+
+// One colour field (3 RGB components) in four rows: the spectated row, two human rows of different
+// colours and a plain row. Fields the highlight doesn't touch are left; fields every highlight sets
+// the same (gold frame, white text) are copied; player-colour fields get the slot's hue.
+struct ColourField {
+    bool s16; // GXColorS10 (s16 RGBA) or GXColor (u8 RGBA)
+    uint32_t addr[4]; // row, human A, human B, plain
+};
+
+int ReadComp(const ColourField& f, int row, uint32_t k) {
+    return f.s16 ? static_cast<int16_t>(Memory::Read16(f.addr[row] + k * 2)) : Memory::Read8(f.addr[row] + k);
+}
+
+void WriteComp(const ColourField& f, uint32_t k, int value) {
+    if (f.s16) {
+        Memory::Write16(f.addr[0] + k * 2, static_cast<uint16_t>(static_cast<int16_t>(value)));
+    } else {
+        Memory::Write8(f.addr[0] + k, static_cast<uint8_t>(std::clamp(value, 0, 255)));
+    }
+}
+
+void RecolourField(const ColourField& f, int slot) {
+    bool aPlain = true, bPlain = true, ab = true;
+    for (uint32_t k = 0; k < 4; ++k) {
+        aPlain = aPlain && ReadComp(f, 1, k) == ReadComp(f, 3, k);
+        bPlain = bPlain && ReadComp(f, 2, k) == ReadComp(f, 3, k);
+        ab = ab && ReadComp(f, 1, k) == ReadComp(f, 2, k);
+    }
+    if (aPlain && bPlain) {
+        return;
+    }
+    if (ab) {
+        for (uint32_t k = 0; k < 4; ++k) {
+            WriteComp(f, k, ReadComp(f, 1, k));
+        }
+        return;
+    }
+    float rgb[3];
+    for (uint32_t k = 0; k < 3; ++k) {
+        rgb[k] = static_cast<float>(std::clamp(ReadComp(f, 1, k), 0, 255));
+    }
+    Retint(rgb[0], rgb[1], rgb[2], slot);
+    for (uint32_t k = 0; k < 3; ++k) {
+        WriteComp(f, k, static_cast<int>(std::lround(rgb[k])));
+    }
+    WriteComp(f, 3, ReadComp(f, 1, 3));
+}
+
+void RecolourResultRow(uint32_t row, uint32_t slot) {
+    if (slot < 4 || slot >= 8 || !IsGuestPointer(g_plainRow)) {
+        return;
+    }
+    uint32_t humanA = 0, humanB = 0;
+    for (const uint32_t h : g_humanRows) {
+        if (!IsGuestPointer(h)) {
+            continue;
+        }
+        if (humanA == 0) {
+            humanA = h;
+        } else if (humanB == 0) {
+            humanB = h;
+        }
+    }
+    if (humanA == 0 || humanB == 0) {
+        return;
+    }
+    std::array<std::vector<uint32_t>, 4> panes;
+    const uint32_t rows[4] = {row, humanA, humanB, g_plainRow};
+    for (int r = 0; r < 4; ++r) {
+        CollectPanes(Memory::Read32(rows[r] + kCtrlRootPane), 0, panes[static_cast<size_t>(r)]);
+    }
+    const size_t n = panes[0].size();
+    if (panes[1].size() != n || panes[2].size() != n || panes[3].size() != n) {
+        return;
+    }
+    const int s = static_cast<int>(slot - 4);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t mats[4];
+        bool ok = true;
+        for (int r = 0; r < 4; ++r) {
+            mats[r] = Memory::Read32(panes[static_cast<size_t>(r)][i] + kPaneMaterial);
+            ok = ok && IsGuestPointer(mats[r]);
+        }
+        if (ok && mats[0] != mats[3]) {
+            for (uint32_t c = 0; c < 3; ++c) {
+                ColourField f{true, {}};
+                for (int r = 0; r < 4; ++r) f.addr[r] = mats[r] + kMatTevColours + c * 8;
+                RecolourField(f, s);
+            }
+            for (uint32_t c = 0; c < 4; ++c) {
+                ColourField f{false, {}};
+                for (int r = 0; r < 4; ++r) f.addr[r] = mats[r] + kMatKColours + c * 4;
+                RecolourField(f, s);
+            }
+        }
+        // Panes only highlighted rows show (the gold frame): visibility and alpha as the human rows have them.
+        {
+            const uint32_t pa = panes[1][i], pb = panes[2][i], pp = panes[3][i], pr = panes[0][i];
+            const uint8_t va = Memory::Read8(pa + 0xBB) & 1u, vb = Memory::Read8(pb + 0xBB) & 1u, vp = Memory::Read8(pp + 0xBB) & 1u;
+            if (va == vb && va != vp) {
+                Memory::Write8(pr + 0xBB, static_cast<uint8_t>((Memory::Read8(pr + 0xBB) & ~1u) | va));
+            }
+            const uint8_t aa = Memory::Read8(pa + 0xB8), ab = Memory::Read8(pb + 0xB8), ap = Memory::Read8(pp + 0xB8);
+            if (aa == ab && aa != ap) {
+                Memory::Write8(pr + 0xB8, aa);
+            }
+        }
+        const uint32_t vtx = VtxColourOffset(panes[0][i]);
+        if (vtx != 0) {
+            for (uint32_t c = 0; c < 4; ++c) {
+                ColourField f{false, {}};
+                for (int r = 0; r < 4; ++r) f.addr[r] = panes[static_cast<size_t>(r)][i] + vtx + c * 4;
+                RecolourField(f, s);
+            }
+        }
+    }
+}
+} // namespace
+
 // MainLayout::Draw(mainLayout), called by LayoutUIControl::Draw with the control's MainLayout.
 extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    if (!g_spectatorRows.empty()) {
+        const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
+        for (const auto& [row, slot] : g_spectatorRows) {
+            if (row == ctrl) {
+                RecolourResultRow(row, slot);
+            }
+        }
+    }
     if (!g_state.active || g_state.screens != 8 || g_state.nativeScreens < 3 || g_wipeControls.empty()) {
         MKW_GUEST_NEXT(805E9268)(ctx);
         return;
@@ -2765,7 +3024,7 @@ extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
         }
         Memory::Write32(ctrl + kWipeScreen, j);
         RestoreRegisters(ctx, regs);
-        MKW_GUEST_NEXT(80651D8C)(ctx); // WipeControl::OnUpdate for the spectated racer
+        RunWipeUpdate(ctx); // WipeControl::OnUpdate for the spectated racer
         g_wipeTarget = static_cast<int32_t>(j);
         RestoreRegisters(ctx, regs);
         MKW_GUEST_NEXT(8063DB84)(ctx);
@@ -2773,7 +3032,7 @@ extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
     }
     Memory::Write32(ctrl + kWipeScreen, static_cast<uint32_t>(own));
     RestoreRegisters(ctx, regs);
-    MKW_GUEST_NEXT(80651D8C)(ctx); // back to its own racer
+    RunWipeUpdate(ctx); // back to its own racer
     g_wipeRedrawing = false;
     RestoreRegisters(ctx, after);
 }
@@ -3039,3 +3298,64 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     MKW_GUEST_NEXT(807B22F8)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
+
+
+// ---- Results rows for players 5-8 --------------------------------------------------------------
+// CtrlRaceResult::Fill(row, ?, racer) (USA 0x807EB9C4) colours a row by setting the row's animation
+// group 4 (LayoutUIControl +0x98: groups of 0x44 bytes) to the racer's screen index: animations 0-3
+// are players 1-4's colours, 4 the plain row (CPUs), 5 and 6 the team colours. The spectated
+// racers' screens 4-7 asked for animations 4-7 (plain, team red, team blue, none). While Fill runs
+// for a spectated racer's row, a request of 4-7 for that group becomes the colour of the screen
+// above (screen - 4).
+namespace {
+uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
+
+
+void NoteResultRow(uint32_t row, uint32_t racer) {
+    if (!g_state.active || !HudForSpectators()) {
+        return;
+    }
+    for (auto it = g_spectatorRows.begin(); it != g_spectatorRows.end(); ++it) {
+        if (it->first == row) {
+            g_spectatorRows.erase(it);
+            break;
+        }
+    }
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (g_state.spectated[i] == racer) {
+            g_spectatorRows.emplace_back(row, g_state.nativeScreens + i);
+            return;
+        }
+    }
+    if (!IsLocalRacer(racer)) {
+        g_plainRow = row;
+        return;
+    }
+    const uint32_t scenario = RaceScenario();
+    const int8_t screen = scenario != 0 ? static_cast<int8_t>(Memory::Read8(PlayerEntry(scenario, racer) + kPlayerScreen)) : -1;
+    if (screen >= 0 && screen < 4) {
+        g_humanRows[static_cast<size_t>(screen)] = row;
+    }
+}
+}
+extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
+    const uint32_t row = ctx->gpr[3];
+    const uint32_t racer = ctx->gpr[5];
+    const uint32_t groups = Memory::Read32(row + 0x98);
+    // Only for the spectated racers' rows: animation 4 is also the plain (no highlight) row.
+    g_resultRowGroup =
+        g_state.active && HudForSpectators() && IsSpectated(racer) && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    MKW_GUEST_NEXT(807F5FEC)(ctx);
+    g_resultRowGroup = 0;
+    NoteResultRow(row, racer);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, CtrlRaceResult_Fill_807f5fec, "CtrlRaceResult_Fill_807f5fec");
+
+// AnimationGroup::SetAnimation(group, index, frame) (USA 0x8060B4FC).
+extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
+    if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8) {
+        ctx->gpr[4] -= 4;
+    }
+    MKW_GUEST_NEXT(8063C91C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8063C91C, AnimationGroup_SetAnimation_8063c91c, "AnimationGroup_SetAnimation_8063c91c");

@@ -365,3 +365,36 @@ extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
     MKW_GUEST_FUNC(8061AF20)(ctx);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8061AF20, SectionPad_Update_8061af20, "SectionPad_Update_8061af20");
+
+// GMDataVS::CanRaceEnd() (USA 0x8053150C): a VS race ends once every local player has finished.
+// With MKW_HUMAN_PLAYERS=N the local players from N+1 on are driven by the CPU, so the race (and
+// the results screen) would wait for them; it ends once the first N have finished instead.
+// Raceinfo (USA 0x809B8F70): +0xC RaceinfoPlayer* per racer, +0x38 flags, 0x2 = finished.
+extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
+    MKW_GUEST_NEXT(80536054)(ctx);
+    const int limit = HumanPlayerLimit();
+    if (ctx->gpr[3] != 0 || limit <= 0) {
+        return;
+    }
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    if (!IsRam(racedata) || !IsRam(raceinfo)) {
+        return;
+    }
+    const uint32_t players = Memory::Read32(raceinfo + 0xC);
+    if (!IsRam(players)) {
+        return;
+    }
+    for (int slot = 0; slot < limit; ++slot) {
+        const int8_t racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(slot)));
+        if (racer < 0) {
+            continue;
+        }
+        const uint32_t info = Memory::Read32(players + static_cast<uint32_t>(racer) * 4);
+        if (!IsRam(info) || (Memory::Read32(info + 0x38) & 0x2u) == 0) {
+            return;
+        }
+    }
+    ctx->gpr[3] = 1;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80536054, GMDataVS_CanRaceEnd_80536054, "GMDataVS_CanRaceEnd_80536054");
