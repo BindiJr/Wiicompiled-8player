@@ -653,6 +653,10 @@ void ClearCulledFlags(uint32_t pool, uint32_t used) {
 
 } // namespace
 
+// ClipInfos whose screen 0 culled bit was cleared for the spectator screens (see below); screen 0
+// itself still doesn't draw them.
+std::vector<uint8_t> g_slot0Unculled;
+
 extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     g_spectatorClipValid = false;
     if (!g_state.active || g_state.screens <= 4) {
@@ -712,6 +716,35 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     MKW_GUEST_NEXT(80787774)(ctx);
     Memory::Write32(kGlobalScreenCount, global);
     g_spectatorClipValid = spectatorPass && g_clipPool != 0;
+
+    // Much of the game skips work for an object culled on all four screens (flags[0..3] all with
+    // bit 0): it stops updating its shadow's position, its effects (e.g. the Bullet Bill's puffs)
+    // and more, about 40 places. An object only screens 4-7 see is culled on all four, so a
+    // spectator's own kart shadow stayed stuck in one spot and effects vanished there. So for an
+    // object a spectator screen sees, screen 0's culled bit is cleared: the game keeps it up to
+    // date. Screen 0 still doesn't draw it: SetDisableDrawScnOptionsFromClipInfo gets the real bit
+    // back for screen 0 (drawing them all off camera halved the frame rate). Killed objects (bit
+    // 0x20) are left alone.
+    g_slot0Unculled.assign(g_spectatorClip.size(), 0);
+    if (g_spectatorClipValid) {
+        const uint32_t used = std::min(Memory::Read32(manager + kClipUsed), static_cast<uint32_t>(g_spectatorClip.size()));
+        const uint32_t spectators = std::min(g_state.screens - 4u, 4u);
+        for (uint32_t i = 0; i < used && i < kPlayerCount; ++i) { // the racers' karts only
+            const uint32_t addr = g_clipPool + i * kClipStride + kClipFlags;
+            const uint32_t flags = Memory::Read32(addr);
+            if ((flags & 0x01010101u) != 0x01010101u || (flags & 0x20202020u) != 0) {
+                continue;
+            }
+            bool seen = false;
+            for (uint32_t s = 0; s < spectators; ++s) {
+                seen |= (g_spectatorClip[i][s] & kClipFlagCulled) == 0;
+            }
+            if (seen) {
+                Memory::Write8(addr, static_cast<uint8_t>(Memory::Read8(addr) & ~kClipFlagCulled));
+                g_slot0Unculled[i] = 1;
+            }
+        }
+    }
 
     if (!spectatorPass) {
         // No per-screen data for screens 4-7: draw everything everywhere rather than borrow
@@ -832,6 +865,17 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         ctx->gpr[4] = requested;
     }
     const uint32_t screen = ctx->gpr[4];
+    if (g_state.active && screen == 0 && !g_slot0Unculled.empty()) {
+        const int32_t index = SpectatorClipIndex(ctx->gpr[3]);
+        if (index >= 0 && static_cast<size_t>(index) < g_slot0Unculled.size() && g_slot0Unculled[static_cast<size_t>(index)]) {
+            const uint32_t byte = Memory::Read32(ctx->gpr[3] + kModelClipInfo) + kClipFlags;
+            const uint8_t saved = Memory::Read8(byte);
+            Memory::Write8(byte, static_cast<uint8_t>(saved | kClipFlagCulled));
+            MKW_GUEST_NEXT(8055D554)(ctx);
+            Memory::Write8(byte, saved);
+            return;
+        }
+    }
     if (!g_state.active || screen < 4) {
         MKW_GUEST_NEXT(8055D554)(ctx);
         return;
@@ -1018,7 +1062,22 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         const int32_t clip = SpectatorClipIndex(obj);
         const bool inView =
             clip >= 0 && (g_spectatorClip[static_cast<size_t>(clip)][static_cast<size_t>(index - 4)] & kClipFlagCulled) == 0;
-        const bool hiddenHere = (flags & 8u) != 0 || !inView;
+        bool hiddenHere = (flags & 8u) != 0 || !inView;
+        // A spectator screen's own Lakitu: its shadow is owner-only (flag 8) like the human
+        // screens' Lakitus, so it was hidden with the other owner-only shadows. Matched to the
+        // Lakitu model by their shared ClipInfo, it is shown on its own screen while Lakitu is.
+        if ((flags & 8u) != 0 && !g_spectatorLakituModels.empty()) {
+            const uint32_t clipInfo = Memory::Read32(obj + kModelClipInfo);
+            for (const auto& [model, owner] : g_spectatorLakituModels) {
+                if (owner == static_cast<uint32_t>(index) && Memory::Read32(model + kModelClipInfo) == clipInfo) {
+                    hiddenHere = !g_spectatorLakituVisible[static_cast<size_t>(index - 4)];
+                    if (!hiddenHere) {
+                        // drawn as screen 0: the owner check reads bit 0x10000
+                        Memory::Write32(obj + 4, flags | 0x10000u);
+                    }
+                }
+            }
+        }
         Memory::Write16(obj + 8, static_cast<uint16_t>(hiddenHere ? (culled | bit) : (culled & ~bit)));
         obj = Memory::Read32(obj + offset + 4);
     }
@@ -1069,6 +1128,7 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
     Memory::Write32(screen + kScreenIndex, static_cast<uint32_t>(index));
     for (const Saved& sv : saved) {
         Memory::Write16(sv.obj + 8, sv.culled);
+        Memory::Write32(sv.obj + 4, sv.flags);
     }
 }
 } // namespace
