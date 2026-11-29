@@ -762,6 +762,10 @@ bool RunCulledIfHiddenDriver(CpuContext* ctx, void (*next)(CpuContext*)) {
     Memory::Write32(clip + kClipFlags, flags | 0x01010101u);
     next(ctx);
     Memory::Write32(clip + kClipFlags, flags);
+    // Culling alone still left its shadow: a stray kart-and-driver shadow next to the spectated
+    // leaders. 0x04000000 is the switch the game itself clears to hide a driver (e.g. when hit);
+    // keep it cleared, as the game sets it again when it shows the driver.
+    Memory::Write32(md + kModelScreenMask, Memory::Read32(md + kModelScreenMask) & ~0x04000000u);
     return true;
 }
 
@@ -885,8 +889,24 @@ REGISTER_NATIVE_WRAPPER_AS(0x807A7D90, ObjFIB_PerScreen_807a7d90, "ObjFIB_PerScr
 std::vector<std::pair<uint32_t, uint32_t>> g_spectatorLakituModels;
 std::array<bool, 4> g_spectatorLakituVisible{};
 
+bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show); // with the POW code below
+
 // ModelDirector::UpdateVisibility(md, screen).
 extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
+    {
+        bool show = false;
+        if (g_state.active && ctx->gpr[4] < 8 && PowSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show)) {
+            // A screens 4-7 POW block: on its own screen as the game asked, nowhere else (checked
+            // as screen 0 with bit 16 set or clear; see the POW code).
+            const uint32_t md = ctx->gpr[3];
+            const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+            Memory::Write32(md + kModelScreenMask, show ? (flags | 0x10000u) : (flags & ~0x10000u));
+            ctx->gpr[4] = 0;
+            MKW_GUEST_NEXT(8055CC0C)(ctx);
+            Memory::Write32(md + kModelScreenMask, flags);
+            return;
+        }
+    }
     if (g_state.active && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8) {
         const uint32_t md = ctx->gpr[3];
         const uint32_t screen = ctx->gpr[4];
@@ -910,7 +930,22 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8055CC0C, ModelDirector_UpdateVisibility_8055cc0c, "ModelDirector_UpdateVisibility_8055cc0c");
 
-// ShadowModelsMgr::Draw/Draw2 read the screen index from the GameScreen being drawn.
+// ShadowModelsMgr::Draw/Draw2 (USA 0x805ADF48) draw the shadows for the GameScreen being drawn. For
+// each shadow ModelDirector in the manager's list (+0x14; ut::List, link offset at +0x1E) the
+// screen's shadow is skipped when: the model is owner-only (flag 8) and its bit 0x10000 << screen
+// is clear; it is switched off (0x00200000 and 0x04000000 not both set); or its per-screen culled
+// bit (u16 at +8, 1 << screen) is set. The game only fills the culled bits for screens 0-3 (bits
+// 4-7 were always 0), and for screens 4-7 the owner bit is one of the default flags (0x00B00000).
+//
+// Screens 4-7 used to be drawn as screen 0, i.e. with player 1's culling and player 1's own
+// shadows, so shadows on screens 5-8 came and went with what player 1's camera saw. They are still
+// drawn as screen 0, but for the call every shadow that some human screen still sees is drawn
+// (its screen 0 culled bit cleared; a shadow culled on all of screens 0-3 isn't updated by the game
+// and showed as a shadow sliding about at its old place, so those stay hidden) (the spectator
+// culling pass's flags marked ~90% of shadows culled, far more than the game's own culling does for
+// screens 0-3, so they aren't used: shadows are drawn with the screen's own camera, and the GPU
+// clips what is off screen), and owner-only shadows are marked culled (no model is owned by a
+// spectator screen; the owner bits can't be cleared: 0x10000 << 5 is the 0x00200000 "on" switch).
 namespace {
 template <uint32_t Address>
 void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
@@ -919,13 +954,47 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
     const uint32_t node = g_state.active ? Memory::Read32(registry + 0x18) : 0;
     const uint32_t screen = node != 0 ? Memory::Read32(node + kRendererScreen) : 0;
     const int32_t index = screen != 0 ? static_cast<int32_t>(Memory::Read32(screen + kScreenIndex)) : -1;
-    if (index < 4) {
+    if (index < 4 || index >= 8) {
         next(ctx);
         return;
     }
+    // The shadows are drawn with view matrices the scene computed for a screen 0-3 camera, so on
+    // screens 4-7 they appeared where screen 1 sees them: shadows with no kart, sliding with the
+    // other camera. Until shadows get their own view for screens 4-7 they are left out there.
+    // MKW_EXP_SPECTATOR_SHADOWS=1 draws them anyway (as below), for working on that.
+    static const bool s_experimental = std::getenv("MKW_EXP_SPECTATOR_SHADOWS") != nullptr;
+    if (!s_experimental) {
+        return;
+    }
+    const uint32_t mgr = ctx->gpr[3];
+    const uint32_t offset = Memory::Read16(mgr + 0x14 + 10);
+    struct Saved {
+        uint32_t obj;
+        uint32_t flags;
+        uint16_t culled;
+    };
+    std::vector<Saved> saved;
+    saved.reserve(160);
+    uint32_t obj = Memory::Read32(mgr + 0x14);
+    for (uint32_t k = 0; IsGuestPointer(obj) && k < 512; ++k) {
+        const uint32_t flags = Memory::Read32(obj + 4);
+        const uint16_t culled = Memory::Read16(obj + 8);
+        saved.push_back({obj, flags, culled});
+        const uint16_t bit = 1u; // drawn as screen 0 (see below)
+        // Owner-only: no model is owned by a spectator screen. Culled on all of screens 0-3: the
+        // game doesn't update its position then, so it would be drawn where it last was.
+        const bool hiddenHere = (flags & 8u) != 0 || (culled & 0xFu) == 0xFu;
+        Memory::Write16(obj + 8, static_cast<uint16_t>(hiddenHere ? (culled | bit) : (culled & ~bit)));
+        obj = Memory::Read32(obj + offset + 4);
+    }
+    // The draw itself keeps per-screen state for four screens, so it still runs as screen 0, with
+    // screen 0's culled bit standing in for this screen's.
     Memory::Write32(screen + kScreenIndex, 0);
     next(ctx);
     Memory::Write32(screen + kScreenIndex, static_cast<uint32_t>(index));
+    for (const Saved& sv : saved) {
+        Memory::Write16(sv.obj + 8, sv.culled);
+    }
 }
 } // namespace
 
@@ -1680,7 +1749,7 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
         static const bool s_alertLog = std::getenv("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
         if (g_hudLogNow || s_alertLog) {
             static uint32_t n = 0;
-            if (Memory::Read8(c.ctrl + 0x80) == 0 && ++n % 30 == 1) {
+            if (Memory::Read8(c.ctrl + 0x80) == 0 && ++n % 10 == 1) {
                 RT_LOGF("eight-view", "alert pass %u icon (%.1f %.1f) -> (%.1f %.1f) layer %.1f x %.1f%c", pass,
                         sv.v[0] + ix, sv.v[1] + iy, rx + ix * k, ry + iy * k, halfW, halfH, 10);
             }
@@ -2675,12 +2744,19 @@ uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
 } // namespace
 
 // operator new: only changes the ItemWarningMgr allocation, while CreateInstance runs.
+bool GrowPowMgrAllocation(CpuContext* ctx); // with the POW code below
+void PowMgrAllocated(uint32_t mgr);         // with the POW code below
+
 extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
     if (g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize) {
         g_growItemWarningMgr = false;
         ctx->gpr[3] = kItemWarningMgrSize8;
     }
+    const bool pow = GrowPowMgrAllocation(ctx);
     MKW_GUEST_NEXT(80229DCC)(ctx);
+    if (pow) {
+        PowMgrAllocated(ctx->gpr[3]);
+    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229dcc");
 
@@ -2770,3 +2846,138 @@ extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8071497C, Audio_RSARPlayer_PlaySound_8071497c, "Audio_RSARPlayer_PlaySound_8071497c");
+
+
+// ---- POW blocks for 8 screens ------------------------------------------------------------------
+// Item::PowMgr (40 bytes: +0 timer, +4 screen count, +8 user, +9.. per-racer hit flags, +0x18 one
+// PowScreen* per screen) is made by PowMgr::CreateInstance (USA 0x807D9614), which has the
+// constructor inlined and takes the race's screen count: with 8 screens it built 8 PowScreens and
+// wrote pointers 5-8 past the end of the 40-byte object, over the next heap block's header. So
+// while CreateInstance runs, its allocation grows to hold 8 (PowMgr::__ct, capped to 4 above, is
+// not what the race calls).
+//
+// Each PowScreen (+0 ModelDirector of the falling POW block, +4 screen) is placed from its screen's
+// camera and shown with the ModelDirector screen bit 0x10000 << screen, set and cleared by
+// PowMgr::Init, PowMgr::AnimateModel and PowScreen::UpdateModel. For screens 4-7 that bit is one of
+// the default flags (0x00B00000 for screens 4, 5 and 7), so it can't be read back as a request,
+// and the hooks put it back after each call. Whether a screen's block is up is in its PowScreen
+// instead: +8 holds the racer it was shown for (AnimateModel, for each racer hit), and 12 once it
+// is hidden again (UpdateModel, Init). ModelDirector::UpdateVisibility shows a screens 4-7 block
+// on its own screen only while that holds a racer.
+namespace {
+constexpr uint32_t kPowMgrSize = 40;
+constexpr uint32_t kPowScreens = 0x18;
+constexpr uint32_t kPowMgrSize8 = kPowScreens + 8 * 4;
+bool g_growPowMgr = false;
+uint32_t g_powMgr8 = 0;                // the PowMgr with room for 8 screens
+std::array<uint32_t, 4> g_powModels{};  // screens 4-7: the POW block's ModelDirector
+constexpr uint32_t kPowNoRacer = 12;    // PowScreen +8 when its block is hidden
+std::array<bool, 4> g_powDefaultBit{};  // screens 4-7: the flag bit's value before any call
+
+uint32_t PowScreenAt(uint32_t screen) {
+    return IsGuestPointer(g_powMgr8) && screen < Memory::Read32(g_powMgr8 + 4) && screen < 8
+               ? Memory::Read32(g_powMgr8 + kPowScreens + screen * 4)
+               : 0;
+}
+
+// Puts the screens 4-7 blocks' screen bits back to their default flag values (those bits are
+// default ModelDirector flags for screens 4-7, so the game's own writes to them are undone).
+void RestorePowSpectatorBits() {
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t md = g_powModels[s - 4];
+        if (!IsGuestPointer(md)) {
+            continue;
+        }
+        const uint32_t bit = 0x10000u << s;
+        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+        Memory::Write32(md + kModelScreenMask, g_powDefaultBit[s - 4] ? (flags | bit) : (flags & ~bit));
+    }
+}
+
+} // namespace
+
+bool GrowPowMgrAllocation(CpuContext* ctx) {
+    if (g_growPowMgr && ctx->gpr[3] == kPowMgrSize) {
+        g_growPowMgr = false;
+        ctx->gpr[3] = kPowMgrSize8;
+        return true;
+    }
+    return false;
+}
+
+void PowMgrAllocated(uint32_t mgr) { g_powMgr8 = mgr; }
+
+// Item::PowMgr::CreateInstance (USA 0x807D9614).
+extern "C" void Item_PowMgr_CreateInstance_807b1bc0(CpuContext* ctx) {
+    g_powMgr8 = 0;
+    g_powModels = {};
+    g_growPowMgr = g_state.active && g_state.screens > 4;
+    MKW_GUEST_NEXT(807B1BC0)(ctx);
+    g_growPowMgr = false;
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t screen = PowScreenAt(s);
+        const uint32_t md = IsGuestPointer(screen) ? Memory::Read32(screen) : 0;
+        if (IsGuestPointer(md)) {
+            g_powModels[s - 4] = md;
+            g_powDefaultBit[s - 4] = (Memory::Read32(md + kModelScreenMask) & (0x10000u << s)) != 0;
+        }
+    }
+    if (g_powMgr8 != 0) {
+        RT_LOGF("eight-view", "POW: room for %u screens%c", Memory::Read32(g_powMgr8 + 4), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1BC0, Item_PowMgr_CreateInstance_807b1bc0, "Item_PowMgr_CreateInstance_807b1bc0");
+
+// Item::PowMgr::Init (USA 0x807D96FC), Item::PowMgr::AnimateModel (USA 0x807D9940) and
+// Item::PowScreen::UpdateModel (USA 0x807DA430) set or clear the block's screen bit.
+extern "C" void Item_PowMgr_Init_807b1ca8(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807B1CA8)(ctx);
+    RestorePowSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1CA8, Item_PowMgr_Init_807b1ca8, "Item_PowMgr_Init_807b1ca8");
+
+extern "C" void Item_PowMgr_AnimateModel_807b1eec(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807B1EEC)(ctx);
+    RestorePowSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1EEC, Item_PowMgr_AnimateModel_807b1eec, "Item_PowMgr_AnimateModel_807b1eec");
+
+extern "C" void Item_PowScreen_UpdateModel_807b29dc(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807B29DC)(ctx);
+    RestorePowSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B29DC, Item_PowScreen_UpdateModel_807b29dc, "Item_PowScreen_UpdateModel_807b29dc");
+
+// For ModelDirector::UpdateVisibility: whether md is a screens 4-7 POW block, and if so whether it
+// shows on this screen.
+bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
+    for (uint32_t s = 4; s < 8; ++s) {
+        if (g_powModels[s - 4] != 0 && g_powModels[s - 4] == md) {
+            const uint32_t ps = PowScreenAt(s);
+            show = screen == s && IsGuestPointer(ps) && Memory::Read32(ps + 8) < kPowNoRacer;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Test switch: MKW_EXP_POW_FRAME=<n> deploys a POW from racer 1 at PowMgr update n, then every 600
+// updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
+extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
+    static const long at = [] {
+        const char* v = std::getenv("MKW_EXP_POW_FRAME");
+        return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
+    }();
+    static long frames = 0;
+    if (at > 0 && ++frames >= at && (frames - at) % 600 == 0) {
+        const SavedRegs regs = SaveRegisters(ctx);
+        const uint32_t mgr = ctx->gpr[3];
+        ctx->gpr[4] = 0;
+        MKW_GUEST_FUNC(807B1DB4)(ctx);
+        RestoreRegisters(ctx, regs);
+        ctx->gpr[3] = mgr;
+        RT_LOGF("eight-view", "test: POW deployed by racer 1%c", 10);
+    }
+    MKW_GUEST_NEXT(807B22F8)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
