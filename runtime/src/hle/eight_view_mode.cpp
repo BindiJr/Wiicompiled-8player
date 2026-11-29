@@ -1714,6 +1714,18 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
         return;
     }
     const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
+    // The lines are 1 unit wide (about 2 pixels). A quarter screen out they rasterise darker and
+    // wider than the game's line at the exact centre, so the added vertical lines are drawn
+    // narrower to look the same. MKW_EIGHT_VIEW_DIVIDER_WIDTH overrides that width.
+    static const float s_width = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_DIVIDER_WIDTH");
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.7f;
+    }();
+    const uint32_t tate = FindChildPane(pane, "tate_line");
+    const float tateWidth = tate != 0 ? Memory::ReadFloat32(tate + 0x4C) : 0.0f;
+    if (tate != 0) {
+        Memory::WriteFloat32(tate + 0x4C, s_width);
+    }
     const float x = Memory::ReadFloat32(pane + kPaneTrans);
     for (const float dx : {-halfW / 2.0f, halfW / 2.0f}) {
         Memory::WriteFloat32(pane + kPaneTrans, x + dx);
@@ -1722,6 +1734,9 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
         MKW_GUEST_FUNC(8063DB84)(ctx); // LayoutUIControl::Draw
     }
     Memory::WriteFloat32(pane + kPaneTrans, x);
+    if (tate != 0) {
+        Memory::WriteFloat32(tate + 0x4C, tateWidth);
+    }
 }
 } // namespace
 
