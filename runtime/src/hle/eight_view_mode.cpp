@@ -103,6 +103,18 @@ bool IsLocalRacer(uint32_t index) {
            Memory::Read32(PlayerEntry(scenario, index) + kPlayerType) == kTypeLocal;
 }
 
+bool IsGuestPointer(uint32_t p); // with the HUD code below
+
+// Whether a racer is one of the CPUs followed by screens 4-7.
+bool IsSpectated(uint32_t player) {
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (g_state.spectated[i] == player) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
 // from it.
 template <typename Fn>
@@ -293,12 +305,21 @@ extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "GameScreen_CalcDimensions_80566e38");
 
+namespace {
+void ClearHiddenDriverModels();                 // with the full-detail code below
+void MakeSpectatorDriverSingle(uint32_t ctrl);  // with the full-detail code below
+bool SpectatorDetail();                         // with the full-detail code below
+// For screens 4-7: where the screen check reads a model's camera distance, and the real one.
+bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& value);
+} // namespace
+
 // Kart::Manager::__ct builds every kart and driver. Kart, model and driver setup check "does this
 // racer have a screen" in several places (BRRESHandle, DriverController::Load/LoadModels/
 // LoadBones, Kart::Part::CreateModelDirectors) and pick hi-detail data that RaceScene::OnEnter only
 // loaded for local humans. Build the spectated CPUs as the screenless CPUs they were loaded as, and
 // give them their screens back afterwards; cameras follow hudPlayerIds, not this field.
 extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
+    ClearHiddenDriverModels();
     const uint32_t scenario = RaceScenario();
     if (!g_state.active || scenario == 0) {
         MKW_GUEST_NEXT(8058FB2C)(ctx);
@@ -362,31 +383,149 @@ REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_c
 // DriverLimbs::__ct at 8. Load drivers with the global count at four.
 extern "C" void DriverController_Load_807c8758(CpuContext* ctx) {
     const uint32_t global = g_state.active ? Memory::Read32(kGlobalScreenCount) : 0;
+    const uint32_t ctrl = ctx->gpr[3];
     if (global != g_state.screens || global <= 4) {
         MKW_GUEST_NEXT(807C8758)(ctx);
+        MakeSpectatorDriverSingle(ctrl);
         return;
     }
     Memory::Write32(kGlobalScreenCount, 4);
     MKW_GUEST_NEXT(807C8758)(ctx);
     Memory::Write32(kGlobalScreenCount, global);
+    MakeSpectatorDriverSingle(ctrl);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807C8758, DriverController_Load_807c8758, "DriverController_Load_807c8758");
 
 // Kart::BRRESHandle::__ct(handle, ..., playerId in r6). A screen owner gets two kart models, one
 // shown only on its own screen and one on every other screen, toggled with ModelDirector screen
-// bits that collide with flag bits above screen 3. Give spectated CPUs the single all-screens
-// model the game uses for its own 3-player filler screen. (Full detail for them was tried:
-// +0x11=0 with or without +0x12 crashes in Kart::BodyKart::UpdateMatrix on a missing model; see
-// docs/8-player/06-eight-view-mode.md.)
+// bits that collide with flag bits above screen 3. Other CPUs get the LOD model only (+0x11). A
+// spectated racer gets the single full-detail model drawn on every screen (neither flag, as in
+// single player); its full archive is loaded by ArchiveMgr_LoadKartArchive below.
 extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
     const uint32_t handle = ctx->gpr[3];
     const uint32_t player = ctx->gpr[6] & 0xFFu;
     MKW_GUEST_NEXT(80576B3C)(ctx);
     if (g_state.active && !IsLocalRacer(player)) {
-        Memory::Write8(handle + 0x12, 0); // no second (hi-detail) model
-        Memory::Write8(handle + 0x11, 1); // LOD model only
+        Memory::Write8(handle + 0x12, 0); // no second (owner-screen) model
+        Memory::Write8(handle + 0x11, SpectatorDetail() && IsSpectated(player) ? 0 : 1); // LOD only
     }
 }
+
+// ---- Full detail for the spectated racers ------------------------------------------------------
+// Screens 5-8 follow CPUs, which the game builds in low detail: the "_4" archive only, an LOD
+// kart and a low-detail driver. Up close in a chase camera that shows. Four things change that:
+//   - ArchiveMgr::LoadKartArchive gets kind 0 (full + LOD) instead of 2 (LOD only) for them;
+//   - their kart is the single full-detail model (BRRESHandle above);
+//   - DriverMgr::IsPlayerComputer answers "full detail" for them;
+//   - the full-detail driver's model pair is made into one model drawn everywhere.
+// MKW_EIGHT_VIEW_KART_DETAIL=0 keeps the low-detail setup.
+namespace {
+bool SpectatorDetail() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_KART_DETAIL");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on && g_state.active;
+}
+
+// Low-detail driver models of spectated racers, kept hidden on every screen.
+std::vector<uint32_t> g_hiddenDriverModels;
+void ClearHiddenDriverModels() { g_hiddenDriverModels.clear(); }
+} // namespace
+
+// ArchiveMgr::LoadKartArchive(mgr, playerId, kart, character, ?, kind in r8, ...) (USA 0x8053B900),
+// called by RaceScene::OnEnter: kind 0 = full + LOD archives, 2 = "_4" (LOD) only.
+extern "C" void ArchiveMgr_LoadKartArchive_80540e3c(CpuContext* ctx) {
+    if (SpectatorDetail() && IsSpectated(ctx->gpr[4])) {
+        ctx->gpr[8] = 0;
+    }
+    MKW_GUEST_NEXT(80540E3C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80540E3C, ArchiveMgr_LoadKartArchive_80540e3c, "ArchiveMgr_LoadKartArchive_80540e3c");
+
+// DriverMgr::IsPlayerComputer(playerId) (USA 0x807AEB5C; despite the name: 0 = low-detail driver).
+// It answers 0 for a CPU-type racer with no screen, and the spectated racers only get their screens
+// after the drivers are built. With 0, DriverController::Load sets the driver up for the low-detail
+// model (+168) and the full model from the full archive is left unanimated (arms straight out).
+extern "C" void DriverMgr_IsPlayerComputer_807bd5bc(CpuContext* ctx) {
+    const uint32_t player = ctx->gpr[3];
+    MKW_GUEST_NEXT(807BD5BC)(ctx);
+    if (SpectatorDetail() && IsSpectated(player)) {
+        ctx->gpr[3] = 1;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807BD5BC, DriverMgr_IsPlayerComputer_807bd5bc, "DriverMgr_IsPlayerComputer_807bd5bc");
+
+// A full-detail driver comes as a pair of ModelDirectors (DriverController +0xD8 / +0xDC), flagged
+// 0x100 (drawn on screens whose bit 0x10000 << screen is set: its owner's) and 0x200 (drawn where
+// that bit is clear). Screens 4-7 have no usable bit (it collides with other flags), and three
+// places fold or combine per-screen results over screens 0-3, so for a spectated racer the pair is
+// turned into one model drawn everywhere: the full model loses 0x100, the low one becomes an
+// owner-only model with no owner (see ModelDirector_ScreenCheck).
+namespace {
+void MakeSpectatorDriverSingle(uint32_t ctrl) {
+    const uint32_t link = Memory::Read32(ctrl);
+    const uint32_t accessor = IsGuestPointer(link) ? Memory::Read32(link) : 0;
+    const uint32_t player = IsGuestPointer(accessor) ? Memory::Read8(accessor + 0x10) : 0xFFu;
+    if (!SpectatorDetail() || !IsSpectated(player)) {
+        return;
+    }
+    for (const uint32_t offset : {0xD8u, 0xDCu}) {
+        const uint32_t md = Memory::Read32(ctrl + offset);
+        if (!IsGuestPointer(md)) {
+            continue;
+        }
+        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+        if ((flags & 0x100u) != 0) {
+            Memory::Write32(md + kModelScreenMask, flags & ~0x300u);
+        } else if ((flags & 0x200u) != 0) {
+            Memory::Write32(md + kModelScreenMask, (flags & ~0x300u) | 0x100u);
+            g_hiddenDriverModels.push_back(md);
+        }
+    }
+}
+} // namespace
+
+// ModelDirector screen check (USA 0x80558F74; md in r3, screen in r4, flags at md+4): records in
+// the model's per-screen mask whether it is drawn on that screen. For a 0x100 model that is "bit
+// 0x10000 << screen is set"; for screens 4-7 that bit is one of the default flags (0x00B00000), so
+// a hidden spectator driver model is checked with those bits cleared.
+//
+// The same check switches full and low detail by camera distance, read from the model's ClipInfo
+// at +0x0C + 4 * screen: four floats, so for screens 4-7 it read the culling flags or the next
+// ClipInfo, and a model's full and low-detail versions could both be drawn there. For those screens
+// the distance from the spectator culling pass is put in that spot for the call.
+extern "C" void ModelDirector_ScreenCheck_8055d2f4(CpuContext* ctx) {
+    const uint32_t md = ctx->gpr[3];
+    const uint32_t screen = ctx->gpr[4];
+    uint32_t distanceAddr = 0;
+    uint32_t distance = 0;
+    uint32_t savedDistance = 0;
+    if (g_state.active && screen >= 4 && screen < 8 && SpectatorDistance(md, screen, distanceAddr, distance)) {
+        savedDistance = Memory::Read32(distanceAddr);
+        Memory::Write32(distanceAddr, distance);
+    }
+    // Owner bits: no model is owned by screens 4-7 (their "0x10000 << screen" bits are default
+    // flags 0x00B00000), so for those screens, and for a hidden spectator driver model on any
+    // screen, the check runs with bits 16-23 clear: an owner's model is not drawn, its low-detail
+    // stand-in is. (With the default bits read as ownership, a human's kart pair could end up with
+    // neither model drawn on screens 4-7: only its shadow showed.)
+    const bool hidden = !g_hiddenDriverModels.empty() &&
+        std::find(g_hiddenDriverModels.begin(), g_hiddenDriverModels.end(), md) != g_hiddenDriverModels.end();
+    const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+    const bool clearOwners = hidden || (g_state.active && screen >= 4 && (flags & 0x300u) != 0);
+    if (clearOwners) {
+        Memory::Write32(md + kModelScreenMask, flags & ~0x00FF0000u);
+    }
+    MKW_GUEST_NEXT(8055D2F4)(ctx);
+    if (clearOwners) {
+        Memory::Write32(md + kModelScreenMask, flags);
+    }
+    if (distanceAddr != 0) {
+        Memory::Write32(distanceAddr, savedDistance);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8055D2F4, ModelDirector_ScreenCheck_8055d2f4, "ModelDirector_ScreenCheck_8055d2f4");
 REGISTER_NATIVE_WRAPPER_AS(0x80576B3C, Kart_BRRESHandle_ct_80576b3c, "Kart_BRRESHandle_ct_80576b3c");
 
 // ---- Culling for screens 4-7 -------------------------------------------------------------------
@@ -418,6 +557,8 @@ bool CullingDisabled() {
 
 uint32_t g_clipPool = 0;
 std::vector<std::array<uint8_t, 4>> g_spectatorClip; // per ClipInfo, flags for screens 4-7
+std::vector<std::array<uint32_t, 4>> g_spectatorDistance; // per ClipInfo, distances for screens 4-7
+constexpr uint32_t kClipDistances = 0x0C; // ClipInfo: f32[4], camera distance per screen
 bool g_spectatorClipValid = false;
 
 void ClearCulledFlags(uint32_t pool, uint32_t used) {
@@ -465,10 +606,13 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
         const uint32_t used = std::min(Memory::Read32(manager + kClipUsed), kClipMaxEntries);
         g_clipPool = pool;
         g_spectatorClip.resize(used);
+        g_spectatorDistance.resize(used);
         for (uint32_t i = 0; i < used; ++i) {
             const uint32_t flags = pool + i * kClipStride + kClipFlags;
+            const uint32_t distances = pool + i * kClipStride + kClipDistances;
             for (uint32_t s = 0; s < 4; ++s) {
                 g_spectatorClip[i][s] = Memory::Read8(flags + s);
+                g_spectatorDistance[i][s] = Memory::Read32(distances + s * 4);
             }
         }
         ctx->gpr[3] = manager;
@@ -515,13 +659,61 @@ int32_t SpectatorClipIndex(uint32_t modelDirector) {
     }
     return static_cast<int32_t>((clip - g_clipPool) / kClipStride);
 }
+
+bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& value) {
+    const int32_t index = SpectatorClipIndex(md);
+    if (index < 0 || static_cast<size_t>(index) >= g_spectatorDistance.size() || screen < 4 || screen >= 8) {
+        return false;
+    }
+    addr = Memory::Read32(md + kModelClipInfo) + kClipDistances + screen * 4;
+    value = g_spectatorDistance[static_cast<size_t>(index)][screen - 4];
+    return true;
+}
 } // namespace
+
+// Runs a ClipInfo-driven visibility call for a hidden spectator driver model with the model
+// marked culled on every screen, so the game switches it off like any model out of view.
+bool RunCulledIfHiddenDriver(CpuContext* ctx, void (*next)(CpuContext*)) {
+    const uint32_t md = ctx->gpr[3];
+    if (g_hiddenDriverModels.empty() ||
+        std::find(g_hiddenDriverModels.begin(), g_hiddenDriverModels.end(), md) == g_hiddenDriverModels.end()) {
+        return false;
+    }
+    const uint32_t clip = Memory::Read32(md + kModelClipInfo);
+    if (!IsGuestPointer(clip)) {
+        return false;
+    }
+    const uint32_t flags = Memory::Read32(clip + kClipFlags);
+    Memory::Write32(clip + kClipFlags, flags | 0x01010101u);
+    next(ctx);
+    Memory::Write32(clip + kClipFlags, flags);
+    return true;
+}
 
 // ModelDirector::SetAllScnOptionsFromClipInfo(md) reads flags[0..3] as one word: when the model is
 // culled on all four, it turns the model off entirely (no calc, no draw on any screen). A kart only
 // the spectator cameras can see would vanish, so treat it as visible while any of screens 4-7 sees it.
 extern "C" void ModelDirector_SetAllScnOptionsFromClipInfo_8055d448(CpuContext* ctx) {
+    if (RunCulledIfHiddenDriver(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8055D448)(c); })) {
+        return;
+    }
     const uint32_t md = ctx->gpr[3];
+    // A model with per-screen detail switching (flags 0x320) is also turned off when its "don't
+    // draw on screen" mask ([md + 0x48] + 4) has screens 0-3 all set, even if screen 4-7 draws it.
+    // Then clear screen 0's bit for this decision only (per-screen drawing still uses the real bits).
+    if (g_state.active && g_state.screens > 4 && (Memory::Read32(md + kModelScreenMask) & 0x320u) != 0) {
+        const uint32_t holder = Memory::Read32(md + 0x48);
+        if (IsGuestPointer(holder)) {
+            const uint16_t mask = Memory::Read16(holder + 4);
+            const uint32_t spectatorBits = ((1u << g_state.screens) - 1u) & 0xF0u;
+            if ((mask & 0xFu) == 0xFu && (mask & spectatorBits) != spectatorBits) {
+                Memory::Write16(holder + 4, static_cast<uint16_t>(mask & ~1u));
+                MKW_GUEST_NEXT(8055D448)(ctx);
+                Memory::Write16(holder + 4, mask);
+                return;
+            }
+        }
+    }
     const int32_t index = g_state.active ? SpectatorClipIndex(md) : -1;
     if (index < 0) {
         MKW_GUEST_NEXT(8055D448)(ctx);
@@ -547,6 +739,16 @@ REGISTER_NATIVE_WRAPPER_AS(0x8055D448, ModelDirector_SetAllScnOptionsFromClipInf
 // ModelDirector::SetDisableDrawScnOptionsFromClipInfo(md, screen) reads flags[screen] of the
 // model's ClipInfo; for screens 4-7 hand it the saved flags of the spectator pass.
 extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuContext* ctx) {
+    {
+        const uint32_t requested = ctx->gpr[4];
+        if (g_state.active && requested >= 4) {
+            ctx->gpr[4] = requested & 3u; // the ClipInfo has flags for slots 0-3 only
+        }
+        if (RunCulledIfHiddenDriver(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8055D554)(c); })) {
+            return;
+        }
+        ctx->gpr[4] = requested;
+    }
     const uint32_t screen = ctx->gpr[4];
     if (!g_state.active || screen < 4) {
         MKW_GUEST_NEXT(8055D554)(ctx);
@@ -554,6 +756,32 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
     }
     const uint32_t slot = screen & 3u;
     ctx->gpr[4] = slot;
+    // Models with per-screen detail switching (flags 0x320: owner-only/others pairs and distance
+    // full/low pairs) also read their "don't draw on screen" mask ([md + 0x48] + 4, bit 1 << screen),
+    // which the screen check fills for all 8 screens. Folded to the slot, screen 4-7 used screen
+    // 0-3's answer: e.g. a racer far from screen 1's camera got its low-detail model drawn on screen
+    // 5 next to the full one. Hand the slot this screen's bit for the call.
+    uint32_t maskAddr = 0;
+    uint16_t savedMask = 0;
+    if ((Memory::Read32(ctx->gpr[3] + kModelScreenMask) & 0x320u) != 0) {
+        const uint32_t holder = Memory::Read32(ctx->gpr[3] + 0x48);
+        if (IsGuestPointer(holder)) {
+            maskAddr = holder + 4;
+            savedMask = Memory::Read16(maskAddr);
+            const bool hide = (savedMask & (1u << screen)) != 0;
+            Memory::Write16(maskAddr, static_cast<uint16_t>(hide ? (savedMask | (1u << slot))
+                                                                 : (savedMask & ~(1u << slot))));
+        }
+    }
+    struct RestoreMask {
+        uint32_t addr;
+        uint16_t value;
+        ~RestoreMask() {
+            if (addr != 0) {
+                Memory::Write16(addr, value);
+            }
+        }
+    } restoreMask{maskAddr, savedMask};
     const int32_t index = SpectatorClipIndex(ctx->gpr[3]);
     if (index < 0) {
         MKW_GUEST_NEXT(8055D554)(ctx);
@@ -815,6 +1043,33 @@ void ScaleAboutOrigin(uint32_t pane, float k) {
     }
 }
 
+// A direct child of a pane by name (nw4r::lyt::Pane: child list at +0x10 count / +0x14 sentinel,
+// a child's node at pane+4, name at +0xBC); 0 if none.
+uint32_t FindChildPane(uint32_t pane, const char* name) {
+    const uint32_t count = Memory::Read32(pane + 0x10);
+    const uint32_t head = pane + 0x14;
+    uint32_t node = Memory::Read32(head);
+    for (uint32_t i = 0; i < count && i < 64 && node != head && node >= 0x80000000u; ++i) {
+        const uint32_t child = node - 4;
+        bool match = true;
+        for (uint32_t k = 0;; ++k) {
+            const char want = name[k];
+            if (static_cast<char>(Memory::Read8(child + 0xBC + k)) != want) {
+                match = false;
+                break;
+            }
+            if (want == '\0') {
+                break;
+            }
+        }
+        if (match) {
+            return child;
+        }
+        node = Memory::Read32(node);
+    }
+    return 0;
+}
+
 // Positions for the rank, lap and item window (see the constants above); other per-player
 // controls (the countdown) keep the proportional placement from PlaceInCell.
 void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, uint32_t screen) {
@@ -909,6 +1164,29 @@ void DrawSharedHud(CpuContext* ctx) {
             const Rect cl = cell(owner);
             PlaceInCell(pane, q, cl, 0.5f);
             PlaceOuterEdge(pane, c.name, cl, owner);
+            // The rank, lap and item window slide in and out by animating their "race_null"
+            // child (parked 360 units up before the countdown, and for an empty item window).
+            // That offset is in the control's own units, so shrinking and moving the control made
+            // the parked spot land inside the cell (a small "LAP" at its top during the intro).
+            // The vertical offset is scaled so the parked spot clears the cell's top edge by the
+            // same margin as it clears the quadrant's in the 4-player layout (the slide in between
+            // stays linear); sideways offsets are halved like the cell width.
+            constexpr float kParkedSlide = 360.0f;
+            const uint32_t slide = FindChildPane(pane, "race_null");
+            const float scaleBefore = s.v[2];
+            const float scaleAfter = Memory::ReadFloat32(pane + kPaneScale);
+            if (slide != 0 && scaleAfter > 0.0f && scaleBefore > 0.0f) {
+                saved.push_back({slide,
+                                 {Memory::ReadFloat32(slide + kPaneTrans), Memory::ReadFloat32(slide + kPaneTrans + 4),
+                                  Memory::ReadFloat32(slide + kPaneScale),
+                                  Memory::ReadFloat32(slide + kPaneScale + 4)}});
+                const float margin = s.v[1] + kParkedSlide * scaleBefore - q.top; // above the quadrant
+                const float yAfter = Memory::ReadFloat32(pane + kPaneTrans + 4);
+                const float fy = std::max(0.0f, (cl.top + margin - yAfter) / (kParkedSlide * scaleAfter));
+                const float fx = scaleBefore / scaleAfter * kCellScale;
+                Memory::WriteFloat32(slide + kPaneTrans, Memory::ReadFloat32(slide + kPaneTrans) * fx);
+                Memory::WriteFloat32(slide + kPaneTrans + 4, Memory::ReadFloat32(slide + kPaneTrans + 4) * fy);
+            }
         }
         if (g_hudLogNow) {
             RT_LOGF("eight-view", "  place %-26s owner %2d hidden %u (%.1f %.1f s %.2f) -> (%.1f %.1f s %.2f) children %u\n",
@@ -1041,7 +1319,13 @@ void DumpHudControls() {
             }
         }
     }
-    if (!enabled || frames != 600) {
+    // MKW_EIGHT_VIEW_HUDLOG=1 logs HUD frame 600; a larger number logs that HUD frame instead.
+    static const uint32_t logFrame = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_HUDLOG");
+        const long n = v != nullptr ? std::strtol(v, nullptr, 10) : 0;
+        return n > 1 ? static_cast<uint32_t>(n) : 600u;
+    }();
+    if (!enabled || frames != logFrame) {
         return;
     }
     g_hudLogNow = true;
@@ -1272,6 +1556,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F0440, ControlManipulator_GetHudSlotIdColor_805f
 // pop/pulse animation, so the alert is shrunk at draw time through its root pane instead: scaled
 // by kItemAlertScale and shifted so the icon stays where the game put it.
 constexpr float kItemAlertScale = 0.6f;
+constexpr float kItemAlertMargin = 40.0f; // half an alert icon, in the alert's own units
 
 void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
     const uint32_t pass = ctx->gpr[4];
@@ -1296,10 +1581,35 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
         const float k = kItemAlertScale;
         const float ix = Memory::ReadFloat32(icon + kPaneTrans) * sv.v[2];
         const float iy = Memory::ReadFloat32(icon + kPaneTrans + 4) * sv.v[3];
-        Memory::WriteFloat32(root + kPaneTrans, sv.v[0] + (1.0f - k) * ix);
-        Memory::WriteFloat32(root + kPaneTrans + 4, sv.v[1] + (1.0f - k) * iy);
+        float rx = sv.v[0] + (1.0f - k) * ix;
+        float ry = sv.v[1] + (1.0f - k) * iy;
+        // Keep the icon inside this layer (the cell): the threat's direction is projected for a
+        // 4-player quadrant, so in a half-width cell an item from a wide angle put the alert
+        // outside it, heard but not seen. Clamp the icon's centre to the layer's extent less a
+        // margin of half an icon.
+        const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 0.0f;
+        const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 0.0f;
+        if (halfW > 0.0f && halfH > 0.0f) {
+            const float margin = kItemAlertMargin * sv.v[2] * k;
+            const float wx = rx + ix * k; // icon centre in layer units
+            const float wy = ry + iy * k;
+            const float cx = std::clamp(wx, -halfW + margin, halfW - margin);
+            const float cy = std::clamp(wy, -halfH + margin, halfH - margin);
+            rx += cx - wx;
+            ry += cy - wy;
+        }
+        Memory::WriteFloat32(root + kPaneTrans, rx);
+        Memory::WriteFloat32(root + kPaneTrans + 4, ry);
         Memory::WriteFloat32(root + kPaneScale, sv.v[2] * k);
         Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * k);
+        static const bool s_alertLog = std::getenv("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
+        if (g_hudLogNow || s_alertLog) {
+            static uint32_t n = 0;
+            if (Memory::Read8(c.ctrl + 0x80) == 0 && ++n % 30 == 1) {
+                RT_LOGF("eight-view", "alert pass %u icon (%.1f %.1f) -> (%.1f %.1f) layer %.1f x %.1f%c", pass,
+                        sv.v[0] + ix, sv.v[1] + iy, rx + ix * k, ry + iy * k, halfW, halfH, 10);
+            }
+        }
     }
     MKW_GUEST_NEXT(8060235C)(ctx);
     for (const Saved& sv : saved) {
@@ -2337,3 +2647,5 @@ extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
     MKW_GUEST_NEXT(806F80AC)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806F80AC, ItemWarningMgr_dt_806f80ac, "ItemWarningMgr_dt_806f80ac");
+
+
