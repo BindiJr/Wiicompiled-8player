@@ -120,6 +120,17 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     FillTriggersHeldByButtons(statuses);
     InputBindings::Apply(statuses);
     MotionTrick::Apply(statuses);
+    // MKW_EXP_PAD_HOLD_A=1 (testing): port 1 is connected, taps A for the first 600 reads (so prompts
+    // that want a fresh press see one), then holds it, to check the input path without a controller.
+    static const bool s_holdA = std::getenv("MKW_EXP_PAD_HOLD_A") != nullptr;
+    static uint32_t s_reads = 0;
+    if (s_holdA) {
+        ++s_reads;
+        statuses[0].err = PAD_ERR_NONE;
+        if (s_reads > 600 || (s_reads / 15) % 2 == 0) {
+            statuses[0].button |= PAD_BUTTON_A;
+        }
+    }
 
     try {
         for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
