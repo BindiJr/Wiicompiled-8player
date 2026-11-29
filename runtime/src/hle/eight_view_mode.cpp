@@ -197,7 +197,39 @@ void Activate() {
     State state;
     state.nativeScreens = screens;
     uint32_t slot = screens;
-    for (uint32_t i = 0; i < kPlayerCount && slot < target; ++i) {
+    // Which CPUs the extra screens follow. By default the first ones in racer order, which start
+    // at the back of the grid. MKW_EIGHT_VIEW_SPECTATE=front takes them from the other end of the
+    // order instead; a comma-separated list of racer numbers (1-12, e.g. "7,9,10,12") picks them
+    // (for testing mid-pack cases such as POW or Lightning).
+    std::array<uint32_t, kPlayerCount> order{};
+    uint32_t orderCount = 0;
+    if (const char* pick = std::getenv("MKW_EIGHT_VIEW_SPECTATE"); pick != nullptr && *pick != '\0') {
+        if (std::strcmp(pick, "front") == 0) {
+            for (uint32_t i = kPlayerCount; i-- > 0;) {
+                order[orderCount++] = i;
+            }
+        } else {
+            for (const char* p = pick; *p != '\0' && orderCount < kPlayerCount;) {
+                char* end = nullptr;
+                const long n = std::strtol(p, &end, 10);
+                if (end == p) {
+                    ++p;
+                    continue;
+                }
+                if (n >= 1 && n <= static_cast<long>(kPlayerCount)) {
+                    order[orderCount++] = static_cast<uint32_t>(n - 1);
+                }
+                p = end;
+            }
+        }
+    }
+    if (orderCount == 0) {
+        for (uint32_t i = 0; i < kPlayerCount; ++i) {
+            order[orderCount++] = i;
+        }
+    }
+    for (uint32_t k = 0; k < orderCount && slot < target; ++k) {
+        const uint32_t i = order[k];
         const uint32_t player = PlayerEntry(scenario, i);
         if (Memory::Read32(player + kPlayerType) == kTypeNone ||
             static_cast<int8_t>(Memory::Read8(player + kPlayerScreen)) >= 0) {
@@ -255,14 +287,36 @@ extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_InitRace_805302c4");
 
+void LogRaceEndSettings(const char* when);
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
+    LogRaceEndSettings("race scene exit");
     Deactivate("race scene exit");
     MKW_GUEST_NEXT(805549B0)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805549B0, RaceScene_OnExit_805549b0, "RaceScene_OnExit_805549b0");
 
 // Racedata::HandleRaceFinish? reads the race cupId, which hudPlayerIds[4..7] overwrite.
+// One log line with the race settings the post-race pages choose from (team mode, cup, the
+// screen/player-id table), at race finish and when the race scene exits.
+void LogRaceEndSettings(const char* when) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        return;
+    }
+    const uint32_t settings = scenario + 0xB48;
+    RT_LOGF("eight-view", "%s: gameMode %u gameType %u battleType %u modeFlags %08X cupId %08X race# %u "
+            "screens %u locals %u hudIds %02X %02X %02X %02X | %02X %02X %02X %02X%c",
+            when, Memory::Read32(settings + 0x08), Memory::Read32(settings + 0x0C), Memory::Read32(settings + 0x10),
+            Memory::Read32(settings + 0x28), Memory::Read32(settings + 0x20), Memory::Read8(settings + 0x24),
+            Memory::Read8(scenario + kScreenCount), Memory::Read8(scenario + kLocalCount),
+            Memory::Read8(scenario + kHudPlayerIds + 0), Memory::Read8(scenario + kHudPlayerIds + 1),
+            Memory::Read8(scenario + kHudPlayerIds + 2), Memory::Read8(scenario + kHudPlayerIds + 3),
+            Memory::Read8(scenario + kHudPlayerIds + 4), Memory::Read8(scenario + kHudPlayerIds + 5),
+            Memory::Read8(scenario + kHudPlayerIds + 6), Memory::Read8(scenario + kHudPlayerIds + 7), 10);
+}
+
 extern "C" void Racedata_HandleRaceFinish_80531f80(CpuContext* ctx) {
+    LogRaceEndSettings("race finish");
     WithRealCupId([&] { MKW_GUEST_NEXT(80531F80)(ctx); });
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80531F80, Racedata_HandleRaceFinish_80531f80, "Racedata_HandleRaceFinish_80531f80");
@@ -309,6 +363,7 @@ namespace {
 void ClearHiddenDriverModels();                 // with the full-detail code below
 void MakeSpectatorDriverSingle(uint32_t ctrl);  // with the full-detail code below
 bool SpectatorDetail();                         // with the full-detail code below
+bool HasFullArchive(uint32_t player);           // with the full-detail code below
 // For screens 4-7: where the screen check reads a model's camera distance, and the real one.
 bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& value);
 } // namespace
@@ -407,7 +462,7 @@ extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
     MKW_GUEST_NEXT(80576B3C)(ctx);
     if (g_state.active && !IsLocalRacer(player)) {
         Memory::Write8(handle + 0x12, 0); // no second (owner-screen) model
-        Memory::Write8(handle + 0x11, SpectatorDetail() && IsSpectated(player) ? 0 : 1); // LOD only
+        Memory::Write8(handle + 0x11, SpectatorDetail() && IsSpectated(player) && HasFullArchive(player) ? 0 : 1);
     }
 }
 
@@ -430,14 +485,34 @@ bool SpectatorDetail() {
 
 // Low-detail driver models of spectated racers, kept hidden on every screen.
 std::vector<uint32_t> g_hiddenDriverModels;
+
+// The archive kind last loaded for each racer (0 = full + LOD, 2 = LOD only, 0xFF = not seen).
+// The full-detail setup is only used for a spectated racer whose full archive really was loaded:
+// a race started from the menus can load the archives through another path, and building a
+// full-detail driver without its data panics in DriverLimbs.
+std::array<uint8_t, kPlayerCount> g_archiveKind = [] {
+    std::array<uint8_t, kPlayerCount> a{};
+    a.fill(0xFF);
+    return a;
+}();
+
+bool HasFullArchive(uint32_t player) { return player < kPlayerCount && g_archiveKind[player] == 0; }
 void ClearHiddenDriverModels() { g_hiddenDriverModels.clear(); }
 } // namespace
 
 // ArchiveMgr::LoadKartArchive(mgr, playerId, kart, character, ?, kind in r8, ...) (USA 0x8053B900),
 // called by RaceScene::OnEnter: kind 0 = full + LOD archives, 2 = "_4" (LOD) only.
 extern "C" void ArchiveMgr_LoadKartArchive_80540e3c(CpuContext* ctx) {
-    if (SpectatorDetail() && IsSpectated(ctx->gpr[4])) {
+    const uint32_t player = ctx->gpr[4];
+    if (SpectatorDetail() && IsSpectated(player)) {
         ctx->gpr[8] = 0;
+    }
+    if (player < kPlayerCount) {
+        g_archiveKind[player] = static_cast<uint8_t>(ctx->gpr[8]);
+        if (g_state.active) {
+            RT_LOGF("eight-view", "kart archive for racer %u: kind %u%s%c", player + 1, ctx->gpr[8],
+                    IsSpectated(player) ? " (spectated)" : "", 10);
+        }
     }
     MKW_GUEST_NEXT(80540E3C)(ctx);
 }
@@ -450,7 +525,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80540E3C, ArchiveMgr_LoadKartArchive_80540e3c, "Arc
 extern "C" void DriverMgr_IsPlayerComputer_807bd5bc(CpuContext* ctx) {
     const uint32_t player = ctx->gpr[3];
     MKW_GUEST_NEXT(807BD5BC)(ctx);
-    if (SpectatorDetail() && IsSpectated(player)) {
+    if (SpectatorDetail() && IsSpectated(player) && HasFullArchive(player)) {
         ctx->gpr[3] = 1;
     }
 }
