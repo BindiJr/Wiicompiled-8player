@@ -77,3 +77,30 @@ The racer → controller link is a byte at offset `0x6` of each 0xF0-byte racer 
 2. `kControllerPortCount` → 8, the `controllerPortButtons` array, the single-digit config key parser, and the F10 menu loops.
 3. Game-side: 8 `RealControllerHolder`s, 8 controller channels in `InitScreens`, and the menu flow for joining players (`SectionPad`).
 4. Wii Remotes: `kRemoteSlots` and the emulated Bluetooth stack assume 4. GameCube-style pads (any SDL gamepad) are the easier path for ports 5–8.
+
+## Xbox pad layout (Nov 29, 2026)
+
+How the game reads a GameCube pad in a race (`Input::GCNController::UpdateImpl`, USA `0x8051BD3C`):
+
+| GameCube button | Race action |
+| --- | --- |
+| A | Accelerate |
+| B **or** R (digital, or analog R past 150/255) | Brake / drift (the same flag: hold A and press either to drift) |
+| L (digital, or analog L past 150/255) | Item |
+| X **or** Z | Look behind |
+| D-pad up | Trick |
+
+Aurora's default Xbox mapping copies the GameCube's button positions (GC B sits left of A), so Xbox X was brake/drift and Xbox B was look behind, and tricks were on the D-pad only. The runtime now gives an Xbox 360 / Xbox One / Series pad a label-matched layout when nothing is configured for its port ([settings_overlay.cpp](../../runtime/src/settings_overlay.cpp), `ApplyXboxRaceDefaults`):
+
+| Xbox | GameCube | Race action |
+| --- | --- | --- |
+| A | A | Accelerate |
+| B | B | Brake / drift |
+| RT | R | Brake / drift |
+| LT | L | Item |
+| X | X | Look behind |
+| View | Z | Look behind |
+| RB, D-pad up | Up | Trick |
+| Y | Y | (nothing in a race) |
+
+Any binding set in the F10 menu (`[controller]` in the config) for that port replaces the whole layout. The log says `port N: Xbox pad, label-matched race layout` when it applies.
