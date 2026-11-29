@@ -1435,6 +1435,15 @@ void DrawSharedHud(CpuContext* ctx) {
     };
     // The countdown (count_*) is only started for the human slots, and it is the same for every
     // racer, so a spectator cell shows the countdown of the human slot whose layout it borrows.
+    // Only until "GO!" has gone: the same control later shows that human's FINISH, which the
+    // spectator cell below showed too. Raceinfo +0x28: race stage (0 intro, 1 countdown, 2 race,
+    // 4 finished); "GO!" shows for about a second after the race stage starts.
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
+    static uint32_t s_raceFrames = 0;
+    s_raceFrames = stage < 2 ? 0 : s_raceFrames + 1;
+    constexpr uint32_t kGoFrames = 90;
+    const bool countdownRunning = s_raceFrames < kGoFrames;
     const auto drawBorrowedCountdown = [&](uint32_t screen) {
         const int32_t from = static_cast<int32_t>(QuadrantOf(screen));
         bool any = false;
@@ -1473,7 +1482,7 @@ void DrawSharedHud(CpuContext* ctx) {
                                 static_cast<uint32_t>(vy + (screen >> 2) * ch + 0.5f), static_cast<uint32_t>(cw + 0.5f),
                                 static_cast<uint32_t>(ch + 0.5f));
         drawWith(static_cast<int32_t>(screen));
-        if (screen >= g_state.nativeScreens) {
+        if (screen >= g_state.nativeScreens && countdownRunning) {
             drawBorrowedCountdown(screen);
         }
     }
