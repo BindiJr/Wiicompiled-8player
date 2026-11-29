@@ -930,6 +930,18 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8055CC0C, ModelDirector_UpdateVisibility_8055cc0c, "ModelDirector_UpdateVisibility_8055cc0c");
 
+// nw4r::g3d::ScnRoot::CalcView(root) (USA 0x8006F9B0): computes every model's view matrices for
+// the root's current camera (root +0xF4 camera index, cameras of 0x10C bytes from +0xF8), just
+// before a screen's 3D is drawn. The root is kept for the spectator shadows below.
+namespace {
+uint32_t g_viewRoot = 0;
+}
+extern "C" void ScnRoot_CalcView_8006fa50(CpuContext* ctx) {
+    g_viewRoot = ctx->gpr[3];
+    MKW_GUEST_NEXT(8006FA50)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8006FA50, ScnRoot_CalcView_8006fa50, "ScnRoot_CalcView_8006fa50");
+
 // ShadowModelsMgr::Draw/Draw2 (USA 0x805ADF48) draw the shadows for the GameScreen being drawn. For
 // each shadow ModelDirector in the manager's list (+0x14; ut::List, link offset at +0x1E) the
 // screen's shadow is skipped when: the model is owner-only (flag 8) and its bit 0x10000 << screen
@@ -958,12 +970,19 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         next(ctx);
         return;
     }
-    // The shadows are drawn with view matrices the scene computed for a screen 0-3 camera, so on
-    // screens 4-7 they appeared where screen 1 sees them: shadows with no kart, sliding with the
-    // other camera. Until shadows get their own view for screens 4-7 they are left out there.
-    // MKW_EXP_SPECTATOR_SHADOWS=1 draws them anyway (as below), for working on that.
-    static const bool s_experimental = std::getenv("MKW_EXP_SPECTATOR_SHADOWS") != nullptr;
-    if (!s_experimental) {
+    // A shadow is drawn with the view matrices of its model (EGG::ScnMdlEx at shadow +0x10, whose
+    // nw4r ScnObj is at +0), and the scene only computes those for the shadows of screens 0-3
+    // (G3dProc CALC_VIEW from ScnRoot::CalcView). Drawn as screen 0 with those, screens 4-7 got
+    // screen 1's shadows: shadows with no kart, sliding with the other camera. So for each shadow
+    // drawn here its view is computed first for this screen's camera, the way ScnRoot::CalcView
+    // does: Camera::GetCameraMtx (USA 0x8006A6C0) for the root's current camera, then the model's
+    // G3dProc(G3DPROC_CALC_VIEW = 4, 0, &cameraMtx) (vtable +0xC). MKW_EIGHT_VIEW_SHADOWS=0 leaves
+    // the shadows out on screens 4-7 instead.
+    static const bool s_shadowsOff = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_SHADOWS");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    if (s_shadowsOff || !IsGuestPointer(g_viewRoot)) {
         return;
     }
     const uint32_t mgr = ctx->gpr[3];
@@ -983,10 +1002,49 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         const uint16_t bit = 1u; // drawn as screen 0 (see below)
         // Owner-only: no model is owned by a spectator screen. Culled on all of screens 0-3: the
         // game doesn't update its position then, so it would be drawn where it last was.
-        const bool hiddenHere = (flags & 8u) != 0 || (culled & 0xFu) == 0xFu;
+        // Drawn here only if its model is in this screen's view (the spectator culling pass's flags
+        // for the model's ClipInfo, shared by a kart's models and shadows): a shadow drawn for a
+        // model this screen doesn't show is a shadow with nothing above it. Owner-only shadows
+        // never (no model is owned by a spectator screen).
+        const int32_t clip = SpectatorClipIndex(obj);
+        const bool inView =
+            clip >= 0 && (g_spectatorClip[static_cast<size_t>(clip)][static_cast<size_t>(index - 4)] & kClipFlagCulled) == 0;
+        const bool hiddenHere = (flags & 8u) != 0 || !inView;
         Memory::Write16(obj + 8, static_cast<uint16_t>(hiddenHere ? (culled | bit) : (culled & ~bit)));
         obj = Memory::Read32(obj + offset + 4);
     }
+    // This screen's camera matrix, into scratch space below the guest stack.
+    const CpuContext savedCtx = *ctx;
+    const uint32_t stack = ctx->gpr[1];
+    const uint32_t scratch = (stack - 0x80u) & ~0xFu; // Camera handle at +0, Mtx34 at +0x10
+    const uint32_t root = g_viewRoot;
+    const uint32_t camera = root + 0xF8u + Memory::Read8(root + 0xF4u) * 0x10Cu;
+    Memory::Write32(scratch, camera);
+    ctx->gpr[1] = stack - 0x100u;
+    ctx->gpr[3] = scratch;
+    ctx->gpr[4] = scratch + 0x10u;
+    MKW_GUEST_FUNC(8006A760)(ctx); // nw4r::g3d::Camera::GetCameraMtx
+    for (const Saved& sv : saved) {
+        if (Memory::Read16(sv.obj + 8) & 1u) {
+            continue; // not drawn here
+        }
+        const uint32_t egg = Memory::Read32(sv.obj + 0x10);
+        const uint32_t scnObj = IsGuestPointer(egg) ? Memory::Read32(egg) : 0;
+        const uint32_t vtable = IsGuestPointer(scnObj) ? Memory::Read32(scnObj) : 0;
+        const uint32_t proc = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
+        if (!IsGuestPointer(proc)) {
+            continue;
+        }
+        ctx->gpr[1] = stack - 0x100u;
+        ctx->gpr[3] = scnObj;
+        ctx->gpr[4] = 4; // G3DPROC_CALC_VIEW
+        ctx->gpr[5] = 0;
+        ctx->gpr[6] = scratch + 0x10u;
+        ctx->gpr[12] = proc;
+        ctx->ctr = proc;
+        InvokeIndirectCpu(proc, ctx);
+    }
+    *ctx = savedCtx;
     // The draw itself keeps per-screen state for four screens, so it still runs as screen 0, with
     // screen 0's culled bit standing in for this screen's.
     Memory::Write32(screen + kScreenIndex, 0);
