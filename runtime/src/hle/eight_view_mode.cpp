@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1347,6 +1346,17 @@ void DrawSharedHud(CpuContext* ctx) {
         saved.push_back(s);
         if (isMap) {
             ScaleAboutOrigin(pane, kMapScale);
+            // Like the rank and lap, the map slides in by animating its "race_null" child (parked
+            // 360 units down before the countdown). Shrunk with the map, that parked spot was
+            // partly on screen, so its offset keeps the 4-player size.
+            const uint32_t slide = FindChildPane(pane, "race_null");
+            if (slide != 0) {
+                saved.push_back({slide,
+                                 {Memory::ReadFloat32(slide + kPaneTrans), Memory::ReadFloat32(slide + kPaneTrans + 4),
+                                  Memory::ReadFloat32(slide + kPaneScale),
+                                  Memory::ReadFloat32(slide + kPaneScale + 4)}});
+                Memory::WriteFloat32(slide + kPaneTrans + 4, Memory::ReadFloat32(slide + kPaneTrans + 4) / kMapScale);
+            }
             const uint32_t group = c.ctrl + kCtrlChildren;
             const uint32_t data = Memory::Read32(group);
             const uint32_t count = Memory::Read32(group + 0x10);
@@ -2669,8 +2679,8 @@ void CollectPanes(uint32_t pane, int depth, std::vector<uint32_t>& out) {
 } // namespace
 
 // WipeControl::OnUpdate reads the racer's out-of-bounds wipe from its Kart::Link (KartObject ->
-// +0 -> +4): +0x90 state (-1 = none) and +0x98 animation frame. Test switch MKW_EXP_WIPE_FRAME=<f>
-// shows every screen's wipe at frame f, for checking where it is drawn without falling off.
+// +0 -> +4): +0x90 state (0 = wiping, -1 = none) and +0x98 progress (0-1, AnimationGroup::PlayAnimationAtPercent).
+// Test switch MKW_EXP_WIPE_FRAME=<0-1> shows every screen's wipe at that progress, for checking where it is drawn without falling off.
 void RunWipeUpdate(CpuContext* ctx) {
     static const float s_frame = [] {
         const char* v = std::getenv("MKW_EXP_WIPE_FRAME");
@@ -2696,17 +2706,7 @@ void RunWipeUpdate(CpuContext* ctx) {
     const uint32_t state = Memory::Read32(link + 0x90);
     const uint32_t frame = Memory::Read32(link + 0x98);
     Memory::Write32(link + 0x90, 0);
-    // A frame past 1000 cycles through frames 0..(f - 1000) with time, for screenshot series.
-    float f = s_frame;
-    if (f >= 1000.0f) {
-        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        f = static_cast<float>(std::fmod(t * 60.0, static_cast<double>(f - 1000.0f)));
-        static int s_logged = 0;
-        if (s_logged++ % 600 == 0) {
-            RT_LOGF("eight-view", "test wipe: screen %u frame %.1f\n", Memory::Read32(ctx->gpr[3] + kWipeScreen), f);
-        }
-    }
-    Memory::WriteFloat32(link + 0x98, f);
+    Memory::WriteFloat32(link + 0x98, s_frame);
     MKW_GUEST_NEXT(80651D8C)(ctx);
     Memory::Write32(link + 0x90, state);
     Memory::Write32(link + 0x98, frame);
@@ -2968,9 +2968,16 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
     const uint32_t target = g_wipeTarget >= 0 ? static_cast<uint32_t>(g_wipeTarget) : screen;
     const float cellX = -halfW + static_cast<float>(target & 3u) * halfW / 2.0f;
     const float cellTop = target < 4 ? halfH : 0.0f;
-    const float sx = 0.5f; // cell width / quarter width
-    const float bx = cellX - sx * quadX;
-    const float by = cellTop - quadTop;
+    // The wipe doesn't quite reach the quarter's outer (TV) edge, which in a cell leaves a strip
+    // uncovered on one side (about 5% of the cell), so it is drawn 10% larger about the cell's
+    // centre and clipped to the cell with the scissor.
+    constexpr float kGrow = 1.1f;
+    const float cx = cellX + halfW / 4.0f;
+    const float cy = cellTop - halfH / 2.0f;
+    const float sx = 0.5f * kGrow; // cell width / quarter width, grown
+    const float sy = kGrow;
+    const float bx = kGrow * (cellX - 0.5f * quadX) + (1.0f - kGrow) * cx;
+    const float by = kGrow * (cellTop - quadTop) + (1.0f - kGrow) * cy;
 
     std::vector<uint32_t> panes;
     CollectPanes(root, 0, panes);
@@ -2980,13 +2987,22 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
         for (uint32_t k = 0; k < 12; ++k) {
             saved[i][k] = Memory::Read32(m + k * 4);
         }
-        for (uint32_t k = 0; k < 4; ++k) { // row 0 (x) scaled, then offset
+        for (uint32_t k = 0; k < 4; ++k) { // rows 0 (x) and 1 (y) scaled, then offset
             Memory::WriteFloat32(m + k * 4, Memory::ReadFloat32(m + k * 4) * sx);
+            Memory::WriteFloat32(m + 16 + k * 4, Memory::ReadFloat32(m + 16 + k * 4) * sy);
         }
         Memory::WriteFloat32(m + 12, Memory::ReadFloat32(m + 12) + bx);
         Memory::WriteFloat32(m + 28, Memory::ReadFloat32(m + 28) + by); // row 1 translation
     }
+    const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
+    const float cw = g_viewportState[2] / 4.0f;
+    const float ch = g_viewportState[3] / 2.0f;
+    GX__SetScissor_80173430(static_cast<uint32_t>(g_viewportState[0] + (target & 3u) * cw + 0.5f),
+                            static_cast<uint32_t>(g_viewportState[1] + (target >> 2) * ch + 0.5f),
+                            static_cast<uint32_t>(cw + 0.5f), static_cast<uint32_t>(ch + 0.5f));
     MKW_GUEST_NEXT(805E9268)(ctx);
+    GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
+                            static_cast<uint32_t>(sh));
     for (size_t i = 0; i < panes.size(); ++i) {
         for (uint32_t k = 0; k < 12; ++k) {
             Memory::Write32(panes[i] + kPaneGlobalMtx + k * 4, saved[i][k]);
