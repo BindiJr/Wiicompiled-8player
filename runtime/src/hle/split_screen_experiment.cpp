@@ -164,10 +164,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B4488, RendererRaceModels_Draw_805b4488, "Render
 // is30 = true with 3 or more screens. Nothing else is touched, so it can be called mid-race.
 //
 // MKW_FRAMERATE picks the rate for those races:
-//   30 (default)  the game's own choice
+//   30            the game's own choice (the default, except in 8-view mode)
 //   60            one logic step and one retrace per frame: draws every step at normal speed
 //   auto          starts at 60 and drops to 30 when the machine can't keep up (see below)
-// MKW_FORCE_60FPS=1 is the older spelling of MKW_FRAMERATE=60.
+// MKW_FORCE_60FPS=1 is the older spelling of MKW_FRAMERATE=60. With MKW_EIGHT_VIEW=1 and neither
+// set, the default is auto.
 //
 // At 60 fps every logic step needs its own frame, so a slow machine makes the race run in slow
 // motion rather than drop frames. Auto mode watches the time between RaceScene::OnCalc calls: once
@@ -197,7 +198,11 @@ FrameRateMode GetFrameRateMode() {
             return FrameRateMode::Game30;
         }
         const char* legacy = std::getenv("MKW_FORCE_60FPS");
-        return legacy != nullptr && std::strcmp(legacy, "0") != 0 ? FrameRateMode::Force60 : FrameRateMode::Game30;
+        if (legacy != nullptr) {
+            return std::strcmp(legacy, "0") != 0 ? FrameRateMode::Force60 : FrameRateMode::Game30;
+        }
+        const char* eightView = std::getenv("MKW_EIGHT_VIEW");
+        return eightView != nullptr && std::strcmp(eightView, "0") != 0 ? FrameRateMode::Auto : FrameRateMode::Game30;
     }();
     return mode;
 }

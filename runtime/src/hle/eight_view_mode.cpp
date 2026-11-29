@@ -652,8 +652,14 @@ extern "C" void Item_PowMgr_ct_807b1d18(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B1D18, Item_PowMgr_ct_807b1d18, "Item_PowMgr_ct_807b1d18");
 
+namespace {
+void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr); // with the audio code below
+} // namespace
+
 extern "C" void Audio_RaceMgr_ct_80710688(CpuContext* ctx) {
+    const uint32_t raceMgr = ctx->gpr[3];
     WithScreenCountCapped([&] { MKW_GUEST_NEXT(80710688)(ctx); });
+    AllocateExtraListeners(ctx, raceMgr);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80710688, Audio_RaceMgr_ct_80710688, "Audio_RaceMgr_ct_80710688");
 
@@ -1465,8 +1471,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B42D8, RendererRaceUIOrtho_Draw_805b42d8, "Rende
 // Instead the spectated racers' Lakitus live in a bare 40-byte holder: after the game's Init,
 // CreatePlayers runs on it with only the spectated karts marked local and each new Lakitu is
 // initialised, and the manager calls that just loop over the players (Update, StartCountdownAnm,
-// ToggleVisible) run on it too. DoEnableRespawnAction
-// is not forwarded, so a spectated CPU still respawns exactly as before, without Lakitu. The holder's
+// ToggleVisible) run on it too. The holder's
 // Lakitus are destroyed through their own virtual destructor just before the real manager's.
 namespace {
 const uint32_t kKartObjectManager = MKW_GADDR(809C18F8); // KartObjectManager*: +0x20 KartObject*[]
@@ -1675,6 +1680,30 @@ extern "C" void LakituManager_StartCountdownAnm_8071e8a4(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8071E8A4, LakituManager_StartCountdownAnm_8071e8a4,
                            "LakituManager_StartCountdownAnm_8071e8a4");
 
+// Lakitu::Manager::DoEnableRespawnAction(manager, playerId): Kart::Movement::DoRespawn asks the
+// manager to send the Lakitu of the respawning racer. The game's manager only holds the local racers'
+// Lakitus, so for a spectated CPU it is the holder that has one.
+extern "C" void LakituManager_DoEnableRespawnAction_8071e734(CpuContext* ctx) {
+    const uint32_t playerId = ctx->gpr[4];
+    AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E734)(c); });
+    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_LAKITULOG") != nullptr;
+    if (!s_log || g_lakituHolder == 0) {
+        return;
+    }
+    // The respawn action flag is a byte at +5 of the object at Player +0x1FC.
+    const uint32_t count = std::min(Memory::Read32(g_lakituHolder + kLakituCount), 4u);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t player = Memory::Read32(g_lakituHolder + kLakituPlayers + i * 4);
+        const uint32_t action = IsRamPointer(player) ? Memory::Read32(player + 0x1FC) : 0;
+        if (IsRamPointer(action) && Memory::Read8(action + 5) != 0) {
+            RT_LOGF("eight-view", "Lakitu: spectator Lakitu %u (screen %u) sent for racer %u%c", i,
+                    Memory::Read8(player + kLakituScreen), playerId, 10);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071E734, LakituManager_DoEnableRespawnAction_8071e734,
+                           "LakituManager_DoEnableRespawnAction_8071e734");
+
 // Lakitu::Manager::SetSignal (unnamed, USA 0x8071A4DC; r4 = lamp step): the race start code lights
 // the start lamps on every Lakitu's signal board through this, playing animation r4 of the board.
 extern "C" void LakituManager_SetSignal_8071e90c(CpuContext* ctx) {
@@ -1711,3 +1740,600 @@ extern "C" void LakituManager_Destroy_8071e390(CpuContext* ctx) {
     MKW_GUEST_NEXT(8071E390)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8071E390, LakituManager_Destroy_8071e390, "LakituManager_Destroy_8071e390");
+
+// ---- 3D audio listeners for screens 4-7 --------------------------------------------------------
+// The race audio puts one nw4r::snd::Sound3DListener at each screen's camera
+// (Audio::RaceMgr::UpdatePlayerMatrix, USA 0x807096F4), in a fixed array of four in the sound
+// manager (+0x6E4, 88 bytes each, linked into the nw4r Sound3DManager at +0x6BC). The game's 3D
+// engine (Audio::Engine3D::UpdateAmbientParam, USA 0x806F296C) walks that list with no bound and
+// gives each listener one of a sound's four voice outputs, so the list must never hold more than four.
+//
+// So four more listeners follow cameras 4-7, kept outside the list: UpdatePlayerMatrix runs a second
+// time with the camera array shifted four entries on and the sound manager pointer aimed at a
+// shadow block whose listener array is the extra four (RaceMgr's own per-screen arrays are saved
+// and restored around it). The extra listeners are then heard through the mixing hook below
+// (Audio_Engine3D_UpdateAmbientParam), which runs the engine once per group of four listeners and
+// folds the eight results into left and right.
+// MKW_EIGHT_VIEW_AUDIO=0 turns it off (audio follows screens 0-3 only).
+namespace {
+const uint32_t kSoundMgrPtr = MKW_GADDR(809C2898);
+const uint32_t kRaceCameraMgrPtr = MKW_GADDR(809C19B8); // +0x18: camera array, one per screen
+constexpr uint32_t kSoundListeners = 0x6E4;
+constexpr uint32_t kSound3DManager = 0x6BC; // nw4r::snd::Sound3DManager: +0xC count, +0x10 list sentinel
+constexpr uint32_t kSoundMgrParam = 0x8BC;  // a float UpdatePlayerMatrix reads from the sound manager
+// Only the listener array and that float are read through the sound manager pointer, so the extra
+// listeners live in a small block, and the "shadow" manager address is the block minus 0x6E4.
+constexpr uint32_t kListenerBlockSize = 0x1E0;
+constexpr uint32_t kListenerSize = 88;
+constexpr uint32_t kListenerLink = 80; // ut::Link: +0 next, +4 prev
+constexpr uint32_t kRaceMgrScreenCount = 0x4C; // u8
+constexpr uint32_t kRaceMgrScreenData = 0x84;   // listener matrices and positions, through +0x175
+constexpr uint32_t kRaceMgrScreenDataEnd = 0x178;
+constexpr uint32_t kCameraArray = 0x18;
+
+uint32_t g_audioRaceMgr = 0;
+uint32_t g_shadowSoundMgr = 0;
+bool g_extraListenersReady = false;
+uint32_t g_extraListeners = 0; // how many of the shadow listeners follow a camera (0 = none)
+constexpr uint32_t kRaceMgrPositions = 0x144; // per-screen listener positions (Vec3), read for the pan
+std::array<uint32_t, 12> g_extraPositions{};  // the same for screens 4-7
+
+bool ExtraAudioDisabled() {
+    static const bool off = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    return off;
+}
+
+uint32_t ExtraListener(uint32_t i) { return g_shadowSoundMgr + kSoundListeners + i * kListenerSize; }
+
+// Called right after Audio::RaceMgr::__ct, while the race heap takes allocations normally (not
+// from the per-frame update, where the game's heap refuses them).
+void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr) {
+    g_audioRaceMgr = 0;
+    g_shadowSoundMgr = 0;
+    g_extraListenersReady = false;
+    if (!g_state.active || g_state.screens <= 4 || ExtraAudioDisabled()) {
+        return;
+    }
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = kListenerBlockSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t block = ctx->gpr[3];
+    RestoreRegisters(ctx, regs);
+    if (!IsGuestPointer(block)) {
+        RT_LOGF("eight-view", "audio: could not allocate the extra listeners%c", 10);
+        return;
+    }
+    g_shadowSoundMgr = block - kSoundListeners;
+    g_audioRaceMgr = raceMgr;
+}
+
+// Distance squared from a listener to a world position: the listener holds its camera's view matrix.
+float ListenerDistanceSq(uint32_t listener, float x, float y, float z) {
+    float d = 0.0f;
+    for (uint32_t row = 0; row < 3; ++row) {
+        const uint32_t m = listener + row * 16;
+        const float v = Memory::ReadFloat32(m) * x + Memory::ReadFloat32(m + 4) * y + Memory::ReadFloat32(m + 8) * z +
+                        Memory::ReadFloat32(m + 12);
+        d += v * v;
+    }
+    return d;
+}
+} // namespace
+
+// Audio::RaceMgr::UpdatePlayerMatrix(raceMgr).
+extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
+    const uint32_t raceMgr = ctx->gpr[3];
+    const SavedRegs before = SaveRegisters(ctx);
+    MKW_GUEST_NEXT(80711198)(ctx);
+    g_extraListeners = 0;
+    if (!g_state.active || g_state.screens <= 4 || ExtraAudioDisabled()) {
+        return;
+    }
+    const uint32_t soundMgr = Memory::Read32(kSoundMgrPtr);
+    const uint32_t cameraMgr = Memory::Read32(kRaceCameraMgrPtr);
+    const uint32_t cameras = IsGuestPointer(cameraMgr) ? Memory::Read32(cameraMgr + kCameraArray) : 0;
+    const uint32_t extra = std::min(g_state.screens - 4, 4u);
+    if (!IsGuestPointer(soundMgr) || !IsGuestPointer(cameras)) {
+        return;
+    }
+    for (uint32_t i = 0; i < extra; ++i) {
+        if (!IsGuestPointer(Memory::Read32(cameras + (4 + i) * 4))) {
+            static bool s_warned = false;
+            if (!s_warned) {
+                s_warned = true;
+                RT_LOGF("eight-view", "audio: no camera for screen %u; screens 4-7 get no listener%c", 4 + i, 10);
+            }
+            return;
+        }
+    }
+    const SavedRegs after = SaveRegisters(ctx);
+    if (raceMgr != g_audioRaceMgr || g_shadowSoundMgr == 0) {
+        return;
+    }
+    if (!g_extraListenersReady) { // copies of listeners 0-3 (their settings), not linked into any list
+        for (uint32_t i = 0; i < 4; ++i) {
+            for (uint32_t off = 0; off < kListenerSize; off += 4) {
+                Memory::Write32(ExtraListener(i) + off, Memory::Read32(soundMgr + kSoundListeners + i * kListenerSize + off));
+            }
+            Memory::Write32(ExtraListener(i) + kListenerLink, 0);
+            Memory::Write32(ExtraListener(i) + kListenerLink + 4, 0);
+        }
+        g_extraListenersReady = true;
+        RT_LOGF("eight-view", "audio: %u extra 3D listeners for screens 4-%u%c", extra, 3 + extra, 10);
+    }
+    Memory::Write32(g_shadowSoundMgr + kSoundMgrParam, Memory::Read32(soundMgr + kSoundMgrParam));
+
+    // Second pass over cameras 4.. into the shadow listeners; RaceMgr's per-screen data is put back.
+    std::array<uint32_t, (kRaceMgrScreenDataEnd - kRaceMgrScreenData) / 4> saved{};
+    for (uint32_t i = 0; i < saved.size(); ++i) {
+        saved[i] = Memory::Read32(raceMgr + kRaceMgrScreenData + i * 4);
+    }
+    const uint8_t count = Memory::Read8(raceMgr + kRaceMgrScreenCount);
+    Memory::Write8(raceMgr + kRaceMgrScreenCount, static_cast<uint8_t>(extra));
+    Memory::Write32(cameraMgr + kCameraArray, cameras + 4 * 4);
+    Memory::Write32(kSoundMgrPtr, g_shadowSoundMgr);
+    RestoreRegisters(ctx, before);
+    MKW_GUEST_NEXT(80711198)(ctx);
+    for (uint32_t i = 0; i < extra * 3; ++i) { // the spectator cameras' positions, for the pan
+        g_extraPositions[i] = Memory::Read32(raceMgr + kRaceMgrPositions + i * 4);
+    }
+    Memory::Write32(kSoundMgrPtr, soundMgr);
+    Memory::Write32(cameraMgr + kCameraArray, cameras);
+    Memory::Write8(raceMgr + kRaceMgrScreenCount, count);
+    for (uint32_t i = 0; i < saved.size(); ++i) {
+        Memory::Write32(raceMgr + kRaceMgrScreenData + i * 4, saved[i]);
+    }
+    RestoreRegisters(ctx, after);
+    g_extraListeners = extra;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80711198, Audio_RaceMgr_UpdatePlayerMatrix_80711198,
+                           "Audio_RaceMgr_UpdatePlayerMatrix_80711198");
+
+namespace {
+// Listener list surgery shared by the mixing and priority hooks. The nw4r Sound3DManager's listener
+// list (+0xC count, +0x10 sentinel; a listener's node at +0x50) normally holds the four screen
+// listeners. For one engine call it can be pointed at four other listeners, then put back.
+struct ListSnapshot {
+    uint32_t manager = 0;
+    std::array<uint32_t, 8> nodes{};
+    std::array<std::pair<uint32_t, uint32_t>, 9> links{};
+    uint32_t count = 0;
+};
+
+uint32_t ListenerAt(uint32_t soundMgr, uint32_t index) {
+    return index < 4 ? soundMgr + kSoundListeners + index * kListenerSize : ExtraListener(index - 4);
+}
+
+ListSnapshot RelinkListeners(uint32_t manager, uint32_t soundMgr, const std::array<uint32_t, 4>& chosen) {
+    ListSnapshot snap;
+    snap.manager = manager;
+    snap.count = 4 + g_extraListeners;
+    const uint32_t sentinel = manager + 0x10;
+    for (uint32_t i = 0; i < snap.count; ++i) {
+        snap.nodes[i] = ListenerAt(soundMgr, i) + kListenerLink;
+        snap.links[i] = {Memory::Read32(snap.nodes[i]), Memory::Read32(snap.nodes[i] + 4)};
+    }
+    snap.links[8] = {Memory::Read32(sentinel), Memory::Read32(sentinel + 4)};
+    uint32_t prev = sentinel;
+    for (const uint32_t index : chosen) {
+        const uint32_t node = ListenerAt(soundMgr, index) + kListenerLink;
+        Memory::Write32(prev, node);
+        Memory::Write32(node + 4, prev);
+        prev = node;
+    }
+    Memory::Write32(prev, sentinel);
+    Memory::Write32(sentinel + 4, prev);
+    return snap;
+}
+
+void RestoreListeners(const ListSnapshot& snap) {
+    for (uint32_t i = 0; i < snap.count; ++i) {
+        Memory::Write32(snap.nodes[i], snap.links[i].first);
+        Memory::Write32(snap.nodes[i] + 4, snap.links[i].second);
+    }
+    Memory::Write32(snap.manager + 0x10, snap.links[8].first);
+    Memory::Write32(snap.manager + 0x14, snap.links[8].second);
+}
+
+// Whether the 8-listener mixing applies to this call: 8 screens, 4 of them human, extra listeners up.
+bool FullListenerSet(uint32_t manager, uint32_t soundMgr) {
+    return g_state.active && g_state.screens == 8 && g_state.nativeScreens == 4 && g_extraListeners == 4 &&
+           !ExtraAudioDisabled() && IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
+           IsGuestPointer(g_audioRaceMgr) && Memory::Read32(manager + 0xC) == 4;
+}
+
+// Stereo placement: screens in the left two columns of the 4x2 grid are heard on the left, the right
+// two on the right. MKW_EIGHT_VIEW_AUDIO_SPLIT=0..100 sets how far (percent, default 100: hard left
+// and right, as the game itself pans split-screen voice outputs; 0 = centred).
+float StereoSplit() {
+    static const float split = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_SPLIT");
+        const long percent = v != nullptr ? std::strtol(v, nullptr, 10) : 100;
+        return static_cast<float>(std::clamp(percent, 0L, 100L)) / 100.0f;
+    }();
+    return split;
+}
+
+constexpr uint32_t kAmbientVoiceOuts = 0x1C; // SoundAmbientParam: 4 voice outputs of 24 bytes
+constexpr uint32_t kVoiceOutSize = 24;       // +0 volume, +4 pitch, +8 pan, ...
+constexpr uint32_t kAmbientSize = kAmbientVoiceOuts + 4 * kVoiceOutSize;
+
+// MKW_EIGHT_VIEW_AUDIOLOG=1 (developer aid): every 2000 sound updates, how many were heard by a
+// spectator screen's listener, and how many only by one (silent with the game's four listeners).
+uint32_t g_audioCalls = 0;
+uint32_t g_audioSpectatorHeard = 0;
+uint32_t g_audioSpectatorOnly = 0;
+} // namespace
+
+// Audio::Engine3D::UpdateAmbientParam(engine, sound3DManager, actorParam (+0: position), soundId,
+// updateFlags, ambientParam). The engine gives each listener in the list one voice output, and the
+// race's split-screen setup hard-pans voice output k to its screen's side; outputs on one side add up.
+//
+// With 8 screens the engine runs twice: once for listeners 0-3 (screens 0-3), once with the list
+// pointed at the extra listeners and RaceMgr's per-slot positions (read for the pan and Doppler)
+// swapped for the spectator cameras' (screens 4-7). The 8 results are folded into two outputs: left
+// (screens in columns 1-2: volumes summed, capped at 1, pitch and the other fields from the loudest)
+// and right (columns 3-4). The other two outputs are silenced. Every listener is heard and the
+// engine never sees more than four.
+extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[4];
+    const uint32_t ambient = ctx->gpr[8];
+    const uint32_t soundMgr = Memory::Read32(kSoundMgrPtr);
+    if (!FullListenerSet(manager, soundMgr) || !IsGuestPointer(ambient)) {
+        MKW_GUEST_NEXT(806F6DF4)(ctx);
+        return;
+    }
+    const SavedRegs before = SaveRegisters(ctx);
+    std::array<uint32_t, kAmbientSize / 4> passA{};
+    std::array<uint32_t, kAmbientSize / 4> passB{};
+    std::array<uint32_t, kAmbientSize / 4> input{};
+    for (uint32_t w = 0; w < input.size(); ++w) {
+        input[w] = Memory::Read32(ambient + w * 4);
+    }
+
+    MKW_GUEST_NEXT(806F6DF4)(ctx); // screens 0-3
+    const SavedRegs after = SaveRegisters(ctx);
+    for (uint32_t w = 0; w < passA.size(); ++w) {
+        passA[w] = Memory::Read32(ambient + w * 4);
+        Memory::Write32(ambient + w * 4, input[w]); // the engine may read what it is given
+    }
+
+    const ListSnapshot snap = RelinkListeners(manager, soundMgr, {4, 5, 6, 7});
+    std::array<uint32_t, 12> positions{};
+    for (uint32_t w = 0; w < 12; ++w) {
+        positions[w] = Memory::Read32(g_audioRaceMgr + kRaceMgrPositions + w * 4);
+        Memory::Write32(g_audioRaceMgr + kRaceMgrPositions + w * 4, g_extraPositions[w]);
+    }
+    RestoreRegisters(ctx, before);
+    MKW_GUEST_NEXT(806F6DF4)(ctx); // screens 4-7
+    for (uint32_t w = 0; w < 12; ++w) {
+        Memory::Write32(g_audioRaceMgr + kRaceMgrPositions + w * 4, positions[w]);
+    }
+    RestoreListeners(snap);
+    for (uint32_t w = 0; w < passB.size(); ++w) {
+        passB[w] = Memory::Read32(ambient + w * 4);
+    }
+    RestoreRegisters(ctx, after);
+
+    // Fold the 8 voice outputs into left and right.
+    const auto outWord = [&](const std::array<uint32_t, kAmbientSize / 4>& pass, uint32_t slot, uint32_t field) {
+        return pass[(kAmbientVoiceOuts + slot * kVoiceOutSize) / 4 + field];
+    };
+    const auto asFloat = [](uint32_t bits) {
+        float f;
+        std::memcpy(&f, &bits, 4);
+        return f;
+    };
+    float sum[2] = {0.0f, 0.0f};
+    float loudest[2] = {-1.0f, -1.0f};
+    int loudestScreen[2] = {-1, -1};
+    float maxA = 0.0f;
+    float maxB = 0.0f;
+    for (uint32_t screen = 0; screen < 8; ++screen) {
+        const auto& pass = screen < 4 ? passA : passB;
+        const float volume = std::max(0.0f, asFloat(outWord(pass, screen & 3u, 0)));
+        const uint32_t side = (screen & 3u) < 2 ? 0u : 1u;
+        sum[side] += volume;
+        if (volume > loudest[side]) {
+            loudest[side] = volume;
+            loudestScreen[side] = static_cast<int>(screen);
+        }
+        (screen < 4 ? maxA : maxB) = std::max(screen < 4 ? maxA : maxB, volume);
+    }
+    // The fields before the voice outputs (overall volume, pitch, ...) from the louder pass.
+    const auto& header = maxB > maxA ? passB : passA;
+    for (uint32_t w = 0; w < kAmbientVoiceOuts / 4; ++w) {
+        Memory::Write32(ambient + w * 4, header[w]);
+    }
+    const float split = StereoSplit();
+    for (uint32_t slot = 0; slot < 4; ++slot) {
+        const uint32_t side = slot & 1u; // slots 0, 2 left; 1, 3 right
+        const int screen = loudestScreen[side];
+        const auto& pass = screen < 4 ? passA : passB;
+        const uint32_t from = static_cast<uint32_t>(screen) & 3u;
+        const uint32_t base = ambient + kAmbientVoiceOuts + slot * kVoiceOutSize;
+        for (uint32_t field = 0; field < kVoiceOutSize / 4; ++field) {
+            Memory::Write32(base + field * 4, outWord(pass, from, field));
+        }
+        Memory::WriteFloat32(base + 0, slot < 2 ? std::min(1.0f, sum[side]) : 0.0f);
+        Memory::WriteFloat32(base + 8, (side == 0 ? -1.0f : 1.0f) * split);
+    }
+
+    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
+    if (s_log) {
+        if (maxB > 0.001f) {
+            ++g_audioSpectatorHeard;
+            if (maxA <= 0.001f) {
+                ++g_audioSpectatorOnly;
+            }
+        }
+        if (++g_audioCalls % 2000 == 0) {
+            RT_LOGF("eight-view", "audio: of the last 2000 sound updates %u reached a spectator listener, %u only one%c",
+                    g_audioSpectatorHeard, g_audioSpectatorOnly, 10);
+            g_audioSpectatorHeard = 0;
+            g_audioSpectatorOnly = 0;
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F6DF4, Audio_Engine3D_UpdateAmbientParam_806f6df4,
+                           "Audio_Engine3D_UpdateAmbientParam_806f6df4");
+
+// nw4r::snd::Sound3DManager::detail_GetAmbientPriority(manager, actorParam (+0: position), soundId).
+// When voices run short, a sound's priority drops with its distance to the nearest listener. Answer
+// it for the nearest four listeners out of all eight, so sounds near a spectator screen keep theirs.
+extern "C" void Sound3DManager_GetAmbientPriority_8009da00(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    const uint32_t actor = ctx->gpr[4];
+    const uint32_t soundMgr = Memory::Read32(kSoundMgrPtr);
+    if (!FullListenerSet(manager, soundMgr) || !IsGuestPointer(actor)) {
+        MKW_GUEST_NEXT(8009DA00)(ctx);
+        return;
+    }
+    const float x = Memory::ReadFloat32(actor);
+    const float y = Memory::ReadFloat32(actor + 4);
+    const float z = Memory::ReadFloat32(actor + 8);
+    std::array<uint32_t, 8> order{0, 1, 2, 3, 4, 5, 6, 7};
+    std::array<float, 8> distance{};
+    for (uint32_t i = 0; i < 8; ++i) {
+        distance[i] = ListenerDistanceSq(ListenerAt(soundMgr, i), x, y, z);
+    }
+    std::partial_sort(order.begin(), order.begin() + 4, order.end(),
+                      [&](uint32_t a, uint32_t b) { return distance[a] < distance[b]; });
+    if (order[0] < 4 && order[1] < 4 && order[2] < 4 && order[3] < 4) {
+        MKW_GUEST_NEXT(8009DA00)(ctx);
+        return;
+    }
+    const ListSnapshot snap = RelinkListeners(manager, soundMgr, {order[0], order[1], order[2], order[3]});
+    MKW_GUEST_NEXT(8009DA00)(ctx);
+    RestoreListeners(snap);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8009DA00, Sound3DManager_GetAmbientPriority_8009da00,
+                           "Sound3DManager_GetAmbientPriority_8009da00");
+
+
+// ---- Out-of-bounds wipe ------------------------------------------------------------------------
+// When a racer goes out of bounds (Kart::Link::StartOobWipe) its screen closes and opens with a
+// black blinds wipe. The wipes are their own page (Pages::Wipe): one WipeControl per human screen
+// (screen index at +0x174), whose layout covers that screen's quarter of the TV in the game's 2x2
+// grid. In 8-view mode that quarter is two cells, so one racer's fall blacked out a neighbour too.
+//
+// The quarter comes from the child panes (the control's root pane sits at the origin), and the
+// layout is animated and its matrices recomputed inside LayoutUIControl::Draw, just before
+// MainLayout::Draw (USA 0x805D2B7C). So the fix is in MainLayout::Draw: for a wipe control, every
+// pane's global matrix (+0x84) is mapped from the quarter onto the screen's cell (half the width,
+// the same height) for the draw, and put back after it.
+namespace {
+constexpr uint32_t kWipeScreen = 0x174;
+constexpr uint32_t kMainLayoutInCtrl = 0xA8; // LayoutUIControl -> MainLayout
+constexpr uint32_t kPaneGlobalMtx = 0x84;    // nw4r::lyt::Pane: Mtx34 global matrix
+
+std::vector<std::pair<uint32_t, uint32_t>> g_wipeControls; // control, screen
+int32_t g_wipeTarget = -1;   // while a wipe control is redrawn for a spectator screen: that screen
+bool g_wipeRedrawing = false; // WipeControl::OnUpdate calls made for the redraw leave the list alone
+
+void CollectPanes(uint32_t pane, int depth, std::vector<uint32_t>& out) {
+    if (!IsGuestPointer(pane) || depth > 8 || out.size() > 512) {
+        return;
+    }
+    out.push_back(pane);
+    const uint32_t count = Memory::Read32(pane + kPaneChildCount);
+    if (count > 64) {
+        return;
+    }
+    const uint32_t head = pane + kPaneChildHead;
+    uint32_t node = Memory::Read32(head);
+    for (uint32_t i = 0; i < count && node != head && IsGuestPointer(node); ++i) {
+        CollectPanes(node - 4, depth + 1, out);
+        node = Memory::Read32(node);
+    }
+}
+} // namespace
+
+// WipeControl::OnUpdate: remember which controls are wipes, and for which screen.
+extern "C" void WipeControl_OnUpdate_80651d8c(CpuContext* ctx) {
+    const uint32_t ctrl = ctx->gpr[3];
+    MKW_GUEST_NEXT(80651D8C)(ctx);
+    if (g_wipeRedrawing) {
+        return;
+    }
+    const uint32_t screen = Memory::Read32(ctrl + kWipeScreen);
+    for (auto& [c, s] : g_wipeControls) {
+        if (c == ctrl) {
+            s = screen;
+            return;
+        }
+    }
+    if (g_wipeControls.size() < 16) {
+        g_wipeControls.emplace_back(ctrl, screen);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80651D8C, WipeControl_OnUpdate_80651d8c, "WipeControl_OnUpdate_80651d8c");
+
+// MainLayout::Draw(mainLayout), called by LayoutUIControl::Draw with the control's MainLayout.
+extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    if (!g_state.active || g_state.screens != 8 || g_state.nativeScreens < 3 || g_wipeControls.empty()) {
+        MKW_GUEST_NEXT(805E9268)(ctx);
+        return;
+    }
+    const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
+    uint32_t screen = 0xFFFFFFFFu;
+    for (const auto& [c, s] : g_wipeControls) {
+        if (c == ctrl) {
+            screen = s;
+        }
+    }
+    const uint32_t root = Memory::Read32(ctrl + kCtrlRootPane);
+    if (screen >= 4 || screen >= g_state.nativeScreens || !IsGuestPointer(root)) {
+        MKW_GUEST_NEXT(805E9268)(ctx);
+        return;
+    }
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 228.0f;
+    const float quadX = (screen & 1u) ? 0.0f : -halfW;
+    const float quadTop = (screen < 2) ? halfH : 0.0f;
+    const uint32_t target = g_wipeTarget >= 0 ? static_cast<uint32_t>(g_wipeTarget) : screen;
+    const float cellX = -halfW + static_cast<float>(target & 3u) * halfW / 2.0f;
+    const float cellTop = target < 4 ? halfH : 0.0f;
+    const float sx = 0.5f; // cell width / quarter width
+    const float bx = cellX - sx * quadX;
+    const float by = cellTop - quadTop;
+
+    std::vector<uint32_t> panes;
+    CollectPanes(root, 0, panes);
+    std::vector<std::array<uint32_t, 12>> saved(panes.size());
+    for (size_t i = 0; i < panes.size(); ++i) {
+        const uint32_t m = panes[i] + kPaneGlobalMtx;
+        for (uint32_t k = 0; k < 12; ++k) {
+            saved[i][k] = Memory::Read32(m + k * 4);
+        }
+        for (uint32_t k = 0; k < 4; ++k) { // row 0 (x) scaled, then offset
+            Memory::WriteFloat32(m + k * 4, Memory::ReadFloat32(m + k * 4) * sx);
+        }
+        Memory::WriteFloat32(m + 12, Memory::ReadFloat32(m + 12) + bx);
+        Memory::WriteFloat32(m + 28, Memory::ReadFloat32(m + 28) + by); // row 1 translation
+    }
+    MKW_GUEST_NEXT(805E9268)(ctx);
+    for (size_t i = 0; i < panes.size(); ++i) {
+        for (uint32_t k = 0; k < 12; ++k) {
+            Memory::Write32(panes[i] + kPaneGlobalMtx + k * 4, saved[i][k]);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805E9268, MainLayout_Draw_805e9268, "MainLayout_Draw_805e9268");
+
+// LayoutUIControl::Draw(control, pass). After a wipe control draws for its own screen, it is drawn
+// again for each spectator screen that borrows its layout: a wipe holds no state of its own (its
+// update sets the animation from the racer's out-of-bounds progress, Kart +0x90/+0x98), so the
+// control is pointed at the spectator screen (+0x174; the spectator screens' HUD player ids are set
+// in the race scenario), updated, drawn into that screen's cell, then pointed back and updated again.
+extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
+    const uint32_t ctrl = ctx->gpr[3];
+    const SavedRegs regs = SaveRegisters(ctx);
+    MKW_GUEST_NEXT(8063DB84)(ctx);
+    if (g_wipeRedrawing || !HudForSpectators() || g_state.nativeScreens < 3) {
+        return;
+    }
+    int32_t own = -1;
+    for (const auto& [c, screen] : g_wipeControls) {
+        if (c == ctrl) {
+            own = static_cast<int32_t>(screen);
+        }
+    }
+    if (own < 0 || own >= static_cast<int32_t>(g_state.nativeScreens)) {
+        return;
+    }
+    const SavedRegs after = SaveRegisters(ctx);
+    g_wipeRedrawing = true;
+    for (uint32_t j = g_state.nativeScreens; j < g_state.screens; ++j) {
+        if (QuadrantOf(j) != static_cast<uint32_t>(own)) {
+            continue;
+        }
+        Memory::Write32(ctrl + kWipeScreen, j);
+        RestoreRegisters(ctx, regs);
+        MKW_GUEST_NEXT(80651D8C)(ctx); // WipeControl::OnUpdate for the spectated racer
+        g_wipeTarget = static_cast<int32_t>(j);
+        RestoreRegisters(ctx, regs);
+        MKW_GUEST_NEXT(8063DB84)(ctx);
+        g_wipeTarget = -1;
+    }
+    Memory::Write32(ctrl + kWipeScreen, static_cast<uint32_t>(own));
+    RestoreRegisters(ctx, regs);
+    MKW_GUEST_NEXT(80651D8C)(ctx); // back to its own racer
+    g_wipeRedrawing = false;
+    RestoreRegisters(ctx, after);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8063DB84, LayoutUIControl_Draw_8063db84, "LayoutUIControl_Draw_8063db84");
+
+
+
+// ---- Item warning sounds for 8 screens --------------------------------------------------------
+// Audio::ItemWarningMgr (the "item incoming" warning) keeps one 12-byte ItemWarning per screen, a
+// fixed array of four at +0x14 (each: +0 u8 screen, -1 when unused; +8 nw4r SoundHandle). Its Init
+// takes the race's screen count and sets up one warning per screen, and GetItemWarning(screen) has
+// no bound, so with 8 screens warnings 4-7 lived past the end of the 68-byte object: their sound
+// handles were attached to sounds from inside whatever the heap put next, and those sounds later
+// read and cleared "their" handle there (memory corruption; seen as bad pointers in SeqSound).
+//
+// So while CreateInstance runs its allocation grows to eight warnings, the four extra ones are
+// constructed like the game's (ItemWarning::ItemWarning: screen -1, no sound), and the manager's
+// destructor, which destroys four, first destroys the extra four (detaching their sounds).
+namespace {
+constexpr uint32_t kItemWarnings = 0x14;
+constexpr uint32_t kItemWarningSize = 12;
+constexpr uint32_t kItemWarningMgrSize = 68; // what CreateInstance allocates: 4 warnings
+constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + 8 * kItemWarningSize;
+bool g_growItemWarningMgr = false;
+uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
+} // namespace
+
+// operator new: only changes the ItemWarningMgr allocation, while CreateInstance runs.
+extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
+    if (g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize) {
+        g_growItemWarningMgr = false;
+        ctx->gpr[3] = kItemWarningMgrSize8;
+    }
+    MKW_GUEST_NEXT(80229DCC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229dcc");
+
+// Audio::ItemWarningMgr::CreateInstance (USA 0x80714148): returns the instance, made on first call.
+extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
+    const bool grow = g_state.active && g_state.screens > 4;
+    g_growItemWarningMgr = grow;
+    MKW_GUEST_NEXT(806F7EE8)(ctx);
+    const bool grown = grow && !g_growItemWarningMgr; // the allocation happened and was grown
+    g_growItemWarningMgr = false;
+    const uint32_t mgr = ctx->gpr[3];
+    if (!grown || !IsGuestPointer(mgr)) {
+        return;
+    }
+    for (uint32_t i = 4; i < 8; ++i) {
+        const uint32_t warning = mgr + kItemWarnings + i * kItemWarningSize;
+        Memory::Write8(warning, 0xFF);
+        Memory::Write32(warning + 8, 0);
+    }
+    g_itemWarningMgr8 = mgr;
+    RT_LOGF("eight-view", "item warnings: room for 8 screens%c", 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
+                           "ItemWarningMgr_CreateInstance_806f7ee8");
+
+// Audio::ItemWarningMgr::~ItemWarningMgr(mgr, flags) (USA 0x8071430C).
+extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
+    const uint32_t mgr = ctx->gpr[3];
+    if (mgr != 0 && mgr == g_itemWarningMgr8) {
+        g_itemWarningMgr8 = 0;
+        const SavedRegs regs = SaveRegisters(ctx);
+        for (uint32_t i = 4; i < 8; ++i) {
+            ctx->gpr[3] = mgr + kItemWarnings + i * kItemWarningSize;
+            ctx->gpr[4] = 0; // destroy only, no delete
+            MKW_GUEST_FUNC(806F7F70)(ctx); // ItemWarning::~ItemWarning (detaches its sound)
+        }
+        RestoreRegisters(ctx, regs);
+    }
+    MKW_GUEST_NEXT(806F80AC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F80AC, ItemWarningMgr_dt_806f80ac, "ItemWarningMgr_dt_806f80ac");

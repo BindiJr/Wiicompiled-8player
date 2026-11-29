@@ -1,4 +1,4 @@
-#include "boot_race.h"
+﻿#include "boot_race.h"
 
 #include "abi_bridge.h"
 #include "guest_abi/guest_region.h"
@@ -32,6 +32,7 @@ constexpr uint32_t kPlayerCount = 12;
 constexpr uint32_t kSettingsOffset = 0xB48;
 
 constexpr uint32_t kSectionPadOffset = 0x34;
+constexpr uint32_t kSectionPadNewId = 0x8; // slot 0's new controller id
 constexpr uint32_t kGlobalContextOffset = 0x98;      // SectionMgr -> GlobalContext*
 constexpr uint32_t kGlobalContextLocalPlayers = 0x124; // u32, set by the multiplayer menus
 constexpr uint32_t kFirstGcnControllerId = 0x124;
@@ -64,6 +65,51 @@ constexpr std::array<Racer, 12> kRacers{{
 std::optional<uint32_t> g_course;
 bool g_cpuDriven = false;
 uint32_t g_localPlayers = 1; // --race-players=N: racers 0..N-1 are local (CPU driven)
+bool g_humanFirst = false;    // --race-human: racer 0 keeps the controller, the other locals are CPU driven
+
+bool IsRam(uint32_t p) { return p >= 0x80000000u && p < 0x81800000u; }
+
+// Kart::Link (KartObjectProxy) -> accessor -> parameters, player index at +0x10; -1 if unreadable.
+int LinkPlayerId(uint32_t link) {
+    const uint32_t accessor = IsRam(link) ? Memory::Read32(link) : 0;
+    const uint32_t params = IsRam(accessor) ? Memory::Read32(accessor) : 0;
+    return IsRam(params) ? Memory::Read8(params + 0x10) : -1;
+}
+
+bool IsHumanRacer(int playerId) { return g_humanFirst && playerId == 0; }
+
+// Kart::Link -> accessor -> settings (+4), flags at +0x14: bit 1 marks a local racer.
+bool LinkIsLocal(uint32_t link) {
+    const uint32_t accessor = IsRam(link) ? Memory::Read32(link) : 0;
+    const uint32_t settings = IsRam(accessor) ? Memory::Read32(accessor + 4) : 0;
+    return IsRam(settings) && (Memory::Read32(settings + 0x14) & 2u) != 0;
+}
+
+// MKW_HUMAN_PLAYERS=N (1-3): in a race started from the menus, only the first N local players drive
+// with their controllers; the other local players are driven by the CPU (their screens stay).
+int HumanPlayerLimit() {
+    static const int limit = [] {
+        const char* v = std::getenv("MKW_HUMAN_PLAYERS");
+        const int n = v != nullptr ? std::atoi(v) : 0;
+        if (n >= 1 && n <= 3) {
+            RT_LOGF("boot-race", "local players %d and up are driven by the CPU (MKW_HUMAN_PLAYERS=%d)%c", n + 1, n,
+                    10);
+            return n;
+        }
+        return 0;
+    }();
+    return limit;
+}
+
+// Whether a racer is driven by the CPU although the game set it up as a local player.
+bool CpuDrivesLocal(uint32_t link) {
+    const int playerId = LinkPlayerId(link);
+    if (g_cpuDriven) {
+        return !IsHumanRacer(playerId);
+    }
+    const int limit = HumanPlayerLimit();
+    return limit > 0 && playerId >= limit && LinkIsLocal(link);
+}
 
 uint32_t ParseCourse(std::string_view text) {
     int base = 10;
@@ -103,6 +149,46 @@ void SetUpMenuScenario(uint32_t course) {
     Memory::Write32(settings + 0x28, 0);
 }
 
+// Input::Manager: real controller holders at +4 (236 bytes each), GameCube controllers at +0x3BA0
+// (176 bytes each). Each frame SectionPad::Update asks a slot's holder which controller it has and
+// recomputes the slot's id from it ((port + 1) << 8 | 0x24 for a GameCube pad); the slot stays live
+// only while that matches. Joining from the menus attaches the controller that pressed A to the
+// holder (Input::Manager::ConnectController, USA 0x8051FA48). The boot skips the menus and the
+// holders are reset when the race section starts, so the attach is done in SectionPad::Update.
+constexpr uint32_t kGcnControllers = 0x3BA0;
+constexpr uint32_t kHolderController = 8; // the controller SectionPad reads the id from
+
+bool AttachesController() { return g_course.has_value() && (!g_cpuDriven || g_humanFirst); }
+
+// Attaches GameCube port 1 to holder 0 the way ConnectController does, if it is not attached.
+void AttachFirstGcnController(CpuContext* ctx) {
+    const uint32_t inputMgr = Memory::Read32(MKW_GADDR(809BD70C));
+    if (!IsRam(inputMgr) && (inputMgr < 0x90000000u || inputMgr >= 0x94000000u)) {
+        return;
+    }
+    const uint32_t holder = inputMgr + 4;
+    const uint32_t controller = inputMgr + kGcnControllers;
+    if (Memory::Read32(holder + kHolderController) == controller) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = holder;
+    ctx->gpr[4] = controller;
+    ctx->gpr[5] = 0;
+    MKW_GUEST_FUNC(80521554)(ctx); // RealControllerHolder::SetController
+    Memory::Write32(holder + 12, Memory::Read32(holder + 4));
+    ctx->gpr[3] = holder + 200;
+    ctx->gpr[4] = Memory::Read32(holder + 4);
+    MKW_GUEST_FUNC(80522364)(ctx);
+    *ctx = saved;
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        RT_LOGF("boot-race", "GameCube port 1 attached to player 1 (controller %08X, wanted %08X)%c",
+                Memory::Read32(holder + kHolderController), controller, 10);
+    }
+}
+
 } // namespace
 
 namespace BootRace {
@@ -119,6 +205,10 @@ bool ParseArgument(std::string_view arg) {
         if (!g_course) {
             g_course = kLuigiCircuit;
         }
+        return true;
+    }
+    if (arg == "--race-human") {
+        g_humanFirst = true;
         return true;
     }
     if (arg == "--race-cpu") {
@@ -158,7 +248,7 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
     consumed = true;
     SetUpMenuScenario(*g_course);
 
-    if (!g_cpuDriven) {
+    if (!g_cpuDriven || g_humanFirst) {
         const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
         if (sectionMgr == 0) {
             throw std::runtime_error("--race: SectionMgr instance is not set at SectionMgr::Init");
@@ -166,11 +256,16 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
         ctx->gpr[3] = sectionMgr + kSectionPadOffset;
         ctx->gpr[4] = 0;
         ctx->gpr[5] = kFirstGcnControllerId;
-        MKW_GUEST_FUNC(8061B490)(ctx);
+        MKW_GUEST_FUNC(8061B490)(ctx); // SectionPad::SetID: the slot's current controller id
+        // A slot is {current id, new id, status, controller holder}. SectionPad::GetControllerHolder
+        // only hands out the holder when the current and new ids match (as after joining from the
+        // menus), so set the new id too; without it the racer has no controller ("communication
+        // with the controller has been interrupted").
+        Memory::Write32(sectionMgr + kSectionPadOffset + kSectionPadNewId, kFirstGcnControllerId);
     }
 
     RT_LOGF("boot-race", "booting into VS with %u local racer(s) on course 0x%02X%s\n", g_localPlayers, *g_course,
-            g_cpuDriven ? " (CPU driven)" : "");
+            !g_cpuDriven ? "" : g_humanFirst ? " (racer 1 on the controller, the rest CPU driven)" : " (CPU driven)");
     uint32_t section = kSectionP1Vs;
     // Developer override for finding other race sections (e.g. the multiplayer VS ones).
     if (const char* text = std::getenv("MKW_BOOT_SECTION"); text != nullptr) {
@@ -197,9 +292,15 @@ extern "C" void RacedataScenario_InitScreens_8052f4e8(CpuContext* ctx) {
     MKW_GUEST_NEXT(8052F4E8)(ctx);
     for (uint32_t i = 0; i < kPlayerCount; ++i) {
         const uint32_t player = players + i * kPlayerSize;
-        if (Memory::Read32(player + kPlayerTypeOffset) == kPlayerRealLocal) {
+        if (Memory::Read32(player + kPlayerTypeOffset) == kPlayerRealLocal && !IsHumanRacer(static_cast<int>(i))) {
             Memory::Write8(player + kPlayerControllerChannelOffset, channels[i]);
         }
+    }
+    for (uint32_t i = 0; i < g_localPlayers; ++i) {
+        const uint32_t player = players + i * kPlayerSize;
+        RT_LOGF("boot-race", "racer %u: type %u, controller channel %u%s%c", i + 1,
+                Memory::Read32(player + kPlayerTypeOffset), Memory::Read8(player + kPlayerControllerChannelOffset),
+                IsHumanRacer(static_cast<int>(i)) ? " (on the controller)" : "", 10);
     }
     // The multiplayer menus record the local player count in the global context (+0x124). The
     // race name balloons read it: with more than one local player a human racer is labelled with
@@ -212,10 +313,11 @@ extern "C" void RacedataScenario_InitScreens_8052f4e8(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8052F4E8, RacedataScenario_InitScreens_8052f4e8, "RacedataScenario_InitScreens_8052f4e8");
 
-// KartAIController::IsCPU
+// KartAIController::IsCPU (+4: the racer's Kart::Link)
 extern "C" void KartAIController_IsCPU_8072624c(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3];
     MKW_GUEST_FUNC(8072624C)(ctx);
-    if (g_cpuDriven) {
+    if (CpuDrivesLocal(Memory::Read32(self + 4))) {
         ctx->gpr[3] = 1;
     }
 }
@@ -223,8 +325,9 @@ REGISTER_NATIVE_FUNCTION_AS(0x8072624C, KartAIController_IsCPU_8072624c, "KartAI
 
 // Kart::Link::IsCPU; bit 0 marks a CPU racer, bit 1 the local one.
 extern "C" void KartLink_IsCPU_80590664(CpuContext* ctx) {
+    const uint32_t link = ctx->gpr[3];
     MKW_GUEST_FUNC(80590664)(ctx);
-    if (g_cpuDriven) {
+    if (CpuDrivesLocal(link)) {
         ctx->gpr[3] = ctx->gpr[0] & 3;
     }
 }
@@ -250,3 +353,15 @@ extern "C" void SectionPad_GetFirstDeactivatedPad_8061b9bc(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8061B9BC, SectionPad_GetFirstDeactivatedPad_8061b9bc,
                             "SectionPad_GetFirstDeactivatedPad_8061b9bc");
+
+
+
+// SectionPad::Update; see AttachFirstGcnController.
+extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
+    const uint32_t pad = ctx->gpr[3];
+    if (AttachesController() && Memory::Read32(pad + 4) == kFirstGcnControllerId) {
+        AttachFirstGcnController(ctx);
+    }
+    MKW_GUEST_FUNC(8061AF20)(ctx);
+}
+REGISTER_NATIVE_FUNCTION_AS(0x8061AF20, SectionPad_Update_8061af20, "SectionPad_Update_8061af20");
