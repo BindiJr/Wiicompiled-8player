@@ -1064,12 +1064,19 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
             clip >= 0 && (g_spectatorClip[static_cast<size_t>(clip)][static_cast<size_t>(index - 4)] & kClipFlagCulled) == 0;
         bool hiddenHere = (flags & 8u) != 0 || !inView;
         // A spectator screen's own Lakitu: its shadow is owner-only (flag 8) like the human
-        // screens' Lakitus, so it was hidden with the other owner-only shadows. Matched to the
-        // Lakitu model by their shared ClipInfo, it is shown on its own screen while Lakitu is.
+        // screens' Lakitus, so it was hidden with the other owner-only shadows. Lakitu has no
+        // ClipInfo, so its shadow is found by where it was allocated: among that Lakitu's own
+        // models (between the lowest and highest of them). Shown on its own screen while Lakitu is.
         if ((flags & 8u) != 0 && !g_spectatorLakituModels.empty()) {
-            const uint32_t clipInfo = Memory::Read32(obj + kModelClipInfo);
+            uint32_t lo = 0xFFFFFFFFu, hi = 0;
             for (const auto& [model, owner] : g_spectatorLakituModels) {
-                if (owner == static_cast<uint32_t>(index) && Memory::Read32(model + kModelClipInfo) == clipInfo) {
+                if (owner == static_cast<uint32_t>(index)) {
+                    lo = std::min(lo, model);
+                    hi = std::max(hi, model);
+                }
+            }
+            {
+                if (obj > lo && obj < hi) {
                     hiddenHere = !g_spectatorLakituVisible[static_cast<size_t>(index - 4)];
                     if (!hiddenHere) {
                         // drawn as screen 0: the owner check reads bit 0x10000
@@ -3586,6 +3593,35 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
             ctx->gpr[3] = self;
             RT_LOGF("eight-view", "test: %s used by screen %ld (racer %d)%c", testItem.first == 1 ? "bullet" : "blooper",
                     testItem.second, racer + 1, 10);
+        }
+    }
+    // Test switch: MKW_EXP_GIVE=<item id>[,<item id>...] puts an item in every racer's empty
+    // inventory (Item::Player +0x88: +4 item, +8 count) at update 900, then every 300 updates,
+    // cycling through the list (2 banana, 3 fake item box, 12 Blooper, 18 triple bananas); the CPUs
+    // use them themselves.
+    static const std::vector<long> giveItems = [] {
+        std::vector<long> items;
+        const char* v = std::getenv("MKW_EXP_GIVE");
+        while (v != nullptr && *v != 0) {
+            char* end = nullptr;
+            items.push_back(std::strtol(v, &end, 10));
+            v = (end != nullptr && *end == ',') ? end + 1 : nullptr;
+        }
+        return items;
+    }();
+    static long giveFrames = 0;
+    if (!giveItems.empty() && ++giveFrames >= 900 && (giveFrames - 900) % 300 == 0) {
+        const long item = giveItems[static_cast<size_t>((giveFrames - 900) / 300) % giveItems.size()];
+        const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
+        const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
+        if (IsGuestPointer(players)) {
+            for (uint32_t r = 0; r < kPlayerCount; ++r) {
+                const uint32_t inv = players + r * 0x248u + 0x88u;
+                if (Memory::Read32(inv + 8) == 0) {
+                    Memory::Write32(inv + 4, static_cast<uint32_t>(item));
+                    Memory::Write32(inv + 8, 1u);
+                }
+            }
         }
     }
     MKW_GUEST_NEXT(807B22F8)(ctx);
