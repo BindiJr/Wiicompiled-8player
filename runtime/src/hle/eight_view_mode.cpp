@@ -2052,6 +2052,26 @@ extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, CtrlRaceNameBalloon_UpdateInfo_807f0044, "CtrlRaceNameBalloon_UpdateInfo_807f0044");
 
+// Whether every spectated racer has finished (Raceinfo +0xC players, +0x38 flag 0x2), for the race
+// end check (GMDataVS::CanRaceEnd in boot_race.cpp). True when not in 8-view.
+bool EightViewSpectatorsFinished() {
+    if (!g_state.active || !g_state.assigned || g_state.spectatedCount == 0) {
+        return true;
+    }
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    if (!IsGuestPointer(players)) {
+        return true;
+    }
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        const uint32_t info = Memory::Read32(players + g_state.spectated[i] * 4);
+        if (IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // CtrlRace2DMapCharacter::CalculatePosition (USA 0x807E1B20): a racer's minimap icon gets its
 // coloured cone (the player highlight, in its HUD colour) only when the racer is a local player
 // (race scenario player +0x10 type 0). For a spectated racer the type reads local for the call,
