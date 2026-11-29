@@ -2719,15 +2719,21 @@ void CollectPanes(uint32_t pane, int depth, std::vector<uint32_t>& out) {
 
 // WipeControl::OnUpdate reads the racer's out-of-bounds wipe from its Kart::Link (KartObject ->
 // +0 -> +4): +0x90 state (0 = wiping, -1 = none) and +0x98 progress (0-1, AnimationGroup::PlayAnimationAtPercent).
-// Test switch MKW_EXP_WIPE_FRAME=<0-1> shows every screen's wipe at that progress, for checking where it is drawn without falling off.
+// Test switch MKW_EXP_WIPE_FRAME=<0-1> shows every screen's wipe (or MKW_EXP_WIPE_SCREEN's) at that progress, for checking where it is drawn without falling off.
 void RunWipeUpdate(CpuContext* ctx) {
     static const float s_frame = [] {
         const char* v = std::getenv("MKW_EXP_WIPE_FRAME");
         return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : -1.0f;
     }();
+    // MKW_EXP_WIPE_SCREEN=<1-8> limits it to that screen's racer, like a real fall.
+    static const long s_only = [] {
+        const char* v = std::getenv("MKW_EXP_WIPE_SCREEN");
+        return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
+    }();
     uint32_t link = 0;
-    if (s_frame >= 0.0f) {
-        const uint32_t screen = Memory::Read32(ctx->gpr[3] + kWipeScreen) & 0xFFu;
+    const uint32_t forScreen = Memory::Read32(ctx->gpr[3] + kWipeScreen) & 0xFFu;
+    if (s_frame >= 0.0f && (s_only <= 0 || forScreen + 1 == static_cast<uint32_t>(s_only))) {
+        const uint32_t screen = forScreen;
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const uint32_t mgr = Memory::Read32(kKartObjectManager);
         if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < 8) {
@@ -3008,9 +3014,9 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
     const float cellX = -halfW + static_cast<float>(target & 3u) * halfW / 2.0f;
     const float cellTop = target < 4 ? halfH : 0.0f;
     // The wipe doesn't quite reach the quarter's outer (TV) edge, which in a cell leaves a strip
-    // uncovered on one side (about 5% of the cell), so it is drawn 10% larger about the cell's
+    // uncovered on one side (about 5% of the cell, more in wider windows), so it is drawn 25% larger about the cell's
     // centre and clipped to the cell with the scissor.
-    constexpr float kGrow = 1.1f;
+    constexpr float kGrow = 1.25f;
     const float cx = cellX + halfW / 4.0f;
     const float cy = cellTop - halfH / 2.0f;
     const float sx = 0.5f * kGrow; // cell width / quarter width, grown
