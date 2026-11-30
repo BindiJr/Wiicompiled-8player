@@ -505,10 +505,49 @@ void ClearHiddenDriverModels() { g_hiddenDriverModels.clear(); }
 
 // ArchiveMgr::LoadKartArchive(mgr, playerId, kart, character, ?, kind in r8, ...) (USA 0x8053B900),
 // called by RaceScene::OnEnter: kind 0 = full + LOD archives, 2 = "_4" (LOD) only.
+// In a race started from the menus the archives are loaded before 8-view is switched on (the race
+// scenario only gets its screen count on a later Racedata::InitRace), so the racers it will spectate
+// are predicted here with Activate's rule: the first racers in order with no screen, one per extra
+// screen (8 screens for 3-4 local players, 4 for 2).
+bool WillBeSpectated(uint32_t player) {
+    static const bool s_detail = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_KART_DETAIL");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    if (g_state.active || !Enabled() || !s_detail || std::getenv("MKW_EIGHT_VIEW_SPECTATE") != nullptr) {
+        return false;
+    }
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0 || Memory::Read32(scenario + kGameMode) != kGameModeVs) {
+        return false;
+    }
+    const uint32_t locals = Memory::Read8(scenario + kLocalCount);
+    if (locals < 2 || locals > 4) {
+        return false;
+    }
+    const uint32_t extra = (locals == 2 ? 4u : 8u) - locals;
+    uint32_t taken = 0;
+    for (uint32_t i = 0; i < kPlayerCount && taken < extra; ++i) {
+        const uint32_t entry = PlayerEntry(scenario, i);
+        if (Memory::Read32(entry + kPlayerType) == kTypeNone || Memory::Read32(entry + kPlayerType) == kTypeLocal) {
+            continue;
+        }
+        if (i == player) {
+            return true;
+        }
+        ++taken;
+    }
+    return false;
+}
+
 extern "C" void ArchiveMgr_LoadKartArchive_80540e3c(CpuContext* ctx) {
     const uint32_t player = ctx->gpr[4];
-    if (SpectatorDetail() && IsSpectated(player)) {
+    if ((SpectatorDetail() && IsSpectated(player)) || WillBeSpectated(player)) {
         ctx->gpr[8] = 0;
+    }
+    if (!g_state.active && player < kPlayerCount && Enabled()) {
+        RT_LOGF("eight-view", "kart archive for racer %u before 8-view: kind %u%s%c", player + 1, ctx->gpr[8],
+                WillBeSpectated(player) ? " (will be spectated)" : "", 10);
     }
     if (player < kPlayerCount) {
         g_archiveKind[player] = static_cast<uint8_t>(ctx->gpr[8]);
