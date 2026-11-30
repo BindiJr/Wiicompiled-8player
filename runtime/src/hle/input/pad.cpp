@@ -267,3 +267,17 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
     BuildStatus(gamepad, *status);
     return true;
 }
+
+// Writes player 5-8's status (extra = 0-3) into a guest PADStatus at guestStatus, in the layout the
+// game's PADRead buffer uses. Returns the status error code (0 ok, -1 no controller).
+extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus)
+{
+    PADStatus status{};
+    PAD_HLE_ExtraStatus(extra, &status);
+    try {
+        WritePadStatus(guestStatus, status);
+    } catch (const Memory::AccessViolation&) {
+        return PAD_ERR_NO_CONTROLLER;
+    }
+    return status.err;
+}

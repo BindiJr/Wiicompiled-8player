@@ -145,7 +145,12 @@ void WithRealCupId(Fn&& fn) {
     Memory::Write32(scenario + kCupId, hud);
 }
 
+} // namespace
+void ClearExtraPads(); // with the pads 5-8 code below
+namespace {
+
 void Deactivate(const char* why) {
+    ClearExtraPads();
     if (!g_state.active) {
         return;
     }
@@ -4007,3 +4012,134 @@ extern "C" void SoundArchivePlayer_SetupSoundImpl_800a1820(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x800A1820, SoundArchivePlayer_SetupSoundImpl_800a1820, "SoundArchivePlayer_SetupSoundImpl_800a1820");
 
+
+// ---- Pads 5-8 drive the spectated racers (MKW_EIGHT_VIEW_PADS=1) --------------------------------
+// A racer's kart reads its input from the controller holder in its RaceinfoPlayer (+0x48):
+// RaceinfoPlayer::__ct (USA 0x8052F390) points it at one of Input::Manager's 4 real holders for a
+// racer with a controller channel, or at an AI holder for a CPU. For each spectated racer an extra
+// Input::GCNController (176 bytes, __ct USA 0x8051BB5C) and Input::RealControllerHolder (236 bytes,
+// __ct USA 0x8051DC48, SetController USA 0x8051D0E0) are built and put in +0x48, so the kart follows
+// pad 5-8 instead of the CPU (which keeps driving its own AI holder, unread).
+//
+// Per frame, after Input::Manager::Update (USA 0x8051F47C), each extra controller is updated
+// (Input::Controller::Update, USA 0x8051A8A0) and then its holder (vtable +0xC, with the manager's
+// flag byte +0x4154), as the manager does for its own. GCNController::UpdateImpl skips channels above
+// 3 and copies its channel's status from the manager (USA 0x805201B4) into its +0x90, so during the
+// update the controller reports channel 0 and that copy is answered with pad 5-8's status.
+extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus); // input/pad.cpp
+namespace {
+constexpr uint32_t kGcnControllerSize = 176;
+constexpr uint32_t kRealHolderSize = 236;
+constexpr uint32_t kGcnChannel = 0x9C;
+constexpr uint32_t kGcnStatus = 0x90;
+constexpr uint32_t kRaceinfoPlayerHolder = 0x48;
+struct ExtraPad {
+    uint32_t controller = 0;
+    uint32_t holder = 0;
+};
+std::array<ExtraPad, 4> g_extraPads{};
+int32_t g_extraPadUpdating = -1; // extra pad whose controller is being updated
+
+bool PadsForSpectators() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_PADS");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+} // namespace
+
+void ClearExtraPads() { g_extraPads = {}; }
+
+// RaceinfoPlayer::__ct(this, racer, ...) (USA 0x8052F390).
+extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
+    MKW_GUEST_NEXT(80533ED8)(ctx);
+    const uint32_t info = ctx->gpr[3];
+    if (!g_state.active || !PadsForSpectators() || !IsGuestPointer(info)) {
+        return;
+    }
+    const uint32_t racer = Memory::Read8(info + 8);
+    int32_t slot = -1;
+    for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
+        if (g_state.spectated[i] == racer) {
+            slot = static_cast<int32_t>(i);
+        }
+    }
+    if (slot < 0) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = kGcnControllerSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t controller = ctx->gpr[3];
+    ctx->gpr[3] = kRealHolderSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx);
+    const uint32_t holder = ctx->gpr[3];
+    if (!IsGuestPointer(controller) || !IsGuestPointer(holder)) {
+        *ctx = saved;
+        RT_LOGF("eight-view", "pads: no memory for player %d's controller%c", slot + 5, 10);
+        return;
+    }
+    ctx->gpr[3] = controller;
+    MKW_GUEST_FUNC(8051FFD0)(ctx); // GCNController::__ct
+    Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
+    ctx->gpr[3] = holder;
+    MKW_GUEST_FUNC(805220BC)(ctx); // RealControllerHolder::__ct
+    ctx->gpr[3] = holder;
+    ctx->gpr[4] = controller;
+    ctx->gpr[5] = 0;
+    MKW_GUEST_FUNC(80521554)(ctx); // RealControllerHolder::SetController
+    *ctx = saved;
+    Memory::Write32(info + kRaceinfoPlayerHolder, holder);
+    g_extraPads[static_cast<size_t>(slot)] = {controller, holder};
+    RT_LOGF("eight-view", "pads: racer %u (screen %d) driven by player %d's pad%c", racer + 1, slot + 5, slot + 5, 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80533ED8, RaceinfoPlayer_ct_80533ed8, "RaceinfoPlayer_ct_80533ed8");
+
+// The status copy GCNController::UpdateImpl asks for (manager, channel, destination).
+extern "C" void InputManager_CopyStatus_80524628(CpuContext* ctx) {
+    if (g_extraPadUpdating >= 0) {
+        const ExtraPad& pad = g_extraPads[static_cast<size_t>(g_extraPadUpdating)];
+        if (ctx->gpr[5] == pad.controller + kGcnStatus) {
+            const int32_t err = PAD_HLE_WriteExtraStatus(static_cast<uint32_t>(g_extraPadUpdating), ctx->gpr[5]);
+            ctx->gpr[3] = err == 0 ? 0u : (err == -1 ? 2u : 1u);
+            return;
+        }
+    }
+    MKW_GUEST_NEXT(80524628)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80524628, InputManager_CopyStatus_80524628, "InputManager_CopyStatus_80524628");
+
+// Input::Manager::Update(manager).
+extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    MKW_GUEST_NEXT(805238F0)(ctx);
+    if (!g_state.active || !PadsForSpectators()) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const ExtraPad& pad = g_extraPads[i];
+        if (!IsGuestPointer(pad.controller) || !IsGuestPointer(pad.holder)) {
+            continue;
+        }
+        const uint32_t channel = Memory::Read32(pad.controller + kGcnChannel);
+        Memory::Write32(pad.controller + kGcnChannel, 0);
+        g_extraPadUpdating = static_cast<int32_t>(i);
+        ctx->gpr[3] = pad.controller;
+        MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
+        g_extraPadUpdating = -1;
+        Memory::Write32(pad.controller + kGcnChannel, channel);
+        const uint32_t vtable = Memory::Read32(pad.holder);
+        const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
+        if (IsGuestPointer(update)) {
+            ctx->gpr[3] = pad.holder;
+            ctx->gpr[4] = Memory::Read8(manager + 0x4154);
+            ctx->gpr[12] = update;
+            ctx->ctr = update;
+            InvokeIndirectCpu(update, ctx);
+        }
+    }
+    *ctx = saved;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManager_Update_805238f0");
