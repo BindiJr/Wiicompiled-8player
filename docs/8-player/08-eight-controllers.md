@@ -56,6 +56,22 @@ asks for (USA `0x805201B4`) is answered with `PAD_HLE_WriteExtraStatus`; then it
 `MKW_EXTRA_PADS_FROM_PORT1=1` they copy player 1's inputs. The game still treats those racers as CPUs
 everywhere else (step 4).
 
+## Step 4: racers 5–8 as local players, identical input (Nov 29, 2026)
+
+- Once the race is built (first `Input::Manager::Update` with the extra holders made), racers 5–8 get
+  scenario type local (`+0x10` = 0); `MKW_EIGHT_VIEW_PADS_LOCAL=0` keeps them CPU-type. Not earlier: building a
+  local racer makes per-player structures with room for 4.
+- The test modes that CPU-drive local players (`--race-cpu`, `--race-human`, `MKW_HUMAN_PLAYERS`) skip racers on
+  pads 5–8 (`EightViewPadDriven`), or they'd be put back on rails.
+- Identical input to pads 1–4, checked frame by frame (player 5 copying player 1: same status bytes and steering
+  value):
+  - stick: aurora's rule (axis to −1..1, hard cut inside the 8000 dead zone, no rescale, ×127);
+  - the game's own `PAD::Clamp` (USA `0x801AE73C`, mode 2), as `Input::Manager::Update` runs it on ports 1–4,
+    on a 4-status scratch buffer below the guest stack;
+  - the holder's `ControllerParams::Fill` (USA `0x8051DEF0`) and `PrepareForRace` as the manager does for its own,
+    with the controller reporting channel 0 (the parameters are a 4-entry per-channel table; channel 4–7 read
+    past it: oversteer to 8/7 and a pull to one side).
+
 ## Findings for step 3 (USA addresses)
 
 - **Which holder a racer gets:** `RaceinfoPlayer::__ct` (`0x8052F390`) reads the racer's controller

@@ -4039,6 +4039,7 @@ struct ExtraPad {
 };
 std::array<ExtraPad, 4> g_extraPads{};
 int32_t g_extraPadUpdating = -1; // extra pad whose controller is being updated
+bool g_extraPadsLocal = false;   // racers 5-8 made local players for this race
 
 bool PadsForSpectators() {
     static const bool on = [] {
@@ -4049,7 +4050,23 @@ bool PadsForSpectators() {
 }
 } // namespace
 
-void ClearExtraPads() { g_extraPads = {}; }
+// Whether a racer is driven by one of pads 5-8 (for boot_race.cpp's CPU-driving test modes).
+bool EightViewPadDriven(uint32_t racer) {
+    if (!g_state.active || !PadsForSpectators()) {
+        return false;
+    }
+    for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
+        if (g_state.spectated[i] == racer && IsGuestPointer(g_extraPads[i].holder)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ClearExtraPads() {
+    g_extraPads = {};
+    g_extraPadsLocal = false;
+}
 
 // RaceinfoPlayer::__ct(this, racer, ...) (USA 0x8052F390).
 extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
@@ -4089,6 +4106,22 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     ctx->gpr[4] = controller;
     ctx->gpr[5] = 0;
     MKW_GUEST_FUNC(80521554)(ctx); // RealControllerHolder::SetController
+    // As Input::Manager::InitControllerHolders does for its own holders: +0xC = the controller, and
+    // the holder's controller parameters (+0xC8; stick handling for the controller type) filled in
+    // with Input::ControllerParams::Fill (USA 0x8051DEF0). Without them the stick was read with
+    // default parameters and the karts couldn't hold a straight line. Then PrepareForRace (USA
+    // 0x8051D4BC) as for a race.
+    // The parameters are looked up per controller channel in a 4-entry table, so they're filled in
+    // with the controller reporting channel 0 (channel 4-7 read past the table: the karts oversteered,
+    // stick 8/7, and pulled to one side).
+    Memory::Write32(holder + 0xC, controller);
+    Memory::Write32(controller + kGcnChannel, 0);
+    ctx->gpr[3] = holder + 200;
+    ctx->gpr[4] = controller;
+    MKW_GUEST_FUNC(80522364)(ctx); // Input::ControllerParams::Fill
+    ctx->gpr[3] = holder;
+    MKW_GUEST_FUNC(80521930)(ctx); // RealControllerHolder::PrepareForRace
+    Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
     *ctx = saved;
     Memory::Write32(info + kRaceinfoPlayerHolder, holder);
     g_extraPads[static_cast<size_t>(slot)] = {controller, holder};
@@ -4101,7 +4134,27 @@ extern "C" void InputManager_CopyStatus_80524628(CpuContext* ctx) {
     if (g_extraPadUpdating >= 0) {
         const ExtraPad& pad = g_extraPads[static_cast<size_t>(g_extraPadUpdating)];
         if (ctx->gpr[5] == pad.controller + kGcnStatus) {
-            const int32_t err = PAD_HLE_WriteExtraStatus(static_cast<uint32_t>(g_extraPadUpdating), ctx->gpr[5]);
+            // Same path as ports 1-4: Input::Manager::Update runs the game's PAD::Clamp (USA
+            // 0x801AE73C, mode 2) on its 4 statuses after PADRead. Here it runs on a 4-status scratch
+            // buffer below the guest stack holding this pad's status, then the result is copied over.
+            const uint32_t dest = ctx->gpr[5];
+            const uint32_t scratch = (ctx->gpr[1] - 0x100u) & ~0xFu;
+            const int32_t err = PAD_HLE_WriteExtraStatus(static_cast<uint32_t>(g_extraPadUpdating), scratch);
+            for (uint32_t k = 1; k < 4; ++k) {
+                for (uint32_t b = 0; b < 12; b += 4) {
+                    Memory::Write32(scratch + k * 12 + b, 0);
+                }
+                Memory::Write8(scratch + k * 12 + 10, 0xFF); // no controller
+            }
+            const CpuContext saved = *ctx;
+            ctx->gpr[1] = scratch - 0x80u;
+            ctx->gpr[3] = scratch;
+            ctx->gpr[4] = 2;
+            MKW_GUEST_FUNC(801AE7DC)(ctx); // PAD::Clamp
+            *ctx = saved;
+            for (uint32_t b = 0; b < 12; b += 4) {
+                Memory::Write32(dest + b, Memory::Read32(scratch + b));
+            }
             ctx->gpr[3] = err == 0 ? 0u : (err == -1 ? 2u : 1u);
             return;
         }
@@ -4116,6 +4169,24 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
     MKW_GUEST_NEXT(805238F0)(ctx);
     if (!g_state.active || !PadsForSpectators()) {
         return;
+    }
+    // Step 4: once the race is built, racers 5-8 become local players (scenario type +0x10 = 0), so
+    // the game's checks during the race (items, results, balloons, sounds, ...) treat them as the
+    // humans they now are. Not before: building a local racer makes per-player structures that only
+    // have room for 4. MKW_EIGHT_VIEW_PADS_LOCAL=0 keeps them CPU-type.
+    static const bool s_local = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_LOCAL");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    if (s_local && !g_extraPadsLocal && IsGuestPointer(g_extraPads[0].holder)) {
+        const uint32_t scenario = RaceScenario();
+        for (uint32_t i = 0; scenario != 0 && i < g_state.spectatedCount; ++i) {
+            if (IsGuestPointer(g_extraPads[i].holder)) {
+                Memory::Write32(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType, kTypeLocal);
+            }
+        }
+        g_extraPadsLocal = true;
+        RT_LOGF("eight-view", "pads: racers 5-8 are local players now%c", 10);
     }
     const CpuContext saved = *ctx;
     for (uint32_t i = 0; i < 4; ++i) {

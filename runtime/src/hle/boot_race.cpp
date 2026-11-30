@@ -102,8 +102,16 @@ int HumanPlayerLimit() {
 }
 
 // Whether a racer is driven by the CPU although the game set it up as a local player.
+} // namespace
+bool EightViewPadDriven(uint32_t racer); // eight_view_mode.cpp
+namespace {
+
 bool CpuDrivesLocal(uint32_t link) {
     const int playerId = LinkPlayerId(link);
+    // Racers 5-8 on pads 5-8 (8-view, MKW_EIGHT_VIEW_PADS) are local but keep their pads.
+    if (playerId >= 0 && EightViewPadDriven(static_cast<uint32_t>(playerId))) {
+        return false;
+    }
     if (g_cpuDriven) {
         return !IsHumanRacer(playerId);
     }
