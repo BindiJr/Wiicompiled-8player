@@ -227,19 +227,54 @@ void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
     status.err = PAD_ERR_NONE;
 }
 
+// Players 5-8's pad choice from the F10 menu: an aurora controller index, kExtraAuto (the next
+// controller no other player uses, in controller order) or kExtraNone.
+constexpr int32_t kExtraAuto = -1;
+constexpr int32_t kExtraNone = -2;
+std::array<std::atomic<int32_t>, 4> g_extraChoice = {kExtraAuto, kExtraAuto, kExtraAuto, kExtraAuto};
+
+bool IndexOnPort(u32 index) {
+    for (u32 port = 0; port < PAD_CHANMAX; ++port) {
+        if (PADGetIndexForPort(port) == static_cast<s32>(index)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Aurora controller index of player 5-8's pad (extra = 0-3), or -1.
 int32_t ExtraPadIndex(uint32_t extra) {
     const u32 count = PADCount();
+    const int32_t choice = g_extraChoice[extra].load(std::memory_order_relaxed);
+    if (choice == kExtraNone) {
+        return -1;
+    }
+    if (choice >= 0) {
+        return static_cast<u32>(choice) < count ? choice : -1;
+    }
+    // Automatic: skip controllers on ports 1-4 and those players 5-8 picked explicitly, then hand out
+    // the rest in order to the automatic players before this one.
+    const auto taken = [&](u32 index) {
+        if (IndexOnPort(index)) {
+            return true;
+        }
+        for (uint32_t other = 0; other < 4; ++other) {
+            if (g_extraChoice[other].load(std::memory_order_relaxed) == static_cast<int32_t>(index)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    uint32_t autoBefore = 0;
+    for (uint32_t other = 0; other < extra; ++other) {
+        autoBefore += g_extraChoice[other].load(std::memory_order_relaxed) == kExtraAuto ? 1u : 0u;
+    }
     uint32_t seen = 0;
     for (u32 index = 0; index < count; ++index) {
-        bool onPort = false;
-        for (u32 port = 0; port < PAD_CHANMAX; ++port) {
-            onPort |= PADGetIndexForPort(port) == static_cast<s32>(index);
-        }
-        if (onPort) {
+        if (taken(index)) {
             continue;
         }
-        if (seen == extra) {
+        if (seen == autoBefore) {
             return static_cast<int32_t>(index);
         }
         ++seen;
@@ -289,4 +324,23 @@ extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus
         return PAD_ERR_NO_CONTROLLER;
     }
     return status.err;
+}
+
+// F10 menu: players 5-8's pad choice (extra = 0-3): an aurora controller index, -1 automatic, -2 none.
+extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice)
+{
+    if (extra < 4) {
+        g_extraChoice[extra].store(choice, std::memory_order_relaxed);
+    }
+}
+
+extern "C" int32_t PAD_HLE_GetExtraPadChoice(uint32_t extra)
+{
+    return extra < 4 ? g_extraChoice[extra].load(std::memory_order_relaxed) : kExtraNone;
+}
+
+// The aurora controller index player 5-8 currently uses, or -1.
+extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra)
+{
+    return extra < 4 ? ExtraPadIndex(extra) : -1;
 }
