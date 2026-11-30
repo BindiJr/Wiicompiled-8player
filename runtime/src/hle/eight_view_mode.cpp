@@ -3403,8 +3403,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F80AC, ItemWarningMgr_dt_806f80ac, "ItemWarningM
 // screen for the 2x2 layout: screens 0 and 2 to one side, 1 and 3 to the other (BasicSound::SetPan,
 // float at sound +0xA8; the sound is the one in the RSAR player's handle at +0xC). In the 4x2 grid
 // screen 1 is in the left half and screen 2 in the right, and screens 4-7 got no pan at all. After
-// the call the pan is set by the screen's column instead: columns 1-2 left, 3-4 right, using the
-// left and right values the game itself used for screens 0 and 1.
+// the call the pan is set by the screen's column instead, graded so each column has its own place:
+// columns 1 and 4 fully left and right (the values the game itself used for screens 0 and 1),
+// columns 2 and 3 40% of the way.
 namespace {
 const uint32_t kRsarPlayer = MKW_GADDR(809C2820); // Audio::RSARPlayer state; +0xC: SoundHandle
 constexpr uint32_t kSoundPan = 0xA8;
@@ -3431,14 +3432,23 @@ extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
     } else if (screen == 1 && pan != 0.0f) {
         g_panRight = pan; // the game puts screen 1 on the right (2x2)
     }
-    const bool left = (screen & 3u) < 2;
-    Memory::WriteFloat32(sound + kSoundPan, left ? g_panLeft : g_panRight);
+    // Graded by column so each screen has its own place: the outer columns fully left and right,
+    // the inner ones 40% of the way (MKW_EIGHT_VIEW_INNER_PAN overrides the 0.4).
+    static const float s_inner = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_INNER_PAN");
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.4f;
+    }();
+    const uint32_t column = screen & 3u;
+    const bool left = column < 2;
+    const float side = left ? g_panLeft : g_panRight;
+    const float target = (column == 0 || column == 3) ? side : side * s_inner;
+    Memory::WriteFloat32(sound + kSoundPan, target);
     static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
     static uint32_t s_logged = 0;
     if (s_log && s_logged < 40) {
         ++s_logged;
         RT_LOGF("eight-view", "audio: 2D sound %u on screen %u: pan %.2f -> %.2f%c", soundId, screen + 1, pan,
-                left ? g_panLeft : g_panRight, 10);
+                target, 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8071497C, Audio_RSARPlayer_PlaySound_8071497c, "Audio_RSARPlayer_PlaySound_8071497c");
@@ -3945,3 +3955,55 @@ extern "C" void AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c(CpuContext*
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8070BE0C, AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c,
                            "AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c");
+
+
+// ---- Sound start statistics (diagnostic) ---------------------------------------------------------
+// MKW_AUDIO_STATS=1: every nw4r::snd::SoundArchivePlayer::SetupSoundImpl (USA 0x800A1780; player,
+// handle, sound id, start info) is counted by its result (0 = started; otherwise the reason it
+// didn't, e.g. low priority when the voice or player limits are full), and every ~10 s the log gets
+// the counts and the sound ids that most often failed. For comparing 8-view with a 4-player race.
+namespace {
+struct SoundStats {
+    uint32_t started = 0;
+    std::map<uint32_t, uint32_t> failedByResult;
+    std::map<uint32_t, uint32_t> failedById;
+    std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+};
+SoundStats g_soundStats;
+}
+extern "C" void SoundArchivePlayer_SetupSoundImpl_800a1820(CpuContext* ctx) {
+    static const bool s_on = std::getenv("MKW_AUDIO_STATS") != nullptr;
+    const uint32_t soundId = ctx->gpr[5];
+    MKW_GUEST_NEXT(800A1820)(ctx);
+    if (!s_on) {
+        return;
+    }
+    const uint32_t result = ctx->gpr[3];
+    if (result == 0) {
+        ++g_soundStats.started;
+    } else {
+        ++g_soundStats.failedByResult[result];
+        ++g_soundStats.failedById[soundId];
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - g_soundStats.last >= std::chrono::seconds(10)) {
+        uint32_t failed = 0;
+        std::string reasons;
+        for (const auto& [r, n] : g_soundStats.failedByResult) {
+            failed += n;
+            reasons += " r" + std::to_string(r) + "=" + std::to_string(n);
+        }
+        std::vector<std::pair<uint32_t, uint32_t>> ids(g_soundStats.failedById.begin(), g_soundStats.failedById.end());
+        std::sort(ids.begin(), ids.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        std::string top;
+        for (size_t i = 0; i < ids.size() && i < 8; ++i) {
+            top += " " + std::to_string(ids[i].first) + "x" + std::to_string(ids[i].second);
+        }
+        RT_LOGF("audio-stats", "%s: %u started, %u failed (%s ) top failed ids:%s%c", g_state.active ? "8-view" : "normal",
+                g_soundStats.started, failed, reasons.c_str(), top.c_str(), 10);
+        g_soundStats = {};
+        g_soundStats.last = now;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x800A1820, SoundArchivePlayer_SetupSoundImpl_800a1820, "SoundArchivePlayer_SetupSoundImpl_800a1820");
+
