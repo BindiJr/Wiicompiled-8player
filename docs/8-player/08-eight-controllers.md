@@ -44,3 +44,22 @@ RaceinfoPlayer `+0x48` instead.
    input) so each step can be checked alone.
 
 Steps 1–2 can be done and tested without touching the game. Step 3 is the first that drives a kart.
+
+## Findings for step 3 (USA addresses)
+
+- **Which holder a racer gets:** `RaceinfoPlayer::__ct` (`0x8052F390`) reads the racer's controller
+  channel (scenario player `+0x6`). Channel 0–3: `+0x48` = Input::Manager `+4 + channel × 236` (the
+  4 `RealControllerHolder`s). No channel (-1): the AI holder at Input::Manager `+948 + racer × 384`.
+  A channel of 4–7 would point into the AI holders, so racers 5–8 need holders of their own, put in
+  `+0x48` after the constructor runs.
+- **Input::Manager layout:** real holders at `+4` (236 bytes each), AI holders at `+948` (384 each),
+  Wii controllers at `+5920` (2336 each), GameCube controllers at `+15264` (176 each), pad statuses
+  at `+16672` (12 bytes each, error byte at `+10`). `InitControllerHolders` (`0x8051FE64`) binds
+  holder N to its controller with `RealControllerHolder::SetController` (`0x8051D0E0`, `r5` = 0).
+- **GameCube controller:** `GCNController::__ct` (`0x8051BB5C`), `Init` (`0x8051BCA4`).
+  `UpdateImpl` (`0x8051BD3C`) reads its channel at `+0x9C`, skips channels above 3, and copies the
+  channel's status into its `+0x90` with USA `0x805201B4` (manager, channel, destination; returns 0
+  ok, 1 no controller, 2 other error). Plan: extra controllers report channel 0 during their update,
+  and a hook on `0x805201B4` fills their `+0x90` from `PAD_HLE_ExtraStatus` instead.
+- **Per frame:** `Input::Manager::UpdateControllers` (`0x8051F374`) updates the manager's own
+  holders; the extra holders need `RealControllerHolder::Update` (`0x8051D2F4`) called alongside.
