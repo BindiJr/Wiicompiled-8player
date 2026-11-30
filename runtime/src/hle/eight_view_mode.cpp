@@ -3699,8 +3699,8 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
             RT_LOGF("eight-view", "test: lightning from screen %ld (racer %d)%c", thunderScreen, racer + 1, 10);
         }
     }
-    // Test switch: MKW_EXP_ITEM=<bullet|blooper>:<screen 1-8> makes the racer on that screen use
-    // a Bullet Bill or Blooper at update 1000, then every 600 updates (Item::Player::UseBullet, USA
+    // Test switch: MKW_EXP_ITEM=<bullet|blooper|mega>:<screen 1-8> makes the racer on that screen use
+    // a Bullet Bill, Blooper or Mega Mushroom (Item::Player::ActivateMega, USA 0x8078F6A8) at update 1000, then every 600 updates (Item::Player::UseBullet, USA
     // 0x807D68BC; UseBlooper, USA 0x807D4F74; Item::Player = ItemDirector +0x14 [racer], 0x248
     // bytes each). The item count (+0x88 +8) is set to 1 first, as the use takes one away.
     static const std::pair<int, long> testItem = [] {
@@ -3712,7 +3712,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         const size_t colon = text.find(':');
         const std::string kind = text.substr(0, colon);
         const long screen = colon != std::string::npos ? std::strtol(text.c_str() + colon + 1, nullptr, 10) : 0;
-        return std::pair<int, long>{kind == "bullet" ? 1 : kind == "blooper" ? 2 : 0, screen};
+        return std::pair<int, long>{kind == "bullet" ? 1 : kind == "blooper" ? 2 : kind == "mega" ? 3 : 0, screen};
     }();
     static long itemFrames = 0;
     if (testItem.first != 0 && testItem.second >= 1 && testItem.second <= 8 && ++itemFrames >= 1000 &&
@@ -3731,12 +3731,14 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
             ctx->gpr[3] = player;
             if (testItem.first == 1) {
                 MKW_GUEST_FUNC(807A9AFC)(ctx);
-            } else {
+            } else if (testItem.first == 2) {
                 MKW_GUEST_FUNC(807A81B4)(ctx);
+            } else {
+                MKW_GUEST_FUNC(807986B4)(ctx); // Item::Player::ActivateMega
             }
             RestoreRegisters(ctx, regs);
             ctx->gpr[3] = self;
-            RT_LOGF("eight-view", "test: %s used by screen %ld (racer %d)%c", testItem.first == 1 ? "bullet" : "blooper",
+            RT_LOGF("eight-view", "test: %s used by screen %ld (racer %d)%c", testItem.first == 1 ? "bullet" : testItem.first == 2 ? "blooper" : "mega",
                     testItem.second, racer + 1, 10);
         }
     }
@@ -3916,3 +3918,30 @@ extern "C" void AudioRaceMgr_IsAPlayerSquishedOrSmall_80711668(CpuContext* ctx) 
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80711668, AudioRaceMgr_IsAPlayerSquishedOrSmall_80711668,
                            "AudioRaceMgr_IsAPlayerSquishedOrSmall_80711668");
+
+
+// Audio::KartActor::SetNonLocalVolumeAndPriority (USA 0x80705468) turns down the volume and priority
+// of every kart sound (engine, bumps, drifts, ...) for a kart that isn't a local player's (actor
+// +0xE0 = 0, set when the actor is linked, before the spectated racers get their screens). On a
+// spectator screen that kart is the one being followed, so for a spectated racer's actor it runs as
+// a local player's for the call. (The actor isn't made local outright: its screen index, +0xB3, is
+// passed on to sound tables sized for 4 players.)
+extern "C" void AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c(CpuContext* ctx) {
+    const uint32_t actor = ctx->gpr[3];
+    bool spectated = false;
+    if (g_state.active && g_state.spectatedCount > 0 && Memory::Read8(actor + 0xE0) == 0) {
+        const uint32_t link = Memory::Read32(actor + 0xDC);
+        const uint32_t a = IsGuestPointer(link) ? Memory::Read32(link) : 0;
+        const uint32_t b = IsGuestPointer(a) ? Memory::Read32(a) : 0;
+        spectated = IsGuestPointer(b) && IsSpectated(Memory::Read8(b + 0x10));
+    }
+    if (!spectated) {
+        MKW_GUEST_NEXT(8070BE0C)(ctx);
+        return;
+    }
+    Memory::Write8(actor + 0xE0, 1);
+    MKW_GUEST_NEXT(8070BE0C)(ctx);
+    Memory::Write8(actor + 0xE0, 0);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8070BE0C, AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c,
+                           "AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c");
