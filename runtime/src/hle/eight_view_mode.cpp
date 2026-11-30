@@ -3861,3 +3861,58 @@ extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
     MKW_GUEST_NEXT(8063C91C)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063C91C, AnimationGroup_SetAnimation_8063c91c, "AnimationGroup_SetAnimation_8063c91c");
+
+
+// ---- Star and Mega music for screens 5-8 ------------------------------------------------------------
+// Audio::RaceMgr::IsAPlayerInMega / IsAPlayerInStar / IsAPlayerSquishedOrSmall (USA 0x80709CFC,
+// 0x80709C88, 0x80709BC4) decide the item music (Audio::ItemAlterationMgr): each loops over the
+// local players' kart actors (RaceMgr +0x18, count at +0x28) and reads the kart status (+0xC bit
+// 0x8000 Mega, +0x8 bit 0x80000000 Star, +0xC bit 0x80 squished or small). A spectated racer's Mega
+// or Star changed nothing, so the screens 5-8 racers are checked too (kart status = KartObject
+// -> +0 -> +4).
+namespace {
+bool SpectatedKartStatus(uint32_t offset, uint32_t mask) {
+    if (!g_state.active || g_state.spectatedCount == 0) {
+        return false;
+    }
+    const uint32_t mgr = Memory::Read32(kKartObjectManager);
+    const uint32_t list = IsGuestPointer(mgr) ? Memory::Read32(mgr + 0x20) : 0;
+    if (!IsGuestPointer(list)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        const uint32_t kart = Memory::Read32(list + g_state.spectated[i] * 4);
+        const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
+        const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
+        if (IsGuestPointer(status) && (Memory::Read32(status + offset) & mask) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+extern "C" void AudioRaceMgr_IsAPlayerInMega_807117a0(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807117A0)(ctx);
+    if (ctx->gpr[3] == 0 && SpectatedKartStatus(0xC, 0x8000u)) {
+        ctx->gpr[3] = 1;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807117A0, AudioRaceMgr_IsAPlayerInMega_807117a0, "AudioRaceMgr_IsAPlayerInMega_807117a0");
+
+extern "C" void AudioRaceMgr_IsAPlayerInStar_8071172c(CpuContext* ctx) {
+    MKW_GUEST_NEXT(8071172C)(ctx);
+    if (ctx->gpr[3] == 0 && SpectatedKartStatus(0x8, 0x80000000u)) {
+        ctx->gpr[3] = 1;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071172C, AudioRaceMgr_IsAPlayerInStar_8071172c, "AudioRaceMgr_IsAPlayerInStar_8071172c");
+
+extern "C" void AudioRaceMgr_IsAPlayerSquishedOrSmall_80711668(CpuContext* ctx) {
+    MKW_GUEST_NEXT(80711668)(ctx);
+    if (ctx->gpr[3] == 0 && SpectatedKartStatus(0xC, 0x80u)) {
+        ctx->gpr[3] = 1;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80711668, AudioRaceMgr_IsAPlayerSquishedOrSmall_80711668,
+                           "AudioRaceMgr_IsAPlayerSquishedOrSmall_80711668");
