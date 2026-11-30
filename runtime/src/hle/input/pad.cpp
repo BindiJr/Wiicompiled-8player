@@ -203,10 +203,22 @@ void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
     status = {};
     const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(gamepad, b); };
     uint16_t buttons = 0;
-    if (held(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= PAD_BUTTON_A;
-    if (held(SDL_GAMEPAD_BUTTON_EAST)) buttons |= PAD_BUTTON_B;
-    if (held(SDL_GAMEPAD_BUTTON_WEST)) buttons |= PAD_BUTTON_X;
-    if (held(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= PAD_BUTTON_Y;
+    // Face buttons by their printed label, not position: a Nintendo pad has A on the right and B at
+    // the bottom, an Xbox pad A at the bottom and B on the right.
+    const auto heldLabel = [&](SDL_GamepadButtonLabel label) {
+        for (const SDL_GamepadButton b : {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
+                                          SDL_GAMEPAD_BUTTON_NORTH}) {
+            if (SDL_GetGamepadButtonLabel(gamepad, b) == label) {
+                return held(b);
+            }
+        }
+        return false;
+    };
+    const bool labelled = SDL_GetGamepadButtonLabel(gamepad, SDL_GAMEPAD_BUTTON_SOUTH) != SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_A) : held(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= PAD_BUTTON_A;
+    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_B) : held(SDL_GAMEPAD_BUTTON_EAST)) buttons |= PAD_BUTTON_B;
+    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_X) : held(SDL_GAMEPAD_BUTTON_WEST)) buttons |= PAD_BUTTON_X;
+    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_Y) : held(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= PAD_BUTTON_Y;
     if (held(SDL_GAMEPAD_BUTTON_START)) buttons |= PAD_BUTTON_START;
     if (held(SDL_GAMEPAD_BUTTON_BACK)) buttons |= PAD_TRIGGER_Z;
     if (held(SDL_GAMEPAD_BUTTON_DPAD_UP) || held(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) buttons |= PAD_BUTTON_UP;
