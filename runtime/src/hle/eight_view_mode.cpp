@@ -3782,11 +3782,37 @@ extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     // Only for the spectated racers' rows: animation 4 is also the plain (no highlight) row.
     g_resultRowGroup =
         g_state.active && HudForSpectators() && IsSpectated(racer) && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    // Local players' rows also get the moving highlight (group 2 animation 1); the spectated racers
+    // are CPU-type, so their type reads local for the call, like for the name balloons.
+    const uint32_t scenario = RaceScenario();
+    const uint32_t typeAddr = g_resultRowGroup != 0 && scenario != 0 ? PlayerEntry(scenario, racer) + kPlayerType : 0;
+    const uint32_t type = typeAddr != 0 ? Memory::Read32(typeAddr) : 0;
+    if (typeAddr != 0) {
+        Memory::Write32(typeAddr, kTypeLocal);
+    }
     MKW_GUEST_NEXT(807F5FEC)(ctx);
+    if (typeAddr != 0) {
+        Memory::Write32(typeAddr, type);
+    }
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, CtrlRaceResult_Fill_807f5fec, "CtrlRaceResult_Fill_807f5fec");
+
+// CtrlRaceResult (USA 0x807EB6FC; row in r3, racer in r4) sets the same highlight animation from the
+// racer's screen for the VS standings after a race (total points), so its rows get the same
+// treatment as CtrlRaceResult::Fill's.
+extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
+    const uint32_t row = ctx->gpr[3];
+    const uint32_t racer = ctx->gpr[4] & 0xFFu;
+    const uint32_t groups = Memory::Read32(row + 0x98);
+    g_resultRowGroup =
+        g_state.active && HudForSpectators() && IsSpectated(racer) && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    MKW_GUEST_NEXT(807F5D24)(ctx);
+    g_resultRowGroup = 0;
+    NoteResultRow(row, racer);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807F5D24, CtrlRaceResult_SetHighlight_807f5d24, "CtrlRaceResult_SetHighlight_807f5d24");
 
 // AnimationGroup::SetAnimation(group, index, frame) (USA 0x8060B4FC).
 extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
