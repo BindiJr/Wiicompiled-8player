@@ -5,6 +5,7 @@
 #include "motion_trick.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
@@ -165,3 +166,104 @@ extern "C" void PAD__ControlMotor_HLE(int32_t chan, uint32_t command)
     PADControlMotor(chan, command);
 }
 PPC_NATIVE_OVERRIDE_VOID(801AF908, PAD__ControlMotor_HLE, (int32_t chan, uint32_t command), (chan, command));
+
+// ---- Pads 5-8 (8-player mode) -----------------------------------------------------------------
+// Aurora maps SDL gamepads to the 4 GameCube ports only. For players 5-8 the runtime takes the
+// connected gamepads that no port 1-4 uses, in aurora's controller order, and builds a PADStatus
+// for each itself, with the same label-matched Xbox layout ports 1-4 get by default (A accelerate,
+// B / RT brake and drift, LT item, X / View look behind, RB / D-pad up trick). The guest's PADRead
+// buffer is untouched; the 8-player code asks for these statuses (PAD_HLE_ExtraStatus).
+//
+// MKW_EXTRA_PADS_FROM_PORT1=1 feeds players 5-8 from player 1's pad, for testing with one pad.
+namespace {
+
+int16_t AxisToStick(int16_t value, bool invert) {
+    constexpr int kDeadzone = 7849; // SDL's suggested gamepad deadzone
+    int v = invert ? -static_cast<int>(value) - 1 : value;
+    if (v > -kDeadzone && v < kDeadzone) {
+        return 0;
+    }
+    return static_cast<int16_t>(std::clamp(v * 100 / 32767, -100, 100));
+}
+
+uint8_t AxisToTrigger(int16_t value) {
+    return static_cast<uint8_t>(std::clamp(static_cast<int>(value) * 255 / 32767, 0, 255));
+}
+
+void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
+    status = {};
+    const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(gamepad, b); };
+    uint16_t buttons = 0;
+    if (held(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= PAD_BUTTON_A;
+    if (held(SDL_GAMEPAD_BUTTON_EAST)) buttons |= PAD_BUTTON_B;
+    if (held(SDL_GAMEPAD_BUTTON_WEST)) buttons |= PAD_BUTTON_X;
+    if (held(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= PAD_BUTTON_Y;
+    if (held(SDL_GAMEPAD_BUTTON_START)) buttons |= PAD_BUTTON_START;
+    if (held(SDL_GAMEPAD_BUTTON_BACK)) buttons |= PAD_TRIGGER_Z;
+    if (held(SDL_GAMEPAD_BUTTON_DPAD_UP) || held(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) buttons |= PAD_BUTTON_UP;
+    if (held(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) buttons |= PAD_BUTTON_DOWN;
+    if (held(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) buttons |= PAD_BUTTON_LEFT;
+    if (held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) buttons |= PAD_BUTTON_RIGHT;
+    const uint8_t lt = AxisToTrigger(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+    const uint8_t rt = AxisToTrigger(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    if (lt > 150) buttons |= PAD_TRIGGER_L;
+    if (rt > 150) buttons |= PAD_TRIGGER_R;
+    status.button = buttons;
+    status.stickX = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX), false));
+    status.stickY = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY), true));
+    status.substickX = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX), false));
+    status.substickY = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY), true));
+    status.triggerL = lt;
+    status.triggerR = rt;
+    status.err = PAD_ERR_NONE;
+}
+
+// Aurora controller index of player 5-8's pad (extra = 0-3), or -1.
+int32_t ExtraPadIndex(uint32_t extra) {
+    const u32 count = PADCount();
+    uint32_t seen = 0;
+    for (u32 index = 0; index < count; ++index) {
+        bool onPort = false;
+        for (u32 port = 0; port < PAD_CHANMAX; ++port) {
+            onPort |= PADGetIndexForPort(port) == static_cast<s32>(index);
+        }
+        if (onPort) {
+            continue;
+        }
+        if (seen == extra) {
+            return static_cast<int32_t>(index);
+        }
+        ++seen;
+    }
+    return -1;
+}
+
+} // namespace
+
+// Fills a GameCube status for player 5-8 (extra = 0-3). False (status err set) when no pad is there.
+extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
+{
+    *status = {};
+    status->err = PAD_ERR_NO_CONTROLLER;
+    if (extra >= 4) {
+        return false;
+    }
+    static const bool s_fromPort1 = [] {
+        const char* v = std::getenv("MKW_EXTRA_PADS_FROM_PORT1");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    const int32_t index = s_fromPort1 ? PADGetIndexForPort(0) : ExtraPadIndex(extra);
+    SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
+    static std::array<int32_t, 4> s_logged = {-2, -2, -2, -2};
+    if (s_logged[extra] != index) {
+        s_logged[extra] = index;
+        std::fprintf(stderr, "[pad] player %u: %s%s\n", extra + 5,
+                     gamepad != nullptr ? SDL_GetGamepadName(gamepad) : "no pad",
+                     s_fromPort1 ? " (mirroring player 1, MKW_EXTRA_PADS_FROM_PORT1)" : "");
+    }
+    if (gamepad == nullptr || InputBindings::InputBlocked()) {
+        return false;
+    }
+    BuildStatus(gamepad, *status);
+    return true;
+}
