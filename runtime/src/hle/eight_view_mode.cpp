@@ -4052,7 +4052,10 @@ bool PadsForSpectators() {
 
 // Whether a racer is driven by one of pads 5-8 (for boot_race.cpp's CPU-driving test modes).
 bool EightViewPadDriven(uint32_t racer) {
-    if (!g_state.active || !PadsForSpectators()) {
+    // Test switch: MKW_EIGHT_VIEW_PADS_CPU=1 lets the CPU-driving test modes drive racers 5-8 too
+    // (still local players), so items and the like can be checked without pads.
+    static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
+    if (!g_state.active || !PadsForSpectators() || s_cpu) {
         return false;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
@@ -4128,7 +4131,12 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     MKW_GUEST_FUNC(80520EBC)(ctx); // ControllerHolder::CreateRumbleController
     Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
     *ctx = saved;
-    Memory::Write32(info + kRaceinfoPlayerHolder, holder);
+    // MKW_EIGHT_VIEW_PADS_CPU=1 (test): the kart keeps its AI holder, so the CPU drives it while the
+    // racer still becomes a local player.
+    static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
+    if (!s_cpu) {
+        Memory::Write32(info + kRaceinfoPlayerHolder, holder);
+    }
     g_extraPads[static_cast<size_t>(slot)] = {controller, holder};
     RT_LOGF("eight-view", "pads: racer %u (screen %d) driven by player %d's pad%c", racer + 1, slot + 5, slot + 5, 10);
 }

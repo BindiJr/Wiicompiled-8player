@@ -84,6 +84,10 @@ everywhere else (step 4).
 - Testing with humans on 1–4: the direct boot (`--race-players`) wires one controller and CPU-drives the rest;
   use the menu route (join with all pads) with `MKW_EIGHT_VIEW_PADS=1`.
 
+- Pads 5–8 read A/B/X/Y by printed label (`SDL_GetGamepadButtonLabel`), so a Nintendo pad matches an Xbox pad.
+- Test switch `MKW_EIGHT_VIEW_PADS_CPU=1`: racers 5–8 still become local players but keep their AI holder, so the
+  CPU drives them (for checking items and such without pads).
+
 ## Findings for step 3 (USA addresses)
 
 - **Which holder a racer gets:** `RaceinfoPlayer::__ct` (`0x8052F390`) reads the racer's controller
