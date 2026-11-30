@@ -2052,6 +2052,52 @@ extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, CtrlRaceNameBalloon_UpdateInfo_807f0044, "CtrlRaceNameBalloon_UpdateInfo_807f0044");
 
+// FINISH! for screens 5-8. When a local player finishes, the HUD sets message 1205 ("FINISH!") on
+// the first count control of the player's slot and plays its animation 1 (CtrlRaceCount::FadeIn,
+// USA 0x807E4670). The HUD only does that for slots 0-3, so for a spectated racer it is done here,
+// once, on the first count control of its screen (slots 4-7 have their own count controls).
+namespace {
+std::array<bool, 4> g_spectatorFinishShown{};
+}
+void ShowSpectatorFinish(CpuContext* ctx) {
+    if (!HudForSpectators() || g_hudControls.empty()) {
+        g_spectatorFinishShown = {};
+        return;
+    }
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    if (!IsGuestPointer(players)) {
+        return;
+    }
+    for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
+        const uint32_t info = Memory::Read32(players + g_state.spectated[i] * 4);
+        const bool finished = IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) != 0;
+        if (!finished) {
+            g_spectatorFinishShown[i] = false;
+            continue;
+        }
+        if (g_spectatorFinishShown[i]) {
+            continue;
+        }
+        g_spectatorFinishShown[i] = true;
+        const int32_t slot = static_cast<int32_t>(g_state.nativeScreens + i);
+        for (const HudControl& c : g_hudControls) {
+            if (c.owner != slot || c.name.rfind("count", 0) != 0) {
+                continue;
+            }
+            const CpuContext saved = *ctx;
+            ctx->gpr[3] = c.ctrl;
+            ctx->gpr[4] = 1205; // FINISH!
+            ctx->gpr[5] = 0;
+            MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+            ctx->gpr[3] = c.ctrl;
+            MKW_GUEST_FUNC(807EE3D4)(ctx); // CtrlRaceCount::FadeIn
+            *ctx = saved;
+            break; // the first count control of the slot
+        }
+    }
+}
+
 // Whether every spectated racer has finished (Raceinfo +0xC players, +0x38 flag 0x2), for the race
 // end check (GMDataVS::CanRaceEnd in boot_race.cpp). True when not in 8-view.
 bool EightViewSpectatorsFinished() {
@@ -3668,6 +3714,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
             }
         }
     }
+    ShowSpectatorFinish(ctx);
     MKW_GUEST_NEXT(807B22F8)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
