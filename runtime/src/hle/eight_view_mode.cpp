@@ -4180,9 +4180,29 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
     }();
     if (s_local && !g_extraPadsLocal && IsGuestPointer(g_extraPads[0].holder)) {
         const uint32_t scenario = RaceScenario();
+        const uint32_t kartMgr = Memory::Read32(kKartObjectManager);
+        const uint32_t karts = IsGuestPointer(kartMgr) ? Memory::Read32(kartMgr + 0x20) : 0;
         for (uint32_t i = 0; scenario != 0 && i < g_state.spectatedCount; ++i) {
-            if (IsGuestPointer(g_extraPads[i].holder)) {
-                Memory::Write32(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType, kTypeLocal);
+            if (!IsGuestPointer(g_extraPads[i].holder)) {
+                continue;
+            }
+            Memory::Write32(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType, kTypeLocal);
+            // The kart's own flags (kart status +0x14, KartObject -> +0 -> +4) were set when it was
+            // built as a CPU's: bit 0x1 CPU, bit 0x2 local player. Things like the stick lean before
+            // the start only react for a local kart, so the bits are swapped.
+            // MKW_EIGHT_VIEW_PADS_KARTLOCAL=0 leaves them.
+            static const bool s_kartLocal = [] {
+                const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_KARTLOCAL");
+                return v == nullptr || std::strcmp(v, "0") != 0;
+            }();
+            const uint32_t kart = IsGuestPointer(karts) ? Memory::Read32(karts + g_state.spectated[i] * 4) : 0;
+            const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
+            const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
+            if (s_kartLocal && IsGuestPointer(status)) {
+                const uint32_t flags = Memory::Read32(status + 0x14);
+                Memory::Write32(status + 0x14, (flags & ~0x1u) | 0x2u);
+                RT_LOGF("eight-view", "pads: racer %u kart flags %08X -> %08X%c", g_state.spectated[i] + 1, flags,
+                        Memory::Read32(status + 0x14), 10);
             }
         }
         g_extraPadsLocal = true;

@@ -72,6 +72,10 @@ everywhere else (step 4).
     with the controller reporting channel 0 (the parameters are a 4-entry per-channel table; channel 4–7 read
     past it: oversteer to 8/7 and a pull to one side).
 
+- The karts of racers 5–8 were built as CPUs' (kart status `+0x14`: bit `0x1` CPU, `0x2` local player); the bits
+  are swapped when the racers become local, which gives them the stick lean before the start (confirmed in play).
+  `MKW_EIGHT_VIEW_PADS_KARTLOCAL=0` leaves them.
+
 ## Findings for step 3 (USA addresses)
 
 - **Which holder a racer gets:** `RaceinfoPlayer::__ct` (`0x8052F390`) reads the racer's controller
