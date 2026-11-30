@@ -1063,6 +1063,22 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         const bool inView =
             clip >= 0 && (g_spectatorClip[static_cast<size_t>(clip)][static_cast<size_t>(index - 4)] & kClipFlagCulled) == 0;
         bool hiddenHere = (flags & 8u) != 0 || !inView;
+        // A kart shadow the game stopped updating (e.g. one of the two a kart has, or while its kart
+        // was off every top screen) stays where it last was: a shadow with no kart above it, seen
+        // on screens 5-8 as the racers come by (at the start line every lap). The ClipInfo's first
+        // field points at the kart's live position, so a kart shadow far from its kart is not drawn.
+        if (!hiddenHere && (flags & 0x20u) != 0) {
+            const uint32_t clipInfo = Memory::Read32(obj + kModelClipInfo);
+            const uint32_t pos = IsGuestPointer(clipInfo) ? Memory::Read32(clipInfo) : 0;
+            const uint32_t egg = Memory::Read32(obj + 0x10);
+            const uint32_t scn = IsGuestPointer(egg) ? Memory::Read32(egg) : 0;
+            if (IsGuestPointer(pos) && IsGuestPointer(scn)) {
+                const float dx = Memory::ReadFloat32(scn + 0x3C + 12) - Memory::ReadFloat32(pos);
+                const float dz = Memory::ReadFloat32(scn + 0x3C + 44) - Memory::ReadFloat32(pos + 8);
+                constexpr float kMaxShadowOffset = 1000.0f;
+                hiddenHere = dx * dx + dz * dz > kMaxShadowOffset * kMaxShadowOffset;
+            }
+        }
         // A spectator screen's own Lakitu: its shadow is owner-only (flag 8) like the human
         // screens' Lakitus, so it was hidden with the other owner-only shadows. Lakitu has no
         // ClipInfo, so its shadow is found by where it was allocated: among that Lakitu's own
