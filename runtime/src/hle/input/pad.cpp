@@ -5,6 +5,7 @@
 #include "motion_trick.h"
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -177,13 +178,21 @@ PPC_NATIVE_OVERRIDE_VOID(801AF908, PAD__ControlMotor_HLE, (int32_t chan, uint32_
 // MKW_EXTRA_PADS_FROM_PORT1=1 feeds players 5-8 from player 1's pad, for testing with one pad.
 namespace {
 
+// Same scale as aurora's ports 1-4 (adapter.cpp to_stick: +-127), with a dead zone rescaled so the
+// stick still reaches full tilt. The game's own PAD::Clamp then runs on it (eight_view_mode.cpp), as
+// Input::Manager::Update does for ports 1-4.
 int16_t AxisToStick(int16_t value, bool invert) {
-    constexpr int kDeadzone = 7849; // SDL's suggested gamepad deadzone
-    int v = invert ? -static_cast<int>(value) - 1 : value;
-    if (v > -kDeadzone && v < kDeadzone) {
+    // As aurora's input bindings (binding.cpp contribution, adapter.cpp to_stick): the axis as -1..1,
+    // a hard cut inside the dead zone (8000, aurora's default) with no rescale, then x127.
+    constexpr float kDeadzone = 8000.0f / 32767.0f;
+    float v = value >= 0 ? static_cast<float>(value) / 32767.0f : static_cast<float>(value) / 32768.0f;
+    if (invert) {
+        v = -v;
+    }
+    if (std::fabs(v) <= kDeadzone) {
         return 0;
     }
-    return static_cast<int16_t>(std::clamp(v * 100 / 32767, -100, 100));
+    return static_cast<int16_t>(std::clamp(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f), -127l, 127l));
 }
 
 uint8_t AxisToTrigger(int16_t value) {
