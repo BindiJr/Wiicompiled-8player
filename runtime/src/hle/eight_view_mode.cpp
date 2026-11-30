@@ -3759,8 +3759,8 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     }
     // Test switch: MKW_EXP_GIVE=<item id>[,<item id>...] puts an item in every racer's empty
     // inventory (Item::Player +0x88: +4 item, +8 count) at update 900, then every 300 updates,
-    // cycling through the list (2 banana, 3 fake item box, 12 Blooper, 18 triple bananas); the CPUs
-    // use them themselves.
+    // cycling through the list (2 banana, 3 fake item box, 12 Blooper, 17 triple red shells, 18 triple
+    // bananas); the CPUs use them themselves.
     static const std::vector<long> giveItems = [] {
         std::vector<long> items;
         const char* v = std::getenv("MKW_EXP_GIVE");
@@ -3777,6 +3777,8 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
         const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
         if (IsGuestPointer(players)) {
+            // A count of 1 for every item: a triple then holds one shell or banana. Giving triples their
+            // real count (3, or through Item::PlayerInventory::SetItem, USA 0x807ADEE0) froze the game.
             for (uint32_t r = 0; r < kPlayerCount; ++r) {
                 const uint32_t inv = players + r * 0x248u + 0x88u;
                 if (Memory::Read32(inv + 8) == 0) {
@@ -4247,3 +4249,24 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
     *ctx = saved;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManager_Update_805238f0");
+
+
+// Rumble requests (ControllerHolder::RequestRumble 3/4 args, RequestRumbleByDuration,
+// ...NoFaderCheck; USA 0x8051D5C0, 0x8051D658, 0x8051DA5C, 0x8051DB18) for the extra holders of
+// players 5-8 are dropped: a Bob-omb's camera shake still reached address 0 through them, and the
+// game's rumble only drives ports 1-4 anyway.
+namespace {
+bool IsExtraHolder(uint32_t holder) {
+    for (const ExtraPad& pad : g_extraPads) {
+        if (pad.holder != 0 && pad.holder == holder) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+#define EIGHT_VIEW_DROP_RUMBLE(PAL, NAME)                                                                       extern "C" void NAME(CpuContext* ctx) {                                                                        if (IsExtraHolder(ctx->gpr[3])) {                                                                              return;                                                                                                }                                                                                                          MKW_GUEST_NEXT(PAL)(ctx);                                                                              }                                                                                                          REGISTER_NATIVE_WRAPPER_AS(0x##PAL, NAME, #NAME);
+EIGHT_VIEW_DROP_RUMBLE(80521A34, ControllerHolder_RequestRumble3_80521a34)
+EIGHT_VIEW_DROP_RUMBLE(80521ACC, ControllerHolder_RequestRumble4_80521acc)
+EIGHT_VIEW_DROP_RUMBLE(80521ED0, ControllerHolder_RequestRumbleByDuration_80521ed0)
+EIGHT_VIEW_DROP_RUMBLE(80521F8C, ControllerHolder_RequestRumbleByDurationNoFader_80521f8c)

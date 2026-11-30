@@ -78,7 +78,11 @@ everywhere else (step 4).
 
 - Rumble: the extra holders get their rumble parts (`ControllerHolder::CreateRumbleController`, USA
   `0x8051CA48`); without them a Bob-omb's camera shake (`RaceCameraMgr::ApplyShaking` → `RequestRumble`) jumped
-  to address 0. Checked with Bob-ombs handed out (`MKW_EXP_GIVE=6`).
+  to address 0. That still crashed with a pad on player 5, so rumble requests for the extra holders
+  (`ControllerHolder::RequestRumble` 3/4 args, `RequestRumbleByDuration`, `...NoFaderCheck`) are now dropped: the
+  game's rumble only drives ports 1–4 anyway.
+- A controller that drops out and reconnects mid-race is picked up again (player 5's pad came back after the pads
+  briefly disconnected). The thunder cloud draws on screen 5 (an earlier report didn't reproduce).
 - F10: "Players 5-8 (8-player mode)" rows pick each player's pad: Automatic (the next controller no other player
   uses), None, or a controller. Not saved between launches yet (the config has 4 ports).
 - Testing with humans on 1–4: the direct boot (`--race-players`) wires one controller and CPU-drives the rest;
