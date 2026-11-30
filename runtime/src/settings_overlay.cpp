@@ -1075,10 +1075,70 @@ void DrawPlayerRow(uint32_t port) {
     ImGui::PopID();
 }
 
+} // namespace
+extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice);
+extern "C" int32_t PAD_HLE_GetExtraPadChoice(uint32_t extra);
+extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);
+namespace {
+
+// Players 5-8 (8-player mode): the game has 4 controller ports, so these pads are read by the
+// runtime itself (hle/input/pad.cpp). Each row picks a controller, or Automatic: the next one no
+// other player uses.
+void DrawExtraPlayerRow(uint32_t extra) {
+    const int32_t choice = PAD_HLE_GetExtraPadChoice(extra);
+    const int32_t used = PAD_HLE_GetExtraPadIndex(extra);
+    std::string preview;
+    if (choice == -2) {
+        preview = "None";
+    } else if (choice == -1) {
+        preview = used >= 0 ? "Automatic: " + ControllerLabel(static_cast<uint32_t>(used)) : "Automatic: no free controller";
+    } else {
+        preview = used >= 0 ? ControllerLabel(static_cast<uint32_t>(used)) : "Disconnected controller";
+    }
+    ImGui::PushID(static_cast<int>(100 + extra));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(("Player " + std::to_string(extra + 5)).c_str());
+    ImGui::SameLine(ImGui::CalcTextSize("Player 0").x + ImGui::GetFrameHeight() + 16.0f);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##extra", preview.c_str())) {
+        if (ImGui::Selectable("Automatic", choice == -1)) {
+            PAD_HLE_SetExtraPadChoice(extra, -1);
+        }
+        if (ImGui::Selectable("None", choice == -2)) {
+            PAD_HLE_SetExtraPadChoice(extra, -2);
+        }
+        const uint32_t controllerCount = PADCount();
+        for (uint32_t index = 0; index < controllerCount; ++index) {
+            std::string item = ControllerLabel(index);
+            for (uint32_t other = 0; other < PAD_MAX_CONTROLLERS; ++other) {
+                if (PADGetIndexForPort(other) == static_cast<s32>(index)) {
+                    item += " (Player " + std::to_string(other + 1) + ")";
+                }
+            }
+            for (uint32_t other = 0; other < 4; ++other) {
+                if (other != extra && PAD_HLE_GetExtraPadIndex(other) == static_cast<int32_t>(index)) {
+                    item += " (Player " + std::to_string(other + 5) + ")";
+                }
+            }
+            ImGui::PushID(static_cast<int>(index));
+            if (ImGui::Selectable(item.c_str(), choice == static_cast<int32_t>(index))) {
+                PAD_HLE_SetExtraPadChoice(extra, static_cast<int32_t>(index));
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+}
+
 void DrawControllerSettings() {
     ImGui::Dummy(ImVec2(kControllerMenuWidth, 0.0f));
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         DrawPlayerRow(port);
+    }
+    ImGui::SeparatorText("Players 5-8 (8-player mode)");
+    for (uint32_t extra = 0; extra < 4; ++extra) {
+        DrawExtraPlayerRow(extra);
     }
     bool anyRemote = false;
     for (uint32_t player = 0; player < PAD_MAX_CONTROLLERS; ++player) {

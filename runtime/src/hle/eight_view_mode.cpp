@@ -4121,6 +4121,11 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     MKW_GUEST_FUNC(80522364)(ctx); // Input::ControllerParams::Fill
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(80521930)(ctx); // RealControllerHolder::PrepareForRace
+    // The rumble parts (+0x20, +0x24; ControllerHolder::CreateRumbleController, USA 0x8051CA48), which
+    // the game's own holders have: without them a Bob-omb's camera shake asking the pad to rumble
+    // jumped to address 0.
+    ctx->gpr[3] = holder;
+    MKW_GUEST_FUNC(80520EBC)(ctx); // ControllerHolder::CreateRumbleController
     Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
     *ctx = saved;
     Memory::Write32(info + kRaceinfoPlayerHolder, holder);

@@ -76,6 +76,14 @@ everywhere else (step 4).
   are swapped when the racers become local, which gives them the stick lean before the start (confirmed in play).
   `MKW_EIGHT_VIEW_PADS_KARTLOCAL=0` leaves them.
 
+- Rumble: the extra holders get their rumble parts (`ControllerHolder::CreateRumbleController`, USA
+  `0x8051CA48`); without them a Bob-omb's camera shake (`RaceCameraMgr::ApplyShaking` → `RequestRumble`) jumped
+  to address 0. Checked with Bob-ombs handed out (`MKW_EXP_GIVE=6`).
+- F10: "Players 5-8 (8-player mode)" rows pick each player's pad: Automatic (the next controller no other player
+  uses), None, or a controller. Not saved between launches yet (the config has 4 ports).
+- Testing with humans on 1–4: the direct boot (`--race-players`) wires one controller and CPU-drives the rest;
+  use the menu route (join with all pads) with `MKW_EIGHT_VIEW_PADS=1`.
+
 ## Findings for step 3 (USA addresses)
 
 - **Which holder a racer gets:** `RaceinfoPlayer::__ct` (`0x8052F390`) reads the racer's controller
