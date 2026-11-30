@@ -45,6 +45,17 @@ RaceinfoPlayer `+0x48` instead.
 
 Steps 1–2 can be done and tested without touching the game. Step 3 is the first that drives a kart.
 
+## Step 3 done (Nov 29, 2026)
+
+With `MKW_EIGHT_VIEW_PADS=1`, racers 5–8 are driven by pads 5–8 (`eight_view_mode.cpp`, "Pads 5-8 drive the
+spectated racers"): after `RaceinfoPlayer::__ct` each spectated racer gets an extra `GCNController` and
+`RealControllerHolder` (operator new, then `__ct` and `SetController`) in its `+0x48`; after
+`Input::Manager::Update` each extra controller is updated with its channel reading 0, and the status copy it
+asks for (USA `0x805201B4`) is answered with `PAD_HLE_WriteExtraStatus`; then its holder's update (vtable
+`+0xC`) runs. Checked: with no pads 5–8 the four bottom karts stay on the grid; with
+`MKW_EXTRA_PADS_FROM_PORT1=1` they copy player 1's inputs. The game still treats those racers as CPUs
+everywhere else (step 4).
+
 ## Findings for step 3 (USA addresses)
 
 - **Which holder a racer gets:** `RaceinfoPlayer::__ct` (`0x8052F390`) reads the racer's controller
