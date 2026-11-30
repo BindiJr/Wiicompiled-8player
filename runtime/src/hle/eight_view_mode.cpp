@@ -4251,22 +4251,24 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManager_Update_805238f0");
 
 
-// Rumble requests (ControllerHolder::RequestRumble 3/4 args, RequestRumbleByDuration,
-// ...NoFaderCheck; USA 0x8051D5C0, 0x8051D658, 0x8051DA5C, 0x8051DB18) for the extra holders of
-// players 5-8 are dropped: a Bob-omb's camera shake still reached address 0 through them, and the
-// game's rumble only drives ports 1-4 anyway.
+// Rumble for players 5-8: the game's rumble only drives ports 1-4, and a Bob-omb's camera shake
+// reached address 0 through their holders' rumble parts (+0x20, +0x24). The ControllerHolder rumble
+// requests are also called indirectly, so the hook is on what they call directly:
+// Input::RumbleController::Request(float) (USA 0x80521600), dropped for those holders' parts.
 namespace {
-bool IsExtraHolder(uint32_t holder) {
+bool IsExtraRumble(uint32_t rumble) {
     for (const ExtraPad& pad : g_extraPads) {
-        if (pad.holder != 0 && pad.holder == holder) {
+        if (pad.holder != 0 && (Memory::Read32(pad.holder + 0x20) == rumble || Memory::Read32(pad.holder + 0x24) == rumble)) {
             return true;
         }
     }
     return false;
 }
 } // namespace
-#define EIGHT_VIEW_DROP_RUMBLE(PAL, NAME)                                                                       extern "C" void NAME(CpuContext* ctx) {                                                                        if (IsExtraHolder(ctx->gpr[3])) {                                                                              return;                                                                                                }                                                                                                          MKW_GUEST_NEXT(PAL)(ctx);                                                                              }                                                                                                          REGISTER_NATIVE_WRAPPER_AS(0x##PAL, NAME, #NAME);
-EIGHT_VIEW_DROP_RUMBLE(80521A34, ControllerHolder_RequestRumble3_80521a34)
-EIGHT_VIEW_DROP_RUMBLE(80521ACC, ControllerHolder_RequestRumble4_80521acc)
-EIGHT_VIEW_DROP_RUMBLE(80521ED0, ControllerHolder_RequestRumbleByDuration_80521ed0)
-EIGHT_VIEW_DROP_RUMBLE(80521F8C, ControllerHolder_RequestRumbleByDurationNoFader_80521f8c)
+extern "C" void RumbleController_Request_80525a74(CpuContext* ctx) {
+    if (IsExtraRumble(ctx->gpr[3])) {
+        return;
+    }
+    MKW_GUEST_NEXT(80525A74)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80525A74, RumbleController_Request_80525a74, "RumbleController_Request_80525a74");
