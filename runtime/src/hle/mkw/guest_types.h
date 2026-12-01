@@ -1,0 +1,687 @@
+// Typed views over the Mario Kart Wii structures the 8-player code reads and writes
+// (docs/8-player/10-typed-structs.md explains the plan for moving eight_view_mode.cpp onto these).
+//
+// What this is: thin, zero-cost wrappers around a guest address. A view holds one uint32_t and
+// every accessor is one Memory::Read*/Write* at a named offset, so code built on them compiles to
+// what the raw `Memory::Read32(x + 0x48)` calls do today. Nothing here owns or caches guest memory.
+//
+// Where the offsets come from: every one is already used by the existing runtime code or written
+// down in docs/8-player/01-09, and each comment says which. Function addresses are PAL unless
+// marked USA. Names follow the repo's own notes; where the community MKW decompilation / structure
+// docs (the ones Pulsar and Retro Rewind build on) use a different name, it is given as
+// "community name" and marked [unverified] when this repo has no evidence for it. Nothing was added
+// from memory of those projects alone: no offset in this file is new.
+//
+// Null handling: a view built from a pointer read out of guest memory is "valid" only when that
+// pointer passes IsGuestPointer. Following a pointer from an invalid view gives another invalid
+// view (no read happens). Reading a field of an invalid view is NOT guarded: check Valid() first,
+// as the existing code does with IsGuestPointer.
+//
+// C++17. Header-only; guest_types_check.cpp next to it only holds compile-time checks.
+
+#pragma once
+
+#include "guest_abi/guest_region.h"
+#include "memory.h"
+
+#include <cstdint>
+#include <type_traits>
+
+namespace mkw {
+
+// ---------------------------------------------------------------------------------------------
+// Guest pointers
+// ---------------------------------------------------------------------------------------------
+
+// Whether p points into the guest's cached MEM1 (game RAM, 0x80000000 + 24 MiB) or cached MEM2
+// (0x90000000 + Memory::kMem2Size, 256 MiB in this checkout). Bounds come from guest_abi/memory.h
+// (docs/8-player/03-memory.md "Guest memory regions"). This is exactly eight_view_mode.cpp's
+// IsGuestPointer today (0x80000000-0x817FFFFF, 0x90000000-0x9FFFFFFF); the Kamek overlay at
+// 0x81800000 is left out on purpose, no game object lives there. Replaces the three variants listed
+// in docs/8-player/09-audit.md section C (IsGuestPointer, IsRamPointer, boot_race.cpp IsRam).
+inline bool IsGuestPointer(uint32_t p) noexcept {
+    constexpr uint32_t kMem1Begin = Memory::kMem1CachedBase;
+    constexpr uint32_t kMem1End = Memory::kMem1CachedBase + static_cast<uint32_t>(Memory::kMem1Size);
+    constexpr uint32_t kMem2Begin = Memory::kMem2CachedBase;
+    constexpr uint32_t kMem2End = Memory::kMem2CachedEnd;
+    return (p >= kMem1Begin && p < kMem1End) || (p >= kMem2Begin && p < kMem2End);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Typed field access
+// ---------------------------------------------------------------------------------------------
+
+namespace detail {
+template <typename T>
+struct GuestIO; // only the types below can be read or written
+
+template <>
+struct GuestIO<uint8_t> {
+    static uint8_t Read(uint32_t a) { return Memory::Read8(a); }
+    static void Write(uint32_t a, uint8_t v) { Memory::Write8(a, v); }
+};
+template <>
+struct GuestIO<int8_t> {
+    static int8_t Read(uint32_t a) { return static_cast<int8_t>(Memory::Read8(a)); }
+    static void Write(uint32_t a, int8_t v) { Memory::Write8(a, static_cast<uint8_t>(v)); }
+};
+template <>
+struct GuestIO<uint16_t> {
+    static uint16_t Read(uint32_t a) { return Memory::Read16(a); }
+    static void Write(uint32_t a, uint16_t v) { Memory::Write16(a, v); }
+};
+template <>
+struct GuestIO<int16_t> {
+    static int16_t Read(uint32_t a) { return static_cast<int16_t>(Memory::Read16(a)); }
+    static void Write(uint32_t a, int16_t v) { Memory::Write16(a, static_cast<uint16_t>(v)); }
+};
+template <>
+struct GuestIO<uint32_t> {
+    static uint32_t Read(uint32_t a) { return Memory::Read32(a); }
+    static void Write(uint32_t a, uint32_t v) { Memory::Write32(a, v); }
+};
+template <>
+struct GuestIO<int32_t> {
+    static int32_t Read(uint32_t a) { return static_cast<int32_t>(Memory::Read32(a)); }
+    static void Write(uint32_t a, int32_t v) { Memory::Write32(a, static_cast<uint32_t>(v)); }
+};
+template <>
+struct GuestIO<float> {
+    static float Read(uint32_t a) { return Memory::ReadFloat32(a); }
+    static void Write(uint32_t a, float v) { Memory::WriteFloat32(a, v); }
+};
+} // namespace detail
+
+// One field of a guest object: an address plus the type stored there. Get/Set are one guest read
+// or write each (byte order is handled by Memory). Throws Memory::AccessViolation like Memory does.
+template <typename T>
+class GuestRef {
+public:
+    using value_type = T;
+
+    constexpr explicit GuestRef(uint32_t address) noexcept : address_(address) {}
+
+    T Get() const { return detail::GuestIO<T>::Read(address_); }
+    void Set(T value) const { detail::GuestIO<T>::Write(address_, value); }
+    constexpr uint32_t Address() const noexcept { return address_; }
+
+    // Bit helpers for flag words.
+    bool Has(T mask) const { return (Get() & mask) != 0; }
+    void SetBits(T mask) const { Set(static_cast<T>(Get() | mask)); }
+    void ClearBits(T mask) const { Set(static_cast<T>(Get() & static_cast<T>(~mask))); }
+
+private:
+    uint32_t address_;
+};
+
+// Base for every typed view: one guest address, nothing else.
+class GuestObject {
+public:
+    constexpr GuestObject() noexcept = default;
+    constexpr explicit GuestObject(uint32_t address) noexcept : address_(address) {}
+
+    constexpr uint32_t Address() const noexcept { return address_; }
+    bool Valid() const noexcept { return IsGuestPointer(address_); }
+    explicit operator bool() const noexcept { return Valid(); }
+
+protected:
+    template <typename T>
+    GuestRef<T> Field(uint32_t offset) const noexcept {
+        return GuestRef<T>(address_ + offset);
+    }
+    // Reads the pointer stored at offset; 0 when this view is invalid or the stored value is not a
+    // guest pointer, so a chain of these never reads through garbage.
+    uint32_t PointerAt(uint32_t offset) const {
+        if (!Valid()) {
+            return 0;
+        }
+        const uint32_t p = Memory::Read32(address_ + offset);
+        return IsGuestPointer(p) ? p : 0;
+    }
+    // Address of an embedded sub-object (no read), or 0 when this view is invalid.
+    uint32_t Embedded(uint32_t offset) const noexcept { return Valid() ? address_ + offset : 0; }
+
+private:
+    uint32_t address_ = 0;
+};
+
+// Reads a global pointer variable (e.g. Racedata::sInstance) and wraps what it points at.
+template <typename View>
+View FromGlobalPointer(uint32_t globalAddress) {
+    const uint32_t p = Memory::Read32(globalAddress);
+    return View(IsGuestPointer(p) ? p : 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scoped guest writes
+// ---------------------------------------------------------------------------------------------
+
+// Saves a guest field on construction and writes the saved value back when the scope ends, also
+// when a guest call inside the scope throws (Memory::AccessViolation). This is the fix for
+// docs/8-player/09-audit.md section C "Saving and restoring without RAII" (WithScreenCountCapped,
+// WithRealCupId, the type-local swaps, ...).
+//
+//   {
+//       mkw::ScopedGuestWrite<uint8_t> capped(scenario.ScreenCount(), 4);
+//       MKW_GUEST_NEXT(...)(ctx); // sees 4; the real count is back after the block, whatever happens
+//   }
+//
+// The restore never throws (a destructor must not); if the restore write itself faults the value
+// is left as it is, which is no worse than the hand-written restores it replaces.
+template <typename T>
+class ScopedGuestRestore {
+public:
+    explicit ScopedGuestRestore(GuestRef<T> ref) : ref_(ref), saved_(ref.Get()) {}
+    ~ScopedGuestRestore() { Restore(); }
+
+    ScopedGuestRestore(const ScopedGuestRestore&) = delete;
+    ScopedGuestRestore& operator=(const ScopedGuestRestore&) = delete;
+
+    // Writes the saved value back now instead of at scope exit (the destructor then does nothing).
+    void Restore() noexcept {
+        if (!armed_) {
+            return;
+        }
+        armed_ = false;
+        try {
+            ref_.Set(saved_);
+        } catch (...) {
+        }
+    }
+    // Keeps whatever the field holds now: nothing is written back.
+    void Dismiss() noexcept { armed_ = false; }
+
+    T Saved() const noexcept { return saved_; }
+    GuestRef<T> Ref() const noexcept { return ref_; }
+
+private:
+    GuestRef<T> ref_;
+    T saved_;
+    bool armed_ = true;
+};
+
+// Saves the field, writes value, and restores the saved value at scope exit.
+template <typename T>
+class ScopedGuestWrite : public ScopedGuestRestore<T> {
+public:
+    ScopedGuestWrite(GuestRef<T> ref, T value) : ScopedGuestRestore<T>(ref) { ref.Set(value); }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Racedata (global at PAL 0x809BD728)
+// community names: Racedata / RacedataScenario / RacedataPlayer / RacedataSettings
+// ---------------------------------------------------------------------------------------------
+
+constexpr uint32_t kRacerCount = 12; // racers in a scenario (eight_view_mode.cpp kPlayerCount)
+
+// RacedataPlayer, 0xF0 bytes, 12 per scenario.
+class ScenarioPlayer : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 0xF0; // eight_view_mode.cpp kPlayerSize, boot_race.cpp kPlayerSize
+
+    // Player type (u32): eight_view_mode.cpp kPlayerType, kTypeLocal/kTypeNone; boot_race.cpp
+    // kPlayerRealLocal/kPlayerCpu. community name: playerType.
+    enum Type : uint32_t { kTypeLocal = 0, kTypeCpu = 1, kTypeNone = 5 };
+
+    // s8 screen the racer is shown on, -1 when none (eight_view_mode.cpp kPlayerScreen).
+    // community name: localPlayerNum / hudSlot [unverified which].
+    GuestRef<int8_t> Screen() const noexcept { return Field<int8_t>(0x5); }
+    // s8 controller channel 0-3, -1 when none: RaceinfoPlayer::__ct (USA 0x8052F390) picks the
+    // holder from it, RaceinfoPlayer::EndRace (USA 0x8052FCAC) checks it (docs/8-player/08
+    // "Findings for step 3"; boot_race.cpp kPlayerControllerChannelOffset).
+    // community name: playerInputIdx [unverified].
+    GuestRef<int8_t> ControllerChannel() const noexcept { return Field<int8_t>(0x6); }
+    // u32 vehicle id (boot_race.cpp kPlayerKartOffset). community name: kartId.
+    GuestRef<uint32_t> KartId() const noexcept { return Field<uint32_t>(0x8); }
+    // u32 character id (boot_race.cpp kPlayerCharacterOffset). community name: characterId.
+    GuestRef<uint32_t> CharacterId() const noexcept { return Field<uint32_t>(0xC); }
+    // u32 player type, see Type (eight_view_mode.cpp kPlayerType; docs/8-player/08 step 4).
+    GuestRef<uint32_t> PlayerType() const noexcept { return Field<uint32_t>(0x10); }
+
+    bool IsLocal() const { return PlayerType().Get() == kTypeLocal; }
+    bool IsCpu() const { return PlayerType().Get() == kTypeCpu; }
+};
+
+// RacedataSettings, embedded at scenario +0xB48 (eight_view_mode.cpp kGameMode = 0xB48 + 0x8;
+// boot_race.cpp kSettingsOffset). Fields as written by boot_race.cpp SetUpMenuScenario.
+class Settings : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+
+    // Values (plain constants: an enum named GameMode would clash with the GameMode() accessor).
+    static constexpr uint32_t kGameModeVs = 1;    // eight_view_mode.cpp / boot_race.cpp kGameModeVs
+    static constexpr uint32_t kCc150 = 2;         // boot_race.cpp kCc150 (EngineClass)
+    static constexpr uint32_t kCpuHard = 2;       // boot_race.cpp kCpuHard (CpuMode)
+    static constexpr uint32_t kItemsBalanced = 0; // boot_race.cpp kItemsBalanced (ItemMode)
+
+    GuestRef<uint32_t> CourseId() const noexcept { return Field<uint32_t>(0x00); }    // boot_race.cpp
+    GuestRef<uint32_t> EngineClass() const noexcept { return Field<uint32_t>(0x04); } // boot_race.cpp
+    GuestRef<uint32_t> GameMode() const noexcept { return Field<uint32_t>(0x08); }    // eight_view kGameMode
+    // u32 written 0 by boot_race.cpp. community name: gameType [unverified].
+    GuestRef<uint32_t> GameType() const noexcept { return Field<uint32_t>(0x0C); }
+    GuestRef<uint32_t> CpuMode() const noexcept { return Field<uint32_t>(0x14); }  // boot_race.cpp
+    GuestRef<uint32_t> ItemMode() const noexcept { return Field<uint32_t>(0x18); } // boot_race.cpp
+
+    // u8 hudPlayerIds[4] at +0x1C: the racer each screen follows (scenario +0xB64:
+    // eight_view_mode.cpp kHudPlayerIds; Racedata +0xB84 in boot_race.cpp GMDataVS_CanRaceEnd;
+    // RaceCameraMgr::__ct 0x805A8468 reads it, docs/8-player/06).
+    //
+    // WARNING: the game's array has 4 entries. Screens 4-7 are accepted here only because the 8-view
+    // code currently stores their racers in the next 4 bytes, which are CupId() below
+    // (docs/8-player/09-audit.md A5). Any write for screen >= 4 overwrites the cup id.
+    static constexpr uint32_t kHudPlayerIdsInGame = 4;
+    static constexpr uint32_t kHudPlayerIdsWithOverlap = 8;
+    GuestRef<int8_t> HudPlayerId(uint32_t screen) const noexcept { return Field<int8_t>(0x1C + screen); }
+
+    // u32 cup id (scenario +0xB68: eight_view_mode.cpp kCupId). Shares bytes with
+    // HudPlayerId(4..7) while 8-view is active (09-audit A5).
+    GuestRef<uint32_t> CupId() const noexcept { return Field<uint32_t>(0x20); }
+    // u8 written 0 by boot_race.cpp. community name: raceNumber [unverified].
+    GuestRef<uint8_t> RaceNumber() const noexcept { return Field<uint8_t>(0x24); }
+    // u8 written 3 by boot_race.cpp. community name: lapCount [unverified, value fits].
+    GuestRef<uint8_t> LapCount() const noexcept { return Field<uint8_t>(0x25); }
+    // u32 written 0 by boot_race.cpp. community name: modeFlags [unverified].
+    GuestRef<uint32_t> ModeFlags() const noexcept { return Field<uint32_t>(0x28); }
+    // u32 RNG seeds, fixed by boot_race.cpp RacedataScenario_InitRng (RacedataScenario::InitRNG).
+    GuestRef<uint32_t> Seed1() const noexcept { return Field<uint32_t>(0x2C); }
+    GuestRef<uint32_t> Seed2() const noexcept { return Field<uint32_t>(0x30); }
+};
+
+// RacedataScenario. The race one is at Racedata +0x20 (eight_view_mode.cpp kRaceScenario), the menu
+// one at Racedata +0xC10 (boot_race.cpp kMenuScenarioOffset); Racedata::InitRace copies menu to race.
+class RaceScenario : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kPlayersOffset = 0x8;    // eight_view kPlayers, boot_race kPlayersOffset
+    static constexpr uint32_t kSettingsOffset = 0xB48; // boot_race kSettingsOffset
+
+    // u8 screen count (eight_view_mode.cpp kScreenCount; also read as Racedata +0x25).
+    // community name: hudCount.
+    GuestRef<uint8_t> ScreenCount() const noexcept { return Field<uint8_t>(0x5); }
+    // u8 local player count (eight_view_mode.cpp kLocalCount). community name: localPlayerCount.
+    GuestRef<uint8_t> LocalCount() const noexcept { return Field<uint8_t>(0x6); }
+
+    ScenarioPlayer Player(uint32_t racer) const noexcept {
+        return ScenarioPlayer(Embedded(kPlayersOffset + racer * ScenarioPlayer::kSize));
+    }
+    mkw::Settings Settings() const noexcept { return mkw::Settings(Embedded(kSettingsOffset)); }
+};
+
+class Racedata : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kRaceScenarioOffset = 0x20;  // eight_view_mode.cpp kRaceScenario
+    static constexpr uint32_t kMenuScenarioOffset = 0xC10; // boot_race.cpp kMenuScenarioOffset
+
+    // Global Racedata* at PAL 0x809BD728 (eight_view_mode.cpp kRacedataPtr, boot_race.cpp).
+    // community name: Racedata::sInstance.
+    static uint32_t InstanceAddress() { return MKW_GADDR(809BD728); }
+    static Racedata Get() { return FromGlobalPointer<Racedata>(InstanceAddress()); }
+
+    RaceScenario Race() const noexcept { return RaceScenario(Embedded(kRaceScenarioOffset)); }
+    RaceScenario Menu() const noexcept { return RaceScenario(Embedded(kMenuScenarioOffset)); }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Raceinfo (global at PAL 0x809BD730)
+// ---------------------------------------------------------------------------------------------
+
+// One racer's race state. community name: RaceinfoPlayer.
+class RaceinfoPlayer : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+
+    // u32 state flags; 0x2 = finished (eight_view_mode.cpp ShowSpectatorFinish /
+    // EightViewSpectatorsFinished, boot_race.cpp GMDataVS_CanRaceEnd). community name: stateFlags.
+    static constexpr uint32_t kFlagFinished = 0x2;
+    GuestRef<uint32_t> StateFlags() const noexcept { return Field<uint32_t>(0x38); }
+    bool Finished() const { return StateFlags().Has(kFlagFinished); }
+
+    // Input::ControllerHolder* the racer's kart reads its input from: a RealControllerHolder for a
+    // player, the racer's AIControllerHolder for a CPU or after the finish line
+    // (docs/8-player/08: RaceinfoPlayer::__ct USA 0x8052F390, EndRace USA 0x8052FCAC;
+    // eight_view_mode.cpp kRaceinfoPlayerHolder). community name: realControllerHolder.
+    GuestRef<uint32_t> ControllerHolder() const noexcept { return Field<uint32_t>(0x48); }
+};
+
+class Raceinfo : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+
+    enum Stage : uint32_t { kStageIntro = 0, kStageCountdown = 1, kStageRace = 2, kStageFinished = 4 };
+
+    // Global Raceinfo* at PAL 0x809BD730 (eight_view_mode.cpp, boot_race.cpp).
+    // community name: Raceinfo::sInstance.
+    static uint32_t InstanceAddress() { return MKW_GADDR(809BD730); }
+    static Raceinfo Get() { return FromGlobalPointer<Raceinfo>(InstanceAddress()); }
+
+    // RaceinfoPlayer*[12] array pointer (eight_view_mode.cpp, boot_race.cpp "raceinfo + 0xC").
+    uint32_t PlayersArray() const { return PointerAt(0xC); }
+    RaceinfoPlayer Player(uint32_t racer) const {
+        const uint32_t array = PlayersArray();
+        if (array == 0) {
+            return RaceinfoPlayer();
+        }
+        const uint32_t p = Memory::Read32(array + racer * 4);
+        return RaceinfoPlayer(IsGuestPointer(p) ? p : 0);
+    }
+
+    // u32 race stage, see Stage (eight_view_mode.cpp "Raceinfo +0x28: 0 intro, 1 countdown, 2 race,
+    // 4 finished"). community name: stage.
+    GuestRef<uint32_t> RaceStage() const noexcept { return Field<uint32_t>(0x28); }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Karts (KartObjectManager global at PAL 0x809C18F8)
+// ---------------------------------------------------------------------------------------------
+// Pointer chain, as used in eight_view_mode.cpp KartFlagsAddress / MakeSpectatorDriverSingle and
+// boot_race.cpp LinkPlayerId / LinkIsLocal:
+//
+//   KartObject, DriverController, Kart::Link ...  ("proxy": +0 holds the KartPointers*)
+//     -> KartPointers  +0 KartParams*, +4 KartStatus*
+//          KartParams  +0x10 u8 player index
+//          KartStatus  +0x14 u32 flags (0x1 CPU, 0x2 local player)
+//
+// The repo calls these "link -> accessor -> params / settings". Community names (KartObjectProxy,
+// KartPointers, KartParams/PlayerParams, KartStatus/KartSettings) differ between sources and are
+// [unverified] here; only the offsets above are established.
+
+class KartParams : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // u8 racer index (boot_race.cpp LinkPlayerId; eight_view_mode.cpp MakeSpectatorDriverSingle).
+    GuestRef<uint8_t> PlayerIndex() const noexcept { return Field<uint8_t>(0x10); }
+};
+
+class KartStatus : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // u32 flags: 0x1 CPU, 0x2 local player (docs/8-player/08 step 4; eight_view_mode.cpp
+    // kKartLocalFlag; boot_race.cpp LinkIsLocal). The 8-view code swaps these two bits when racers
+    // 5-8 become local players or fall back to the CPU.
+    static constexpr uint32_t kFlagCpu = 0x1;
+    static constexpr uint32_t kFlagLocal = 0x2;
+    GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x14); }
+};
+
+class KartPointers : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    KartParams Params() const { return KartParams(PointerAt(0x0)); }
+    KartStatus Status() const { return KartStatus(PointerAt(0x4)); }
+};
+
+// Any kart sub-object whose first word is the KartPointers* (KartObject, DriverController,
+// Kart::Link as passed to the IsCPU/IsLocal hooks in boot_race.cpp).
+class KartProxy : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    KartPointers Pointers() const { return KartPointers(PointerAt(0x0)); }
+};
+
+// Driver model holder of a kart (eight_view_mode.cpp MakeSpectatorDriverSingle).
+class DriverController : public KartProxy {
+public:
+    constexpr explicit DriverController(uint32_t address = 0) noexcept : KartProxy(address) {}
+    // ModelDirector*s of a full-detail driver: +0xD8 flagged 0x100 (owner's screens), +0xDC flagged
+    // 0x200 (the others) (eight_view_mode.cpp MakeSpectatorDriverSingle; docs/8-player/06).
+    uint32_t ModelA() const { return PointerAt(0xD8); }
+    uint32_t ModelB() const { return PointerAt(0xDC); }
+};
+
+class KartObjectManager : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+
+    // Global KartObjectManager* at PAL 0x809C18F8 (eight_view_mode.cpp kKartObjectManager).
+    static uint32_t InstanceAddress() { return MKW_GADDR(809C18F8); }
+    static KartObjectManager Get() { return FromGlobalPointer<KartObjectManager>(InstanceAddress()); }
+
+    // KartObject*[] at +0x20 (eight_view_mode.cpp kKartObjectManager comment / KartFlagsAddress).
+    uint32_t KartsArray() const { return PointerAt(0x20); }
+    KartProxy Kart(uint32_t racer) const {
+        const uint32_t array = KartsArray();
+        if (array == 0) {
+            return KartProxy();
+        }
+        const uint32_t p = Memory::Read32(array + racer * 4);
+        return KartProxy(IsGuestPointer(p) ? p : 0);
+    }
+    // The racer's KartStatus (eight_view_mode.cpp KartFlagsAddress returns Status().Flags().Address()).
+    KartStatus Status(uint32_t racer) const { return Kart(racer).Pointers().Status(); }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Culling: ClipInfoMgr / ClipInfo (docs/8-player/06 hook table, ClipInfoMgr::Update PAL 0x80787774)
+// ---------------------------------------------------------------------------------------------
+
+class ClipInfo : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 0x24;     // eight_view_mode.cpp kClipStride
+    static constexpr uint32_t kFlagCulled = 0x01; // eight_view_mode.cpp kClipFlagCulled
+    static constexpr uint32_t kScreenSlots = 4;   // the game keeps 4 per-screen entries (docs/8-player/06)
+
+    // f32[4] camera distance per screen slot (eight_view_mode.cpp kClipDistances). The existing
+    // code copies these as raw u32 bits; DistanceBits keeps that exact behaviour.
+    GuestRef<float> Distance(uint32_t slot) const noexcept { return Field<float>(0x0C + slot * 4); }
+    GuestRef<uint32_t> DistanceBits(uint32_t slot) const noexcept { return Field<uint32_t>(0x0C + slot * 4); }
+    // u8[4] per-screen flags, bit 0x01 culled (eight_view_mode.cpp kClipFlags).
+    GuestRef<uint8_t> ScreenFlags(uint32_t slot) const noexcept { return Field<uint8_t>(0x20 + slot); }
+};
+
+// The ClipInfoMgr instance is passed in r3 to ClipInfoMgr::Update; no global is used for it today.
+class ClipInfoMgr : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // eight_view_mode.cpp kClipMaxEntries: an assumed cap, NOT read from the manager
+    // (docs/8-player/09-audit.md section C).
+    static constexpr uint32_t kAssumedMaxEntries = 512;
+
+    // ClipInfo pool pointer and used count (eight_view_mode.cpp kClipPool / kClipUsed).
+    GuestRef<uint32_t> Pool() const noexcept { return Field<uint32_t>(0x10); }
+    GuestRef<uint32_t> Used() const noexcept { return Field<uint32_t>(0x18); }
+    ClipInfo Entry(uint32_t pool, uint32_t index) const noexcept { return ClipInfo(pool + index * ClipInfo::kSize); }
+};
+
+// Camera list the culling pass reads (PAL 0x809C1868; eight_view_mode.cpp kCameraList, shifted by
+// 4 entries for the screens 4-7 pass, docs/8-player/06). This is the object itself, not a pointer.
+class CameraList : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static CameraList Get() { return CameraList(MKW_GADDR(809C1868)); }
+    GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(0x4); } // kCameraListCount
+    GuestRef<uint32_t> Array() const noexcept { return Field<uint32_t>(0x8); } // kCameraListArray
+};
+
+// u32 copy of the race screen count written by ScnMgr::InitScn (USA 0x808B0540). No entry of its
+// own in guest_versions.inc, so it is found 0x30 below the GameScreen vtable (PAL 0x808B4C20)
+// (eight_view_mode.cpp kGlobalScreenCount). ClipInfoMgr_Update checks it before trusting it.
+inline GuestRef<uint32_t> GlobalScreenCount() { return GuestRef<uint32_t>(MKW_GADDR(808B4C20) - 0x30u); }
+
+// ---------------------------------------------------------------------------------------------
+// Models and screens
+// ---------------------------------------------------------------------------------------------
+
+// community name: ModelDirector (docs/8-player/01 and 06: EnableScreen 0x8055CCE0,
+// IsVisibleOnScreen 0x8055CD10, UpdateVisibility 0x8055CC0C).
+class ModelDirector : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // u32 flags at +0x4 (eight_view_mode.cpp kModelScreenMask): bit (16 + screen) = visible on
+    // screen 0-3; 0x100 drawn on the owner's screens, 0x200 drawn where the owner bit is clear
+    // (eight_view_mode.cpp MakeSpectatorDriverSingle). Screens 4-7 have no usable bit: 16 + 4..7
+    // collides with other flags (docs/8-player/06).
+    static constexpr uint32_t kScreenBitShift = 16;
+    static constexpr uint32_t kFlagOwnerOnly = 0x100;
+    static constexpr uint32_t kFlagNotOwner = 0x200;
+    GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x4); }
+    // ClipInfo* (eight_view_mode.cpp kModelClipInfo).
+    ClipInfo Clip() const { return ClipInfo(PointerAt(0x44)); }
+    GuestRef<uint32_t> ClipPointer() const noexcept { return Field<uint32_t>(0x44); }
+};
+
+// GameScreen (ctor 0x8056581C, 0x10C bytes; an EGG::Screen) fields from docs/8-player/01
+// "GameScreen fields" and eight_view_mode.cpp kScreen*.
+class GameScreen : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GuestRef<float> Width() const noexcept { return Field<float>(0x08); }   // kScreenWidth
+    GuestRef<float> Height() const noexcept { return Field<float>(0x0C); }  // kScreenHeight
+    GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x34); } // kScreenFlags, bit 0 dirty
+    GuestRef<float> X() const noexcept { return Field<float>(0x40); }       // kScreenX
+    GuestRef<float> Y() const noexcept { return Field<float>(0x44); }       // kScreenY
+    // s32 screen index, -1 for the full-screen UI (kScreenIndex; ScnMgrRace::Draw reads it).
+    GuestRef<int32_t> Index() const noexcept { return Field<int32_t>(0x68); }
+};
+
+// Renderer list node: +0x10 its GameScreen* (docs/8-player/01; eight_view_mode.cpp kRendererScreen).
+class RendererNode : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GameScreen Screen() const { return GameScreen(PointerAt(0x10)); }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Lakitu (docs/8-player/06 "Lakitu"; Lakitu::Manager::CreatePlayers PAL 0x8071E480)
+// ---------------------------------------------------------------------------------------------
+namespace lakitu {
+
+class Player : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // ModelDirector*s set up by Player::LoadGraphics at +0x4..+0x24 (eight_view_mode.cpp
+    // kLakituModels / kLakituModelSlots).
+    static constexpr uint32_t kModelSlots = 9;
+    GuestRef<uint32_t> ModelPointer(uint32_t slot) const noexcept { return Field<uint32_t>(0x4 + slot * 4); }
+    // ModelDirector* of its shadow, drawn by ShadowModelsMgr (eight_view_mode.cpp kLakituShadow;
+    // docs/8-player/09-audit.md B6).
+    ModelDirector Shadow() const { return ModelDirector(PointerAt(0x28)); }
+    // u8 screen it is drawn on (eight_view_mode.cpp kLakituScreen).
+    GuestRef<uint8_t> Screen() const noexcept { return Field<uint8_t>(0x5D); }
+};
+
+// 40-byte manager with room for 4 players (eight_view_mode.cpp kLakituManagerSize; docs/8-player/09
+// A1). The 8-view spectator "holder" is a byte copy of this layout.
+class Manager : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 0x28;
+    static constexpr uint32_t kMaxPlayers = 4;
+    // Lakitu::Player*[4] at +0x14..+0x20 (eight_view_mode.cpp kLakituPlayers).
+    GuestRef<uint32_t> PlayerPointer(uint32_t index) const noexcept { return Field<uint32_t>(0x14 + index * 4); }
+    Player PlayerAt(uint32_t index) const { return Player(PointerAt(0x14 + index * 4)); }
+    // u32 player count (eight_view_mode.cpp kLakituCount).
+    GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(0x24); }
+};
+
+} // namespace lakitu
+
+// ---------------------------------------------------------------------------------------------
+// Input (Input::Manager global at PAL 0x809BD70C; layout from docs/8-player/08
+// "Findings for step 3", USA addresses there)
+// ---------------------------------------------------------------------------------------------
+namespace input {
+
+// Dolphin SDK PADStatus, 12 bytes (docs/8-player/08: "pad statuses ... 12 bytes each, error byte at
+// +10"). Only the fields the runtime uses are named.
+class PadStatus : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 12;
+    static constexpr uint16_t kButtonStart = 0x1000; // eight_view_mode.cpp kPadStart
+    GuestRef<uint16_t> Buttons() const noexcept { return Field<uint16_t>(0x0); }
+    GuestRef<int8_t> Error() const noexcept { return Field<int8_t>(10); }
+};
+
+// Input::GCNController, 176 bytes (eight_view_mode.cpp kGcnControllerSize; ctor USA 0x8051BB5C).
+class GcnController : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 176;
+    // Status copied in by UpdateImpl through USA 0x805201B4 (eight_view_mode.cpp kGcnStatus).
+    PadStatus Status() const noexcept { return PadStatus(Embedded(0x90)); }
+    // u32 channel; UpdateImpl skips channels above 3 (eight_view_mode.cpp kGcnChannel).
+    GuestRef<uint32_t> Channel() const noexcept { return Field<uint32_t>(0x9C); }
+    // Previous status, compared to find newly pressed d-pad directions (docs/8-player/08, tricks).
+    PadStatus PreviousStatus() const noexcept { return PadStatus(Embedded(0xA8)); }
+};
+
+// Input::RealControllerHolder, 236 bytes (eight_view_mode.cpp kRealHolderSize; ctor USA 0x8051DC48).
+class RealControllerHolder : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 236;
+    // Input::Controller* SectionPad reads the controller id from (boot_race.cpp kHolderController).
+    GuestRef<uint32_t> Controller() const noexcept { return Field<uint32_t>(0x8); }
+};
+
+class Manager : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kRealHolders = 4;
+    static constexpr uint32_t kAiHolderSize = 384;
+    static constexpr uint32_t kWiiControllerSize = 2336;
+
+    // Global Input::Manager* at PAL 0x809BD70C (eight_view_mode.cpp AiHolderFor, boot_race.cpp).
+    static uint32_t InstanceAddress() { return MKW_GADDR(809BD70C); }
+    static Manager Get() { return FromGlobalPointer<Manager>(InstanceAddress()); }
+
+    // RealControllerHolder[4] at +4, one per channel 0-3.
+    RealControllerHolder RealHolder(uint32_t channel) const noexcept {
+        return RealControllerHolder(Embedded(4 + channel * RealControllerHolder::kSize));
+    }
+    // AIControllerHolder[12] at +948, one per racer (docs/8-player/08; eight_view_mode.cpp
+    // AiHolderFor; 09-audit C "keep it as a named helper").
+    uint32_t AiHolder(uint32_t racer) const noexcept { return Embedded(948 + racer * kAiHolderSize); }
+    // Wii controllers at +5920, 2336 bytes each (docs/8-player/08).
+    uint32_t WiiController(uint32_t index) const noexcept { return Embedded(5920 + index * kWiiControllerSize); }
+    // GCNController[4] at +15264 = 0x3BA0 (docs/8-player/08; boot_race.cpp kGcnControllers).
+    GcnController GameCubeController(uint32_t channel) const noexcept {
+        return GcnController(Embedded(15264 + channel * GcnController::kSize));
+    }
+    // PADStatus[4] at +16672 (docs/8-player/08).
+    PadStatus Status(uint32_t channel) const noexcept {
+        return PadStatus(Embedded(16672 + channel * PadStatus::kSize));
+    }
+    // Flag byte passed to each holder's update (eight_view_mode.cpp "the manager's flag byte +0x4154").
+    GuestRef<uint8_t> UpdateFlag() const noexcept { return Field<uint8_t>(0x4154); }
+};
+
+} // namespace input
+
+// ---------------------------------------------------------------------------------------------
+// Items (Item::Manager global at PAL 0x809C3618; docs/8-player/08 "Item pop-in on screens 5-8")
+// ---------------------------------------------------------------------------------------------
+namespace item {
+
+// An item object: its ClipInfo* at +164.
+class Object : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    ClipInfo Clip() const { return ClipInfo(PointerAt(164)); }
+};
+
+// ObjHolder, 36 bytes: +4 Object*[], +16 count.
+class ObjHolder : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 36;
+    uint32_t ObjectsArray() const { return PointerAt(4); }
+    GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(16); }
+};
+
+class Manager : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kHolderCount = 15;
+    static uint32_t InstanceAddress() { return MKW_GADDR(809C3618); }
+    static Manager Get() { return FromGlobalPointer<Manager>(InstanceAddress()); }
+    // ObjHolder[15] at +72.
+    ObjHolder Holder(uint32_t index) const noexcept { return ObjHolder(Embedded(72 + index * ObjHolder::kSize)); }
+};
+
+} // namespace item
+
+} // namespace mkw
