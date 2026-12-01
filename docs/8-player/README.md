@@ -11,7 +11,8 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 | [5. Double-draw experiment](05-double-draw-experiment.md) | How to measure whether the rendering pipeline can handle 8 screens |
 | [6. Experimental 8-view mode](06-eight-view-mode.md) | A playable prototype: 2–4 player VS races get doubled screens, with spectator views of CPUs; every patch and its reason |
 | [7. Profiling](07-profiling.md) | Per-thread frame timing (`MKW_PERF_STATS=2`): why the prototype runs at 30 fps and how much headroom 8 views leave |
-| [8. Eight controllers](08-eight-controllers.md) | Plan for players 5–8 on their own pads, picked from the game's player-count menu ("3 players" → 4, "4 players" → 8) |
+| [8. Eight controllers](08-eight-controllers.md) | Players 5–8 on their own pads; 5–8 Players buttons on the main menu |
+| [10. Race audio inventory](10-audio-inventory.md) | Every per-screen audio structure, what 8-view covers, and a two-bank design |
 
 ## Conventions
 
