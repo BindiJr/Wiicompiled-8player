@@ -3234,6 +3234,62 @@ void AfterActorPosition(CpuContext* ctx) {
         }
     }
 }
+
+// The budget's sizes. After ranking, the sort keeps the first N actors of each kind and mutes the
+// rest, N read from a table of bytes indexed by the screen count (RaceMgr +0x4C), one row per kind
+// (USA 0x8089D488; the sort loads it with `lis r31` / `addi r31` near its start). For 4 screens:
+//   +68  karts (KartActor, kind 5/6)         5 = each player's kart + 1
+//   +76  voices (CharacterActor, kind 4)     6 = each player's voice + 2
+//   +84 / +92 / +100 (other kinds)           6 / 4 / 2, shared, not one per player
+// With 8 screens, 8 karts and 8 voices sit next to a camera, more than the 5 and 6 places: which
+// ones lose changes each ranking, so players' voices (tricks, drifts, hits) and karts' sounds came
+// and went (MKW_EXP_TRICK_LOG, Dec 1, 2026 playtest: racer 6's voice muted at each of its 3 tricks,
+// racers 1-8's voices muted and back 11-35 times each). While the sort runs on 8 screens, the
+// 4-screen bytes of the two per-player rows hold the same rule for 8 players (+4 each: 9 and 10).
+// MKW_EIGHT_VIEW_AUDIO_BUDGET_SIZE=0 turns it off.
+constexpr uint32_t kBudgetKartRow = 68;
+constexpr uint32_t kBudgetVoiceRow = 76;
+constexpr uint8_t kBudgetKart4 = 5;  // the game's byte for 4 screens
+constexpr uint8_t kBudgetVoice4 = 6; // the game's byte for 4 screens
+constexpr uint8_t kBudgetExtraPlayers = 4;
+constexpr uint32_t kBudgetListSlots = 12; // each kind's ranking list on the sort's stack
+
+bool AudioBudgetSizeOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_BUDGET_SIZE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+// The table's address, decoded once from the sort's own instructions; 0 if they don't match.
+uint32_t BudgetTable() {
+    static const uint32_t table = [] {
+        const uint32_t sort = GuestRegion::Translate(0x80712B58u);
+        for (uint32_t i = 0; i < 16; ++i) {
+            const uint32_t lis = Memory::Read32(sort + i * 4);
+            if ((lis & 0xFFFF0000u) != 0x3FE00000u) { // lis r31, hi
+                continue;
+            }
+            for (uint32_t j = i + 1; j < i + 6; ++j) {
+                const uint32_t addi = Memory::Read32(sort + j * 4);
+                if ((addi & 0xFFFF0000u) == 0x3BFF0000u) { // addi r31, r31, lo
+                    const uint32_t t = (lis << 16) + static_cast<uint32_t>(static_cast<int16_t>(addi & 0xFFFFu));
+                    const uint32_t count = 4;
+                    if (IsGuestPointer(t) && Memory::Read8(t + kBudgetKartRow + count) == kBudgetKart4 &&
+                        Memory::Read8(t + kBudgetVoiceRow + count) == kBudgetVoice4) {
+                        RT_LOGF("eight-view", "audio: sound budget sizes at %08X%c", t, 10);
+                        return t;
+                    }
+                    break;
+                }
+            }
+        }
+        RT_LOGF("eight-view", "audio: sound budget sizes not found; 8-player sizes off%c", 10);
+        return 0u;
+    }();
+    return table;
+}
 } // namespace
 
 extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
@@ -3247,7 +3303,22 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
         g_budgetSlots[i] = Memory::Read32(raceMgr + kRaceMgrPositions + i * 4);
     }
     g_budgetRaceMgr = g_budgetCount > 0 ? raceMgr : 0;
+    // The two per-player sizes for this screen count, one more place for each screen 5-8 player.
+    const uint32_t table = AudioBudgetSizeOn() && g_budgetCount == 4 ? BudgetTable() : 0;
+    const uint32_t kartByte = table + kBudgetKartRow + g_budgetCount;
+    const uint32_t voiceByte = table + kBudgetVoiceRow + g_budgetCount;
+    const uint8_t kartSize = table ? Memory::Read8(kartByte) : 0;
+    const uint8_t voiceSize = table ? Memory::Read8(voiceByte) : 0;
+    if (table != 0) {
+        const uint32_t extra = std::min<uint32_t>(g_extraListeners, kBudgetExtraPlayers);
+        Memory::Write8(kartByte, static_cast<uint8_t>(std::min<uint32_t>(kartSize + extra, kBudgetListSlots)));
+        Memory::Write8(voiceByte, static_cast<uint8_t>(std::min<uint32_t>(voiceSize + extra, kBudgetListSlots)));
+    }
     MKW_GUEST_NEXT(80712B58)(ctx);
+    if (table != 0) {
+        Memory::Write8(kartByte, kartSize);
+        Memory::Write8(voiceByte, voiceSize);
+    }
     g_budgetRaceMgr = 0;
     for (uint32_t i = 0; i < 12; ++i) {
         Memory::Write32(raceMgr + kRaceMgrPositions + i * 4, g_budgetSlots[i]);
@@ -3255,8 +3326,15 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
     static bool s_logged = false;
     if (!s_logged) {
         s_logged = true;
-        RT_LOGF("eight-view", "audio: sound budget ranks by the nearest of %u listeners%c", g_budgetCount + g_extraListeners,
-                10);
+        const uint32_t extra = std::min<uint32_t>(g_extraListeners, kBudgetExtraPlayers);
+        if (table != 0) {
+            RT_LOGF("eight-view", "audio: sound budget ranks by the nearest of %u listeners; keeps %u karts and %u voices%c",
+                    g_budgetCount + g_extraListeners, std::min<uint32_t>(kartSize + extra, kBudgetListSlots),
+                    std::min<uint32_t>(voiceSize + extra, kBudgetListSlots), 10);
+        } else {
+            RT_LOGF("eight-view", "audio: sound budget ranks by the nearest of %u listeners; the game's 4-screen sizes%c",
+                    g_budgetCount + g_extraListeners, 10);
+        }
     }
     // MKW_EXP_TRICK_LOG: each change of a racer 1-8 voice's mute (CharacterActor +177).
     static const bool s_log = std::getenv("MKW_EXP_TRICK_LOG") != nullptr;
