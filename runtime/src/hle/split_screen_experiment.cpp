@@ -164,7 +164,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B4488, RendererRaceModels_Draw_805b4488, "Render
 // is30 = true with 3 or more screens. Nothing else is touched, so it can be called mid-race.
 //
 // MKW_FRAMERATE picks the rate for those races:
-//   30            the game's own choice (the default, except in 8-view mode)
+//   30            the game's own choice (the default, except in 8-view mode, MKW_EIGHT_VIEW or a
+//                 5-8 Players pick on the main menu)
 //   60            one logic step and one retrace per frame: draws every step at normal speed
 //   auto          starts at 60 and drops to 30 when the machine can't keep up (see below)
 // MKW_FORCE_60FPS=1 is the older spelling of MKW_FRAMERATE=60. With MKW_EIGHT_VIEW=1 and neither
@@ -179,6 +180,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B4488, RendererRaceModels_Draw_805b4488, "Render
 // MKW_EXP_LOGIC_RATE=1 logs how many RaceScene::OnCalc updates run per real second.
 // MKW_EXP_SLOW_MS=N busy-waits N ms per drawn frame of the race (in the frame's first logic step),
 // to try auto mode on a fast machine.
+bool EightViewMenuPicked(); // eight_view_mode.cpp
 namespace {
 enum class FrameRateMode { Game30, Force60, Auto };
 
@@ -204,6 +206,12 @@ FrameRateMode GetFrameRateMode() {
         const char* eightView = std::getenv("MKW_EIGHT_VIEW");
         return eightView != nullptr && std::strcmp(eightView, "0") != 0 ? FrameRateMode::Auto : FrameRateMode::Game30;
     }();
+    // A 5-8 Players pick on the main menu turns 8-view on without MKW_EIGHT_VIEW; it gets the same
+    // default (auto) unless MKW_FRAMERATE or MKW_FORCE_60FPS chose a rate.
+    static const bool s_rateChosen = std::getenv("MKW_FRAMERATE") != nullptr || std::getenv("MKW_FORCE_60FPS") != nullptr;
+    if (mode == FrameRateMode::Game30 && !s_rateChosen && EightViewMenuPicked()) {
+        return FrameRateMode::Auto;
+    }
     return mode;
 }
 
@@ -314,10 +322,18 @@ extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8051AF84, GameScene_SetFramerate_8051af84, "GameScene_SetFramerate_8051af84");
 
+void EightViewRaceTick(CpuContext* ctx); // eight_view_mode.cpp
+
 extern "C" void RaceScene_OnCalc_80554e6c(CpuContext* ctx) {
     static const bool log = std::getenv("MKW_EXP_LOGIC_RATE") != nullptr;
     SimulateSlowMachine();
     MKW_GUEST_NEXT(80554E6C)(ctx);
+    {
+        // The 8-view mode's per-step work runs with this call's registers left as they were.
+        const CpuContext saved = *ctx;
+        EightViewRaceTick(ctx);
+        *ctx = saved;
+    }
     UpdateAutoFrameRate(ctx);
     if (!log) {
         return;

@@ -68,6 +68,7 @@
 #include "ppc_runtime.h"
 #include "aurora_events.h"
 #include "wiimote_host.h"
+#include <SDL3/SDL_hints.h>
 #include "discord_presence.h"
 #include "steam_input_layout.h"
 #include "fiber_manager.h"
@@ -1477,6 +1478,17 @@ int RuntimeMain(int argc, char** argv) {
         // SDL reads its device hints when the joystick subsystem starts, which
         // aurora_initialize does.
         Wiimote::ConfigureSdlHints(RuntimeConfigFile::WiiRemotesEnabled());
+        // SDL's DirectInput backend re-enumerates every DirectInput device whenever any device is
+        // plugged in or removed: about 110 ms per enumeration on a test PC, one or two per change,
+        // run inside SDL's event pump on the game thread with the joystick lock held. That froze
+        // races whenever a controller connected or dropped out. Xbox pads come through XInput and
+        // raw input, Switch / 8BitDo / PlayStation pads through HIDAPI; only pads that speak
+        // DirectInput and nothing else need it: F10 > Controls > "Older controllers (DirectInput)"
+        // ([controller] directinput) turns it on, and the overlay points there when Windows lists a
+        // gamepad SDL didn't open. A default-priority hint, so the environment variable
+        // SDL_JOYSTICK_DIRECTINPUT still wins over both.
+        SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_DIRECTINPUT, RuntimeConfigFile::DirectInputEnabled() ? "1" : "0",
+                                SDL_HINT_DEFAULT);
 
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {

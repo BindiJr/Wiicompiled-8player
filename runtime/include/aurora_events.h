@@ -11,6 +11,7 @@
 #include <aurora/event.h>
 #include <dolphin/gx/GXAurora.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
@@ -181,5 +182,25 @@ inline void EndAuroraFrame() {
 
 // Poll Aurora events and update cached window/framebuffer dimensions.
 inline void UpdateAuroraAndProcessEvents() {
-    ProcessAuroraEvents(aurora_update());
+    // Runs on the game thread, so a slow pump (SDL opening or dropping a controller, say) stalls the
+    // game. One that takes longer than a frame is logged with the controller events it handled.
+    const auto start = std::chrono::steady_clock::now();
+    const AuroraEvent* events = aurora_update();
+    const auto pumped = std::chrono::steady_clock::now();
+    ProcessAuroraEvents(events);
+    const auto done = std::chrono::steady_clock::now();
+    const double pumpMs = std::chrono::duration<double, std::milli>(pumped - start).count();
+    const double processMs = std::chrono::duration<double, std::milli>(done - pumped).count();
+    if (pumpMs + processMs > 16.0) {
+        int added = 0, removed = 0, other = 0;
+        for (const AuroraEvent* e = events; e != nullptr && e->type != AURORA_NONE; ++e) {
+            added += e->type == AURORA_CONTROLLER_ADDED;
+            removed += e->type == AURORA_CONTROLLER_REMOVED;
+            other += e->type != AURORA_CONTROLLER_ADDED && e->type != AURORA_CONTROLLER_REMOVED;
+        }
+        std::fprintf(stderr,
+                     "[events] slow event pump: aurora_update %.1f ms, handling %.1f ms (controllers added %d, "
+                     "removed %d, other events %d)\n",
+                     pumpMs, processMs, added, removed, other);
+    }
 }

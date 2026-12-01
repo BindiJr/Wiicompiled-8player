@@ -66,6 +66,9 @@ struct RuntimeUserConfig {
     // Real Wii Remotes passed through to the game's own Bluetooth stack. Off hands
     // Nintendo controllers (e.g. the Wii U Pro Controller) to SDL as plain gamepads.
     std::optional<bool> wiiRemotes;
+    // SDL's DirectInput joystick backend (pads that speak nothing else). Off by default: while
+    // on, every controller plug or unplug re-enumerates DirectInput devices on the game thread.
+    std::optional<bool> directInput;
     // Look for remotes in pairing mode (1+2 / SYNC) while none is connected.
     std::optional<bool> wiiAutoPair;
     // The console's Wii Remote settings (SYSCONF BT.BAR, BT.SENS, BT.SPKV, BT.MOT).
@@ -422,7 +425,11 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     if (const auto* section = document.contains("controller") ? &document.at("controller") : nullptr;
         section != nullptr && section->is_table()) {
         for (const auto& [key, value] : section->as_table()) {
-            if (key.rfind("expr_", 0) == 0 && value.is_string()) {
+            // expr_* expressions, and players 5-8's controllers in 8-player mode
+            // (player<5-8>_controller, read by hle/input/pad.cpp).
+            if ((key.rfind("expr_", 0) == 0 ||
+                 (key.rfind("player", 0) == 0 && key.size() > 11 && key.compare(key.size() - 11, 11, "_controller") == 0)) &&
+                value.is_string()) {
                 config.controllerExpressions[key] = value.as_string();
                 continue;
             }
@@ -511,6 +518,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.attenuateMusicWhenMediaPlays =
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
     config.wiiRemotes = FindConfigValue<bool>(document, "controller", "wii_remotes");
+    config.directInput = FindConfigValue<bool>(document, "controller", "directinput");
     config.wiiAutoPair = FindConfigValue<bool>(document, "controller", "wii_auto_pair");
     if (const auto bar = FindConfigValue<std::string>(document, "controller", "wii_sensor_bar")) {
         if (*bar == "above" || *bar == "below") config.wiiSensorBarAbove = *bar == "above";
@@ -973,6 +981,18 @@ inline bool WiiRemotesEnabled(bool fallback = false) {
 inline bool SetWiiRemotesEnabled(bool value) {
     if (!WriteSetting("controller", "wii_remotes", value ? "true" : "false")) return false;
     Mutable().wiiRemotes = value;
+    return true;
+}
+
+// SDL's DirectInput joystick backend. Read once before SDL's joystick subsystem comes up, so a
+// change only takes effect on the next launch.
+inline bool DirectInputEnabled(bool fallback = false) {
+    return Get().directInput.value_or(fallback);
+}
+
+inline bool SetDirectInputEnabled(bool value) {
+    if (!WriteSetting("controller", "directinput", value ? "true" : "false")) return false;
+    Mutable().directInput = value;
     return true;
 }
 
