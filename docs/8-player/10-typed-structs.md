@@ -1,0 +1,118 @@
+# 10. Typed game structures (plan, Nov 30, 2026)
+
+Part of the [8-player research notes](README.md).
+
+## Why
+
+The 8-player code reaches into the game's memory with raw offsets, such as
+`Memory::Read32(scenario + 8 + i*0xF0 + 0x10)` for a racer's type or `racedata + 0xB84 + screen` for a screen's racer.
+The same offset is often written down in several places, sometimes under different names. Three guest-pointer checks
+cover different ranges, and the save/restore helpers break if a guest call throws
+([09-audit.md](09-audit.md), section C). Mods such as Retro Rewind (built on Pulsar) avoid this by naming the game's
+structures once and using the names everywhere. A full decompilation is too big a job, so this is the middle path: a
+thin typed layer that the existing code moves onto one section at a time.
+
+## What exists now
+
+[runtime/src/hle/mkw/guest_types.h](../../runtime/src/hle/mkw/guest_types.h) is header-only and nothing uses it yet.
+[guest_types_check.cpp](../../runtime/src/hle/mkw/guest_types_check.cpp) is built with the runtime (the
+`src/*.cpp` glob picks it up, so CMake didn't change). It checks that the named offsets add up to the raw constants
+used today, and it touches every accessor once so the build checks the whole header.
+
+| Piece | What it gives |
+| --- | --- |
+| `mkw::IsGuestPointer` | One check: cached MEM1 (`0x80000000` + 24 MiB) or cached MEM2 (`0x90000000` + `kMem2Size`), from `guest_abi/memory.h`. Same bounds as `eight_view_mode.cpp`'s `IsGuestPointer` today |
+| `GuestRef<T>` | One field: `Get()`, `Set()`, `Address()`, and `Has`/`SetBits`/`ClearBits` for flag words |
+| `GuestObject` | Base for every view: one `uint32_t` address, `Valid()`. Following a pointer from an invalid view gives another invalid view, so nothing is read |
+| `ScopedGuestWrite<T>` / `ScopedGuestRestore<T>` | Writes a value (or only saves it) and puts the old value back at the end of the scope, including when an `AccessViolation` unwinds. `Restore()` puts it back early; `Dismiss()` keeps the new value |
+| `Racedata`, `RaceScenario`, `ScenarioPlayer`, `Settings` | Race and menu scenario, the screen and local counts, each racer's screen, controller channel, kart, character and type, and the settings (game mode, `hudPlayerIds`, `cupId`, laps, seeds) |
+| `Raceinfo`, `RaceinfoPlayer` | Race stage, each racer's finished flag and controller holder (`+0x48`) |
+| `KartObjectManager`, `KartProxy` → `KartPointers` → `KartParams` / `KartStatus` | The kart chain, with the player index and the CPU/local flags named |
+| `ClipInfoMgr`, `ClipInfo`, `CameraList`, `GlobalScreenCount()` | The culling data the 8-view pass reads and shifts |
+| `ModelDirector`, `GameScreen`, `RendererNode` | Screen bits and ClipInfo of a model; a screen's size, position and index |
+| `lakitu::Manager`, `lakitu::Player` | The 4-player array, the count, models, shadow and screen |
+| `input::Manager`, `RealControllerHolder`, `GcnController`, `PadStatus` | Real holders, AI holders (`+948 + racer × 384`), Wii and GameCube controllers, pad statuses, the holder update flag |
+| `item::Manager`, `ObjHolder`, `Object` | The 15 item holders and an item object's ClipInfo |
+
+Every offset carries a comment that names the constant or function it comes from in the current code, or the note
+that records it. No offset is new. Where the community decompilation and structure docs use another name for a field
+(`localPlayerNum`, `playerInputIdx`, `gameType`, `raceNumber`, `lapCount`, `modeFlags`, …), the comment gives that name
+and marks it **[unverified]** when this repo has no evidence for it. The kart chain's community names differ between
+sources, so the header uses neutral names and documents the chain instead.
+
+Two things to keep in mind:
+
+- **`Settings::HudPlayerId(screen)` accepts screens 4–7**, because that is what the 8-view code does today: those
+  four bytes are `CupId()`. This is [09-audit.md](09-audit.md) A5. The constants `kHudPlayerIdsInGame = 4` and
+  `kHudPlayerIdsWithOverlap = 8` make the overlap visible. When A5 is fixed, limit the accessor to 4.
+- **Reading a field of an invalid view isn't guarded** (it is a plain guest read). Check `Valid()` (or
+  `if (view)`) where the old code checked `IsGuestPointer`.
+
+## Not covered yet (on purpose)
+
+Left out until a section that uses them is migrated, so each struct is added together with the code that proves it:
+HUD controls and `nw4r::lyt` panes (`UIControl +0x84/+0xBC/+0x68`, pane `+0x2C/+0x44/+0x84/+0xBC`, material colours),
+audio (sound manager `+0x6E4/+0x6BC/+0x8BC`, `Audio::RaceMgr`, ambient voice outputs), the POW and Blooper managers,
+the item warning manager, the wipe, the main-menu buttons, `SectionMgr`/`GlobalContext`/`SectionPad` from
+`boot_race.cpp`, `RealControllerHolder +0x4/+0xC/+200` (used by `AttachFirstGcnController`, meaning not written
+down), and the test switches' item inventory (`Item::Manager +0x14`, 0x248 per player).
+
+## Migration plan
+
+### Rules for every step
+
+1. **One section per change.** One `// ----` section of `eight_view_mode.cpp` (or one function in `boot_race.cpp`),
+   nothing else in the same change. Small diffs are easy to check by eye.
+2. **Mechanical only.** Replace `Memory::Read32(x + kFoo)` with `view.Foo().Get()` and so on. Don't change logic,
+   order, or which checks happen in the same step. When a step finds a bug, write it down and fix it in its own
+   change.
+3. **Same reads, same checks.** Where the old code checked `IsGuestPointer(p)` before reading, the new code checks
+   `view.Valid()` at the same place. Where the old code read without a check, the new code reads without one too.
+   Adding checks is a separate change (09-audit C, "guest writes without checks").
+4. **Remove the old constant in the same step** once nothing in the file uses it, so the raw and typed versions of an
+   offset never sit side by side for long. `guest_types_check.cpp` already checks that the typed offsets add up to
+   the old raw values.
+5. **Build and test between steps.** Build through the shared workspace. Then run the headless boot race from
+   [06](06-eight-view-mode.md) (`MKW_EIGHT_VIEW=1`, `--race-players=4`, about 90 s) and compare the `eight-view` log
+   lines with a run from before the step: same screen counts, same spectated racers, same Lakitu count, no
+   `ERROR` lines, the race ends. For the pads sections, also run with `MKW_EIGHT_VIEW_PADS=1` and
+   `MKW_EIGHT_VIEW_PADS_CPU=1` (racers 5–8 local, CPU-driven) and check that racers 5–8 finish and their holder
+   switches after the line. Anything that touches input or the HUD also needs a short playtest by the user.
+6. **Don't migrate while another session is editing the same section.** Coordinate through the notes folder.
+
+### Known behaviour differences to watch for
+
+The typed layer is identical to the raw code except for these, and each one should be noted in the change that hits it:
+
+- `Racedata::Get()` and the other `Get()`s return an invalid view when the global isn't a guest pointer. The current
+  `RaceScenario()` only checks `!= 0`. The two only differ for a garbage non-zero pointer, where the old code would
+  have thrown `AccessViolation`.
+- `boot_race.cpp`'s `IsRam` accepts MEM1 only. Switching it to `mkw::IsGuestPointer` also accepts MEM2 objects, which
+  is the fix 09-audit C asks for. Do it as its own change, not as part of a rename.
+- `WithScreenCountCapped`, `WithRealCupId` and the other hand-written restores now also restore when a guest call
+  throws. That is the point of the change. Nothing else changes.
+
+### Order
+
+| Step | Section of `eight_view_mode.cpp` | What moves | Why this order |
+| --- | --- | --- | --- |
+| 0 | Includes, `IsGuestPointer`, `IsRamPointer` | Include `mkw/guest_types.h`; make the file's `IsGuestPointer` and `IsRamPointer` call `mkw::IsGuestPointer` (same bounds), then remove them | No behaviour change, and every later step depends on it |
+| 1 | `WithScreenCountCapped`, `WithRealCupId` (top of file) | Both become a `ScopedGuestWrite` on `RaceScenario().ScreenCount()` / `Settings().CupId()` | Small, and it fixes a real risk (09-audit C). Used by many hooks, so a headless race tests it well |
+| 2 | Top of file: `Racedata()`, `RaceScenario()`, `PlayerEntry`, `IsLocalRacer`, `Deactivate`, `AssignSpectatorScreens`, `PickSpectated`, `Activate`, race finish and `Kart::Manager::__ct` hooks | `mkw::Racedata` / `RaceScenario` / `ScenarioPlayer` / `Settings`; drops `kRaceScenario`, `kScreenCount`, `kLocalCount`, `kPlayers`, `kPlayerSize`, `kPlayerType`, `kGameMode`, `kHudPlayerIds`, `kCupId` | The scenario is read all over the file. Once this is done, later sections can take a `RaceScenario` |
+| 3 | Name balloons, minimap, results rows (the type-local swaps) | `ScopedGuestWrite` on `ScenarioPlayer::PlayerType()` | Same pattern as step 1. Prepares 09-audit B4 (one role table) |
+| 4 | Raceinfo readers: `ShowSpectatorFinish`, `EightViewSpectatorsFinished`, the race-stage reads, `ResetPerRaceState` | `mkw::Raceinfo` / `RaceinfoPlayer::Finished()` / `RaceStage()` | Four copies of the same chain become one call |
+| 5 | Pads 5–8 | `input::Manager::AiHolder`, `RaceinfoPlayer::ControllerHolder`, `GcnController::Channel/Status`, `KartObjectManager::Status(racer).Flags()` with `kFlagCpu`/`kFlagLocal`; `KartFlagsAddress` becomes `Status(racer).Flags().Address()` | The most-edited part of the file. Do it only when the playtest fixes there have settled |
+| 6 | Lakitu for the spectator screens | `lakitu::Manager` / `Player`; the kart-local swap in `CreateSpectatorLakitus` becomes a vector of `ScopedGuestWrite` | Contains the A1 holder copy. Keep the 4-player limit visible (`kMaxPlayers`) |
+| 7 | Culling for screens 4–7 | `ClipInfoMgr`, `ClipInfo`, `CameraList`, `GlobalScreenCount`, `ModelDirector`, `item::Manager` | Runs every frame for every object. The views are inline and add no cost, but compare the profile (`MKW_PERF_STATS=2`, [07](07-profiling.md)) before and after |
+| 8 | Full-detail drivers, model screen remap, shadows | `DriverController`, `ModelDirector::Flags`, `GameScreen`, `RendererNode` | Fewer offsets; can be done any time after step 0 |
+| 9 | `boot_race.cpp` | `IsRam` → `mkw::IsGuestPointer` (its own change, see above), `LinkPlayerId`/`LinkIsLocal` → `KartProxy`, `SetUpMenuScenario` → `Racedata::Menu()`, `GMDataVS_CanRaceEnd` → `Settings::HudPlayerId` + `Raceinfo` | Separate file with its own tests (`--race`, `--race-cpu`) |
+
+The HUD, audio, POW/Blooper, wipe and main-menu sections come after these. Each one adds its structs to the header in
+the same change (see "Not covered yet").
+
+### Checking names against the community decompilation
+
+The **[unverified]** names only affect readability, not behaviour. To confirm one, find the field in the
+decompilation or structure docs, then check that the offset matches this repo's evidence (a constant or a note). If
+it matches, drop the mark. If the community uses a different offset, the repo's evidence wins, and the comment should
+say so.
