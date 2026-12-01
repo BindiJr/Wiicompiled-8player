@@ -1489,6 +1489,12 @@ int RuntimeMain(int argc, char** argv) {
         // SDL_JOYSTICK_DIRECTINPUT still wins over both.
         SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_DIRECTINPUT, RuntimeConfigFile::DirectInputEnabled() ? "1" : "0",
                                 SDL_HINT_DEFAULT);
+        // Xbox pads: SDL reads them through XInput by default, which has 4 slots, so a fifth Xbox pad
+        // never appeared (players 5-8 had nothing to pick). SDL's raw input backend has no such limit
+        // (it still uses XInput / Windows.Gaming.Input for the triggers and rumble). Checked with five
+        // and six pads in 8-player races (user playtest Dec 1, 2026). The environment variable
+        // SDL_JOYSTICK_RAWINPUT=0 turns it off again.
+        SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_RAWINPUT, "1", SDL_HINT_DEFAULT);
 
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {

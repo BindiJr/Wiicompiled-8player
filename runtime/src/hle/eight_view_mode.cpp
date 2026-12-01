@@ -606,6 +606,37 @@ bool WillBeSpectated(uint32_t player) {
     return false;
 }
 
+// The course flyover's racers for pads 5-8: in that pre-8-view scene (camera mode 5, see
+// WillBeSpectated), the racer pad 5+i will drive is predicted[i]. Returns that i, or -1.
+constexpr uint32_t kCameraMode = 0xB48 + 0xC; // settings.cameraMode: 5 = the course flyover
+int32_t FlyoverPadSlot(uint32_t player) {
+    // MKW_EIGHT_VIEW_FLYOVER_PADS=0 leaves the flyover's racers 5-8 without pads (no A skip from them).
+    static const bool s_on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_FLYOVER_PADS");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    if (!s_on || g_state.active || !Enabled()) {
+        return -1;
+    }
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0 || Memory::Read32(scenario + kGameMode) != kGameModeVs ||
+        Memory::Read32(scenario + kCameraMode) != 5) {
+        return -1;
+    }
+    const uint32_t locals = Memory::Read8(scenario + kLocalCount);
+    if (locals < 2 || locals > 4) {
+        return -1;
+    }
+    std::array<uint8_t, kPlayerCount> predicted{};
+    const uint32_t count = PickSpectated(scenario, ScreensFor(locals) - locals, predicted, false);
+    for (uint32_t i = 0; i < count && i < 4; ++i) {
+        if (predicted[i] == player) {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
 extern "C" void ArchiveMgr_LoadKartArchive_80540e3c(CpuContext* ctx) {
     const uint32_t player = ctx->gpr[4];
     if ((SpectatorDetail() && IsSpectated(player)) || WillBeSpectated(player)) {
@@ -5372,12 +5403,20 @@ void EightViewPicksApplyDrift(CpuContext* ctx, uint32_t holder, uint32_t slot); 
 extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     MKW_GUEST_NEXT(80533ED8)(ctx);
     const uint32_t info = ctx->gpr[3];
-    if (!g_state.active || !PadsForSpectators() || !IsGuestPointer(info)) {
+    if (!PadsForSpectators() || !IsGuestPointer(info)) {
         return;
     }
     const uint32_t racer = Memory::Read8(info + 8);
     int32_t slot = -1;
-    for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
+    // The course flyover (a race from the menus) is its own scene, built before 8-view is on. Its
+    // racers for pads 5-8 get their pads too, so the game's own "a player pressed A: skip the
+    // flyover" check (Raceinfo::Update, USA 0x8052E66C, over every racer's +0x48 holder) hears
+    // players 5-8 as it hears players 1-4 (audit T7b). Their karts don't move in that scene.
+    const bool flyover = !g_state.active;
+    if (flyover) {
+        slot = FlyoverPadSlot(racer);
+    }
+    for (uint32_t i = 0; !flyover && i < g_state.spectatedCount && i < 4; ++i) {
         if (g_state.spectated[i] == racer) {
             slot = static_cast<int32_t>(i);
         }
@@ -5442,6 +5481,11 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     pad.info = s_cpu ? 0 : info; // the CPU test mode leaves +0x48 to the AI
     pad.aiHolder = AiHolderFor(racer);
     pad.racer = racer;
+    if (flyover) {
+        RT_LOGF("eight-view", "pads: racer %u has extra pad %d for the course flyover (player %d's pad in F10)%c",
+                racer + 1, slot + 1, slot + 5, 10);
+        return;
+    }
     RT_LOGF("eight-view", "pads: racer %u (screen %u) driven by extra pad %d (player %d's pad in F10)%c", racer + 1,
             g_state.nativeScreens + static_cast<uint32_t>(slot) + 1, slot + 1, slot + 5, 10);
 }
@@ -5568,11 +5612,64 @@ int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint3
 
 void EightViewPicksAfterInputUpdate(CpuContext* ctx, uint32_t manager); // eight_view_picks.cpp
 // Input::Manager::Update(manager).
+namespace {
+// Extra pad i's controller update (Input::Controller::Update), as Input::Manager::Update does for its
+// own: reporting channel 0 meanwhile, with the status copy answered with pad 5+i's (see
+// InputManager_CopyStatus). Leaves g_extraPadErr = that pad's PAD error (-1: none there).
+void UpdateExtraController(CpuContext* ctx, uint32_t i) {
+    const ExtraPad& pad = g_extraPads[i];
+    const uint32_t channel = Memory::Read32(pad.controller + kGcnChannel);
+    Memory::Write32(pad.controller + kGcnChannel, 0);
+    g_extraPadUpdating = static_cast<int32_t>(i);
+    g_extraPadUpdatingController = pad.controller;
+    g_extraPadErr = -1;
+    ctx->gpr[3] = pad.controller;
+    MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
+    g_extraPadUpdating = -1;
+    g_extraPadUpdatingController = 0;
+    Memory::Write32(pad.controller + kGcnChannel, channel);
+}
+
+// Then its holder's (vtable +0xC, with the manager's flag byte +0x4154).
+void UpdateExtraHolder(CpuContext* ctx, uint32_t manager, uint32_t i) {
+    const uint32_t holder = g_extraPads[i].holder;
+    const uint32_t vtable = Memory::Read32(holder);
+    const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
+    if (IsGuestPointer(update)) {
+        ctx->gpr[3] = holder;
+        ctx->gpr[4] = Memory::Read8(manager + 0x4154);
+        ctx->gpr[12] = update;
+        ctx->ctr = update;
+        InvokeIndirectCpu(update, ctx);
+    }
+}
+
+void UpdateExtraPadInput(CpuContext* ctx, uint32_t manager, uint32_t i) {
+    UpdateExtraController(ctx, i);
+    UpdateExtraHolder(ctx, manager, i);
+}
+} // namespace
+
 extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
     MKW_GUEST_NEXT(805238F0)(ctx);
     EightViewPicksAfterInputUpdate(ctx, manager); // players 5-8's select screens
-    if (!g_state.active || !PadsForSpectators()) {
+    if (!PadsForSpectators()) {
+        return;
+    }
+    // Before 8-view is on, the only extra pads are the course flyover's (RaceinfoPlayer_ct): their
+    // controllers and holders are updated, so A can skip the flyover, and nothing else (no driver
+    // switching, no pause: the flyover has neither).
+    const bool flyover = !g_state.active;
+    if (flyover) {
+        const CpuContext saved = *ctx;
+        for (uint32_t i = 0; i < 4; ++i) {
+            const ExtraPad& pad = g_extraPads[i];
+            if (IsGuestPointer(pad.controller) && IsGuestPointer(pad.holder)) {
+                UpdateExtraPadInput(ctx, manager, i);
+            }
+        }
+        *ctx = saved;
         return;
     }
     // Step 4: once the race is built, racers 5-8 become local players (scenario type +0x10 = 0), so
@@ -5657,16 +5754,7 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
         if (!IsGuestPointer(pad.controller) || !IsGuestPointer(pad.holder)) {
             continue;
         }
-        const uint32_t channel = Memory::Read32(pad.controller + kGcnChannel);
-        Memory::Write32(pad.controller + kGcnChannel, 0);
-        g_extraPadUpdating = static_cast<int32_t>(i);
-        g_extraPadUpdatingController = pad.controller;
-        g_extraPadErr = -1;
-        ctx->gpr[3] = pad.controller;
-        MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
-        g_extraPadUpdating = -1;
-        g_extraPadUpdatingController = 0;
-        Memory::Write32(pad.controller + kGcnChannel, channel);
+        UpdateExtraController(ctx, i);
         // No pad for this player from the start: the racer is a CPU, so a missing player can't leave
         // a kart on the grid and the race waiting for it forever. A pad that drops out mid-race pauses
         // the race instead, as in the base game (see UpdateExtraPadDriver).
@@ -5679,15 +5767,7 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
             g_extraPausePad = static_cast<int32_t>(i);
         }
         g_extraStartHeld[i] = start;
-        const uint32_t vtable = Memory::Read32(pad.holder);
-        const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
-        if (IsGuestPointer(update)) {
-            ctx->gpr[3] = pad.holder;
-            ctx->gpr[4] = Memory::Read8(manager + 0x4154);
-            ctx->gpr[12] = update;
-            ctx->ctr = update;
-            InvokeIndirectCpu(update, ctx);
-        }
+        UpdateExtraHolder(ctx, manager, i);
     }
     *ctx = saved;
     LogTrickInputs();
