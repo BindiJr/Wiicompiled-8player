@@ -108,7 +108,8 @@ namespace {
 
 bool CpuDrivesLocal(uint32_t link) {
     const int playerId = LinkPlayerId(link);
-    // Racers 5-8 on pads 5-8 (8-view, MKW_EIGHT_VIEW_PADS) are local but keep their pads.
+    // Racers 5-8 on pads 5-8 (8-view, MKW_EIGHT_VIEW_PADS) are local but keep their pads. (One with
+    // no pad is made a real CPU by eight_view_mode.cpp, kart flag included, so it needs nothing here.)
     if (playerId >= 0 && EightViewPadDriven(static_cast<uint32_t>(playerId))) {
         return false;
     }
@@ -141,7 +142,10 @@ void SetUpMenuScenario(uint32_t course) {
     const uint32_t scenario = racedata + kMenuScenarioOffset;
     for (uint32_t i = 0; i < kRacers.size(); ++i) {
         const uint32_t player = scenario + kPlayersOffset + i * kPlayerSize;
-        Memory::Write32(player + kPlayerKartOffset, kRacers[i].kart);
+        // MKW_EXP_BOOT_BIKES=1 (test): each racer on the standard bike of its weight class (karts
+        // 0x00-0x02 are the standard karts S/M/L, 0x12-0x14 the standard bikes).
+        static const bool s_bikes = std::getenv("MKW_EXP_BOOT_BIKES") != nullptr;
+        Memory::Write32(player + kPlayerKartOffset, kRacers[i].kart + (s_bikes ? 0x12u : 0u));
         Memory::Write32(player + kPlayerCharacterOffset, kRacers[i].character);
         Memory::Write32(player + kPlayerTypeOffset, i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
     }
@@ -364,6 +368,9 @@ REGISTER_NATIVE_FUNCTION_AS(0x8061B9BC, SectionPad_GetFirstDeactivatedPad_8061b9
 
 
 
+void EightViewAfterSectionPadUpdate(CpuContext* ctx, uint32_t sectionPad); // eight_view_mode.cpp: the reconnect screen
+void EightViewPicksAfterSectionPadUpdate(uint32_t sectionPad); // eight_view_picks.cpp: players 5-8's select screens
+
 // SectionPad::Update; see AttachFirstGcnController.
 extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
     const uint32_t pad = ctx->gpr[3];
@@ -371,6 +378,8 @@ extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
         AttachFirstGcnController(ctx);
     }
     MKW_GUEST_FUNC(8061AF20)(ctx);
+    EightViewAfterSectionPadUpdate(ctx, pad);
+    EightViewPicksAfterSectionPadUpdate(pad);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8061AF20, SectionPad_Update_8061af20, "SectionPad_Update_8061af20");
 
@@ -379,9 +388,14 @@ REGISTER_NATIVE_FUNCTION_AS(0x8061AF20, SectionPad_Update_8061af20, "SectionPad_
 // the results screen) would wait for them; it ends once the first N have finished instead.
 // Raceinfo (USA 0x809B8F70): +0xC RaceinfoPlayer* per racer, +0x38 flags, 0x2 = finished.
 bool EightViewSpectatorsFinished(); // eight_view_mode.cpp
+bool EightViewEndRaceRequested();   // eight_view_mode.cpp: test switch MKW_TEST_END_RACE
 
 extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
     MKW_GUEST_NEXT(80536054)(ctx);
+    if (EightViewEndRaceRequested()) {
+        ctx->gpr[3] = 1;
+        return;
+    }
     const int limit = HumanPlayerLimit();
     if (limit <= 0) {
         // With 8 screens the race waits for the spectated racers (screens 5-8) too, like it does
