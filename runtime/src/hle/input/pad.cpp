@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <vector>
 #include <chrono>
 #include <atomic>
 #include <cstdio>
@@ -123,7 +124,82 @@ void SwapPad1WithPad5(PADStatus& port1);
 // MKW_EXTRA_PADS_FROM_PORT1 hands players 5-8.
 PADStatus g_port1Status{};
 
+// Reads left of a port's A pulse (PAD_HLE_MaskAButton): the first read A up, the rest A down.
+std::array<std::atomic<uint32_t>, PAD_CHANMAX> g_maskAReads{};
+
+// A controller just moved onto a port by the 8-player connect screen (eight_view_menu.cpp) pressed A
+// before it was there: its A reads as up once, then as down for the remaining reads, whatever the
+// button does, so the game sees one new press even from a quick tap.
+extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads)
+{
+    if (port < PAD_CHANMAX) {
+        g_maskAReads[port] = reads;
+    }
+}
+
 // PADRead: gathers every GameCube pad source for the frame and writes the statuses to guest memory.
+// MKW_TEST_PADS (testing): 8 virtual controllers, no real ones, so the menus can be driven headless
+// with several players (eight_view_menu.cpp's tests). "<read>:<pad>:<BUTTON>[+<BUTTON>],..." presses
+// pad 1-8's buttons for 6 reads from that PAD read count (about 60 a second). Pads 1-4 are ports 1-4,
+// 5-8 are players 5-8's controllers (and joining sees them as controllers 5-8). Buttons: A B START UP
+// DOWN LEFT RIGHT. Real controllers are ignored while it's set.
+namespace {
+struct TestPadEvent {
+    uint32_t at = 0, pad = 0;
+    uint16_t buttons = 0;
+};
+const std::vector<TestPadEvent>& TestPadEvents() {
+    static const std::vector<TestPadEvent> s_events = [] {
+        std::vector<TestPadEvent> events;
+        const char* text = std::getenv("MKW_TEST_PADS");
+        for (const char* p = text; p != nullptr && *p != 0;) {
+            char* end = nullptr;
+            TestPadEvent e;
+            e.at = static_cast<uint32_t>(std::strtoul(p, &end, 10));
+            if (end == p || *end != ':') {
+                break;
+            }
+            p = end + 1;
+            e.pad = static_cast<uint32_t>(std::strtoul(p, &end, 10));
+            if (end == p || *end != ':' || e.pad < 1 || e.pad > 8) {
+                break;
+            }
+            p = end + 1;
+            while (*p != 0 && *p != ',') {
+                const size_t len = std::strcspn(p, "+,");
+                const auto is = [&](const char* n) { return std::strlen(n) == len && std::strncmp(p, n, len) == 0; };
+                e.buttons |= is("A") ? PAD_BUTTON_A : is("B") ? PAD_BUTTON_B : is("START") ? PAD_BUTTON_START
+                           : is("UP") ? PAD_BUTTON_UP : is("DOWN") ? PAD_BUTTON_DOWN : is("LEFT") ? PAD_BUTTON_LEFT
+                           : is("RIGHT") ? PAD_BUTTON_RIGHT : 0;
+                p += len;
+                if (*p == '+') {
+                    ++p;
+                }
+            }
+            events.push_back(e);
+            if (*p == ',') {
+                ++p;
+            }
+        }
+        return events;
+    }();
+    return s_events;
+}
+std::atomic<uint32_t> g_testPadReads{0};
+uint16_t TestPadButtons(uint32_t pad) { // pad 0-7
+    const uint32_t reads = g_testPadReads.load(std::memory_order_relaxed);
+    uint16_t buttons = 0;
+    for (const TestPadEvent& e : TestPadEvents()) {
+        if (e.pad == pad + 1 && reads >= e.at && reads < e.at + 6) {
+            buttons |= e.buttons;
+        }
+    }
+    return buttons;
+}
+} // namespace
+
+extern "C" bool PAD_HLE_TestPadsActive() { return std::getenv("MKW_TEST_PADS") != nullptr; }
+
 extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 {
     if (statusPtr == 0) {
@@ -137,6 +213,18 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     InputBindings::Apply(statuses);
     MotionTrick::Apply(statuses);
     SwapPad1WithPad5(statuses[0]);
+    for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
+        const uint32_t pulse = g_maskAReads[i].load(std::memory_order_relaxed);
+        if (pulse > 0) {
+            g_maskAReads[i].fetch_sub(1, std::memory_order_relaxed);
+            static constexpr uint32_t kPulseReads = 5;
+            if (pulse == kPulseReads) {
+                statuses[i].button &= static_cast<u16>(~PAD_BUTTON_A);
+            } else {
+                statuses[i].button |= PAD_BUTTON_A;
+            }
+        }
+    }
     // MKW_EXP_PAD_HOLD_A=1 (testing): port 1 is connected, taps A for the first 600 reads (so prompts
     // that want a fresh press see one), then holds it, to check the input path without a controller.
     static const bool s_holdA = std::getenv("MKW_EXP_PAD_HOLD_A") != nullptr;
@@ -180,6 +268,14 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
         }
     }
 
+    if (PAD_HLE_TestPadsActive()) {
+        g_testPadReads.fetch_add(1, std::memory_order_relaxed);
+        for (uint32_t i = 0; i < 4; ++i) {
+            statuses[i] = {};
+            statuses[i].err = PAD_ERR_NONE;
+            statuses[i].button = TestPadButtons(i);
+        }
+    }
     g_port1Status = statuses[0]; // for MKW_EXTRA_PADS_FROM_PORT1
     try {
         for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
@@ -582,6 +678,12 @@ bool ReadTapeStatus(std::FILE* f, PADStatus& s) {
 
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
 {
+    if (PAD_HLE_TestPadsActive()) {
+        *status = {};
+        status->err = PAD_ERR_NONE;
+        status->button = extra < 4 ? TestPadButtons(4 + extra) : 0;
+        return true;
+    }
     if (extra == 0) {
         PadTape& tape = Pad5Tape();
         if (tape.file != nullptr && tape.replay) {
@@ -603,6 +705,23 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
         return ok;
     }
     return ExtraStatusLive(extra, status);
+}
+
+// Whether controller <index> (aurora's controller order) has A down, by its printed label as for
+// players 5-8. For the 8-player connect screen (eight_view_menu.cpp), where whichever controller
+// presses A next becomes the next player, on or off ports 1-4.
+extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index)
+{
+    if (PAD_HLE_TestPadsActive()) {
+        return index < 8 && (TestPadButtons(index) & PAD_BUTTON_A) != 0;
+    }
+    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
+    if (gamepad == nullptr) {
+        return false;
+    }
+    PADStatus status{};
+    BuildStatus(gamepad, status);
+    return (status.button & PAD_BUTTON_A) != 0;
 }
 
 // Writes player 5-8's status (extra = 0-3) into a guest PADStatus at guestStatus, in the layout the

@@ -1,0 +1,104 @@
+// 8-player menu layout: one way to lay out players 1-N's parts (model picture, name tag, ...) on a menu
+// page, instead of hand-placing each screen. See docs/8-player/18-menu-flow.md section 8.
+//
+// The game lays out 4 menu players in two rows a side (players 1/2 on top, 3/4 below). For 5-8 the
+// same side columns are cut into ceil(N/2) rows, reading left to right, top to bottom (left 1, 3, 5,
+// 7; right 2, 4, 6, 8), as Mario Kart 8 Deluxe does. Every part is placed from numbers the game itself
+// uses (the 4-player rows are 170 units apart, layout units with y up and the origin in the middle)
+// and shrunk with its row, so the same rules serve every page.
+//
+// Tuning without a rebuild: %LOCALAPPDATA%\WiiCompiled\eight_view_layout.txt, read again whenever it
+// changes, lines "key value" (# comments): band_top, band_bottom (the space the rows fill), model_scale,
+// name_scale, model_gap (a model picture's middle above its name, at the game's own size), name_half.
+
+#include "eight_view_layout.h"
+#include "runtime_log.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+
+namespace {
+EightViewLayoutTuning g_tuning;
+std::filesystem::file_time_type g_tuningStamp{};
+bool g_tuningRead = false;
+uint32_t g_tuningCheck = 0;
+
+std::filesystem::path TuningPath() {
+    const char* base = std::getenv("LOCALAPPDATA");
+    return base != nullptr ? std::filesystem::path(base) / "WiiCompiled" / "eight_view_layout.txt" : std::filesystem::path();
+}
+
+void ReadTuning() {
+    const std::filesystem::path path = TuningPath();
+    if (path.empty()) {
+        return;
+    }
+    std::error_code error;
+    const auto stamp = std::filesystem::last_write_time(path, error);
+    if (error || (g_tuningRead && stamp == g_tuningStamp)) {
+        return;
+    }
+    g_tuningRead = true;
+    g_tuningStamp = stamp;
+    EightViewLayoutTuning t;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        char key[64] = {};
+        float value = 0;
+        if (line.empty() || line[0] == '#' || std::sscanf(line.c_str(), "%63s %f", key, &value) != 2) {
+            continue;
+        }
+        if (std::strcmp(key, "band_top") == 0) t.bandTop = value;
+        else if (std::strcmp(key, "band_bottom") == 0) t.bandBottom = value;
+        else if (std::strcmp(key, "model_scale") == 0) t.modelScale = value;
+        else if (std::strcmp(key, "name_scale") == 0) t.nameScale = value;
+        else if (std::strcmp(key, "model_gap") == 0) t.modelGap = value;
+        else if (std::strcmp(key, "name_half") == 0) t.nameHalf = value;
+        else if (std::strcmp(key, "kart_column_step") == 0) t.kartColumnStep = value;
+        else if (std::strcmp(key, "kart_row_lift") == 0) t.kartRowLift = value;
+        else if (std::strcmp(key, "kart_grid_width") == 0) t.kartGridWidth = value;
+        else if (std::strcmp(key, "kart_scale") == 0) t.kartScale = value;
+    }
+    g_tuning = t;
+    RT_LOGF("eight-view", "layout: tuning read (band %.0f..%.0f, model x%.2f, name x%.2f, gap %.0f)%c", t.bandTop,
+            t.bandBottom, t.modelScale, t.nameScale, t.modelGap, 10);
+}
+} // namespace
+
+// The tuning, its file looked at about once a second.
+const EightViewLayoutTuning& EightViewLayoutTuningNow() {
+    if (g_tuningCheck++ % 60 == 0) {
+        ReadTuning();
+    }
+    return g_tuning;
+}
+
+// Player p's (0-based) row of `players`, in the column whose 4-player x is `columnX` (player p's own
+// side: left for even p). False when p isn't playing.
+bool EightViewColumnRow(uint32_t players, uint32_t p, float leftX, float rightX, EightViewRow& out) {
+    if (p >= players || players > 8) {
+        return false;
+    }
+    const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
+    const uint32_t rows = (players + 1) / 2;
+    const uint32_t row = p / 2;
+    const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
+    constexpr float kFourPlayerPitch = 170.0f; // the game's 4-player rows (names at 30 and -140)
+    out.shrink = pitch / kFourPlayerPitch;
+    out.x = (p % 2 == 0) ? leftX : rightX;
+    const float rowBottom = t.bandTop - pitch * static_cast<float>(row + 1);
+    out.nameY = rowBottom + t.nameHalf * t.nameScale;
+    out.modelScale = out.shrink * t.modelScale;
+    if (out.modelScale > 1.0f) {
+        out.modelScale = 1.0f;
+    }
+    out.modelY = out.nameY + t.modelGap * out.modelScale;
+    return true;
+}

@@ -99,7 +99,14 @@ bool EightViewMenuPicked() {
 
 // The main menu's player-count pick (2-8; 0 = none yet), for eight_view_picks.cpp.
 uint32_t EightViewMenuPlayers() {
-    return g_menuPlayers;
+    // Test switch MKW_TEST_MENU_PLAYERS=5..8: the menus behave as after that pick (for booting
+    // straight into a menu section with MKW_BOOT_SECTION).
+    static const uint32_t s_test = [] {
+        const char* v = std::getenv("MKW_TEST_MENU_PLAYERS");
+        const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+        return n >= 5 && n <= 8 ? n : 0u;
+    }();
+    return g_menuPlayers != 0 ? g_menuPlayers : s_test;
 }
 
 namespace {
@@ -2164,12 +2171,22 @@ static constexpr int16_t kExtraHudColours[4][2][4] = {
 // screen instead of its racer index (see CtrlRaceNameBalloon_UpdateInfo below).
 static int32_t g_colourSlotOverride = -1;
 
+// Players 5-8's two HUD colours (slot 4-7), for eight_view_menu.cpp's menu cursors.
+void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]) {
+    const auto& colour = kExtraHudColours[(slot - 4u) & 3u];
+    for (uint32_t i = 0; i < 4; ++i) {
+        a[i] = colour[0][i];
+        b[i] = colour[1][i];
+    }
+}
+
 extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
     if (g_colourSlotOverride >= 0) {
         ctx->gpr[3] = static_cast<uint32_t>(g_colourSlotOverride);
     }
     const uint32_t slot = ctx->gpr[3];
-    if (!g_state.active || g_state.screens != 8 || slot < 4 || slot > 7) {
+    // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp).
+    if (!((g_state.active && g_state.screens == 8) || EightViewMenuPlayers() > 4) || slot < 4 || slot > 7) {
         MKW_GUEST_NEXT(805F0440)(ctx);
         return;
     }
@@ -3698,8 +3715,23 @@ void RecolourResultRow(uint32_t row, uint32_t slot) {
 }
 } // namespace
 
+// For eight_view_menu.cpp (players 5-8's menu boxes recoloured like the results rows).
+void EightViewRetint(float& r, float& g, float& b, int extraSlot) {
+    if (extraSlot >= 0 && extraSlot < 4) {
+        Retint(r, g, b, extraSlot);
+    }
+}
+void EightViewCollectPanes(uint32_t root, std::vector<uint32_t>& out) {
+    CollectPanes(root, 0, out);
+}
+uint32_t EightViewVtxColourOffset(uint32_t pane) {
+    return VtxColourOffset(pane);
+}
+
+void EightViewMenuBeforeLayoutDraw(uint32_t control); // eight_view_menu.cpp
 // MainLayout::Draw(mainLayout), called by LayoutUIControl::Draw with the control's MainLayout.
 extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    EightViewMenuBeforeLayoutDraw(ctx->gpr[3] - kMainLayoutInCtrl); // players 5-8's menu boxes
     if (!g_spectatorRows.empty()) {
         const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
         for (const auto& [row, slot] : g_spectatorRows) {
@@ -3779,10 +3811,14 @@ REGISTER_NATIVE_WRAPPER_AS(0x805E9268, MainLayout_Draw_805e9268, "MainLayout_Dra
 // update sets the animation from the racer's out-of-bounds progress, Kart +0x90/+0x98), so the
 // control is pointed at the spectator screen (+0x174; the spectator screens' HUD player ids are set
 // in the race scenario), updated, drawn into that screen's cell, then pointed back and updated again.
+void EightViewMenuBeforeControlDraw(uint32_t control); // eight_view_menu.cpp
+void EightViewMenuAfterControlDraw(uint32_t control);  // eight_view_menu.cpp
 extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
     const uint32_t ctrl = ctx->gpr[3];
+    EightViewMenuBeforeControlDraw(ctrl); // players 5-8's menu model controls
     const SavedRegs regs = SaveRegisters(ctx);
     MKW_GUEST_NEXT(8063DB84)(ctx);
+    EightViewMenuAfterControlDraw(ctrl);
     if (g_wipeRedrawing || !HudForSpectators() || g_state.nativeScreens < 3) {
         return;
     }
@@ -4785,6 +4821,15 @@ uint32_t ExtraPadControllerId(uint32_t padIndex) {
     return ((1u + padIndex) << 8) | kGcnTypeId;
 }
 
+} // namespace
+
+// The pad 5-8 (0-3) holding SectionPad slot 4 (reconnect screen, pause menu), or -1; for
+// eight_view_menu.cpp's reconnect window colours.
+int32_t EightViewBorrowedSlotPad() {
+    return g_slotPad;
+}
+
+namespace {
 void ReturnBorrowedSlot() {
     if (g_slotPad >= 0 && IsGuestPointer(g_slotSectionPad)) {
         const uint32_t slot = BorrowedSlotAddress(g_slotSectionPad);
@@ -5044,8 +5089,16 @@ void MakeIndicatorGrids(CpuContext* ctx, uint32_t sheets) {
                 float h, sat, v;
                 RgbToHsv(t.r, t.g, t.b, h, sat, v);
                 const bool light = h > 2.4f && h < 4.5f; // the cyan light keeps its colour
+                // The frame is white, like the outline of the controller art next to it (the box
+                // around it already has the player's colour; MKW_EIGHT_VIEW_GRID_COLOUR=1: the
+                // player's HUD colour instead).
+                static const bool s_coloured = std::getenv("MKW_EIGHT_VIEW_GRID_COLOUR") != nullptr;
                 if (sat >= 0.15f && !light) {
-                    HsvToRgb(th, sat * ts, v * (tv / 255.0f), t.r, t.g, t.b);
+                    if (s_coloured) {
+                        HsvToRgb(th, sat * ts, v * (tv / 255.0f), t.r, t.g, t.b);
+                    } else {
+                        t.r = t.g = t.b = std::max({t.r, t.g, t.b});
+                    }
                 }
                 WriteTexel(sheets, kIndicatorGrid + player, x, y, t);
             }
@@ -5158,6 +5211,37 @@ void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
 
 } // namespace
 
+// For eight_view_menu.cpp (the connect screen's boxes show the same grids): makes the grids in the
+// indicator font of a PadControl's "text_set_p" pane, as for the reconnect window. Returns the
+// first grid's character code (players 1-8: + 0-7), or 0 when the font isn't the one expected.
+uint16_t EightViewIndicatorGrids(CpuContext* ctx, uint32_t control) {
+    std::vector<uint32_t> panes;
+    CollectPanes(Memory::Read32(control + kCtrlRootPane), 0, panes);
+    for (uint32_t pane : panes) {
+        if (ReadGuestString(pane + kPaneName, 16) != "text_set_p") {
+            continue;
+        }
+        const uint32_t font = Memory::Read32(pane + 0xE4); // TextBox: const ut::Font*
+        const uint32_t file = IsGuestPointer(font) ? Memory::Read32(font + 0x10) : 0;
+        if (!IsGuestPointer(file)) {
+            return 0;
+        }
+        for (const auto& f : g_patchedFonts) {
+            if (f.first == file) {
+                return kIndicatorGridCode;
+            }
+        }
+        const uint32_t sheets = PatchIndicatorFont(ctx, file);
+        if (sheets == 0) {
+            return 0;
+        }
+        g_patchedFonts.emplace_back(file, sheets);
+        return kIndicatorGridCode;
+    }
+    return 0;
+}
+
+void EightViewMenuAfterPadIcon(CpuContext* ctx, uint32_t control); // eight_view_menu.cpp
 // LayoutUIControl::SetMessage(control, message, info): the reconnect window's icon is message 9502;
 // in an 8-player race the grid replaces it right after (SetReconnectIcon). Needs the build shards
 // generated with this hook (LocalBuild.ps1), as the function is also reached by indirect dispatch.
@@ -5167,6 +5251,9 @@ extern "C" void LayoutUIControl_SetMessage_8063ddb4(CpuContext* ctx) {
     MKW_GUEST_NEXT(8063DDB4)(ctx);
     if (message == 9502 && g_state.active && IsGuestPointer(control)) {
         SetReconnectIcon(ctx, control - 68);
+    }
+    if (message == 9502) {
+        EightViewMenuAfterPadIcon(ctx, control); // eight_view_menu.cpp: the connect screen's grids
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063DDB4, LayoutUIControl_SetMessage_8063ddb4, "LayoutUIControl_SetMessage_8063ddb4");
@@ -5853,22 +5940,76 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManager_Update_805238f0");
 
 
-// Rumble for players 5-8: the game's rumble only drives ports 1-4, and a Bob-omb's camera shake
-// reached address 0 through their holders' rumble parts (+0x20, +0x24). The ControllerHolder rumble
-// requests are also called indirectly, so the hook is on what they call directly:
-// Input::RumbleController::Request(float) (USA 0x80521600), dropped for those holders' parts.
+// Rumble for players 5-8 (docs/8-player/19-rumble.md). The game's own rumble code runs on their
+// holders as on players 1-4's: ControllerHolder::RequestRumble picks the pattern, the holder's
+// RumbleController (+0x20, +0x24) plays it in the holder update, and the controller's
+// GCNController::ActivateRumble ends in PAD::ControlMotor with its channel 4-7, which pad.cpp sends to
+// that player's pad. Nothing here changes a request.
+//
+// Guard: an earlier build reached address 0 from a Bob-omb's camera shake through these holders (cause
+// never caught). So a request on an extra holder's rumble part only goes ahead when the holder is
+// whole: its controller (+4) is the pad's GCNController and both rumble parts are there. Otherwise it
+// is dropped and logged once, with the caller. Both request entries are covered
+// (Input::RumbleController::Request(KRMEntry), USA 0x80521500, and Request(float), USA 0x80521600,
+// which ControllerHolder::RequestRumble and RequestRumbleByDuration call directly).
+// MKW_EIGHT_VIEW_RUMBLE=0 drops every players 5-8 rumble request, as before.
 namespace {
-bool IsExtraRumble(uint32_t rumble) {
+// The extra pad whose holder owns this RumbleController, or null.
+const ExtraPad* ExtraRumbleOwner(uint32_t rumble) {
     for (const ExtraPad& pad : g_extraPads) {
-        if (pad.holder != 0 && (Memory::Read32(pad.holder + 0x20) == rumble || Memory::Read32(pad.holder + 0x24) == rumble)) {
-            return true;
+        if (IsGuestPointer(pad.holder) &&
+            (Memory::Read32(pad.holder + 0x20) == rumble || Memory::Read32(pad.holder + 0x24) == rumble)) {
+            return &pad;
         }
     }
-    return false;
+    return nullptr;
+}
+
+// True when the request may go ahead.
+bool ExtraRumbleAllowed(CpuContext* ctx, const char* entry) {
+    const ExtraPad* pad = ExtraRumbleOwner(ctx->gpr[3]);
+    if (pad == nullptr) {
+        return true; // not players 5-8's
+    }
+    static const bool s_on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_RUMBLE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    if (!s_on) {
+        return false;
+    }
+    const uint32_t controller = Memory::Read32(pad->holder + 4);
+    const uint32_t vtable = IsGuestPointer(controller) ? Memory::Read32(controller) : 0;
+    const bool whole = controller == pad->controller && IsGuestPointer(vtable) &&
+                       IsGuestPointer(Memory::Read32(pad->holder + 0x20)) &&
+                       IsGuestPointer(Memory::Read32(pad->holder + 0x24));
+    if (!whole) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view",
+                    "rumble: dropped a %s request for racer %u (holder %08X, controller +4 %08X, expected %08X, "
+                    "vtable %08X, parts %08X/%08X, LR %08X)%c",
+                    entry, pad->racer + 1, pad->holder, controller, pad->controller, vtable,
+                    Memory::Read32(pad->holder + 0x20), Memory::Read32(pad->holder + 0x24),
+                    static_cast<uint32_t>(ctx->lr), 10);
+        }
+        return false;
+    }
+    return true;
 }
 } // namespace
+extern "C" void RumbleController_RequestEntry_80525974(CpuContext* ctx) {
+    if (!ExtraRumbleAllowed(ctx, "pattern")) {
+        ctx->gpr[3] = 0; // no rumble started (RequestRumble then leaves the holder's pattern as it was)
+        return;
+    }
+    MKW_GUEST_NEXT(80525974)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80525974, RumbleController_RequestEntry_80525974, "RumbleController_RequestEntry_80525974");
 extern "C" void RumbleController_Request_80525a74(CpuContext* ctx) {
-    if (IsExtraRumble(ctx->gpr[3])) {
+    if (!ExtraRumbleAllowed(ctx, "strength")) {
+        ctx->gpr[3] = 0;
         return;
     }
     MKW_GUEST_NEXT(80525A74)(ctx);
@@ -6084,9 +6225,17 @@ extern "C" void MainMenu_OnButtonClick_8085110c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8085110C, MainMenu_OnButtonClick_8085110c, "MainMenu_OnButtonClick_8085110c");
 
+// eight_view_menu.cpp's custom menu texts: each answers for its own ids and indexes first.
+bool EightViewMenuGetMsgId(CpuContext* ctx);
+bool EightViewMenuGetMessageById(CpuContext* ctx);
+bool EightViewMenuGetFontIndex(CpuContext* ctx);
+
 // BMGHolder::GetMsgId(holder, message id) -> index: the extra buttons' ids get an index that
 // carries the 4P text's index and the player count.
 extern "C" void BMGHolder_GetMsgId_805f8c88(CpuContext* ctx) {
+    if (EightViewMenuGetMsgId(ctx)) {
+        return;
+    }
     const uint32_t message = ctx->gpr[4];
     if (g_instructionPlayers != 0) {
         // The instruction line of a 5-8 player button: the 4P button's line is looked up; its index
@@ -6112,6 +6261,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F8C88, BMGHolder_GetMsgId_805f8c88, "BMGHolder_G
 
 // BMGHolder::GetMessageById(holder, index) -> text: the 4P text with its digit changed.
 extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
+    if (EightViewMenuGetMessageById(ctx)) {
+        return;
+    }
     const uint32_t index = ctx->gpr[4];
     if ((index & 0xC0000000u) != kSyntheticIndex) {
         MKW_GUEST_NEXT(805F8CF0)(ctx);
@@ -6180,6 +6332,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F8CF0, BMGHolder_GetMessageById_805f8cf0, "BMGHo
 
 // BMGHolder::GetFontIndex(holder, index): the 4P text's attributes.
 extern "C" void BMGHolder_GetFontIndex_805f8d2c(CpuContext* ctx) {
+    if (EightViewMenuGetFontIndex(ctx)) {
+        return;
+    }
     const uint32_t index = ctx->gpr[4];
     if ((index & 0xC0000000u) == kSyntheticIndex) {
         ctx->gpr[4] = (index & 0x0FFFFFF0u) >> 4;
