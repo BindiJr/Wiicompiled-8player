@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -49,6 +50,8 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include <aurora/gfx.h>
 
 extern "C" int g_gxFrameCount;
+
+void EightViewRequestEndRace(); // hle/eight_view_mode.cpp: test switch MKW_TEST_END_RACE (F9)
 
 // Defined in runtime/src/hle/audio/ax_mix.cpp. That header is private to the HLE
 // directory and is not on this target's include path.
@@ -797,7 +800,179 @@ void DrawRumbleSettings() {
         }
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Applies to every port.");
+        ImGui::SetTooltip("Applies to every player, 1-8.");
+    }
+}
+
+// ---- Older controllers (DirectInput) ------------------------------------------------------------
+// SDL's DirectInput backend is off by default (main.cpp): while on, every controller plug or unplug
+// re-enumerates DirectInput devices on the game thread (~110 ms each). Pads that speak only
+// DirectInput then go unseen, so Windows' own list of HID gamepads and joysticks (raw input, well
+// under a millisecond) is compared every few seconds with the joysticks SDL opened, and one SDL
+// didn't open is named in F10 and on the startup screen, pointing at the setting.
+bool g_directInputEnabled = RuntimeConfigFile::DirectInputEnabled();
+const bool g_directInputAtLaunch = g_directInputEnabled;
+bool g_directInputSaveFailed = false;
+
+struct UnopenedController {
+    uint16_t vendor = 0;
+    uint16_t product = 0;
+    std::string name;
+};
+std::vector<UnopenedController> g_unopenedControllers;
+Clock::time_point g_unopenedCheckedAt{};
+constexpr auto kUnopenedCheckInterval = std::chrono::seconds(3);
+
+#if defined(_WIN32)
+// The device's product string, or "" (hid.dll is loaded on first use; the runtime doesn't link it).
+std::string HidProductName(HANDLE device) {
+    using GetProductString = BOOLEAN(__stdcall*)(HANDLE, PVOID, ULONG);
+    static const GetProductString getProduct = [] {
+        HMODULE hid = LoadLibraryW(L"hid.dll");
+        return hid != nullptr ? reinterpret_cast<GetProductString>(GetProcAddress(hid, "HidD_GetProductString"))
+                              : nullptr;
+    }();
+    UINT length = 0;
+    if (getProduct == nullptr || GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, nullptr, &length) != 0 || length == 0) {
+        return {};
+    }
+    std::wstring path(length, L'\0');
+    if (GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path.data(), &length) == static_cast<UINT>(-1)) {
+        return {};
+    }
+    const HANDLE file = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    wchar_t text[128]{};
+    const bool ok = getProduct(file, text, sizeof(text)) != 0;
+    CloseHandle(file);
+    if (!ok || text[0] == 0) {
+        return {};
+    }
+    char utf8[256]{};
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8) - 1, nullptr, nullptr);
+    return utf8;
+}
+#endif
+
+// HID gamepads and joysticks Windows lists that SDL has no joystick for.
+std::vector<UnopenedController> FindUnopenedControllers() {
+    std::vector<UnopenedController> found;
+#if defined(_WIN32)
+    UINT count = 0;
+    if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) != 0 || count == 0) {
+        return found;
+    }
+    std::vector<RAWINPUTDEVICELIST> devices(count);
+    count = GetRawInputDeviceList(devices.data(), &count, sizeof(RAWINPUTDEVICELIST));
+    if (count == static_cast<UINT>(-1)) {
+        return found;
+    }
+    std::vector<std::pair<uint16_t, uint16_t>> opened;
+    int joysticks = 0;
+    if (SDL_JoystickID* ids = SDL_GetJoysticks(&joysticks)) {
+        for (int i = 0; i < joysticks; ++i) {
+            opened.emplace_back(SDL_GetJoystickVendorForID(ids[i]), SDL_GetJoystickProductForID(ids[i]));
+        }
+        SDL_free(ids);
+    }
+    for (UINT i = 0; i < count; ++i) {
+        if (devices[i].dwType != RIM_TYPEHID) {
+            continue;
+        }
+        RID_DEVICE_INFO info{};
+        info.cbSize = sizeof(info);
+        UINT size = sizeof(info);
+        if (GetRawInputDeviceInfoW(devices[i].hDevice, RIDI_DEVICEINFO, &info, &size) == static_cast<UINT>(-1)) {
+            continue;
+        }
+        // Generic desktop page: 0x04 joystick, 0x05 gamepad.
+        if (info.hid.usUsagePage != 0x01 || (info.hid.usUsage != 0x04 && info.hid.usUsage != 0x05)) {
+            continue;
+        }
+        const auto vendor = static_cast<uint16_t>(info.hid.dwVendorId);
+        const auto product = static_cast<uint16_t>(info.hid.dwProductId);
+        // Devices SDL leaves alone on purpose: Valve's (Steam Input's own), and Wii Remotes,
+        // which belong to the game's Bluetooth stack.
+        if (vendor == 0x28DE || (vendor == 0x057E && (product == 0x0306 || product == 0x0330))) {
+            continue;
+        }
+        const auto same = [&](const auto& v) { return v.first == vendor && v.second == product; };
+        if (std::any_of(opened.begin(), opened.end(), same) ||
+            std::any_of(found.begin(), found.end(), [&](const UnopenedController& c) {
+                return c.vendor == vendor && c.product == product;
+            })) {
+            continue;
+        }
+        UnopenedController controller{vendor, product, HidProductName(devices[i].hDevice)};
+        if (controller.name.empty()) {
+            char id[32];
+            std::snprintf(id, sizeof(id), "controller %04X:%04X", vendor, product);
+            controller.name = id;
+        }
+        found.push_back(std::move(controller));
+    }
+#endif
+    return found;
+}
+
+void UpdateUnopenedControllers() {
+    const auto now = Clock::now();
+    if (g_unopenedCheckedAt != Clock::time_point{} && now - g_unopenedCheckedAt < kUnopenedCheckInterval) {
+        return;
+    }
+    g_unopenedCheckedAt = now;
+    std::vector<UnopenedController> found = FindUnopenedControllers();
+    for (const UnopenedController& c : found) {
+        const bool known = std::any_of(g_unopenedControllers.begin(), g_unopenedControllers.end(),
+                                       [&](const UnopenedController& o) { return o.vendor == c.vendor && o.product == c.product; });
+        if (!known) {
+            RT_LOG(RT_TAG_CONFIG) << "controller not opened: " << c.name << " ("
+                                  << (g_directInputAtLaunch ? "DirectInput is on; SDL doesn't support it"
+                                                            : "it may need F10 > Controls > Older controllers")
+                                  << ")" << std::endl;
+        }
+    }
+    g_unopenedControllers = std::move(found);
+}
+
+// One line for the startup screen, or "".
+std::string UnopenedControllerNotice() {
+    if (g_unopenedControllers.empty() || g_directInputAtLaunch) {
+        return {};
+    }
+    return g_unopenedControllers.size() == 1 ? "A controller wasn't recognised: see Controls in F10"
+                                             : "Some controllers weren't recognised: see Controls in F10";
+}
+
+void DrawDirectInputSetting() {
+    if (ImGui::Checkbox("Older controllers (DirectInput)", &g_directInputEnabled)) {
+        g_directInputSaveFailed = !RuntimeConfigFile::SetDirectInputEnabled(g_directInputEnabled);
+        if (g_directInputSaveFailed) g_directInputEnabled = !g_directInputEnabled;
+        g_restartPromptOpen = g_directInputEnabled != g_directInputAtLaunch && !g_directInputSaveFailed;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("For controllers that only work through DirectInput, such as some older USB pads and arcade\n"
+                          "sticks. Leave it off otherwise: while it's on, plugging in or unplugging any controller\n"
+                          "makes the game stutter. Takes effect after restarting the game.");
+    }
+    if (g_directInputSaveFailed) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Could not save this setting to Config.toml.");
+    }
+    if (g_directInputEnabled != g_directInputAtLaunch) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Restart the game to apply this change.");
+    }
+    for (const UnopenedController& c : g_unopenedControllers) {
+        PushMenuTextWrap();
+        if (g_directInputAtLaunch) {
+            ImGui::TextDisabled("%s is connected but not supported.", c.name.c_str());
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f),
+                               "%s is connected but wasn't recognised. Turn on Older controllers above and restart.",
+                               c.name.c_str());
+        }
+        ImGui::PopTextWrapPos();
     }
 }
 
@@ -1097,10 +1272,15 @@ void DrawExtraPlayerRow(uint32_t extra) {
     }
     ImGui::PushID(static_cast<int>(100 + extra));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(("Player " + std::to_string(extra + 5)).c_str());
+    // One list for all 8 players: players 5-8 are selected like players 1-4 (their details below).
+    const std::string label = "Player " + std::to_string(extra + 5);
+    if (ImGui::RadioButton(label.c_str(), g_controllerPort == static_cast<int>(4 + extra))) {
+        g_controllerPort = static_cast<int>(4 + extra);
+    }
     ImGui::SameLine(ImGui::CalcTextSize("Player 0").x + ImGui::GetFrameHeight() + 16.0f);
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##extra", preview.c_str())) {
+        g_controllerPort = static_cast<int>(4 + extra);
         if (ImGui::Selectable("Automatic", choice == -1)) {
             PAD_HLE_SetExtraPadChoice(extra, -1);
         }
@@ -1136,7 +1316,6 @@ void DrawControllerSettings() {
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         DrawPlayerRow(port);
     }
-    ImGui::SeparatorText("Players 5-8 (8-player mode)");
     for (uint32_t extra = 0; extra < 4; ++extra) {
         DrawExtraPlayerRow(extra);
     }
@@ -1150,6 +1329,23 @@ void DrawControllerSettings() {
 
     const uint32_t port = static_cast<uint32_t>(g_controllerPort);
     ImGui::SeparatorText(("Player " + std::to_string(port + 1)).c_str());
+    if (port >= PAD_MAX_CONTROLLERS) {
+        // Players 5-8 (5-8 Players on the main menu): read by the runtime itself, with the standard
+        // button layout (matched by button label), so there is nothing to customise per player yet.
+        const int32_t used = PAD_HLE_GetExtraPadIndex(port - PAD_MAX_CONTROLLERS);
+        if (used >= 0) {
+            ImGui::TextUnformatted("Ready to play (5-8 Players on the main menu).");
+            ImGui::TextDisabled("Uses the standard button layout; customizing it isn't available for players 5-8 yet.");
+        } else {
+            ImGui::TextDisabled("No controller. Pick one in the list above, or leave it on Automatic.");
+        }
+        ImGui::Spacing();
+        controller_mapping_wizard::DrawSetupList();
+        DrawWiiRemoteSetup();
+        DrawRumbleSettings();
+        DrawDirectInputSetting();
+        return;
+    }
     const Wiimote::SlotInfo remote = Wiimote::Slot(port);
     if (remote.attached) {
         DrawWiiRemoteDetails(port, remote);
@@ -1181,6 +1377,7 @@ void DrawControllerSettings() {
     controller_mapping_wizard::DrawSetupList();
     DrawWiiRemoteSetup();
     DrawRumbleSettings();
+    DrawDirectInputSetting();
 }
 
 void DrawAudioSettings() {
@@ -1523,6 +1720,13 @@ void DrawStartupScreen() {
             ImGui::TextUnformatted(line);
             nextY = ImGui::GetCursorPosY() + 4.0f;
         }
+        if (const std::string notice = UnopenedControllerNotice(); !notice.empty()) {
+            ImGui::SetWindowFontScale(0.9f);
+            const float lineX = std::max(0.0f, (viewport->Size.x - ImGui::CalcTextSize(notice.c_str()).x) * 0.5f);
+            ImGui::SetCursorPos(ImVec2(lineX, nextY));
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", notice.c_str());
+            nextY = ImGui::GetCursorPosY() + 4.0f;
+        }
         constexpr const char* kHint = "Press F10 to open settings";
         ImGui::SetWindowFontScale(0.8f);
         const ImVec2 hintSize = ImGui::CalcTextSize(kHint);
@@ -1779,6 +1983,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             CompleteRebind(g_rebind.kind == RebindKind::Controller ? PAD_NATIVE_BUTTON_DISABLED
                                                                   : static_cast<uint32_t>(PAD_KEY_INVALID));
         }
+        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F9)) {
+            EightViewRequestEndRace(); // test switch MKW_TEST_END_RACE only
+        }
         if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
             SetTopBarVisible(!g_topBarVisible);
             ApplyInputBlockState();
@@ -1832,6 +2039,7 @@ void ReleaseControllers() noexcept {
 void Draw() noexcept {
     // ImGui is only touched on this thread; the render worker replays a frozen copy.
     ApplyConfiguredMappings();
+    UpdateUnopenedControllers();
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
     UpdateBootShaderState();
