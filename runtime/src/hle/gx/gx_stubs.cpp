@@ -1,5 +1,6 @@
 #include "gx_internal.h"
 #include "runtime_log.h"
+#include "gx_vtx_shadow.h"
 
 extern "C" void __GXSetSUTexRegs();
 
@@ -10,9 +11,11 @@ extern "C" void __GXSetSUTexRegs();
 static void FifoWrite(u32 val, uint32_t sizeBytes) {
     if (GxWorker::ShouldDefer()) {
         EnsureAuroraFrameForFifo();
+        GxVtxShadow::OnFifoWrite(val, sizeBytes);
         GxWorker::FifoWrite(val, sizeBytes);
         return;
     }
+    GxVtxShadow::Invalidate(GxVtxShadow::kDropFifoInline);
     HleFifoWrite(val, sizeBytes);
 }
 
@@ -46,6 +49,8 @@ extern "C" void GX__FinishInterruptHandler_8016ed94() {
 PPC_NATIVE_OVERRIDE_VOID(8016ed94, GX__FinishInterruptHandler_8016ed94, (), ());
 
 extern "C" void GX__DrawDone_8016eab0() {
+    // No vertex state changes here; GX work the callback does inline drops the copy by itself.
+    GxVtxShadow::KeepThroughNextInline();
     GX_SYNC_INLINE();
     try { Memory::Write8(kGxDrawDoneFlagAddr, 0); } catch (...) {}
     GXDrawDone(); GX__FinishInterruptHandler_8016ed94();

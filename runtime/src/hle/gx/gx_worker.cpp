@@ -4,6 +4,13 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 
+#if !defined(MKW_GX_WORKER_TESTING)
+namespace GxVtxShadow {
+void Invalidate(int reason); // gx_vtx_shadow.cpp
+void NoteInlineCaller(void* returnAddress);
+}
+#endif
+
 #include <dolphin/gx/GXAurora.h>
 
 #include <chrono>
@@ -367,6 +374,11 @@ void Sync() {
 void SetWaitCallback(void (*callback)()) { g_waitCallback = callback; }
 
 void BeginInline() {
+#if !defined(MKW_GX_WORKER_TESTING)
+    // Work done inline on the game thread may change the vertex state behind the copy's back.
+    GxVtxShadow::NoteInlineCaller(__builtin_return_address(0));
+    GxVtxShadow::Invalidate(1); // kDropInlineScope
+#endif
     if (detail::t_inlineDepth == 0 && Active() && !detail::t_onWorker) {
         Sync();
     }

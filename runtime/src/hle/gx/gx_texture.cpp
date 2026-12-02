@@ -1,5 +1,6 @@
 ﻿// gx_texture.cpp - Texture Object and TLUT Functions
 #include "gx_internal.h"
+#include "gx_vtx_shadow.h"
 #include "runtime_log.h"
 
 // Aurora's source layout supplies the identity carried by GXLoadTexObj.
@@ -735,6 +736,7 @@ PPC_NATIVE_OVERRIDE_VOID(80170dc8, GX__LoadTexObjPreLoaded_80170dc8, (uint32_t o
 // ============================================================================
 
 extern "C" void GX__GetTexObjAll_80170bf8(uint32_t oa, uint32_t dp, uint32_t wp, uint32_t hp, uint32_t fp, uint32_t wsp, uint32_t wtp, uint32_t mp) {
+    GxVtxShadow::KeepThroughNextInline(); // reads texture metadata only
     GX_SYNC_INLINE();
     std::lock_guard<std::mutex> guard(g_texObjMutex);
     TexObjMeta meta;
@@ -750,6 +752,7 @@ extern "C" void GX__GetTexObjAll_80170bf8(uint32_t oa, uint32_t dp, uint32_t wp,
 PPC_NATIVE_OVERRIDE_VOID(80170bf8, GX__GetTexObjAll_80170bf8, (uint32_t oa, uint32_t dp, uint32_t wp, uint32_t hp, uint32_t fp, uint32_t wsp, uint32_t wtp, uint32_t mp), (oa, dp, wp, hp, fp, wsp, wtp, mp));
 
 extern "C" void GX__GetTexObjLODAll_80170cbc(uint32_t oa, uint32_t mifp, uint32_t mafp, uint32_t milp, uint32_t malp, uint32_t lbp, uint32_t bcp, uint32_t elp, uint32_t map) {
+    GxVtxShadow::KeepThroughNextInline(); // reads texture metadata only
     GX_SYNC_INLINE();
     std::lock_guard<std::mutex> guard(g_texObjMutex);
     TexObjMeta meta;

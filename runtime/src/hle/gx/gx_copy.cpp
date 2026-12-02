@@ -1,11 +1,16 @@
 // gx_copy.cpp - Framebuffer Copy Operations
 #include "gx_internal.h"
+#include "gx_vtx_shadow.h"
+#include "runtime_log.h"
 
 #include "settings_overlay.h"
 
 #include <dolphin/gx/GXAurora.h>
 
 #include <algorithm>
+#include <cstring>
+#include <cstdlib>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -70,9 +75,62 @@ void RememberEfbCopyDestination(uint32_t addr, uint32_t size) {
 
 } // namespace
 
+// MKW_GX_COPYTEX_DEFER (perf experiment, off by default): GXCopyTex is recorded for the GX worker
+// in queue order instead of syncing with it and running on the game thread.
+//   unset/0  sync and copy on the game thread (default)
+//   1        record the copy for the worker. The destination is registered on the game thread at
+//            the same point as before. The one ordering that could differ, game code writing a
+//            copy's destination memory while that copy is still queued, is made exact by syncing
+//            with the worker first (see InvalidateEfbCopyDestinationsForRange).
+//   check    as 1, and logs every time that sync was needed
+namespace {
+int CopyTexDeferMode() {
+    static const int mode = [] {
+        const char* v = std::getenv("MKW_GX_COPYTEX_DEFER");
+        if (v == nullptr || std::strcmp(v, "0") == 0) {
+            return 0;
+        }
+        const int m = std::strcmp(v, "check") == 0 ? 2 : 1;
+        RT_LOGF(RT_TAG_GX, "GXCopyTex: recorded for the worker%s\n", m == 2 ? " (check mode)" : "");
+        return m;
+    }();
+    return mode;
+}
+
+// Destinations of copies recorded for the worker and not yet run there.
+std::mutex g_pendingCopiesMutex;
+std::vector<std::pair<uint32_t, uint32_t>> g_pendingCopies; // canonical start, size
+std::atomic<uint32_t> g_pendingCopyCount{0};
+uint64_t g_pendingCopySyncs = 0;
+
+bool OverlapsPendingCopy(uint32_t addr, uint32_t size) {
+    if (g_pendingCopyCount.load(std::memory_order_acquire) == 0) {
+        return false;
+    }
+    const uint64_t start = CanonicalizeGxMainRamAddress(addr);
+    const uint64_t end = start + size;
+    std::lock_guard<std::mutex> guard(g_pendingCopiesMutex);
+    for (const auto& [copyStart, copySize] : g_pendingCopies) {
+        if (start < static_cast<uint64_t>(copyStart) + copySize && copyStart < end) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 void InvalidateEfbCopyDestinationsForRange(uint32_t addr, uint32_t size) {
     if (size == 0) {
         return;
+    }
+    // A copy still queued for the worker must land before this write retires its destination,
+    // as it would have with the copy done on the game thread.
+    if (!GxWorker::OnWorker() && OverlapsPendingCopy(addr, size)) {
+        ++g_pendingCopySyncs;
+        if (CopyTexDeferMode() == 2 && g_pendingCopySyncs <= 20) {
+            RT_LOGF(RT_TAG_GX, "GXCopyTex: write to %08X+%u while its copy was queued; synced first\n", addr, size);
+        }
+        GxWorker::Sync();
     }
 
     const uint64_t dirtyStart = CanonicalizeGxMainRamAddress(addr);
@@ -188,6 +246,41 @@ PPC_NATIVE_OVERRIDE_VOID(8016fc38, GX__CopyDisp_8016fc38, (uint32_t da, uint32_t
 extern "C" void GX__CopyTex_8016fd74(uint32_t da, uint32_t c) {
     // Begin the frame before going inline so a deferred begin reaches the worker first.
     EnsureAuroraFrameActive();
+    if (CopyTexDeferMode() != 0 && GxWorker::ShouldDefer()) {
+        const uint16_t l = g_texCopyState.srcLeft;
+        const uint16_t t = g_texCopyState.srcTop;
+        const uint16_t w = g_texCopyState.srcWidth;
+        const uint16_t h = g_texCopyState.srcHeight;
+        void* dst = GuestToHostPtr(da);
+        const uint32_t size = GXGetTexBufferSize(g_texCopyState.dstWidth, g_texCopyState.dstHeight,
+                                                 g_texCopyState.dstFormat, GX_FALSE, 0);
+        const uint32_t canonical = CanonicalizeGxMainRamAddress(da);
+        if (size != 0) {
+            std::lock_guard<std::mutex> guard(g_pendingCopiesMutex);
+            g_pendingCopies.emplace_back(canonical, size);
+            g_pendingCopyCount.fetch_add(1, std::memory_order_release);
+        }
+        RememberEfbCopyDestination(da, size);
+        GxWorker::Submit([=] {
+            GXFlush();
+            GXSetTexCopySrc(l, t, w, h);
+            GXCopyTex(dst, (GXBool)c);
+            GXSetTexCopySrc(l, t, w, h);
+            if (size != 0) {
+                std::lock_guard<std::mutex> guard(g_pendingCopiesMutex);
+                for (auto it = g_pendingCopies.begin(); it != g_pendingCopies.end(); ++it) {
+                    if (it->first == canonical && it->second == size) {
+                        g_pendingCopies.erase(it);
+                        g_pendingCopyCount.fetch_sub(1, std::memory_order_release);
+                        break;
+                    }
+                }
+            }
+        });
+        return;
+    }
+    // The copy below touches no vertex descriptor/format state: GxVtxShadow's copy stays valid.
+    GxVtxShadow::KeepThroughNextInline();
     GX_SYNC_INLINE();
     // Flush dirty state without inserting a completion token before the ordered copy.
     GXFlush();

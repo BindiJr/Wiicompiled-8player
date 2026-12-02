@@ -1,6 +1,7 @@
 // gx_vertex.cpp - Vertex Descriptor and Attribute Functions
 #include "gx_internal.h"
 #include "gx_stream_common.h"
+#include "gx_vtx_shadow.h"
 #include "fiber_manager.h"
 #include "guest_interrupt_context.h"
 #include "runtime_log.h"
@@ -42,6 +43,7 @@ bool ApiVtxArray(uint32_t attr, uint32_t& base, uint32_t& stride) {
 // ============================================================================
 
 extern "C" void GX__ClearVtxDesc_8016dc34() {
+    GxVtxShadow::OnClearVtxDesc();
     GX_DEFER_CALL0(GX__ClearVtxDesc_8016dc34);
     bool changed = false;
     for(int i=0; i<26; ++i){
@@ -55,6 +57,7 @@ extern "C" void GX__ClearVtxDesc_8016dc34() {
 PPC_NATIVE_OVERRIDE_VOID(8016dc34, GX__ClearVtxDesc_8016dc34, (), ());
 
 extern "C" void GX__SetVtxDesc_8016d3a4(uint32_t a, uint32_t t) {
+    GxVtxShadow::OnSetVtxDesc(a, t);
     GX_DEFER_CALL(GX__SetVtxDesc_8016d3a4, a, t);
     const uint32_t attr = CanonicalVtxAttr(a);
     if(attr>=26||attr==GX_VA_NULL) return;
@@ -78,6 +81,7 @@ extern "C" void GX__SetVtxDescv_8016d608(uint32_t la) {
         list.push_back({a, Memory::Read32(p+4)});
         p+=8;
     }
+    for (const auto& [a, t] : list) GxVtxShadow::OnSetVtxDesc(a, t);
     GxWorker::Run([list = std::move(list)] {
         for (const auto& [a, t] : list) GX__SetVtxDesc_8016d3a4(a, t);
     });
@@ -85,13 +89,23 @@ extern "C" void GX__SetVtxDescv_8016d608(uint32_t la) {
 PPC_NATIVE_OVERRIDE_VOID(8016d608, GX__SetVtxDescv_8016d608, (uint32_t la), (la));
 
 // Display lists can change the vertex layout, so answer from the state the worker has applied.
+// GxVtxShadow answers from its game-thread copy when nothing since the last sync can have changed it.
 extern "C" void GX__GetVtxDesc_8016d9f0(uint32_t a, uint32_t tp) {
-    GX_SYNC_INLINE();
     GXAttrType type = GX_NONE;
+    if (GxVtxShadow::TryGetVtxDesc(a, type)) {
+        if (tp) {
+            Memory::Write32(tp, static_cast<uint32_t>(type));
+        }
+        return;
+    }
+    const bool canTrack = GxWorker::ShouldDefer();
+    GxVtxShadow::BeforeSync();
+    GX_SYNC_INLINE();
     const uint32_t attr = CanonicalVtxAttr(a);
     if (attr < GX_VA_MAX_ATTR && attr != GX_VA_NULL) {
         type = g_hleGxState.vtxDesc[attr];
     }
+    GxVtxShadow::AfterSyncedVtxDesc(canTrack, a, type);
     if (tp) {
         Memory::Write32(tp, static_cast<uint32_t>(type));
     }
@@ -122,6 +136,7 @@ PPC_NATIVE_OVERRIDE_VOID(8016dba4, GX__GetVtxDescv_8016dba4, (uint32_t la), (la)
 // ============================================================================
 
 extern "C" void GX__SetVtxAttrFmt_8016dc68(uint32_t vf, uint32_t a, uint32_t c, uint32_t t, uint32_t fr) {
+    GxVtxShadow::OnSetVtxAttrFmt(vf, a, c, t, fr);
     GX_DEFER_CALL(GX__SetVtxAttrFmt_8016dc68, vf, a, c, t, fr);
     const uint32_t attr = CanonicalVtxAttr(a);
     if(vf<8&&attr<26){
@@ -153,6 +168,7 @@ extern "C" void GX__SetVtxAttrFmtv_8016de08(uint32_t vf, uint32_t la) {
         list.push_back({a, Memory::Read32(p+4), Memory::Read32(p+8), Memory::Read8(p+12)});
         p+=16;
     }
+    for (const auto& [a, c, t, fr] : list) GxVtxShadow::OnSetVtxAttrFmt(vf, a, c, t, fr);
     GxWorker::Run([vf, list = std::move(list)] {
         for (const auto& [a, c, t, fr] : list) GX__SetVtxAttrFmt_8016dc68(vf, a, c, t, fr);
     });
@@ -160,11 +176,19 @@ extern "C" void GX__SetVtxAttrFmtv_8016de08(uint32_t vf, uint32_t la) {
 PPC_NATIVE_OVERRIDE_VOID(8016de08, GX__SetVtxAttrFmtv_8016de08, (uint32_t vf, uint32_t la), (vf, la));
 
 extern "C" void GX__GetVtxAttrFmt_8016e04c(uint32_t vf, uint32_t a, uint32_t cp, uint32_t tp, uint32_t fp) {
-    GX_SYNC_INLINE();
     VtxAttrFmt fmt{};
-    const uint32_t attr = CanonicalVtxAttr(a);
-    if (vf < 8 && attr < GX_VA_MAX_ATTR && attr != GX_VA_NULL) {
-        fmt = g_hleGxState.vtxAttrFmt[vf][attr];
+    const bool fromCopy = GxVtxShadow::TryGetVtxAttrFmt(vf, a, fmt);
+    const bool canTrack = !fromCopy && GxWorker::ShouldDefer();
+    // Optional scope: syncs only when the copy could not answer.
+    std::optional<GxWorker::InlineScope> inlineScope;
+    if (!fromCopy) {
+        GxVtxShadow::BeforeSync();
+        inlineScope.emplace();
+        const uint32_t attr = CanonicalVtxAttr(a);
+        if (vf < 8 && attr < GX_VA_MAX_ATTR && attr != GX_VA_NULL) {
+            fmt = g_hleGxState.vtxAttrFmt[vf][attr];
+        }
+        GxVtxShadow::AfterSyncedVtxAttrFmt(canTrack, vf, a, fmt);
     }
     if (cp) {
         Memory::Write32(cp, static_cast<uint32_t>(fmt.cnt));
@@ -314,11 +338,13 @@ static void GxBeginImpl(uint32_t t, uint32_t vf, uint32_t nv);
 
 extern "C" void GX__Begin_8016f0f0(uint32_t t, uint32_t vf, uint32_t nv) {
     if(IsDisplayListActive()){
+        GxVtxShadow::Invalidate(GxVtxShadow::kDropBeginInDl);
         WriteDisplayListData((u8)(t|vf), 1);
         WriteDisplayListData((u16)nv, 2);
         return;
     }
     ServiceDeferredTimingDuringGxWork();
+    GxVtxShadow::OnBegin(vf, nv);
     GX_DEFER_CALL(GxBeginImpl, t, vf, nv);
     GxBeginImpl(t, vf, nv);
 }
@@ -335,6 +361,7 @@ static void GxBeginImpl(uint32_t t, uint32_t vf, uint32_t nv) {
 PPC_NATIVE_OVERRIDE_VOID(8016f0f0, GX__Begin_8016f0f0, (uint32_t t, uint32_t vf, uint32_t nv), (t, vf, nv));
 
 extern "C" void GX__End_80044b30() {
+    GxVtxShadow::OnEnd();
     GX_DEFER_CALL0(GX__End_80044b30);
     g_hleGxState.fifoDirectBytesRemaining = 0;
     g_hleGxState.inBegin=false; GXEnd(); }
@@ -344,6 +371,7 @@ extern "C" void GX__End_80048c30() { GX__End_80044b30(); }
 PPC_NATIVE_OVERRIDE_VOID(80048c30, GX__End_80048c30, (), ());
 
 extern "C" void GX__DrawSphere_80172a30(uint32_t numMajor, uint32_t numMinor) {
+    GxVtxShadow::Invalidate(GxVtxShadow::kDropSphere);
     if (GxWorker::ShouldDefer()) {
         EnsureAuroraFrameActive();
         GxWorker::Submit([=] { GX__DrawSphere_80172a30(numMajor, numMinor); });
