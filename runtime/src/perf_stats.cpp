@@ -1,5 +1,7 @@
 #include "perf_stats.h"
 
+#include "perf_sampler.h"
+
 #include "runtime_log.h"
 
 #include <aurora/gfx.h>
@@ -103,6 +105,7 @@ GxEndScope::GxEndScope() noexcept : m_previous(t_gxWait) { t_gxWait = Wait::GxEn
 GxEndScope::~GxEndScope() { t_gxWait = m_previous; }
 
 void AddGxWorkerBusy(Clock::duration busy) noexcept {
+    PerfSampler::NoteCurrentThread("gx-worker");
     g_gxBusyNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(busy).count(), std::memory_order_relaxed);
 }
 void AddGxWorkerFrameBegin(Clock::duration time) noexcept {
@@ -113,6 +116,7 @@ void AddGxWorkerFrameEnd(Clock::duration time) noexcept {
 }
 
 void OnFramePresented() noexcept {
+    PerfSampler::NoteCurrentThread("game");
     if (!Enabled()) {
         return;
     }

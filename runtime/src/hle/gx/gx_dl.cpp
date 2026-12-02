@@ -1,10 +1,14 @@
 #include "gx_internal.h"
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
+#include "gx_vtx_shadow.h"
 #include "gx_dl_cache.h"
 #include "isa/big_endian.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
 #include <new>
 
 namespace aurora::gx::fifo {
@@ -790,6 +794,140 @@ struct DlInterpretVisitor {
     }
 };
 
+// Game thread: follows a display list in GxVtxShadow's copy of the vertex state. Same walker as
+// the worker's; only the CP register writes matter, draws are skipped by the copy's vertex size.
+// Anything the copy can't be sure of (an unknown command, a truncated or unreadable list, nesting
+// too deep) fails the walk, and the copy is dropped.
+struct DlVtxShadowVisitor {
+    static constexpr int kMaxDepth = 8;
+    static constexpr bool kHandlesDraw = true;
+
+    // Recording for the cache (top level only): the CP writes in order, the formats the draws
+    // were sized with, and whether the result can be reused (see FollowDisplayListInVtxShadow).
+    bool record = false;
+    bool cacheable = true;
+    bool sawCpWrite = false;
+    uint8_t usedFormats = 0;
+    uint32_t sizes[8] = {};
+    std::vector<std::pair<uint8_t, uint32_t>>* writes = nullptr;
+
+    bool OnNop(uint8_t) { return true; }
+    bool OnBpReg(const uint8_t*, uint32_t) { return true; }
+    bool OnCpReg(const uint8_t*, uint8_t reg, uint32_t value) {
+        GxVtxShadow::ApplyDisplayListCpWrite(reg, value);
+        sawCpWrite = true;
+        if (record && writes != nullptr) {
+            writes->emplace_back(reg, value);
+        }
+        return true;
+    }
+    bool OnXfReg(const uint8_t*, uint32_t) { return true; }
+    bool OnIndexedXf(const uint8_t*, uint8_t, uint32_t) { return true; }
+    bool OnInvalidateVertexCache(uint8_t) { return true; }
+    bool OnUnknownCommand(uint8_t) { return false; }
+    bool OnCallDisplayList(uint32_t addr, uint32_t size, int depth) {
+        cacheable = false; // the nested list's memory has its own write generation
+        if (addr == 0 || size == 0) return true;
+        const uint8_t* nested = static_cast<const uint8_t*>(GuestToHostPtr(addr, size));
+        if (!nested) return false;
+        DlVtxShadowVisitor child;
+        return WalkDisplayList(nested, size, child, depth + 1);
+    }
+    uint32_t DrawVertexSize(GXVtxFmt vtxfmt) {
+        const uint32_t size = GxVtxShadow::DisplayListVertexSize(vtxfmt);
+        // A draw after a CP write was sized with state the list itself set: don't reuse.
+        if (sawCpWrite) {
+            cacheable = false;
+        }
+        const uint32_t vf = static_cast<uint32_t>(vtxfmt) & 7u;
+        usedFormats |= static_cast<uint8_t>(1u << vf);
+        sizes[vf] = size;
+        return size;
+    }
+    bool OnDraw(const uint8_t*, uint8_t, GXVtxFmt, uint16_t, const uint8_t*, uint32_t&) { return true; }
+};
+
+// Game-thread cache of each display list's effect on the copy: its CP writes in order (or that
+// the walk failed). Reused while the list's memory write generation is unchanged (the signal the
+// worker's own display-list cache trusts) and the formats its draws use still have the vertex
+// sizes the walk saw. Lists that load vertex registers before drawing, or call nested lists, are
+// walked every time. MKW_GX_VTX_SHADOW_DLCACHE=0 turns the cache off.
+struct VtxShadowDlEntry {
+    uint32_t nbytes = 0;
+    uint64_t generation = 0;
+    bool ok = false;
+    uint8_t usedFormats = 0;
+    uint32_t sizes[8] = {};
+    std::vector<std::pair<uint8_t, uint32_t>> writes;
+};
+
+static std::unordered_map<uint32_t, VtxShadowDlEntry>& VtxShadowDlCache() {
+    static std::unordered_map<uint32_t, VtxShadowDlEntry> cache;
+    return cache;
+}
+
+static bool VtxShadowDlCacheEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("MKW_GX_VTX_SHADOW_DLCACHE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return enabled;
+}
+
+static void FollowDisplayListInVtxShadow(uint32_t listAddr, uint32_t nbytes) {
+    if (!GxVtxShadow::CanFollowDisplayList() || IsDisplayListActive()) {
+        GxVtxShadow::Invalidate(GxVtxShadow::kDropDlNotFollowed);
+        return;
+    }
+    const bool useCache = VtxShadowDlCacheEnabled();
+    const uint64_t generation = useCache ? GxGuestWrite::GenerationForRange(listAddr, nbytes) : GxGuestWrite::kUntracked;
+    auto& cache = VtxShadowDlCache();
+    if (generation != GxGuestWrite::kUntracked) {
+        const auto it = cache.find(listAddr);
+        if (it != cache.end() && it->second.nbytes == nbytes && it->second.generation == generation) {
+            const VtxShadowDlEntry& entry = it->second;
+            bool sizesMatch = true;
+            for (uint32_t vf = 0; vf < 8 && sizesMatch; ++vf) {
+                if ((entry.usedFormats & (1u << vf)) != 0 &&
+                    GxVtxShadow::DisplayListVertexSize(vf) != entry.sizes[vf]) {
+                    sizesMatch = false;
+                }
+            }
+            if (sizesMatch) {
+                if (!entry.ok) {
+                    GxVtxShadow::Invalidate(GxVtxShadow::kDropDlWalkFailed);
+                    return;
+                }
+                for (const auto& [reg, value] : entry.writes) {
+                    GxVtxShadow::ApplyDisplayListCpWrite(reg, value);
+                }
+                return;
+            }
+        }
+    }
+    const auto* list = static_cast<const uint8_t*>(GuestToHostPtr(listAddr, nbytes));
+    std::vector<std::pair<uint8_t, uint32_t>> writes;
+    DlVtxShadowVisitor visitor;
+    visitor.record = generation != GxGuestWrite::kUntracked;
+    visitor.writes = &writes;
+    const bool ok = list != nullptr && WalkDisplayList(list, nbytes, visitor, 0);
+    if (!ok) {
+        GxVtxShadow::Invalidate(GxVtxShadow::kDropDlWalkFailed);
+    }
+    if (list != nullptr && visitor.record && visitor.cacheable) {
+        if (cache.size() >= 32768) {
+            cache.clear();
+        }
+        VtxShadowDlEntry& entry = cache[listAddr];
+        entry.nbytes = nbytes;
+        entry.generation = generation;
+        entry.ok = ok;
+        entry.usedFormats = visitor.usedFormats;
+        std::copy(std::begin(visitor.sizes), std::end(visitor.sizes), std::begin(entry.sizes));
+        entry.writes = std::move(writes);
+    }
+}
+
 static void ParseDisplayList(const uint8_t* data, uint32_t nbytes) {
     DlInterpretVisitor visitor;
     WalkDisplayList(data, nbytes, visitor, 0);
@@ -1221,10 +1359,13 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
     if (nbytes == 0 || listAddr == 0) return;
     // List bytes and the arrays it indexes are GPU-side reads, so they are read when the worker runs.
     if (GxWorker::ShouldDefer()) {
+        // A list can load the vertex descriptor/format registers: the copy follows it.
+        FollowDisplayListInVtxShadow(listAddr, nbytes);
         EnsureAuroraFrameActive();
         GxWorker::Submit([=] { GX__CallDisplayList_80172f64(listAddr, nbytes); });
         return;
     }
+    GxVtxShadow::Invalidate(GxVtxShadow::kDropDlInline); // run here (inline or no worker): the copy doesn't follow
     try {
         const auto* guestList = static_cast<const uint8_t*>(GuestToHostPtr(listAddr, nbytes));
         if (!guestList) return;
@@ -1447,3 +1588,7 @@ extern "C" void nw4r__lyt__detail__DrawQuad_80084d20(CpuContext* ctx) {
 }
 
 REGISTER_NATIVE_FUNCTION(0x80084D20, nw4r__lyt__detail__DrawQuad_80084d20);
+
+void GxVtxShadow::FollowDisplayList(uint32_t listAddr, uint32_t nbytes) {
+    FollowDisplayListInVtxShadow(listAddr, nbytes);
+}
