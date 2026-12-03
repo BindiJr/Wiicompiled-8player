@@ -34,8 +34,8 @@ param(
     [ValidateSet('v2', 'v3')] [string]$X86CpuProfile = 'v3',
     # Build without the profile-guided optimisation profile in runtime\pgo (see the configure step).
     [switch]$NoPgo,
-    # Thin LTO on top: faster game, much slower links. For one-off product builds such as Setup's.
-    [switch]$Lto
+    # Build without thin LTO (on by default since Dec 3, 2026; see the configure step).
+    [switch]$NoLto
 )
 
 $ErrorActionPreference = 'Stop'
@@ -397,8 +397,10 @@ try {
         # or with -NoPgo, the build is plain. The profile is unpacked into the build folder under the
         # hash of its contents, so a new profile changes the configure flags and recompiles everything
         # once, and an unchanged one rebuilds nothing (Ninja can't see the file itself).
-        # -Lto adds thin LTO: ~+0.5 ms per frame at 8 players, but every link gets much slower, so
-        # it's for one-off product builds, not for iterative work in a shared workspace.
+        # Thin LTO is on by default (-NoLto leaves it out): +0.5 to +0.9 ms of idle per frame at 8
+        # players. Its ThinLTO cache keeps a one-file rebuild at ~11 s; the first, uncached link takes
+        # about a minute and ~1.2 GB on a 12-core machine (docs/8-player/30-pgo.md). Switching LTO on
+        # or off recompiles everything once.
         $pgoProjectName = Split-Path -Leaf (Split-Path -Parent $project)
         $pgoSource = Join-Path $Workspace "runtime\pgo\$pgoProjectName.profdata.gz"
         $pgoFlags = ''
@@ -438,10 +440,15 @@ try {
             Write-Host "MKWCBUILD: Profile-guided optimisation with $pgoProjectName.profdata.gz$pgoAge"
         }
         $ltoLink = ''
-        if ($Lto) {
+        if ($NoLto) {
+            Write-Host 'MKWCBUILD: Thin LTO off (-NoLto)'
+        } else {
             $pgoFlags = ("$pgoFlags -flto=thin").Trim()
-            $ltoLink = '-flto=thin'
-            Write-Host 'MKWCBUILD: Thin LTO on (-Lto)'
+            # The ThinLTO cache keeps each module's optimised code between links, so a rebuild after a
+            # small change redoes only the changed modules' code generation instead of the whole program.
+            $ltoCache = ConvertTo-MkwCMakePath (Join-Path $build 'thinlto-cache')
+            $ltoLink = "-flto=thin -Wl,--thinlto-cache-dir=$ltoCache -Wl,--thinlto-cache-policy=cache_size_bytes=8g:prune_after=168h"
+            Write-Host 'MKWCBUILD: Thin LTO on (-NoLto turns it off)'
         }
         # Always passed, empty when off, so switching back clears the cached flags.
         $pgoArguments = @("-DMKW_TRANSLATED_PGO_USE=$pgoUse", "-DCMAKE_C_FLAGS=$pgoFlags", "-DCMAKE_CXX_FLAGS=$pgoFlags",
