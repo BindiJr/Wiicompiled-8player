@@ -7,6 +7,7 @@
 #include <new>
 #include <type_traits>
 #include <utility>
+#include "gx_record.h"
 
 // Dedicated GX thread (Dolphin "dual core"): the game thread records GX HLE calls in order and
 // the worker executes them. While active, GX work runs on the worker except inside inline scopes,
@@ -61,6 +62,10 @@ void Submit(F&& fn) {
         (*guard.f)();
     });
     new (storage) Fn(std::forward<F>(fn));
+    if (GxRecord::Active()) {
+        static const uint32_t s_typeIndex = GxRecord::RegisterSubmitName(__PRETTY_FUNCTION__);
+        GxRecord::NoteSubmit(s_typeIndex, storage, static_cast<uint32_t>(sizeof(Fn)));
+    }
     detail::Commit();
 }
 

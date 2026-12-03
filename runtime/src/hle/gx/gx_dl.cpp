@@ -2,6 +2,7 @@
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
 #include "gx_vtx_shadow.h"
+#include "gx_record.h"
 #include "gx_dl_cache.h"
 #include "isa/big_endian.h"
 
@@ -1356,6 +1357,9 @@ extern "C" void GxNotifyDisplayListMemoryWrite(uint32_t addr, uint32_t size) {
 }
 
 extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes) {
+    if (GxRecord::Active() && GxRecord::Note(GxRecord::kCallDisplayList, listAddr, nbytes)) {
+        return;
+    }
     if (nbytes == 0 || listAddr == 0) return;
     // List bytes and the arrays it indexes are GPU-side reads, so they are read when the worker runs.
     if (GxWorker::ShouldDefer()) {

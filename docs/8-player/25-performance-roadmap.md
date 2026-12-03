@@ -364,6 +364,10 @@ So about half of `LoadMaterial` is the GX layer (gather-pipe writes, display-lis
 
 **Removed from the tree (Dec 3, 2026).** The native loaders and the GX recorder were exact but gave no measurable gain, so they're no longer in the sources: unused off-by-default code is only upkeep. None of it was ever committed, so it's kept outside the repository in the shared session notes (`archived-g3d-native-material/`: `g3d_native_material.cpp`, `gx_record.h`, and a patch with the recorder's hooks in `gx_stubs.cpp`, `gx_fifo.cpp`, `gx_dl.cpp` and `gx_pixel.cpp`). Option B would start from them. Putting the loader hooks back needs a full LocalBuild (dispatch-table functions).
 
+**Groundwork for the rendering decision (Dec 3, 2026, evening).** Two new pieces before any rendering change:
+- [31-visual-check.md](31-visual-check.md): `Launcher/Visual-Check.ps1` captures frames of a deterministic race and compares two builds pixel by pixel. Same build twice: identical, after making the crowd Miis deterministic too.
+- [32-draw-replay-study.md](32-draw-replay-study.md): at 8 screens, model drawing is 2.8 ms per frame, 2.0 ms of it repeats of a model already drawn for another screen. About 62 of those 72 points differ only in camera data (matrices, lights, fog) or state caching. That makes "per-model command replay" (~1–1.5 ms at 8P, ~1 week) an alternative or a first step to this phase's option B. The trade-off is written up there; the choice is open.
+
 **If phase 5 is picked up again, next in order:** `LoadResTexSrt` (the other heavy one, ~0.25 ms at 8P; its 7 calls into matrix code need to be native or called through), `LoadResTev` (~0.16 ms), `LoadResTexObj` (~0.11 ms), then the small ones (`LoadResMatTexCoordGen`, `LoadResGenMode`: no GX output, only `G3DState` writes, so widen the compared memory to its fields). Each new setter a native version calls needs a recorder entry first (as `GXSetZCompLoc` has).
 
 ## Phase 6: build on native g3d (weeks)

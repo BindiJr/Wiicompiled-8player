@@ -41,12 +41,15 @@ uint64_t ReadSystemTime()
 }
 } // namespace OsHleInternal
 
+void TimebaseTraceGuest(uint32_t lr); // timebase_trace.cpp (MKW_TIMEBASE_TRACE)
+
 // OSGetTime -> returns 64-bit time base (hi in r3, lo in r4).
 extern "C" void OS__GetTime_HLE(CpuContext* ctx)
 {
     if (!ctx) {
         return;
     }
+    TimebaseTraceGuest(ctx->lr);
 
     uint32_t hi = 0;
     uint32_t lo = 0;
