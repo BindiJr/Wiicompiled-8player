@@ -103,6 +103,15 @@ while the sections below are moved one at a time.
     calls are `ScopedGuestWrite`s. Five of the six `kClip*` constants, `kCameraList*`, `kModelClipInfo`,
     `kClipDistances` and `Racedata()` are gone; `kClipStride` stays while `tv_director.part.h` reads it. `kCameraMode` (settings +0xC, "5 = course flyover") is left raw: the header calls +0xC
     `GameType` [unverified], and this code's evidence says camera mode, so the name needs checking first.
+  - Step 9 (`boot_race.cpp`): `IsRam` forwards to `mkw::IsGuestPointer` (MEM1 and MEM2 now; was MEM1 only).
+    `LinkPlayerId`/`LinkIsLocal` use `KartProxy`, `SetUpMenuScenario` writes through `Racedata::Menu()`, InitScreens
+    and InitRNG use `ScenarioPlayer`/`Settings`, and `GMDataVS_CanRaceEnd` uses `Settings::HudPlayerId` and `Raceinfo`.
+    All the scenario layout constants are gone. `ScenarioPlayer::Team()` and `Settings::BattleType()` added to the
+    header for `SetUpMenuScenario`.
+  - Not done: step 6 (`lakitu.part.h`) and the rest of step 2 (`screens.part.h`), because other sessions had
+    uncommitted work in both; the `hud`, `tv_*` and `audio_3d` parts for the same reason.
+  - Seen while testing (not caused by this; same on the step 1 build): with no pads 5-8 in the headless race,
+    racers 5-8 log "has no pad; it races as a CPU" but stay on the grid (progress 0.97 after 80 s).
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 
