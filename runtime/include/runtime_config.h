@@ -61,6 +61,7 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerSpectatorPads;    // spectator_pads: pads 5-8 drive those racers
     std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
+    std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
     std::optional<float> audioMusicVolume;
@@ -519,6 +520,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSpectatorPads = FindConfigValue<bool>(document, "eight_player", "spectator_pads");
     config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
     config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
+    config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
@@ -778,6 +780,11 @@ inline bool SetEightPlayerSixScreen(bool value) {
 inline bool SetEightPlayerBattle(bool value) {
     Mutable().eightPlayerBattle = value;
     return WriteSetting("eight_player", "battle", value ? "true" : "false");
+}
+
+inline bool SetUnlockAll(bool value) {
+    Mutable().unlockAll = value;
+    return WriteSetting("game", "unlock_all", value ? "true" : "false");
 }
 
 inline bool SetDisabledPostProcessingPaths(uint32_t value) {
@@ -1141,6 +1148,12 @@ inline bool EightPlayerSixScreen(bool fallback = true) {
 }
 inline bool EightPlayerBattle(bool fallback = false) {
     return Get().eightPlayerBattle.value_or(fallback);
+}
+
+// [game] unlock_all: the game's unlock checks answer "unlocked"; the save itself is never changed
+// (hle/unlock_all.cpp). Off by default.
+inline bool UnlockAll(bool fallback = false) {
+    return Get().unlockAll.value_or(fallback);
 }
 
 inline bool TextureReplacements(bool fallback = false) {
