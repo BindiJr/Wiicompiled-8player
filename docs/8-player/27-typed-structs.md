@@ -97,6 +97,12 @@ while the sections below are moved one at a time.
     named CPU/local bits, `KartProxy` for the AI hooks; the pause menu's local count is a `ScopedGuestWrite`.
     `kGcnControllerSize`, `kRealHolderSize`, `kGcnChannel`, `kGcnStatus`, `kRaceinfoPlayerHolder`, `kPadStart`,
     `kTypeCpu` are gone. `KartFlagsAddress` stays (lakitu.part.h, step 6).
+  - Steps 7-8 (`detail_culling`, one commit: they share the clip helpers and constants and were built and tested
+    together): `ClipInfoMgr`/`ClipInfo`/`CameraList`/`GlobalScreenCount`, `ModelDirector`,
+    `DriverController::ModelA/B`, `RendererNode`/`GameScreen`, `item::Manager`; the save/restore pairs around guest
+    calls are `ScopedGuestWrite`s. Five of the six `kClip*` constants, `kCameraList*`, `kModelClipInfo`,
+    `kClipDistances` and `Racedata()` are gone; `kClipStride` stays while `tv_director.part.h` reads it. `kCameraMode` (settings +0xC, "5 = course flyover") is left raw: the header calls +0xC
+    `GameType` [unverified], and this code's evidence says camera mode, so the name needs checking first.
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 
