@@ -90,7 +90,7 @@ How the game reads a GameCube pad in a race (`Input::GCNController::UpdateImpl`,
 | X **or** Z | Look behind |
 | D-pad up | Trick |
 
-Aurora's default Xbox mapping copies the GameCube's button positions (GC B sits left of A), so Xbox X was brake/drift and Xbox B was look behind, and tricks were on the D-pad only. The runtime now gives an Xbox 360 / Xbox One / Series pad a label-matched layout when nothing is configured for its port ([settings_overlay.cpp](../../runtime/src/settings_overlay.cpp), `ApplyXboxRaceDefaults`):
+Aurora's default Xbox mapping copies the GameCube's button positions (GC B sits left of A), so Xbox X was brake/drift and Xbox B was look behind, and tricks were on the D-pad only. The runtime now gives a pad a label-matched layout when nothing is configured for its port ([settings_overlay.cpp](../../runtime/src/settings_overlay.cpp), `ApplyLabelMatchedRaceDefaults`). Since Dec 3, 2026 this covers every pad, not only Xbox ones (see "Switch-style pads" below):
 
 | Xbox | GameCube | Race action |
 | --- | --- | --- |
@@ -103,4 +103,12 @@ Aurora's default Xbox mapping copies the GameCube's button positions (GC B sits 
 | RB, D-pad up | Up | Trick |
 | Y | Y | (nothing in a race) |
 
-Any binding set in the F10 menu (`[controller]` in the config) for that port replaces the whole layout. The log says `port N: Xbox pad, label-matched race layout` when it applies.
+Any binding set in the F10 menu (`[controller]` in the config) for that port replaces the whole layout. The log says `port N: <name> (vid, pid, type), label-matched race layout: A right, B bottom` (for a Switch-style pad; `A bottom, B right` for Xbox) when it applies.
+
+### Switch-style pads (8BitDo in Switch mode), Dec 3, 2026
+
+Report: an 8BitDo pad that pairs as a Switch Pro Controller sometimes didn't get its Switch layout (A right, B bottom).
+
+- What SDL reports is the same every run: all 340 logged runs with it say `'Nintendo Switch Pro Controller' (vid 057e, pid 2009, type 7)` (SDL's HIDAPI Switch driver, face style `bayx`: the right button is labelled A, the bottom one B). A second 8BitDo paired as `8BitDo Ultimate Controller` (2dc8:6007) never reached the game in those logs.
+- The difference came from which player the pad landed on. Players 5-8 and the 8-player connect screen read A/B/X/Y by printed label (`BuildStatus`), but ports 1-4 used aurora's Switch Pro table, which goes by position (GC A = the bottom button, the one labelled B). Only Xbox pads got the label-matched preset on ports 1-4. In 113 of the 340 runs the pad started on a port 1-4 (positional, A and B swapped), in 160 it was player 5-8 (label-matched). Which one depends on connection order and the saved port preferences (aurora's controller order is a hash map's, so it shifts as pads come and go).
+- Fix: one rule for both paths, `PAD_HLE_LabelFaceButton` (pad.cpp): the face button carrying the letter, or the Xbox position for pads without letters (PlayStation; before, pads 5-8 lost A/B/X/Y entirely on those). Ports 1-4 use it for every pad except GameCube pads (adapter, NSO GameCube controller) and single sideways Joy-Cons, which keep aurora's layout.

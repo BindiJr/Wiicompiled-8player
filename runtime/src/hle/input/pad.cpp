@@ -331,6 +331,32 @@ PPC_NATIVE_OVERRIDE_VOID(801AF908, PAD__ControlMotor_HLE, (int32_t chan, uint32_
 // buffer is untouched; the 8-player code asks for these statuses (PAD_HLE_ExtraStatus).
 //
 // MKW_EXTRA_PADS_FROM_PORT1=1 feeds players 5-8 from player 1's pad, for testing with one pad.
+
+// The face button that plays the GameCube's A, B, X or Y (padButton) on this pad, by its printed
+// label: on a Nintendo-style pad (Switch Pro, 8BitDo in Switch mode: SDL face style "bayx") A is
+// the right button and B the bottom one, on an Xbox pad A is the bottom one. A pad whose buttons
+// carry no letters (PlayStation's cross/circle/square/triangle, or unknown) uses the Xbox positions.
+// One rule for ports 1-4 (settings_overlay.cpp, ApplyLabelMatchedRaceDefaults) and pads 5-8
+// (BuildStatus), so a pad gets the same layout whichever player it lands on.
+SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButton) {
+    SDL_GamepadButtonLabel label = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
+    SDL_GamepadButton position = SDL_GAMEPAD_BUTTON_INVALID;
+    switch (padButton) {
+    case PAD_BUTTON_A: label = SDL_GAMEPAD_BUTTON_LABEL_A; position = SDL_GAMEPAD_BUTTON_SOUTH; break;
+    case PAD_BUTTON_B: label = SDL_GAMEPAD_BUTTON_LABEL_B; position = SDL_GAMEPAD_BUTTON_EAST; break;
+    case PAD_BUTTON_X: label = SDL_GAMEPAD_BUTTON_LABEL_X; position = SDL_GAMEPAD_BUTTON_WEST; break;
+    case PAD_BUTTON_Y: label = SDL_GAMEPAD_BUTTON_LABEL_Y; position = SDL_GAMEPAD_BUTTON_NORTH; break;
+    default: return SDL_GAMEPAD_BUTTON_INVALID;
+    }
+    for (const SDL_GamepadButton b : {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
+                                      SDL_GAMEPAD_BUTTON_NORTH}) {
+        if (SDL_GetGamepadButtonLabel(gamepad, b) == label) {
+            return b;
+        }
+    }
+    return position;
+}
+
 namespace {
 
 // Same scale and dead zone as aurora's ports 1-4 (adapter.cpp to_stick: +-127). The game's own
@@ -358,22 +384,10 @@ void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
     status = {};
     const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(gamepad, b); };
     uint16_t buttons = 0;
-    // Face buttons by their printed label, not position: a Nintendo pad has A on the right and B at
-    // the bottom, an Xbox pad A at the bottom and B on the right.
-    const auto heldLabel = [&](SDL_GamepadButtonLabel label) {
-        for (const SDL_GamepadButton b : {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
-                                          SDL_GAMEPAD_BUTTON_NORTH}) {
-            if (SDL_GetGamepadButtonLabel(gamepad, b) == label) {
-                return held(b);
-            }
-        }
-        return false;
-    };
-    const bool labelled = SDL_GetGamepadButtonLabel(gamepad, SDL_GAMEPAD_BUTTON_SOUTH) != SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
-    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_A) : held(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= PAD_BUTTON_A;
-    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_B) : held(SDL_GAMEPAD_BUTTON_EAST)) buttons |= PAD_BUTTON_B;
-    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_X) : held(SDL_GAMEPAD_BUTTON_WEST)) buttons |= PAD_BUTTON_X;
-    if (labelled ? heldLabel(SDL_GAMEPAD_BUTTON_LABEL_Y) : held(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= PAD_BUTTON_Y;
+    // Face buttons by their printed label, not position (PAD_HLE_LabelFaceButton).
+    for (const uint16_t face : {PAD_BUTTON_A, PAD_BUTTON_B, PAD_BUTTON_X, PAD_BUTTON_Y}) {
+        if (held(PAD_HLE_LabelFaceButton(gamepad, face))) buttons |= face;
+    }
     if (held(SDL_GAMEPAD_BUTTON_START)) buttons |= PAD_BUTTON_START;
     if (held(SDL_GAMEPAD_BUTTON_BACK)) buttons |= PAD_TRIGGER_Z;
     if (held(SDL_GAMEPAD_BUTTON_DPAD_UP) || held(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) buttons |= PAD_BUTTON_UP;

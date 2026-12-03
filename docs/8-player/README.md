@@ -14,7 +14,7 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 | [8. Eight controllers](08-eight-controllers.md) | Players 5–8 on their own pads; 5–8 Players buttons on the main menu |
 | [10. Race audio inventory](10-audio-inventory.md) | Every per-screen audio structure, what 8-view covers, and a two-bank design |
 | [20. Local parity](20-local-parity.md) | Racers 5–8 built as local players (the default): every game reader of the local/screen state, its status, and what was fixed or retired |
-| [21. Six-screen layout](21-six-screen-layout.md) | `MKW_EIGHT_VIEW_SIX=1` (off by default): 5–6 players in a 3×2 grid; a spare screen (5 or 7 players) gets the game's automatic TV camera |
+| [21. Six-screen layout](21-six-screen-layout.md) | On by default (`[eight_player] six_screen` / `MKW_EIGHT_VIEW_SIX=0` turns it off): 5–6 players in a 3×2 grid; a spare screen (5 or 7 players) gets the game's automatic TV camera |
 | [23. Broadcast philosophy](23-broadcast-philosophy.md) | Rethinking sports-broadcast conventions for Mario Kart: who watches, dramatic irony, three acts, replays and the film of the race, a second monitor; roadmap |
 | [29. Race replays](29-race-replays.md) | Replays bottom-up: record every player's inputs (the game's own ghost writer), re-run the race (its ghost and replay modes); why video buffers were dropped; plan and risks |
 | [22. TV director ideas](22-tv-director-ideas.md) | Design ideas, ranked: choosing the TV screen's racer like a sports broadcast (battles, final lap, blue shell, captions) |

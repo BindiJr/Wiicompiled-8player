@@ -48,6 +48,8 @@
 
 extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 extern "C" void PAD_HLE_StopExtraMotors(); // players 5-8's pads (pad.cpp)
+// The face button playing GC A/B/X/Y on this pad, by printed label (pad.cpp).
+SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButton); // hle/input/pad.cpp
 #include <dolphin/vi.h>
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
@@ -290,29 +292,48 @@ void SetTopBarVisible(bool visible) {
     g_topBarVisible = visible;
 }
 
-// Aurora's Xbox defaults copy the GameCube's button positions (GC B sits left of A, so Xbox X is
-// B and Xbox B is X). In Mario Kart that puts brake/drift on the X label and "look behind" on B,
-// and tricks only on the D-pad. For an Xbox pad with nothing configured on this port, use the
-// labels instead (indexed like kControllerButtons): B brakes and drifts (as does RT, the GC R),
-// X looks behind, RB also does tricks (D-pad up), and Z moves to View (it shares look-behind with
-// X in a race, and RB is taken). LT stays L (items).
-constexpr std::array<const char*, PAD_BUTTON_COUNT> kXboxRacePreset = {
-    "south",   // A
-    "east",    // B
-    "west",    // X
-    "north",   // Y
+// Aurora's defaults go by button position, and differ by pad: its Xbox table copies the GameCube's
+// positions (GC B sits left of A, so Xbox X is B and Xbox B is X), its Switch Pro table puts GC A on
+// the bottom button (labelled B on a Nintendo-style pad), and tricks are on the D-pad only. Players
+// 5-8 instead read the face buttons by their printed label (pad.cpp, BuildStatus). So that a pad gets
+// the same layout whichever player it lands on, a port 1-4 with nothing configured gets that same
+// layout (indexed like kControllerButtons): A accelerates, B brakes and drifts (as does RT, the GC
+// R), X looks behind, RB also does tricks (D-pad up), and Z moves to View / Minus (it shares look
+// behind with X in a race, and RB is taken). LT stays L (items). A GameCube pad (adapter, NSO
+// GameCube controller) keeps aurora's mapping, which is its real layout, and so does a single
+// Joy-Con held sideways (no RB, no letters where the face buttons sit).
+// (Before Dec 3, 2026 only Xbox pads got this; an 8BitDo in Switch mode on ports 1-4 had A and B
+// swapped against the same pad on players 5-8, depending on which player it was given.)
+
+constexpr std::array<const char*, PAD_BUTTON_COUNT> kRacePreset = {
+    nullptr,   // A: by label (PAD_HLE_LabelFaceButton)
+    nullptr,   // B: by label
+    nullptr,   // X: by label
+    nullptr,   // Y: by label
     "start",   // Start
     "back",    // Z
     nullptr,   // L: keep aurora's (the analog trigger)
     nullptr,   // R: keep aurora's (the analog trigger)
     "dpad_up", "dpad_down", "dpad_left", "dpad_right",
 };
-constexpr const char* kXboxTrickAlt = "right_shoulder"; // second button for D-pad up
+constexpr const char* kTrickAlt = "right_shoulder"; // second button for D-pad up
 
-void ApplyXboxRaceDefaults(uint32_t port, uint32_t controllerIndex) {
+bool KeepsAuroraLayout(SDL_Gamepad* gamepad) {
+    switch (SDL_GetGamepadType(gamepad)) {
+    case SDL_GAMEPAD_TYPE_GAMECUBE:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+        return true;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+        return SDL_GetGamepadProduct(gamepad) == 0x2073; // NSO GameCube controller
+    default:
+        return SDL_GetGamepadVendor(gamepad) == 0x057e && SDL_GetGamepadProduct(gamepad) == 0x0337; // GC adapter
+    }
+}
+
+void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
     SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(controllerIndex);
-    const SDL_GamepadType type = gamepad != nullptr ? SDL_GetGamepadType(gamepad) : SDL_GAMEPAD_TYPE_UNKNOWN;
-    if (type != SDL_GAMEPAD_TYPE_XBOX360 && type != SDL_GAMEPAD_TYPE_XBOXONE) {
+    if (gamepad == nullptr || KeepsAuroraLayout(gamepad)) {
         return;
     }
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
@@ -321,23 +342,38 @@ void ApplyXboxRaceDefaults(uint32_t port, uint32_t controllerIndex) {
         }
     }
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
-        if (kXboxRacePreset[i] == nullptr) {
+        const uint16_t padButton = kControllerButtons[i].padButton;
+        const SDL_GamepadButton face = PAD_HLE_LabelFaceButton(gamepad, padButton);
+        if (face != SDL_GAMEPAD_BUTTON_INVALID) {
+            PADSetButtonMapping(port, PADButtonMapping{static_cast<u32>(face), padButton});
+        } else if (kRacePreset[i] == nullptr) {
             continue;
-        }
-        if (const NativeButtonItem* native = FindNativeButton(kXboxRacePreset[i])) {
-            PADSetButtonMapping(port, PADButtonMapping{native->nativeButton, kControllerButtons[i].padButton});
+        } else if (const NativeButtonItem* native = FindNativeButton(kRacePreset[i])) {
+            PADSetButtonMapping(port, PADButtonMapping{native->nativeButton, padButton});
         }
         uint32_t alt = PAD_NATIVE_BUTTON_INVALID;
-        if (kControllerButtons[i].padButton == PAD_BUTTON_UP) {
-            if (const NativeButtonItem* native = FindNativeButton(kXboxTrickAlt)) {
+        if (padButton == PAD_BUTTON_UP) {
+            if (const NativeButtonItem* native = FindNativeButton(kTrickAlt)) {
                 alt = native->nativeButton;
             }
         }
-        PADSetAltButtonMapping(port, PADButtonMapping{alt, kControllerButtons[i].padButton});
+        PADSetAltButtonMapping(port, PADButtonMapping{alt, padButton});
     }
-    RT_LOG(RT_TAG_CONFIG) << "port " << (port + 1)
-                          << ": Xbox pad, label-matched race layout (B brake/drift, X look behind, RB trick)"
-                          << std::endl;
+    const char* name = SDL_GetGamepadName(gamepad);
+    const auto position = [&](uint16_t padButton) {
+        switch (PAD_HLE_LabelFaceButton(gamepad, padButton)) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: return "bottom";
+        case SDL_GAMEPAD_BUTTON_EAST: return "right";
+        case SDL_GAMEPAD_BUTTON_WEST: return "left";
+        case SDL_GAMEPAD_BUTTON_NORTH: return "top";
+        default: return "?";
+        }
+    };
+    RT_LOG(RT_TAG_CONFIG) << "port " << (port + 1) << ": " << (name != nullptr ? name : "controller") << " (vid "
+                          << std::hex << SDL_GetGamepadVendor(gamepad) << ", pid " << SDL_GetGamepadProduct(gamepad)
+                          << std::dec << ", type " << static_cast<int>(SDL_GetGamepadType(gamepad))
+                          << "), label-matched race layout: A " << position(PAD_BUTTON_A) << ", B "
+                          << position(PAD_BUTTON_B) << " (B brake/drift, X look behind, RB trick)" << std::endl;
 }
 
 void ApplyConfiguredMappings() {
@@ -364,7 +400,7 @@ void ApplyConfiguredMappings() {
         if (PADGetButtonMappings(port, &count) == nullptr || count != PAD_BUTTON_COUNT) {
             continue;
         }
-        ApplyXboxRaceDefaults(port, static_cast<uint32_t>(controllerIndex));
+        ApplyLabelMatchedRaceDefaults(port, static_cast<uint32_t>(controllerIndex));
         for (size_t i = 0; i < kControllerButtons.size(); ++i) {
             const auto& configured = RuntimeConfigFile::PortControllerButton(port, i);
             if (!configured) {
