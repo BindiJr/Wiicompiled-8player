@@ -2,6 +2,8 @@
 
 Part of the [8-player research notes](README.md).
 
+**History:** this experiment's switches (`MKW_EXP_SCREENS`, `MKW_EXP_DOUBLE_DRAW`) and their code were removed on Dec 3, 2026; 8-view mode replaced them. The commands below no longer work.
+
 **Question:** if the game drew 8 screens instead of 4, would the current rendering pipeline keep up?
 
 **Method:** in a 4-screen race, draw each screen's 3D scene twice, for 8 scene draws per frame, and compare frame times against the normal 4 draws.

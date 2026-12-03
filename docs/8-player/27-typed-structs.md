@@ -1,4 +1,4 @@
-# 10. Typed game structures (plan, Nov 30, 2026)
+# 27. Typed game structures (plan, Nov 30, 2026)
 
 Part of the [8-player research notes](README.md).
 
@@ -14,7 +14,7 @@ thin typed layer that the existing code moves onto one section at a time.
 
 ## What exists now
 
-[runtime/src/hle/mkw/guest_types.h](../../runtime/src/hle/mkw/guest_types.h) is header-only and nothing uses it yet.
+[runtime/src/hle/mkw/guest_types.h](../../runtime/src/hle/mkw/guest_types.h) is header-only. Since Dec 3, 2026 it is in use (see "Progress" below).
 [guest_types_check.cpp](../../runtime/src/hle/mkw/guest_types_check.cpp) is built with the runtime (the
 `src/*.cpp` glob picks it up, so CMake didn't change). It checks that the named offsets add up to the raw constants
 used today, and it touches every accessor once so the build checks the whole header.
@@ -48,11 +48,34 @@ Two things to keep in mind:
 - **Reading a field of an invalid view isn't guarded** (it is a plain guest read). Check `Valid()` (or
   `if (view)`) where the old code checked `IsGuestPointer`.
 
+## Rule for new code (Dec 3, 2026)
+
+New or rewritten 8-player code reads and writes game structures through `mkw::` views, not raw
+`Memory::Read32(x + 0x48)`. When a field it needs isn't in the header yet, add it to the header in the same
+change, with a comment naming its evidence (a function address, a note, a playtest), plus a line in
+`guest_types_check.cpp`. Raw reads stay fine for one-off diagnostics and for code that is about to be migrated
+in its own step. This keeps the raw-offset count (about 1,300 across the 8-player files on Dec 3) from growing
+while the sections below are moved one at a time.
+
+## Progress
+
+- **Step 0 (Dec 3, 2026):** `eight_view_mode.cpp`, `eight_view_menu.cpp`, `eight_view_picks.cpp` and
+  `eight_view_cpu_picks.cpp` include the header, and their own `IsGuestPointer` forwards to `mkw::IsGuestPointer`
+  (same bounds). The forwarding functions stay, so no call site changed.
+- **Added (Dec 3, 2026):** `audio::RaceMgr` (screen count, listener data, positions), `audio::BudgetTable` (the
+  sound budget's sizes), `audio::CharacterActor` (a racer's voice and the voice table), and the
+  `DriverController` fields from the trick investigation (`Voice`, `LowDetail`, `FarLimit`, `FarFromCameras`,
+  `ClipPointer`, `FullDetail`).
+- **Migrated (Dec 3, 2026):** the driver-distance hook (`Driver_NearestCameraDistance_80787d18`), the sound
+  budget (`AfterActorPosition`, `BudgetTable`, `Audio_RaceMgr_SortAndToggleActors_80712b58`) and the extra
+  listeners' RaceMgr reads; `kRaceMgrScreenCount`, `kRaceMgrScreenData(End)`, `kRaceMgrPositions` and the
+  budget row constants are gone.
+
 ## Not covered yet (on purpose)
 
 Left out until a section that uses them is migrated, so each struct is added together with the code that proves it:
 HUD controls and `nw4r::lyt` panes (`UIControl +0x84/+0xBC/+0x68`, pane `+0x2C/+0x44/+0x84/+0xBC`, material colours),
-audio (sound manager `+0x6E4/+0x6BC/+0x8BC`, `Audio::RaceMgr`, ambient voice outputs), the POW and Blooper managers,
+audio (sound manager `+0x6E4/+0x6BC/+0x8BC`, ambient voice outputs), the POW and Blooper managers,
 the item warning manager, the wipe, the main-menu buttons, `SectionMgr`/`GlobalContext`/`SectionPad` from
 `boot_race.cpp`, `RealControllerHolder +0x4/+0xC/+200` (used by `AttachFirstGcnController`, meaning not written
 down), and the test switches' item inventory (`Item::Manager +0x14`, 0x248 per player).
