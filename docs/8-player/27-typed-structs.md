@@ -70,6 +70,11 @@ while the sections below are moved one at a time.
   budget (`AfterActorPosition`, `BudgetTable`, `Audio_RaceMgr_SortAndToggleActors_80712b58`) and the extra
   listeners' RaceMgr reads; `kRaceMgrScreenCount`, `kRaceMgrScreenData(End)`, `kRaceMgrPositions` and the
   budget row constants are gone.
+- **Step 1 (Dec 3, 2026):** `WithScreenCountCapped` and `WithRealCupId` (`eight_view/screens.part.h`) are
+  `mkw::ScopedGuestWrite`s on `RaceScenario::ScreenCount()` and `Settings::CupId()`, so the old value comes back
+  even when a guest call inside throws. Headless 8P race: same log as before.
+- **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
+  culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 
 ## Not covered yet (on purpose)
 
