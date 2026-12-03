@@ -63,16 +63,15 @@ bool WillBeSpectated(uint32_t player) {
     return false;
 }
 
-// The course flyover's racers for pads 5-8: in that pre-8-view scene (camera mode 5, see
+// The course flyover's racers for pads 5-8: in that pre-8-view scene (settings GameType 5, see
 // WillBeSpectated), the racer pad 5+i will drive is predicted[i]. Returns that i, or -1.
-constexpr uint32_t kCameraMode = 0xB48 + 0xC; // settings.cameraMode: 5 = the course flyover
 int32_t FlyoverPadSlot(uint32_t player) {
     if (g_state.active || !Enabled()) {
         return -1;
     }
     const uint32_t scenario = RaceScenario();
     if (scenario == 0 || !ModeSupported(mkw::RaceScenario(scenario).Settings().GameMode().Get()) ||
-        Memory::Read32(scenario + kCameraMode) != 5) {
+        mkw::RaceScenario(scenario).Settings().GameType().Get() != mkw::Settings::kGameTypeCourseFlyover) {
         return -1;
     }
     const uint32_t locals = mkw::RaceScenario(scenario).LocalCount().Get();

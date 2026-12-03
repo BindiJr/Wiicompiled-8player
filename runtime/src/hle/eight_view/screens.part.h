@@ -415,9 +415,7 @@ extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     gameScreen.Height().Set(height);
     gameScreen.X().Set(x);
     gameScreen.Y().Set(height * static_cast<float>(static_cast<uint32_t>(index) / cols));
-    // The dirty bit, set through a u16 at +0x34 as this code always has (the header's Flags() is a u32
-    // view of the same field, where this is bit 16; which width the game uses isn't checked yet).
-    mkw::GuestRef<uint16_t>(gameScreen.Flags().Address()).SetBits(1u);
+    gameScreen.Flags().SetBits(mkw::GameScreen::kFlagDirty);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "GameScreen_CalcDimensions_80566e38");
 

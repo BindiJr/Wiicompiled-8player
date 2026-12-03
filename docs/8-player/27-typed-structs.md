@@ -127,9 +127,12 @@ while the sections below are moved one at a time.
     `kGlobalScreenCount`). Still raw, because committed parts read them: `kLocalCount` (hud),
     `kPlayerScreen`/`kPlayerType`/`kHudPlayerIds`/`kTypeNone`/`PlayerEntry` (tv_tower), `kClipStride`
     (tv_director), `kModelScreenMask` (items).
-  - Open: `GameScreen` +0x34 is set as a u16 here (bit 0), while the header's `Flags()` is a u32 view (where
-    that bit is bit 16); which width the game uses isn't checked. Settings +0xC (`GameType` vs the culling
-    code's `kCameraMode`) is still unchecked too.
+  - Settled the same day: `GameScreen` +0x34 is a **u16** (note 01 [V], `dynamic_aspect.cpp`), so the header's
+    `Flags()` is now a u16 with `kFlagDirty`; the header had it wrong as a u32, the code was right. Settings +0xC
+    is one field under two names: the Racedata helper USA `0x8052D480` reads Racedata `+0xB74` and answers
+    "automatic camera" for 1-4, and the culling code checks 5 for the course flyover. The header keeps
+    `GameType()` with those values and `kGameTypeCourseFlyover`, and `kCameraMode` is gone. Same reads and
+    writes as before (compile-checked; no race run for this one).
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 
