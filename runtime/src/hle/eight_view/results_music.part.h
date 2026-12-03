@@ -36,7 +36,7 @@ void NoteResultRow(uint32_t row, uint32_t racer) {
         return;
     }
     const uint32_t scenario = RaceScenario();
-    const int8_t screen = scenario != 0 ? static_cast<int8_t>(Memory::Read8(PlayerEntry(scenario, racer) + kPlayerScreen)) : -1;
+    const int8_t screen = scenario != 0 ? mkw::RaceScenario(scenario).Player(racer).Screen().Get() : -1;
     if (screen >= 0 && screen < 4) {
         g_humanRows[static_cast<size_t>(screen)] = row;
     }
@@ -53,11 +53,8 @@ void WithTvRacerScreenless(uint32_t racer, Fn&& fn) {
         fn();
         return;
     }
-    const uint32_t addr = PlayerEntry(scenario, racer) + kPlayerScreen;
-    const uint8_t screen = Memory::Read8(addr);
-    Memory::Write8(addr, 0xFF);
+    const mkw::ScopedGuestWrite<int8_t> screenless(mkw::RaceScenario(scenario).Player(racer).Screen(), -1);
     fn();
-    Memory::Write8(addr, screen);
 }
 
 extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
@@ -75,14 +72,12 @@ extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     // Local players' rows also get the moving highlight (group 2 animation 1); the spectated racers
     // are CPU-type, so their type reads local for the call, like for the name balloons.
     const uint32_t scenario = RaceScenario();
-    const uint32_t typeAddr = g_resultRowGroup != 0 && scenario != 0 ? PlayerEntry(scenario, racer) + kPlayerType : 0;
-    const uint32_t type = typeAddr != 0 ? Memory::Read32(typeAddr) : 0;
-    if (typeAddr != 0) {
-        Memory::Write32(typeAddr, kTypeLocal);
-    }
-    MKW_GUEST_NEXT(807F5FEC)(ctx);
-    if (typeAddr != 0) {
-        Memory::Write32(typeAddr, type);
+    if (g_resultRowGroup != 0 && scenario != 0) {
+        const mkw::ScopedGuestWrite<uint32_t> local(mkw::RaceScenario(scenario).Player(racer).PlayerType(),
+                                                    mkw::ScenarioPlayer::kTypeLocal);
+        MKW_GUEST_NEXT(807F5FEC)(ctx);
+    } else {
+        MKW_GUEST_NEXT(807F5FEC)(ctx);
     }
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
