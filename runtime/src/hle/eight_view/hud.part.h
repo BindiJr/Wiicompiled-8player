@@ -192,6 +192,18 @@ uint32_t FindChildPane(uint32_t pane, const char* name) {
     return 0;
 }
 
+// The battle timer (CtrlRaceTime) and team score (total_point): one each for the whole screen, at its
+// top centre. At their 4-player size they ran across the top row's cells and over the item windows
+// there (user playtest Dec 3, 2026), so in the grid they are shrunk about the top centre (same centre,
+// same share of the way down from the top edge). In 3x2 the middle cell's item window, which sits right
+// under them, moves down while they show.
+bool IsTopCentreShared(const std::string& name) {
+    return name.rfind("CtrlRaceTime", 0) == 0 || name.rfind("total_point", 0) == 0;
+}
+float TopCentreScale() { return GridColumns() == 3 ? 0.6f : 0.55f; }
+bool g_topCentreShown = false;             // a timer or team score is visible this frame
+constexpr float kItemBelowTopCentre = 100.0f; // 3x2 middle cell: item window this much lower (quadrant units)
+
 // Positions for the rank, lap and item window (see the constants above); other per-player
 // controls (the countdown) keep the proportional placement from PlaceInCell.
 void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, uint32_t screen) {
@@ -226,6 +238,9 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     } else {
         x = leftHalf ? left + kItemFromSide * k : right - kItemFromSide * k;
         y = top - kItemFromTop * k;
+        if (g_topCentreShown && GridColumns() == 3 && ColumnSide(screen) == 0) {
+            y -= kItemBelowTopCentre * k;
+        }
     }
     Memory::WriteFloat32(pane + kPaneTrans, x);
     Memory::WriteFloat32(pane + kPaneTrans + 4, y);
@@ -331,6 +346,14 @@ void DrawSharedHud(CpuContext* ctx) {
             towerAx = tv.x + tv.w * s_towerX - kTowerRowLeft * towerK;
             towerAy = tv.top - tv.h * s_towerY - pitch * 0.5f * towerK;
             tower = true;
+        }
+    }
+
+    // Whether the battle timer or team score shows (the 3x2 middle cell's item window then moves down).
+    g_topCentreShown = false;
+    for (const HudControl& c : g_hudControls) {
+        if (c.owner < 0 && IsTopCentreShared(c.name) && Memory::Read8(c.ctrl + 0x80) == 0) {
+            g_topCentreShown = true;
         }
     }
 
@@ -474,6 +497,17 @@ void DrawSharedHud(CpuContext* ctx) {
             continue;
         }
         const bool isMap = c.name.rfind("map_", 0) == 0;
+        if (c.owner < 0 && IsTopCentreShared(c.name)) {
+            saved.push_back({pane,
+                             {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                              Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+            const float k = TopCentreScale();
+            Memory::WriteFloat32(pane + kPaneTrans, Memory::ReadFloat32(pane + kPaneTrans) * k);
+            Memory::WriteFloat32(pane + kPaneTrans + 4, halfH - (halfH - Memory::ReadFloat32(pane + kPaneTrans + 4)) * k);
+            Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * k);
+            Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * k);
+            continue;
+        }
         if (c.owner < 0 && !isMap) {
             continue;
         }

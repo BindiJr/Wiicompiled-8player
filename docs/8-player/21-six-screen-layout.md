@@ -3,8 +3,9 @@
 Part of the [8-player research notes](README.md). Code: [eight_view_mode.cpp](../../runtime/src/hle/eight_view_mode.cpp)
 (search for "Grid", `IsTvScreen` and `SixScreens`).
 
-**Switch:** `MKW_EIGHT_VIEW_SIX=1`. It is off by default until it has been playtested. With it off, every race gets
-the layout it had before (4×2 for 5–8 players, every extra screen with a chase camera).
+**Switch:** on by default since the user's playtest (Dec 3, 2026). `[eight_player] six_screen = false` in
+`Config.toml` (the F10 bar has it too) or `MKW_EIGHT_VIEW_SIX=0` turns it off: every race then gets the layout it had
+before (4×2 for 5–8 players, every extra screen with a chase camera).
 
 ## What changes
 
@@ -151,8 +152,18 @@ for N players, `MKW_TEST_END_RACE=45`), windowed. `--headless` doesn't get throu
 | 7 | 4×2, screen 8 TV, no HUD and no Lakitu there, minimap at the centre. |
 
 The test pick now switches the mode on by itself (before, a test boot raced in the plain 4-player split at 30 fps).
-To play it: `Play-8View-Six.cmd` in `%LOCALAPPDATA%\Programs\WiiCompiled` sets `MKW_EIGHT_VIEW_SIX=1`.
+To play it: any launch (it is on by default since Dec 3; `Play-8View-Six.cmd` predates that).
 The fix for the minimap icons peeking out before the start was built but not checked on screen.
 
 **Regression on the combined build (Dec 3, 2026, `SixTest`):** 5, 6, 7 and 8 players through the menus, three
 races in a row each (race, results, Next Race): no fault, no guard report.
+
+## Battle timer and team score in the grid (Dec 3, 2026)
+
+User playtest: at 6 and 8 screens the battle timer (`CtrlRaceTime_4`, one shared control at the top centre, at
+0.9 of its 4-player size) ran across the top row's cells and over the item windows there; the team score
+(`total_point_4`, the "1–2" under it) likewise. `DrawSharedHud` now shrinks both about the top centre in the grid
+(`IsTopCentreShared`, `TopCentreScale`: 0.55 in 4×2, 0.6 in 3×2): same centre, same share of the way down from the
+top edge. In 3×2 the middle cell's item window, which sits right under them, moves down 100 quadrant units while
+either is visible (`g_topCentreShown`). Checked in 8- and 6-screen balloon battles (`--race-battle=balloon`):
+timer and score small and centred; the moved item window was not seen holding an item yet.
