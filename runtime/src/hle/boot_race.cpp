@@ -19,6 +19,8 @@ namespace {
 constexpr std::string_view kOption = "--race";
 constexpr uint32_t kLuigiCircuit = 0x08;
 constexpr uint32_t kLastRaceCourse = 0x1F;
+constexpr uint32_t kFirstArena = 0x20; // battle arenas 0x20-0x29 (Block Plaza first)
+constexpr uint32_t kLastArena = 0x29;
 
 // Racedata (menu scenario, copied into the race scenario by Racedata::InitRace)
 constexpr uint32_t kMenuScenarioOffset = 0xC10;
@@ -39,7 +41,9 @@ constexpr uint32_t kFirstGcnControllerId = 0x124;
 constexpr uint32_t kSectionP1Vs = 0x20;
 
 enum : uint32_t { kPlayerRealLocal = 0, kPlayerCpu = 1 };
-enum : uint32_t { kGameModeVs = 1, kCc150 = 2, kCpuHard = 2, kItemsBalanced = 0 };
+enum : uint32_t { kGameModeVs = 1, kGameModeBattle = 3, kCc50 = 0, kCc150 = 2, kCpuHard = 2, kItemsBalanced = 0 };
+constexpr uint32_t kPlayerTeamOffset = 0xCC; // 0 / 1 (RacedataPlayer::GetTeam)
+constexpr uint32_t kModeFlagTeams = 0x2;     // settings.modeFlags (+0x28)
 
 struct Racer {
     uint32_t character;
@@ -66,6 +70,7 @@ std::optional<uint32_t> g_course;
 bool g_cpuDriven = false;
 uint32_t g_localPlayers = 1; // --race-players=N: racers 0..N-1 are local (CPU driven)
 bool g_humanFirst = false;    // --race-human: racer 0 keeps the controller, the other locals are CPU driven
+int g_battle = -1;            // --race-battle=balloon|coin: 0 Balloon Battle, 1 Coin Runners; -1 VS
 
 bool IsRam(uint32_t p) { return p >= 0x80000000u && p < 0x81800000u; }
 
@@ -128,8 +133,8 @@ uint32_t ParseCourse(std::string_view text) {
     }
     uint32_t course = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), course, base);
-    if (text.empty() || ec != std::errc{} || end != text.data() + text.size() || course > kLastRaceCourse) {
-        throw std::invalid_argument("--race expects a race course id from 0 to 0x1F");
+    if (text.empty() || ec != std::errc{} || end != text.data() + text.size() || course > kLastArena) {
+        throw std::invalid_argument("--race expects a race course id from 0 to 0x1F (0x20-0x29: battle arenas)");
     }
     return course;
 }
@@ -148,17 +153,22 @@ void SetUpMenuScenario(uint32_t course) {
         Memory::Write32(player + kPlayerKartOffset, kRacers[i].kart + (s_bikes ? 0x12u : 0u));
         Memory::Write32(player + kPlayerCharacterOffset, kRacers[i].character);
         Memory::Write32(player + kPlayerTypeOffset, i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
+        // Battle is always a team battle: alternate red/blue, as the team menu's CPU balance does.
+        Memory::Write32(player + kPlayerTeamOffset, g_battle >= 0 ? i % 2 : 0);
     }
     const uint32_t settings = scenario + kSettingsOffset;
     Memory::Write32(settings + 0x00, course);
-    Memory::Write32(settings + 0x04, kCc150);
-    Memory::Write32(settings + 0x08, kGameModeVs);
+    const bool battle = g_battle >= 0;
+    // Battle: 50cc (BattleModeSelect writes engine class 0), gameMode 3, battleType, teams on.
+    Memory::Write32(settings + 0x04, battle ? kCc50 : kCc150);
+    Memory::Write32(settings + 0x08, battle ? kGameModeBattle : kGameModeVs);
     Memory::Write32(settings + 0x0C, 0);
+    Memory::Write32(settings + 0x10, battle ? static_cast<uint32_t>(g_battle) : 0u);
     Memory::Write32(settings + 0x14, kCpuHard);
     Memory::Write32(settings + 0x18, kItemsBalanced);
     Memory::Write8(settings + 0x24, 0);
     Memory::Write8(settings + 0x25, 3);
-    Memory::Write32(settings + 0x28, 0);
+    Memory::Write32(settings + 0x28, battle ? kModeFlagTeams : 0u);
 }
 
 // Input::Manager: real controller holders at +4 (236 bytes each), GameCube controllers at +0x3BA0
@@ -219,6 +229,22 @@ bool ParseArgument(std::string_view arg) {
         }
         return true;
     }
+    // --race-battle=balloon|coin (test): boot into an offline battle instead of VS, on Block Plaza
+    // unless --race=<0x20-0x29> names an arena. Give the battle section with MKW_BOOT_SECTION.
+    if (arg.starts_with("--race-battle")) {
+        const std::string_view kind = arg.substr(std::string_view("--race-battle").size());
+        if (kind.empty() || kind == "=balloon") {
+            g_battle = 0;
+        } else if (kind == "=coin") {
+            g_battle = 1;
+        } else {
+            throw std::invalid_argument("--race-battle expects balloon or coin");
+        }
+        if (!g_course || *g_course < kFirstArena) {
+            g_course = kFirstArena;
+        }
+        return true;
+    }
     if (arg == "--race-human") {
         g_humanFirst = true;
         return true;
@@ -276,7 +302,8 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
         Memory::Write32(sectionMgr + kSectionPadOffset + kSectionPadNewId, kFirstGcnControllerId);
     }
 
-    RT_LOGF("boot-race", "booting into VS with %u local racer(s) on course 0x%02X%s\n", g_localPlayers, *g_course,
+    RT_LOGF("boot-race", "booting into %s with %u local racer(s) on course 0x%02X%s\n",
+            g_battle < 0 ? "VS" : g_battle == 0 ? "Balloon Battle" : "Coin Runners", g_localPlayers, *g_course,
             !g_cpuDriven ? "" : g_humanFirst ? " (racer 1 on the controller, the rest CPU driven)" : " (CPU driven)");
     uint32_t section = kSectionP1Vs;
     // Developer override for finding other race sections (e.g. the multiplayer VS ones).

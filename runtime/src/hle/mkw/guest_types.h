@@ -1,5 +1,5 @@
 // Typed views over the Mario Kart Wii structures the 8-player code reads and writes
-// (docs/8-player/10-typed-structs.md explains the plan for moving eight_view_mode.cpp onto these).
+// (docs/8-player/27-typed-structs.md explains the plan for moving eight_view_mode.cpp onto these).
 //
 // What this is: thin, zero-cost wrappers around a guest address. A view holds one uint32_t and
 // every accessor is one Memory::Read*/Write* at a named offset, so code built on them compiles to
@@ -373,6 +373,76 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------
+// Race audio (docs/8-player/10-audio-inventory.md; eight_view_mode.cpp "Sound budget for screens 4-7"
+// and the extra 3D listeners)
+// ---------------------------------------------------------------------------------------------
+namespace audio {
+
+// Audio::RaceMgr, the race's sound manager (ctor hooked in eight_view_mode.cpp; the instance is
+// passed in r3 to its hooks, no global is read for it).
+class RaceMgr : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // The game keeps one listener per screen for at most 4 screens (eight_view_mode.cpp).
+    static constexpr uint32_t kListenerSlots = 4;
+    // u8 screen count the listener loops and the sound budget use (eight_view_mode.cpp
+    // kRaceMgrScreenCount; SortAndToggleActors USA 0x8070B0B4 reads it).
+    GuestRef<uint8_t> ScreenCount() const noexcept { return Field<uint8_t>(0x4C); }
+    // Per-screen listener data, +0x84 up to +0x178: matrices, then the positions below
+    // (eight_view_mode.cpp kRaceMgrScreenData / kRaceMgrScreenDataEnd).
+    static constexpr uint32_t kScreenDataBegin = 0x84;
+    static constexpr uint32_t kScreenDataEnd = 0x178;
+    GuestRef<uint32_t> ScreenDataWord(uint32_t i) const noexcept { return Field<uint32_t>(kScreenDataBegin + i * 4); }
+    // Listener positions, Vec3[4] at +0x144 (eight_view_mode.cpp kRaceMgrPositions). The sound
+    // budget measures each actor's (x + y + z) distance to these. Raw words keep the existing code's
+    // bit-exact copies; word i is slot i / 3, axis i % 3.
+    static constexpr uint32_t kPositionWords = kListenerSlots * 3;
+    GuestRef<uint32_t> PositionWord(uint32_t i) const noexcept { return Field<uint32_t>(0x144 + i * 4); }
+};
+
+// The sound budget's sizes: a byte table indexed by screen count, one row per actor kind
+// (USA 0x8089D488, found from SortAndToggleActors' own `lis r31` / `addi r31`; eight_view_mode.cpp
+// BudgetTable). Not a pointer read: build it from the decoded table address.
+class BudgetTable : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kKartRow = 68;  // KartActor (kinds 5/6): 5 places at 4 screens
+    static constexpr uint32_t kVoiceRow = 76; // CharacterActor (kind 4): 6 places at 4 screens
+    GuestRef<uint8_t> KartSize(uint32_t screens) const noexcept { return Field<uint8_t>(kKartRow + screens); }
+    GuestRef<uint8_t> VoiceSize(uint32_t screens) const noexcept { return Field<uint8_t>(kVoiceRow + screens); }
+};
+
+// A racer's voice (CharacterActor; also DriverController +12). Fields from the trick-voice
+// investigation (docs/8-player/16-build-as-local-plan.md, "The trick's look, voice and sparkle").
+// The trick voice (sound type 11, USA 0x808621F8) plays only with MutedByBudget() == 0,
+// IsPlayer() != 0, Byte1788() == 0 and the racer's RaceinfoPlayer not finished.
+class CharacterActor : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // u8: LinkedRaceActor (+148) +29, set by LinkedRaceActor::Toggle (USA 0x806FBFCC) when the sound
+    // budget mutes the actor.
+    GuestRef<uint8_t> MutedByBudget() const noexcept { return Field<uint8_t>(177); }
+    // s32: the voice it queued, -1 none.
+    GuestRef<int32_t> QueuedVoice() const noexcept { return Field<int32_t>(252); }
+    // u8: set for a player's voice. [unverified name]
+    GuestRef<uint8_t> IsPlayer() const noexcept { return Field<uint8_t>(1786); }
+    // u8: must be 0 for the trick voice; meaning not established.
+    GuestRef<uint8_t> Byte1788() const noexcept { return Field<uint8_t>(1788); }
+
+    // The game's table of racers' voices: [PAL 0x809C4740] + 16364 + racer * 4.
+    static CharacterActor ForRacer(uint32_t racer) {
+        const uint32_t base = Memory::Read32(MKW_GADDR(809C4740));
+        if (!IsGuestPointer(base)) {
+            return CharacterActor();
+        }
+        const uint32_t p = Memory::Read32(base + 16364 + racer * 4);
+        return CharacterActor(IsGuestPointer(p) ? p : 0);
+    }
+};
+
+} // namespace audio
+
+// ---------------------------------------------------------------------------------------------
 // Karts (KartObjectManager global at PAL 0x809C18F8)
 // ---------------------------------------------------------------------------------------------
 // Pointer chain, as used in eight_view_mode.cpp KartFlagsAddress / MakeSpectatorDriverSingle and
@@ -420,10 +490,26 @@ public:
     KartPointers Pointers() const { return KartPointers(PointerAt(0x0)); }
 };
 
-// Driver model holder of a kart (eight_view_mode.cpp MakeSpectatorDriverSingle).
+// Driver model holder of a kart (eight_view_mode.cpp MakeSpectatorDriverSingle, and the
+// driver-distance hook Driver_NearestCameraDistance_80787d18). Reached as KartPointers +20.
 class DriverController : public KartProxy {
 public:
     constexpr explicit DriverController(uint32_t address = 0) noexcept : KartProxy(address) {}
+    // The driver's voice (docs/8-player/16).
+    audio::CharacterActor Voice() const { return audio::CharacterActor(PointerAt(12)); }
+    // u8 low-detail driver, set in DriverController::Load (USA 0x807B9CF8) from
+    // DriverMgr::IsPlayerComputer (USA 0x807AEB5C).
+    GuestRef<uint8_t> LowDetail() const noexcept { return Field<uint8_t>(168); }
+    // f32 distance limit; the driver counts as far when the nearest camera is past limit squared.
+    GuestRef<float> FarLimit() const noexcept { return Field<float>(172); }
+    // u8 far from every camera, set each frame by USA 0x807BC738 (min of its ClipInfo distances
+    // against FarLimit squared). While set, the trick call (vtable +28, USA 0x807C2E8C) does nothing
+    // and the animation updates are skipped (e.g. USA 0x807C3D38).
+    GuestRef<uint8_t> FarFromCameras() const noexcept { return Field<uint8_t>(180); }
+    // ClipInfo* the far test reads.
+    GuestRef<uint32_t> ClipPointer() const noexcept { return Field<uint32_t>(184); }
+    // u8 full-detail driver.
+    GuestRef<uint8_t> FullDetail() const noexcept { return Field<uint8_t>(200); }
     // ModelDirector*s of a full-detail driver: +0xD8 flagged 0x100 (owner's screens), +0xDC flagged
     // 0x200 (the others) (eight_view_mode.cpp MakeSpectatorDriverSingle; docs/8-player/06).
     uint32_t ModelA() const { return PointerAt(0xD8); }

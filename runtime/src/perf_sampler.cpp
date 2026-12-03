@@ -46,7 +46,19 @@ struct ThreadStats {
     std::unordered_map<uint64_t, uint32_t> inclusive; // function begin -> samples with it on the stack
     std::unordered_map<uint64_t, uint32_t> selfNamed; // innermost named frame -> samples
     std::unordered_map<uint64_t, uint32_t> leafUnnamed; // unnamed exe leaf function -> samples
+    std::unordered_map<uint32_t, uint32_t> funcHist;    // MKW_PERF_SAMPLE_FUNC: leaf offset -> samples
+    uint64_t funcBegin = 0;
 };
+
+// MKW_PERF_SAMPLE_FUNC=<guest address, e.g. 80064F30>: also count where in that function's host code
+// the samples land (offset from its start), to line up with a disassembly of the executable.
+const std::string& HistTag() {
+    static const std::string tag = [] {
+        const char* text = std::getenv("MKW_PERF_SAMPLE_FUNC");
+        return text != nullptr && *text != 0 ? "[" + std::string(text) + "]" : std::string();
+    }();
+    return tag;
+}
 
 std::mutex g_mutex;
 Target g_targets[kMaxThreads];
@@ -150,7 +162,12 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
             stackHigh = reinterpret_cast<uint64_t>(stack.BaseAddress) + stack.RegionSize;
         }
         for (int i = 0; i < kMaxFrames && context.Rip != 0; ++i) {
-            if (context.Rsp < stackLow || context.Rsp + 8 > stackHigh || (context.Rsp & 7) != 0) {
+            // RtlVirtualUnwind reads the frame's saved registers and return address above RSP. Near
+            // the top of a stack (guest threads are fibers, each with its own) the entry frames'
+            // unwind data can point past the end of the region, and the read faults on this
+            // thread. Those frames carry no useful names, so stop a margin short of the top.
+            constexpr uint64_t kTopMargin = 512;
+            if (context.Rsp < stackLow || context.Rsp + kTopMargin > stackHigh || (context.Rsp & 7) != 0) {
                 break;
             }
             DWORD64 imageBase = 0;
@@ -163,6 +180,64 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
                 continue;
             }
             frames[count++] = imageBase + entry->BeginAddress;
+            // A function with a frame register is unwound from that register, not from RSP. At an
+            // arbitrary sample point it can hold anything (PGO-built code showed it), and
+            // RtlVirtualUnwind would read through it and fault on this thread. Stop the walk
+            // unless it points into the sampled thread's stack.
+            // Split functions (PGO's hot/cold splitting) chain their cold part's unwind data to the
+            // primary's; the frame register is in the primary.
+            // The frame's size (pushes and allocations) from its unwind codes, summed over the chain:
+            // unwinding a garbage frame near the top of a stack would otherwise step past the end of
+            // the region (translated functions can reserve large frames) and fault on this thread.
+            const auto* unwindInfo = reinterpret_cast<const uint8_t*>(imageBase + entry->UnwindData);
+            uint64_t frameSize = 0;
+            unsigned frameRegister = 0;
+            unsigned frameOffset = 0;
+            for (int chain = 0; chain < 8; ++chain) {
+                const unsigned codes = unwindInfo[2];
+                const auto* slots = reinterpret_cast<const uint16_t*>(unwindInfo + 4);
+                for (unsigned c = 0; c < codes;) {
+                    const unsigned op = (slots[c] >> 8) & 0x0Fu;
+                    const unsigned info = slots[c] >> 12;
+                    switch (op) {
+                    case 0: frameSize += 8; c += 1; break;                                   // PUSH_NONVOL
+                    case 1:                                                                   // ALLOC_LARGE
+                        if (info == 0) { frameSize += uint64_t{slots[c + 1]} * 8; c += 2; }
+                        else { frameSize += slots[c + 1] | (uint64_t{slots[c + 2]} << 16); c += 3; }
+                        break;
+                    case 2: frameSize += info * 8 + 8; c += 1; break;                        // ALLOC_SMALL
+                    case 3: c += 1; break;                                                    // SET_FPREG
+                    case 4: case 8: c += 2; break;                                            // SAVE_NONVOL, SAVE_XMM128
+                    case 5: case 9: c += 3; break;                                            // ..._FAR
+                    case 10: frameSize += info ? 48 : 40; c += 1; break;                      // PUSH_MACHFRAME
+                    default: c += 2; break;                                                    // EPILOG/SPARE (v2)
+                    }
+                }
+                if (frameRegister == 0) {
+                    frameRegister = unwindInfo[3] & 0x0Fu;
+                    frameOffset = unwindInfo[3] >> 4;
+                }
+                if (((unwindInfo[0] >> 3) & 0x4u) == 0) { // UNW_FLAG_CHAININFO
+                    break;
+                }
+                const auto* chained = reinterpret_cast<const RUNTIME_FUNCTION*>(unwindInfo + 4 + ((codes + 1u) & ~1u) * 2u);
+                unwindInfo = reinterpret_cast<const uint8_t*>(imageBase + chained->UnwindData);
+            }
+            uint64_t frameBase = context.Rsp;
+            if (frameRegister != 0) {
+                const DWORD64 registers[16] = {context.Rax, context.Rcx, context.Rdx, context.Rbx,
+                                               context.Rsp, context.Rbp, context.Rsi, context.Rdi,
+                                               context.R8,  context.R9,  context.R10, context.R11,
+                                               context.R12, context.R13, context.R14, context.R15};
+                const DWORD64 frame = registers[frameRegister];
+                if (frame < stackLow || frame + 8 > stackHigh) {
+                    break;
+                }
+                frameBase = std::max<uint64_t>(frameBase, frame - uint64_t{frameOffset} * 16);
+            }
+            if (frameBase + frameSize + 8 > stackHigh) {
+                break;
+            }
             void* handlerData = nullptr;
             DWORD64 establisher = 0;
             RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, entry, &context, &handlerData, &establisher,
@@ -200,6 +275,11 @@ void Record(ThreadStats& stats, const uint64_t* frames, int count, uint64_t leaf
     // Self: the innermost named frame, for samples running code in the executable.
     if (where == Where::Exe && named >= 0) {
         ++stats.selfNamed[frames[named]];
+    }
+    if (where == Where::Exe && count > 0 && !HistTag().empty() &&
+        NameOf(frames[0]).find(HistTag()) != std::string::npos && leafRip >= frames[0]) {
+        stats.funcBegin = frames[0];
+        ++stats.funcHist[static_cast<uint32_t>(leafRip - frames[0])];
     }
     // Inclusive: every distinct function on the stack, counted once.
     for (int i = 0; i < count; ++i) {
@@ -252,6 +332,19 @@ void LogWindow(double seconds) {
         LogTop("inclusive (named)", stats.inclusive, stats.samples, top, true, msPerSample);
         LogTop("self (innermost named frame, exe code only)", stats.selfNamed, stats.samples, top, false, msPerSample);
         LogTop("unnamed runtime leaf functions", stats.leafUnnamed, stats.samples, top / 2, false, msPerSample);
+        if (!stats.funcHist.empty()) {
+            std::vector<std::pair<uint32_t, uint32_t>> rows(stats.funcHist.begin(), stats.funcHist.end());
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            uint64_t total = 0;
+            for (const auto& r : rows) {
+                total += r.second;
+            }
+            RT_LOGF("perf", "  histogram %s at exe+0x%llX: %llu samples\n", HistTag().c_str(),
+                    static_cast<unsigned long long>(stats.funcBegin - g_exeBegin), static_cast<unsigned long long>(total));
+            for (int i = 0; i < 80 && i < static_cast<int>(rows.size()); ++i) {
+                RT_LOGF("perf", "    +0x%X %u\n", rows[i].first, rows[i].second);
+            }
+        }
         stats = ThreadStats{};
     }
 }
@@ -315,46 +408,6 @@ void StartOnce() {
     });
 }
 
-// MKW_PIN_THREADS (experiment): pins the game thread and the GX worker to fixed logical
-// processors, to test whether they slow each other down by sharing a physical core.
-//   split     game thread and GX worker on two different physical cores (cores 2 and 4)
-//   siblings  both on the two hyper-threads of one physical core (core 2), as a control
-void PinCurrentThread(const char* name) {
-    static const char* const mode = std::getenv("MKW_PIN_THREADS");
-    if (mode == nullptr || (std::strcmp(mode, "split") != 0 && std::strcmp(mode, "siblings") != 0)) {
-        return;
-    }
-    // Logical processor masks per physical core.
-    static const std::vector<ULONG_PTR> cores = [] {
-        std::vector<ULONG_PTR> masks;
-        DWORD bytes = 0;
-        GetLogicalProcessorInformation(nullptr, &bytes);
-        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> info(bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
-        if (!info.empty() && GetLogicalProcessorInformation(info.data(), &bytes)) {
-            for (const auto& entry : info) {
-                if (entry.Relationship == RelationProcessorCore) {
-                    masks.push_back(entry.ProcessorMask);
-                }
-            }
-        }
-        return masks;
-    }();
-    if (cores.size() < 5) {
-        return;
-    }
-    const bool game = std::strcmp(name, "game") == 0;
-    const ULONG_PTR coreMask = cores[(std::strcmp(mode, "split") == 0 && !game) ? 4 : 2];
-    // The core's first or second logical processor.
-    ULONG_PTR pick = coreMask & (~coreMask + 1); // lowest bit
-    if (std::strcmp(mode, "siblings") == 0 && !game) {
-        const ULONG_PTR rest = coreMask & ~pick;
-        pick = rest != 0 ? (rest & (~rest + 1)) : pick;
-    }
-    const DWORD_PTR previous = SetThreadAffinityMask(GetCurrentThread(), pick);
-    RT_LOGF("perf", "pinned thread '%s' to logical processor mask 0x%llX (%s)%s\n", name,
-            static_cast<unsigned long long>(pick), mode, previous == 0 ? " FAILED" : "");
-}
-
 } // namespace
 
 void NoteCurrentThread(const char* name) noexcept {
@@ -363,7 +416,6 @@ void NoteCurrentThread(const char* name) noexcept {
         return;
     }
     noted = true;
-    PinCurrentThread(name);
     if (SampleHz() == 0) {
         return;
     }

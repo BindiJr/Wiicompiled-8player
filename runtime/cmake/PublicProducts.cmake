@@ -35,9 +35,27 @@ if(MKW_PLATFORM_MACOS)
     find_library(MKW_COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
 endif()
 
+# Profile-guided optimization of the translated code (docs/8-player/25-performance-roadmap.md,
+# phase 1b). Both off by default; a PGO build uses its own build directory, never native-build.
+#   MKW_TRANSLATED_PGO_GENERATE=ON   instrument the translated code; the product links the profile
+#                                    runtime and, with MKW_PGO_GENERATE, dumps counts periodically
+#                                    (vi.cpp), since test runs end with a kill rather than an exit
+#   MKW_TRANSLATED_PGO_USE=<file>    optimize the translated code with a merged .profdata
+# Neither changes floating-point semantics (MKW_TRANSLATED_PPC_FP_OPTIONS stay).
+option(MKW_TRANSLATED_PGO_GENERATE "Instrument translated code for PGO" OFF)
+set(MKW_TRANSLATED_PGO_USE "" CACHE FILEPATH "Merged .profdata for PGO of translated code")
+set(MKW_TRANSLATED_PGO_OPTIONS "")
+if(MKW_TRANSLATED_PGO_GENERATE)
+    set(MKW_TRANSLATED_PGO_OPTIONS -fprofile-instr-generate)
+elseif(NOT MKW_TRANSLATED_PGO_USE STREQUAL "")
+    set(MKW_TRANSLATED_PGO_OPTIONS "-fprofile-instr-use=${MKW_TRANSLATED_PGO_USE}"
+        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+endif()
+
 function(mkw_apply_translated_compile_options target)
     target_compile_options(${target} PRIVATE
-        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} -fno-slp-vectorize -mllvm -hot-cold-split=true -w -pipe)
+        -O2 ${MKW_TRANSLATED_PPC_FP_OPTIONS} -fno-slp-vectorize -mllvm -hot-cold-split=true -w -pipe
+        ${MKW_TRANSLATED_PGO_OPTIONS})
 endfunction()
 
 # Translated shard TUs are the memory-hungry compiles; everything else in the build is
@@ -75,6 +93,9 @@ if(MKW_RUNTIME_USE_PREBUILT)
     file(CONFIGURE OUTPUT "${MKW_RUNTIME_PREBUILT_STAMP}" CONTENT "${MKW_NP_RUNTIME_FINGERPRINT}\n")
 else()
     mkw_add_runtime_library(mkw_runtime_common OBJECT ${SOURCES})
+    if(MKW_TRANSLATED_PGO_GENERATE)
+        target_compile_definitions(mkw_runtime_common PRIVATE MKW_PGO_GENERATE=1)
+    endif()
 endif()
 
 add_library(mkw_game_data OBJECT ${MKW_GAME_DATA_SOURCES})
@@ -186,6 +207,9 @@ function(mkw_configure_product target)
         SDL_MAIN_HANDLED _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION TARGET_PC)
     target_compile_features(${target} PRIVATE cxx_std_20)
     mkw_apply_common_compile_options(${target})
+    if(MKW_TRANSLATED_PGO_GENERATE)
+        target_link_options(${target} PRIVATE -fprofile-instr-generate)
+    endif()
     target_link_libraries(${target} PRIVATE
         mkw_platform mkw_base_shared mkw::pugixml mkw::toml11 mkw::cryptopp mkw::mbedtls)
 

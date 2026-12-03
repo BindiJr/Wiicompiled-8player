@@ -8,16 +8,20 @@
 // players; see the docs for the evidence behind each one, and 09-audit.md for what is still open.
 
 #include "abi_bridge.h"
+#include "eight_view_tv_board.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_types.h"
 #include "runtime_log.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -77,6 +81,9 @@ constexpr uint32_t kModelScreenMask = 0x4;
 // 5-8 come from the buttons this mode adds; they start a 4-player race with 8 screens, with
 // players 5-N on pads 5-8 (see "Main menu: 5-8 player buttons").
 uint32_t g_menuPlayers = 0;
+} // namespace
+uint32_t EightViewMenuPlayers(); // below: the menu pick, or the test pick MKW_TEST_MENU_PLAYERS
+namespace {
 
 bool Enabled() {
     static const bool enabled = [] {
@@ -87,14 +94,18 @@ bool Enabled() {
         }
         return on;
     }();
-    return enabled || g_menuPlayers > 4;
+    // The test pick (MKW_TEST_MENU_PLAYERS=5..8) turns the mode on like the menu's 5-8 Players
+    // buttons; before, a test boot raced in the plain 4-player split.
+    return enabled || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
 }
 } // namespace
 
 // Whether the main menu's 5-8 Players buttons turned this mode on (for the frame-rate default in
 // split_screen_experiment.cpp).
 bool EightViewMenuPicked() {
-    return g_menuPlayers > 4;
+    // The test pick MKW_TEST_MENU_PLAYERS=5..8 too, so test boots get the same frame-rate default
+    // (auto) as the menu's 5-8 Players buttons instead of the game's 30 fps split screen.
+    return g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
 }
 
 // The main menu's player-count pick (2-8; 0 = none yet), for eight_view_picks.cpp.
@@ -129,6 +140,28 @@ uint32_t RaceScenario() {
 }
 uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return scenario + kPlayers + index * kPlayerSize; }
 
+// settings.modeFlags bit 0x2: teams (team VS, every battle). RacedataScenario::AreTeamsEnabled (USA
+// 0x8052C3C4). With teams the game colours results rows, HUD, balloons and minimap by team.
+// MKW_EIGHT_VIEW_BATTLE=1 (off by default until playtested): offline battle (gameMode 3, Balloon
+// Battle and Coin Runners) gets the 8-player screens too. docs/8-player/24-battle-mode.md.
+constexpr uint32_t kGameModeBattle = 3;
+bool BattleSwitch() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_BATTLE");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+// The race modes the 8-player screens apply to: VS, and offline battle with the switch.
+bool ModeSupported(uint32_t gameMode) {
+    return gameMode == kGameModeVs || (gameMode == kGameModeBattle && BattleSwitch());
+}
+
+bool TeamsOn() {
+    const uint32_t scenario = RaceScenario();
+    return scenario != 0 && (Memory::Read32(scenario + 0xB48 + 0x28) & 0x2u) != 0;
+}
+
 bool IsLocalRacer(uint32_t index) {
     const uint32_t scenario = RaceScenario();
     return scenario != 0 && index < kPlayerCount &&
@@ -145,6 +178,82 @@ bool IsSpectated(uint32_t player) {
         }
     }
     return false;
+}
+
+// ---- Six-screen layout and the TV screen (docs/8-player/21-six-screen-layout.md) -----------------
+// MKW_EIGHT_VIEW_SIX=1 (off by default until playtested): 5 and 6 players race on 6 screens in a 3x2
+// grid, and a spare screen (5 players on 6 screens, 7 on 8) is a TV screen: its racer is the one the
+// game itself would give a spare screen (the first present racer without one, as for the 3-player
+// race's 4th screen), with the game's own automatic camera, no HUD controls and no Lakitu.
+bool PadsForSpectators(); // with the pads 5-8 code below
+uint32_t PadSlotCount();  // with the pads 5-8 code below
+
+bool SixScreenSwitch() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_SIX");
+        const bool set = v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
+        if (set) {
+            RT_LOGF("eight-view", "six-screen layout on: 5-6 players in 3x2, spare screens get the TV camera%c", 10);
+        }
+        return set;
+    }();
+    return on;
+}
+
+// The race's grid: 4x2 for 8 screens, 3x2 for 6. Screens fill row by row.
+uint32_t GridColumns() { return g_state.screens == 6 ? 3u : 4u; }
+uint32_t GridColumn(uint32_t screen) { return screen % GridColumns(); }
+uint32_t GridRow(uint32_t screen) { return screen / GridColumns(); }
+// A cell's width against a 4-player quadrant's (0.5 in 4x2, 2/3 in 3x2).
+float CellScale() { return 2.0f / static_cast<float>(GridColumns()); }
+// Where column `col` starts (col = GridColumns(): the right edge), in EFB units, across a width of
+// `total` starting at `left`. The 4x2 grid's 152-unit cells already fall on whole units; the 3x2
+// grid's do not (608 / 3), and the game's whole-unit scissors then left uncovered black strips
+// (4 and 7 px at 2560 wide, plus 4 px at the right edge) beside the divider. So 3x2 columns start
+// on whole units (203, 202 and 203 wide); MKW_EIGHT_VIEW_SIX_EVEN=1 keeps the old equal cells.
+float CellEdge(float left, float total, uint32_t col) {
+    static const bool s_even = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_SIX_EVEN");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    const float exact = total * static_cast<float>(col) / static_cast<float>(GridColumns());
+    return left + (s_even ? exact : std::floor(exact + 0.5f));
+}
+// Which side of the screen a column is on: -1 left, 0 middle (3x2's middle column), +1 right.
+int ColumnSide(uint32_t screen) {
+    const uint32_t cols = GridColumns();
+    const uint32_t col = GridColumn(screen);
+    if (cols % 2 == 1 && col == cols / 2) {
+        return 0;
+    }
+    return col < cols / 2 ? -1 : 1;
+}
+// Stereo pan by column, as the per-player sounds are placed: 4x2 -1, -0.4, +0.4, +1; 3x2 -1, 0, +1.
+float ColumnPan(uint32_t screen) {
+    if (GridColumns() == 3) {
+        return static_cast<float>(ColumnSide(screen));
+    }
+    static constexpr float kPan4[4] = {-1.0f, -0.4f, 0.4f, 1.0f};
+    return kPan4[GridColumn(screen) & 3u];
+}
+
+// The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
+uint32_t g_tvFirst = 0xFF;
+bool IsTvScreen(uint32_t screen) { return g_state.active && screen >= g_tvFirst && screen < g_state.screens; }
+// Whether a spectated racer (index into g_state.spectated) is on a TV screen.
+bool IsTvIndex(uint32_t i) { return IsTvScreen(g_state.nativeScreens + i); }
+bool IsTvRacer(uint32_t racer) {
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (g_state.spectated[i] == racer && IsTvIndex(i)) {
+            return true;
+        }
+    }
+    return false;
+}
+// HUD slots: one per player screen (the TV screens get none, as the 3-player race's 4th screen).
+uint32_t HudSlots() {
+    const uint32_t all = g_state.nativeScreens + g_state.spectatedCount;
+    return g_tvFirst < all ? g_tvFirst : all;
 }
 
 // Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
@@ -198,6 +307,7 @@ void Deactivate(const char* why) {
         }
     }
     g_state = {};
+    g_tvFirst = 0xFF;
     ClearHudControls();
     RT_LOGF("eight-view", "deactivated (%s)\n", why);
 }
@@ -222,8 +332,18 @@ void AssignSpectatorScreens() {
 }
 
 // Screens for a VS race with this many local players: the game's 2x2 layout for 2, the 4x2 grid
-// for 3 or 4.
-uint32_t ScreensFor(uint32_t locals) { return locals == 2 ? 4u : 8u; }
+// for 3 or 4; with MKW_EIGHT_VIEW_SIX, the 3x2 grid for a 5 or 6 player pick (4 local players on the
+// menus, players 5-6 on pads 5-6).
+uint32_t ScreensFor(uint32_t locals) {
+    if (locals == 2) {
+        return 4u;
+    }
+    const uint32_t players = EightViewMenuPlayers();
+    if (SixScreenSwitch() && locals == 4 && (players == 5 || players == 6)) {
+        return 6u;
+    }
+    return 8u;
+}
 
 // The racers the extra screens follow, in screen order; returns how many (at most `extra`). The one
 // rule for both Activate and the archive prediction (WillBeSpectated), which runs before the race
@@ -296,8 +416,9 @@ void Activate() {
     const uint32_t screens = Memory::Read8(scenario + kScreenCount);
     const uint32_t locals = Memory::Read8(scenario + kLocalCount);
     const uint32_t gameMode = Memory::Read32(scenario + kGameMode);
-    if (gameMode != kGameModeVs || locals < 2 || screens < 2 || screens > 4) {
-        RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS with 2-4 local players)\n",
+    if (!ModeSupported(gameMode) || locals < 2 || screens < 2 || screens > 4) {
+        RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS, or battle with "
+                "MKW_EIGHT_VIEW_BATTLE=1, with 2-4 local players)\n",
                 gameMode, locals, screens);
         return;
     }
@@ -309,15 +430,31 @@ void Activate() {
         RT_LOGF("eight-view", "not applied: no racer without a screen to spectate\n");
         return;
     }
-    // CalcDimensions has layouts for 1, 2, 3-4 and (ours) 8 screens; pad 5-7 up to the 8-grid.
-    state.screens = slot > 4 ? 8u : slot;
+    // CalcDimensions has layouts for 1, 2, 3-4 and (ours) 6 and 8 screens; pad 5-7 up to the 8-grid
+    // (or 5-6 up to the 6-grid when that is the rule's count).
+    const uint32_t want = ScreensFor(screens);
+    state.screens = slot <= 4 ? slot : (want == 6 && slot <= 6 ? 6u : 8u);
     // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
     // setting it to 8 crashed DriverController::LoadBones on a table read past its end.
     Memory::Write8(scenario + kScreenCount, static_cast<uint8_t>(state.screens));
     state.active = true;
     g_state = state;
+    // The TV screens: with the six-screen switch, every screen past players 5-N's.
+    g_tvFirst = 0xFF;
+    if (SixScreenSwitch() && PadsForSpectators()) {
+        const uint32_t first = state.nativeScreens + PadSlotCount();
+        if (first < state.screens) {
+            g_tvFirst = first;
+        }
+    }
     RT_LOGF("eight-view", "race screens %u -> %u (%u local players, %u spectated CPUs)\n", screens,
             state.screens, locals, state.spectatedCount);
+    if (g_tvFirst != 0xFF) {
+        RT_LOGF("eight-view", "six-screen: %ux2 grid, screens %u-%u are TV screens (automatic camera, no HUD)%c",
+                GridColumns(), g_tvFirst + 1, state.screens, 10);
+    } else if (state.screens == 6) {
+        RT_LOGF("eight-view", "six-screen: 3x2 grid, no TV screen%c", 10);
+    }
     MakeSpectatorsLocalAtBuild();
 }
 
@@ -406,32 +543,53 @@ REGISTER_NATIVE_WRAPPER_AS(0x80531F80, Racedata_HandleRaceFinish_80531f80, "Race
 extern "C" void Racedata_IsAutoCameraSlot_80531fc8(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[4] & 0xFFu;
     MKW_GUEST_NEXT(80531FC8)(ctx);
-    if (g_state.active && screen >= g_state.nativeScreens && screen < g_state.screens) {
+    // A TV screen (MKW_EIGHT_VIEW_SIX) keeps the game's answer: its racer is a CPU, so automatic.
+    if (g_state.active && screen >= g_state.nativeScreens && screen < g_state.screens && !IsTvScreen(screen)) {
         ctx->gpr[3] = 0;
+    }
+    static bool s_tvLogged = false;
+    if (IsTvScreen(screen) && !s_tvLogged) {
+        s_tvLogged = true;
+        RT_LOGF("eight-view", "six-screen: TV screen %u camera: %s%c", screen + 1,
+                ctx->gpr[3] != 0 ? "automatic (the game's own)" : "chase (the game said not automatic)", 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80531FC8, Racedata_IsAutoCameraSlot_80531fc8, "Racedata_IsAutoCameraSlot_80531fc8");
 
-// GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens.
+// GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens and (MKW_EIGHT_VIEW_SIX)
+// a 3x2 grid for 6.
+constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen viewport is 608 x 456)
 extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[3];
     const uint32_t count = ctx->gpr[4];
-    if (count != 8) {
+    const bool six = count == 6 && g_state.active && g_state.screens == 6;
+    if (count != 8 && !six) {
         MKW_GUEST_NEXT(80566E38)(ctx);
         return;
     }
+    const uint32_t cols = six ? 3u : 4u;
     ctx->gpr[4] = 1; // full-screen layout: fills in the TV-mode width and height
     MKW_GUEST_NEXT(80566E38)(ctx);
     const int32_t index = static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
-    if (index < 0 || index >= 8) {
+    if (index < 0 || index >= static_cast<int32_t>(count)) {
         return;
     }
-    const float width = Memory::ReadFloat32(screen + kScreenWidth) / 4.0f;
+    const float total = Memory::ReadFloat32(screen + kScreenWidth);
     const float height = Memory::ReadFloat32(screen + kScreenHeight) / 2.0f;
-    Memory::WriteFloat32(screen + kScreenWidth, width);
+    const uint32_t col = static_cast<uint32_t>(index) % cols;
+    // These fields are in the screen canvas (880 wide); the game scales them to the 608-unit EFB,
+    // keeping x's fraction but cutting the width to whole units (293.33 -> 202.44 at x, 202 wide).
+    // So columns are placed by their EFB edges (CellEdge), converted back with a small margin:
+    // x lands just past its edge and the width just over its whole-unit size.
+    const float toCanvas = total / kEfbWidth;
+    const float left = CellEdge(0.0f, kEfbWidth, col);
+    const float right = CellEdge(0.0f, kEfbWidth, col + 1);
+    const bool exact = std::floor(left) == left && std::floor(right) == right;
+    const float x = exact ? (left + 0.001f) * toCanvas : left * toCanvas;
+    Memory::WriteFloat32(screen + kScreenWidth, exact ? (right - left + 0.25f) * toCanvas : (right - left) * toCanvas);
     Memory::WriteFloat32(screen + kScreenHeight, height);
-    Memory::WriteFloat32(screen + kScreenX, width * static_cast<float>(index & 3));
-    Memory::WriteFloat32(screen + kScreenY, height * static_cast<float>(index >> 2));
+    Memory::WriteFloat32(screen + kScreenX, x);
+    Memory::WriteFloat32(screen + kScreenY, height * static_cast<float>(static_cast<uint32_t>(index) / cols));
     Memory::Write16(screen + kScreenFlags, static_cast<uint16_t>(Memory::Read16(screen + kScreenFlags) | 1u));
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "GameScreen_CalcDimensions_80566e38");
@@ -538,7 +696,9 @@ extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
     const uint32_t handle = ctx->gpr[3];
     const uint32_t player = ctx->gpr[6] & 0xFFu;
     MKW_GUEST_NEXT(80576B3C)(ctx);
-    if (g_state.active && !IsLocalRacer(player)) {
+    // Spectated racers too when they are built as local players (MKW_EXP_LOCAL_AT_BUILD): their
+    // screen is hidden while Kart::Manager::__ct runs, so the game picks the LOD body for them.
+    if (g_state.active && (!IsLocalRacer(player) || IsSpectated(player))) {
         Memory::Write8(handle + 0x12, 0); // no second (owner-screen) model
         Memory::Write8(handle + 0x11, FullDetailDriver(player) ? 0 : 1);
     }
@@ -596,7 +756,7 @@ bool WillBeSpectated(uint32_t player) {
         return false;
     }
     const uint32_t scenario = RaceScenario();
-    if (scenario == 0 || Memory::Read32(scenario + kGameMode) != kGameModeVs) {
+    if (scenario == 0 || !ModeSupported(Memory::Read32(scenario + kGameMode))) {
         return false;
     }
     const uint32_t locals = Memory::Read8(scenario + kLocalCount);
@@ -626,7 +786,7 @@ int32_t FlyoverPadSlot(uint32_t player) {
         return -1;
     }
     const uint32_t scenario = RaceScenario();
-    if (scenario == 0 || Memory::Read32(scenario + kGameMode) != kGameModeVs ||
+    if (scenario == 0 || !ModeSupported(Memory::Read32(scenario + kGameMode)) ||
         Memory::Read32(scenario + kCameraMode) != 5) {
         return -1;
     }
@@ -1027,35 +1187,13 @@ extern "C" void Driver_NearestCameraDistance_80787d18(CpuContext* ctx) {
         const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_NEAR");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
-    // MKW_EXP_FLYOVER_LOG=1 (testing, audit T7a): every 2 s per racer while the race hasn't started
-    // (raceinfo +0x28 stage 0-1), the driver's detail setup and this test's answers.
-    static const bool s_flyoverLog = std::getenv("MKW_EXP_FLYOVER_LOG") != nullptr;
-    if (s_flyoverLog && IsGuestPointer(driver) && Memory::Read32(driver + 184) == clip) {
-        static std::array<uint32_t, 12> s_calls{};
-        const uint32_t link = Memory::Read32(driver);
-        const uint32_t accessor = IsGuestPointer(link) ? Memory::Read32(link) : 0;
-        const uint32_t player = IsGuestPointer(accessor) ? Memory::Read8(accessor + 0x10) : 0xFFu;
-        const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-        const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0xFFu;
-        if (player < s_calls.size() && stage <= 1 && s_calls[player]++ % 120 == 0) {
-            const uint32_t full = Memory::Read32(driver + 0xD8), low = Memory::Read32(driver + 0xDC);
-            const float limit = Memory::ReadFloat32(driver + 172);
-            RT_LOGF("eight-view",
-                    "flyover log: stage %u racer %u nearest %.0f limit %.0f far(prev) %u low %u full %u single %d "
-                    "models %08X/%08X active %d%c",
-                    stage, player + 1, ctx->fpr[1].d, limit * limit, Memory::Read8(driver + 180),
-                    Memory::Read8(driver + 168), Memory::Read8(driver + 200), FullDetailDriver(player) ? 1 : 0,
-                    IsGuestPointer(full) ? Memory::Read32(full + kModelScreenMask) : 0u,
-                    IsGuestPointer(low) ? Memory::Read32(low + kModelScreenMask) : 0u, g_state.active ? 1 : 0, 10);
-        }
-    }
     if (!s_on || !g_state.active) {
         return;
     }
-    if (IsGuestPointer(driver) && Memory::Read32(driver + 184) == clip) {
-        const uint32_t link = Memory::Read32(driver);
-        const uint32_t accessor = IsGuestPointer(link) ? Memory::Read32(link) : 0;
-        const uint32_t player = IsGuestPointer(accessor) ? Memory::Read8(accessor + 0x10) : 0xFFu;
+    const mkw::DriverController drv(driver);
+    if (drv.Valid() && drv.ClipPointer().Get() == clip) {
+        const mkw::KartParams params = drv.Pointers().Params();
+        const uint32_t player = params.Valid() ? params.PlayerIndex().Get() : 0xFFu;
         if (FullDetailDriver(player)) {
             ctx->fpr[1].d = 0.0;
             return;
@@ -1246,6 +1384,57 @@ bool IsSpectatorLakituShadow(uint32_t shadow, uint32_t screen) {
     return false;
 }
 
+// Ghost Valley 2's Boos (object b_teresa, USA ctor 0x80770128): one Boo group per local kart (kart
+// status +0x14 bit 0x2), in kart order, so group g follows screen g. The ctor sizes its group pointer
+// buffer by racedata +38 (4) and writes past it for a 5th local kart (racers 5-8 built as local
+// players). Each Boo's start (USA 0x8076F2AC) sets ModelDirector mask bit 0x10000 << group, never
+// cleared: the Boo shows only on its owner's screen. For groups 4-7 those bits are other flags, so
+// they're put back and the Boo is shown on its screen here (ModelDirector::UpdateVisibility below).
+std::vector<std::pair<uint32_t, uint32_t>> g_booModels; // ModelDirector, screen 4-7
+
+extern "C" void Obj_BTeresa_ct_80753b34(CpuContext* ctx) {
+    const uint32_t scenario = RaceScenario();
+    uint32_t locals = 0;
+    for (uint32_t i = 0; g_state.active && scenario != 0 && i < kPlayerCount; ++i) {
+        locals += IsLocalRacer(i) ? 1u : 0u;
+    }
+    const uint32_t racedata = Racedata();
+    const uint8_t count = racedata != 0 ? Memory::Read8(racedata + 38) : 0;
+    if (locals <= count || locals > 8) {
+        MKW_GUEST_NEXT(80753B34)(ctx);
+        return;
+    }
+    Memory::Write8(racedata + 38, static_cast<uint8_t>(locals));
+    MKW_GUEST_NEXT(80753B34)(ctx);
+    Memory::Write8(racedata + 38, count);
+    RT_LOGF("eight-view", "Boos: groups made for %u local karts (local count %u for the call)%c", locals, locals, 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80753B34, Obj_BTeresa_ct_80753b34, "Obj_BTeresa_ct_80753b34");
+
+// A Boo's start (this +8 ModelDirector, +192 group = screen). Reached through a vtable: LocalBuild.ps1.
+extern "C" void Obj_BTeresaBoo_Start_80752cb8(CpuContext* ctx) {
+    const uint32_t boo = ctx->gpr[3];
+    const uint32_t screen = Memory::Read32(boo + 192);
+    const uint32_t md = Memory::Read32(boo + 8);
+    if (!g_state.active || screen < 4 || screen >= 8 || !IsGuestPointer(md)) {
+        MKW_GUEST_NEXT(80752CB8)(ctx);
+        return;
+    }
+    const uint32_t before = Memory::Read32(md + kModelScreenMask);
+    MKW_GUEST_NEXT(80752CB8)(ctx);
+    const uint32_t after = Memory::Read32(md + kModelScreenMask);
+    Memory::Write32(md + kModelScreenMask, (after & ~0x00FF0000u) | (before & 0x00FF0000u));
+    bool known = false;
+    for (const auto& [model, owner] : g_booModels) {
+        known |= model == md;
+    }
+    if (!known) {
+        g_booModels.emplace_back(md, screen);
+        RT_LOGF("eight-view", "Boos: a Boo started on screen %u (%zu so far)%c", screen + 1, g_booModels.size(), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80752CB8, Obj_BTeresaBoo_Start_80752cb8, "Obj_BTeresaBoo_Start_80752cb8");
+
 bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show); // with the POW code below
 bool GessoSpectatorVisibility(uint32_t md, uint32_t screen, bool& show); // with the Blooper code below
 
@@ -1270,6 +1459,18 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
     if (g_state.active && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8) {
         const uint32_t md = ctx->gpr[3];
         const uint32_t screen = ctx->gpr[4];
+        for (const auto& [model, owner] : g_booModels) {
+            if (model != md) {
+                continue;
+            }
+            // A screens 5-8 Boo: on its own screen (checked as screen 0 with bit 16 set), hidden elsewhere.
+            const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+            Memory::Write32(md + kModelScreenMask, owner == screen ? (flags | 0x10000u) : (flags & ~0x10000u));
+            ctx->gpr[4] = 0;
+            MKW_GUEST_NEXT(8055CC0C)(ctx);
+            Memory::Write32(md + kModelScreenMask, flags);
+            return;
+        }
         for (const auto& [model, owner] : g_spectatorLakituModels) {
             if (model != md) {
                 continue;
@@ -1481,6 +1682,33 @@ extern "C" void Item_PowMgr_ct_807b1d18(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B1D18, Item_PowMgr_ct_807b1d18, "Item_PowMgr_ct_807b1d18");
 
+// Coin Runners coin manager (no MAP names; docs/8-player/24-battle-mode.md). Its init (USA
+// 0x8086E778) copies the race screen count to +8100, and the coin builder (USA 0x8086ED74) then
+// makes one 2D coin-stack object per screen into a four-entry array at +8104: with 8 screens it
+// wrote four pointers past it. Built for 4 screens; screens 5-8 get no 2D coin stack for now.
+extern "C" void CoinMgr_Init_8087b4d0(CpuContext* ctx) {
+    const uint32_t mgr = ctx->gpr[3];
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(8087B4D0)(ctx); });
+    if (g_state.active && IsGuestPointer(mgr) && Memory::Read32(RaceScenario() + kGameMode) == kGameModeBattle) {
+        RT_LOGF("eight-view", "coin manager: per-screen 2D coin stacks for %u screens (race has %u)%c",
+                Memory::Read8(mgr + 8100), g_state.screens, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8087B4D0, CoinMgr_Init_8087b4d0, "CoinMgr_Init_8087b4d0");
+
+// Coin object init (USA 0x8086D654) and the per-screen 2D coin stack (USA 0x808843D4) read tables
+// indexed by screen count - 1 with four entries: 8 read past them (e.g. a range of 4000 instead of
+// 20000). Answered with the 4-screen values.
+extern "C" void Coin_Init_8087a3ac(CpuContext* ctx) {
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(8087A3AC)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8087A3AC, Coin_Init_8087a3ac, "Coin_Init_8087a3ac");
+
+extern "C" void CoinStack2D_80888804(CpuContext* ctx) {
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(80888804)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80888804, CoinStack2D_80888804, "CoinStack2D_80888804");
+
 namespace {
 void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr); // with the audio code below
 } // namespace
@@ -1545,7 +1773,6 @@ constexpr uint32_t kCtrlChildren = 0x68; // UIControl: ControlGroup of child con
 // half), away from the minimap in the middle. Rank, lap and item are drawn a little larger than
 // half size so they stay readable. Margins come from the 4-player layout (rank 86 units from a
 // left quadrant's edge and 61 from a right one's, lap 91/66, item window 66).
-constexpr float kCellScale = 0.5f;    // positions: cell width / quadrant width
 constexpr float kElementScale = 0.62f; // size of rank, lap and item relative to the 4-player HUD
 constexpr float kRankFromLeft = 86.0f;
 constexpr float kRankFromRight = 61.0f;
@@ -1555,6 +1782,16 @@ constexpr float kItemFromSide = 70.0f;
 constexpr float kRankFromBottom = 105.0f;
 constexpr float kLapFromBottom = 32.0f;
 constexpr float kItemFromTop = 70.0f;
+// Battle (no rank or lap): the balloon / coin count (CtrlRacePoint) takes the place's corner, 88
+// units from the side as in the 4-player layout (x -350 in a 438-wide quadrant); its "+1 / -1"
+// pop-up (BattleAddPoint) sits 142 units further in and 45 up, also as in the 4-player layout.
+constexpr float kPointFromSide = 88.0f;
+constexpr float kPointFromBottom = 60.0f;
+constexpr float kAddPointIn = 142.0f;
+constexpr float kAddPointUp = 45.0f;
+// Size of rank, lap and item: kElementScale in 4x2, larger in 3x2's wider cells.
+constexpr float kElementScaleSix = 0.72f;
+float ElementScale() { return GridColumns() == 3 ? kElementScaleSix : kElementScale; }
 
 struct HudControl {
     uint32_t ctrl = 0;
@@ -1562,13 +1799,27 @@ struct HudControl {
     int32_t owner = -1; // HUD slot whose cell the control belongs in, -1 for shared controls
 };
 
+// The TV timing tower (see BuildTower below): 12 result rows, HudControl owner kTowerOwner.
+constexpr uint32_t kTowerRows = 12;
+constexpr int32_t kTowerOwner = -2;
+uint32_t TowerRow(uint32_t i); // below; 0 when the tower isn't built
+uint32_t TowerCaptionRow(uint32_t i); // below; the lower third's rows
+uint32_t g_captionSlide = 0xFFFFFFFFu; // race steps since the TV shot began (UpdateTvBoard); slides the caption
+std::array<float, 4> g_efbFrame{};     // the whole frame in EFB units (x, y, w, h), from DrawSharedHud
+uint32_t TowerReplayScreen();          // below: the control that shows replays, 0 if none
+// The tower's motion (LayoutTower): each row's slot (0 = top, fractional while gliding) and opacity.
+std::array<float, kTowerRows> g_towerSlot{};
+std::array<float, kTowerRows> g_towerFade{};
+float TowerSlot(uint32_t i) { return i < kTowerRows ? g_towerSlot[i] : 0.0f; }
+float TowerFade(uint32_t i) { return i < kTowerRows ? g_towerFade[i] : 1.0f; }
+
 bool g_hudBuild = false;
 uint32_t g_hudBuildLocals = 0;
 int32_t g_hudBuildSlot = -1; // slot of the per-player control group being built
 uint32_t g_hudPage = 0;      // Pages::RaceHUD instance the controls belong to
 std::vector<HudControl> g_hudControls;
 
-bool HudForSpectators() { return g_state.active && g_state.screens == 8 && g_state.spectatedCount > 0; }
+bool HudForSpectators() { return g_state.active && g_state.screens > 4 && g_state.spectatedCount > 0; }
 
 // The human slot whose layout variant (and so quadrant) a slot's controls use.
 uint32_t QuadrantOf(uint32_t slot) {
@@ -1576,6 +1827,11 @@ uint32_t QuadrantOf(uint32_t slot) {
 }
 
 bool IsSlotFormat(const std::string& fmt) { return fmt.size() > 6 && fmt.compare(fmt.size() - 6, 6, "_%d_%d") == 0; }
+// A per-player control's variant name: "CtrlRace<Name>_%d_%d", and battle's "+1 / -1" pop-up
+// "BattleAddPoint_%d_%d" (CtrlRaceBattleAddPoint), built in the same per-slot loop.
+bool IsPerPlayerFormat(const std::string& fmt) {
+    return IsSlotFormat(fmt) && (fmt.rfind("CtrlRace", 0) == 0 || fmt.rfind("BattleAddPoint", 0) == 0);
+}
 
 std::string ReadGuestString(uint32_t address, uint32_t max = 48) {
     std::string out;
@@ -1597,7 +1853,7 @@ void WithHudLocalsRaised(bool build, Fn&& fn) {
         return;
     }
     const uint8_t saved = Memory::Read8(scenario + kLocalCount);
-    Memory::Write8(scenario + kLocalCount, static_cast<uint8_t>(g_state.nativeScreens + g_state.spectatedCount));
+    Memory::Write8(scenario + kLocalCount, static_cast<uint8_t>(HudSlots()));
     if (build) {
         g_hudControls.clear();
         g_hudBuild = true;
@@ -1609,7 +1865,7 @@ void WithHudLocalsRaised(bool build, Fn&& fn) {
     Memory::Write8(scenario + kLocalCount, saved);
     if (build) {
         RT_LOGF("eight-view", "race HUD built for %u slots (%zu controls)\n",
-                g_state.nativeScreens + g_state.spectatedCount, g_hudControls.size());
+                HudSlots(), g_hudControls.size());
     }
 }
 
@@ -1677,11 +1933,15 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     const bool rank = name.rfind("CtrlRaceRankNum", 0) == 0;
     const bool lap = name.rfind("CtrlRaceLap", 0) == 0;
     const bool item = name.rfind("CtrlRaceItemWindow", 0) == 0;
-    if (!rank && !lap && !item) {
+    const bool point = name.rfind("CtrlRacePoint", 0) == 0;
+    const bool addPoint = name.rfind("BattleAddPoint", 0) == 0;
+    if (!rank && !lap && !item && !point && !addPoint) {
         return;
     }
-    const float k = kCellScale;
-    const bool leftHalf = (screen & 3u) < 2;
+    const float k = CellScale();
+    // 4x2: the cell's outer side. 3x2: the left side in every cell (user playtest Dec 1, 2026: the
+    // right column should match the others).
+    const bool leftHalf = GridColumns() == 3 || ColumnSide(screen) < 0;
     const float left = cell.x;
     const float right = cell.x + cell.w;
     const float top = cell.top;
@@ -1694,14 +1954,18 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     } else if (lap) {
         x = leftHalf ? left + kLapFromLeft * k : right - kLapFromRight * k;
         y = bottom + kLapFromBottom * k;
+    } else if (point || addPoint) {
+        const float side = kPointFromSide + (addPoint ? kAddPointIn : 0.0f);
+        x = leftHalf ? left + side * k : right - side * k;
+        y = bottom + (kPointFromBottom + (addPoint ? kAddPointUp : 0.0f)) * k;
     } else {
         x = leftHalf ? left + kItemFromSide * k : right - kItemFromSide * k;
         y = top - kItemFromTop * k;
     }
     Memory::WriteFloat32(pane + kPaneTrans, x);
     Memory::WriteFloat32(pane + kPaneTrans + 4, y);
-    // PlaceInCell already scaled the pane by kCellScale; enlarge to kElementScale.
-    const float grow = kElementScale / kCellScale;
+    // PlaceInCell already scaled the pane by the cell scale; enlarge to the element scale.
+    const float grow = ElementScale() / k;
     Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * grow);
     Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * grow);
 }
@@ -1712,6 +1976,43 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
 uint32_t g_countdownSteps = 0;
 constexpr uint32_t kGoSteps = 90;
 
+// A tower row keeps only its left part: position, character face and name (the results row is
+// 600 units wide, with the finish time and points on the right). The bar and highlight panes are
+// shortened to that part; time and points are hidden. Our own controls, so set every frame.
+constexpr float kTowerRowLeft = -305.0f;  // left edge of the row's content (the "position" pane)
+// Right end of the trimmed row: past the longest names ("Koopa Troopa", "Donkey Kong"), which the
+// centred name pane (x -116.6, 166 wide) lets run to about +48 (user playtest Dec 2, 2026: the bars
+// stopped before the text at -20).
+constexpr float kTowerRowRight = 60.0f;
+constexpr float kTowerLineLeft = -297.9f; // the separator "line" is anchored at its left edge
+// The caption title's text box width, in its own units: the caption rows' width (kTowerRowRight -
+// kTowerRowLeft at the row scale kc) over the title scale (a row's 34-unit height x 1.4 / the text's 52).
+constexpr float kTitleBoxWidth = (60.0f + 305.0f) * 52.0f / (34.0f * 1.4f);
+void TrimTowerRow(uint32_t root) {
+    const uint32_t row = FindChildPane(root, "ranking_null");
+    if (row == 0) {
+        return;
+    }
+    for (const char* name : {"grade", "select_base", "select_gold_01", "select_gold_02", "team_color_c",
+                             "hight_light"}) {
+        const uint32_t p = FindChildPane(row, name);
+        if (p != 0) {
+            Memory::WriteFloat32(p + kPaneTrans, (kTowerRowLeft + kTowerRowRight) * 0.5f);
+            Memory::WriteFloat32(p + 0x4C, kTowerRowRight - kTowerRowLeft);
+        }
+    }
+    if (const uint32_t line = FindChildPane(row, "line"); line != 0) {
+        Memory::WriteFloat32(line + kPaneTrans, kTowerLineLeft);
+        Memory::WriteFloat32(line + 0x4C, kTowerRowRight - kTowerLineLeft);
+    }
+    for (const char* name : {"time", "get_point", "total_score", "total_point", "handle_text"}) {
+        const uint32_t p = FindChildPane(row, name);
+        if (p != 0) {
+            Memory::Write8(p + 0xBB, Memory::Read8(p + 0xBB) & ~0x01u); // not visible
+        }
+    }
+}
+
 // Draws the HUD page's shared layer with every per-player control in its own cell.
 void DrawSharedHud(CpuContext* ctx) {
     const uint32_t pass = ctx->gpr[4];
@@ -1721,14 +2022,53 @@ void DrawSharedHud(CpuContext* ctx) {
     const auto quadrant = [&](uint32_t q) {
         return Rect{(q & 1u) ? 0.0f : -halfW, (q < 2) ? halfH : 0.0f, halfW, halfH};
     };
+    const float cellW = 2.0f * halfW / static_cast<float>(GridColumns());
     const auto cell = [&](uint32_t s) {
-        return Rect{-halfW + static_cast<float>(s & 3u) * halfW / 2.0f, (s < 4) ? halfH : 0.0f, halfW / 2.0f, halfH};
+        return Rect{-halfW + static_cast<float>(GridColumn(s)) * cellW, GridRow(s) == 0 ? halfH : 0.0f, cellW, halfH};
+    };
+    // The minimap: shrunk around the screen centre, as in Mario Kart 8 Deluxe's split screens (user
+    // playtest Dec 1, 2026: not in the TV cell). Smaller in the 3-column layout.
+    const float mapScale = GridColumns() == 3 ? 0.5f : kMapScale;
+    const auto moveMap = [&](uint32_t p) {
+        ScaleAboutOrigin(p, mapScale);
     };
 
     struct Saved {
         uint32_t pane;
         float v[4];
     };
+    // The TV tower's rows keep their layout's spacing (row 1 to row 12), shrunk to a share of the TV
+    // cell's height and moved so row 1 sits at a point in the cell. Fractions of the cell, overridable
+    // for tuning: MKW_EIGHT_VIEW_TV_TOWER_X / _Y (row 1's root pane) and _H (row 1 to 12).
+    const auto towerSetting = [](const char* name, float fallback) {
+        const char* v = std::getenv(name);
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : fallback;
+    };
+    // X: the rows' left edge; Y: row 1's top; H: rows 1 to 12, all as fractions of the cell.
+    static const float s_towerX = towerSetting("MKW_EIGHT_VIEW_TV_TOWER_X", 0.02f);
+    static const float s_towerY = towerSetting("MKW_EIGHT_VIEW_TV_TOWER_Y", 0.05f);
+    static const float s_towerH = towerSetting("MKW_EIGHT_VIEW_TV_TOWER_H", 0.64f);
+    bool tower = false;
+    float towerK = 0.0f, towerX0 = 0.0f, towerY0 = 0.0f, towerAx = 0.0f, towerAy = 0.0f, towerPitch = 0.0f;
+    if (TowerRow(0) != 0 && TowerRow(kTowerRows - 1) != 0 && g_tvFirst < g_state.screens) {
+        const uint32_t first = Memory::Read32(TowerRow(0) + kCtrlRootPane);
+        const uint32_t last = Memory::Read32(TowerRow(kTowerRows - 1) + kCtrlRootPane);
+        if (first != 0 && last != 0) {
+            towerX0 = Memory::ReadFloat32(first + kPaneTrans);
+            towerY0 = Memory::ReadFloat32(first + kPaneTrans + 4);
+            const float span = std::fabs(towerY0 - Memory::ReadFloat32(last + kPaneTrans + 4));
+            const Rect tv = cell(g_tvFirst);
+            // Row 1's root is at the row's centre line; a row is span / 11 tall and, trimmed
+            // (TrimTowerRow), starts kTowerRowLeft units left of its root.
+            const float pitch = span / static_cast<float>(kTowerRows - 1);
+            towerPitch = pitch;
+            towerK = span > 1.0f ? tv.h * s_towerH / (span + pitch) : 0.3f;
+            towerAx = tv.x + tv.w * s_towerX - kTowerRowLeft * towerK;
+            towerAy = tv.top - tv.h * s_towerY - pitch * 0.5f * towerK;
+            tower = true;
+        }
+    }
+
     std::vector<Saved> saved;
     saved.reserve(g_hudControls.size());
     for (const HudControl& c : g_hudControls) {
@@ -1737,6 +2077,135 @@ void DrawSharedHud(CpuContext* ctx) {
         }
         const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
         if (pane == 0) {
+            continue;
+        }
+        if (c.owner == kTowerOwner) {
+            if (!tower) {
+                continue;
+            }
+            if (c.name == "replayscreen") {
+                const Rect tvc = cell(g_tvFirst);
+                saved.push_back({pane,
+                                 {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+                Memory::WriteFloat32(pane + kPaneTrans, tvc.x + tvc.w * 0.5f);
+                Memory::WriteFloat32(pane + kPaneTrans + 4, tvc.top - tvc.h * 0.5f);
+                Memory::WriteFloat32(pane + kPaneScale, 1.0f);
+                Memory::WriteFloat32(pane + kPaneScale + 4, 1.0f);
+                if (const uint32_t row = FindChildPane(pane, "ranking_null"); row != 0) {
+                    Memory::WriteFloat32(row + kPaneTrans, 0.0f);
+                    Memory::WriteFloat32(row + kPaneTrans + 4, 0.0f);
+                    // Only the picture: every other pane of the row is hidden.
+                    const uint32_t head = row + 0x14;
+                    uint32_t node = Memory::Read32(head);
+                    for (uint32_t i = 0; i < Memory::Read32(row + 0x10) && i < 40 && node != head && IsGuestPointer(node); ++i) {
+                        const uint32_t child = node - 4;
+                        const bool keep = ReadGuestString(child + 0xBC, 16) == "chara_icon_null";
+                        Memory::Write8(child + 0xBB, keep ? (Memory::Read8(child + 0xBB) | 1u) : (Memory::Read8(child + 0xBB) & ~1u));
+                        node = Memory::Read32(node);
+                    }
+                    if (const uint32_t iconNull = FindChildPane(row, "chara_icon_null"); iconNull != 0) {
+                        Memory::WriteFloat32(iconNull + kPaneTrans, 0.0f);
+                        Memory::WriteFloat32(iconNull + kPaneTrans + 4, 0.0f);
+                        Memory::WriteFloat32(iconNull + kPaneScale, 1.0f);
+                        Memory::WriteFloat32(iconNull + kPaneScale + 4, 1.0f);
+                        if (const uint32_t shadow = FindChildPane(iconNull, "chara_icon_sha"); shadow != 0) {
+                            Memory::Write8(shadow + 0xBB, Memory::Read8(shadow + 0xBB) & ~1u);
+                        }
+                        if (const uint32_t icon = FindChildPane(iconNull, "chara_icon"); icon != 0) {
+                            Memory::WriteFloat32(icon + kPaneTrans, 0.0f);
+                            Memory::WriteFloat32(icon + kPaneTrans + 4, 0.0f);
+                            Memory::WriteFloat32(icon + kPaneScale, 1.0f);
+                            Memory::WriteFloat32(icon + kPaneScale + 4, 1.0f);
+                            Memory::WriteFloat32(icon + 0x4C, tvc.w);
+                            Memory::WriteFloat32(icon + 0x50, tvc.h);
+                            Memory::Write8(icon + 0xB8, 255);
+                        }
+                    }
+                }
+                continue;
+            }
+            const bool caption0 = c.name == "caption0", caption1 = c.name == "caption1", title = c.name == "title";
+            if (caption0 || caption1 || title) {
+                // The lower third, bottom left of the TV cell: one row (a solo shot) or two (a fight, ahead
+                // first) a little larger than the tower's, the title above them in the LIVE text's style.
+                // It slides in from the left over 14 steps, holds, and slides out (g_captionSlide).
+                const Rect tvc = cell(g_tvFirst);
+                const float pitchUnits = 34.0f;      // a result row's height (rows 1-12 span 374 units)
+                const float kc = towerK * 1.25f;     // row scale
+                const float rowH = pitchUnits * kc;
+                const float margin = tvc.h * 0.04f;
+                const bool two = TowerCaptionRow(1) != 0 && Memory::Read8(TowerCaptionRow(1) + 0x80) == 0;
+                const float bottom = tvc.top - tvc.h;
+                const float row1Y = bottom + margin + rowH * 0.5f;         // the lower row
+                const float topRowY = two ? row1Y + rowH : row1Y;           // the upper (or only) row
+                const float t = static_cast<float>(g_captionSlide);
+                float show = 1.0f;
+                if (t < 14.0f) {
+                    show = t / 14.0f;
+                } else if (t > 284.0f) {
+                    show = std::max(0.0f, 1.0f - (t - 284.0f) / 14.0f);
+                }
+                show = 1.0f - (1.0f - show) * (1.0f - show) * (1.0f - show); // ease out
+                const float slide = -(1.0f - show) * tvc.w;
+                saved.push_back({pane,
+                                 {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+                if (title) {
+                    constexpr float kTextH = 52.0f; // the LIVE layout's text pane ("menu_text", 220 x 52)
+                    const float kt = rowH * 1.4f / kTextH;
+                    // Centred over the rows, its text box widened to their width: the LIVE layout's 220
+                    // units clipped longer titles ("BIGGEST CO...", user test Dec 2, 2026).
+                    const float rowsWidth = (kTowerRowRight - kTowerRowLeft) * kc;
+                    if (const uint32_t text = FindChildPane(pane, "menu_text"); text != 0) {
+                        Memory::WriteFloat32(text + 0x4C, kTitleBoxWidth); // = rowsWidth / kt
+                    }
+                    Memory::WriteFloat32(pane + kPaneTrans, tvc.x + margin + rowsWidth * 0.5f + slide);
+                    Memory::WriteFloat32(pane + kPaneTrans + 4, topRowY + rowH * 0.5f + kTextH * 0.5f * kt);
+                    Memory::WriteFloat32(pane + kPaneScale, kt);
+                    Memory::WriteFloat32(pane + kPaneScale + 4, kt);
+                } else {
+                    Memory::WriteFloat32(pane + kPaneTrans, tvc.x + margin - kTowerRowLeft * kc + slide);
+                    Memory::WriteFloat32(pane + kPaneTrans + 4, caption0 ? topRowY : row1Y);
+                    Memory::WriteFloat32(pane + kPaneScale, kc);
+                    Memory::WriteFloat32(pane + kPaneScale + 4, kc);
+                    TrimTowerRow(pane);
+                }
+                continue;
+            }
+            if (c.name == "live") {
+                // The LIVE graphic (one text pane, "menu_text", 220 x 52 units) sits at the full screen's top
+                // left in Live View; here it goes in the TV cell's top-right corner, its height
+                // MKW_EIGHT_VIEW_TV_LIVE_SCALE (default 0.1) of the cell's.
+                static const float s_liveH = towerSetting("MKW_EIGHT_VIEW_TV_LIVE_SCALE", 0.10f);
+                constexpr float kLiveW = 220.0f, kLiveH = 52.0f;
+                const Rect tvc = cell(g_tvFirst);
+                const float k = tvc.h * s_liveH / kLiveH;
+                const float margin = tvc.h * 0.03f;
+                saved.push_back({pane,
+                                 {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+                Memory::WriteFloat32(pane + kPaneTrans, tvc.x + tvc.w - margin - kLiveW * 0.5f * k);
+                Memory::WriteFloat32(pane + kPaneTrans + 4, tvc.top - margin - kLiveH * 0.5f * k);
+                Memory::WriteFloat32(pane + kPaneScale, k);
+                Memory::WriteFloat32(pane + kPaneScale + 4, k);
+                continue;
+            }
+            saved.push_back({pane,
+                             {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
+                              Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+            // Row i (position i + 1) sits in its slot (TowerSlot: glides between slots as the tower
+            // collapses to the leaders and the karts in the shot), with its fade as the pane's alpha.
+            uint32_t rowIndex = 0;
+            while (rowIndex < kTowerRows && TowerRow(rowIndex) != c.ctrl) {
+                ++rowIndex;
+            }
+            Memory::WriteFloat32(pane + kPaneTrans, towerAx + (Memory::ReadFloat32(pane + kPaneTrans) - towerX0) * towerK);
+            Memory::WriteFloat32(pane + kPaneTrans + 4, towerAy - TowerSlot(rowIndex) * towerPitch * towerK);
+            Memory::Write8(pane + 0xB8, static_cast<uint8_t>(std::lround(TowerFade(rowIndex) * 255.0f)));
+            Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * towerK);
+            Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * towerK);
+            TrimTowerRow(pane);
             continue;
         }
         const bool isMap = c.name.rfind("map_", 0) == 0;
@@ -1748,7 +2217,7 @@ void DrawSharedHud(CpuContext* ctx) {
                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}};
         saved.push_back(s);
         if (isMap) {
-            ScaleAboutOrigin(pane, kMapScale);
+            moveMap(pane);
             // Like the rank and lap, the map slides in by animating its "race_null" child (parked
             // 360 units down before the countdown). Shrunk with the map, that parked spot was
             // partly on screen, so its offset keeps the 4-player size.
@@ -1758,7 +2227,12 @@ void DrawSharedHud(CpuContext* ctx) {
                                  {Memory::ReadFloat32(slide + kPaneTrans), Memory::ReadFloat32(slide + kPaneTrans + 4),
                                   Memory::ReadFloat32(slide + kPaneScale),
                                   Memory::ReadFloat32(slide + kPaneScale + 4)}});
-                Memory::WriteFloat32(slide + kPaneTrans + 4, Memory::ReadFloat32(slide + kPaneTrans + 4) / kMapScale);
+                // A little further than the 4-player distance: at the 3x2 size the parked map's top
+                // still peeked out at the bottom before the start (user playtest Dec 1, 2026). The
+                // slide ends at 0, so only the parked spot and the slide-in path move.
+                constexpr float kMapParkExtra = 1.3f;
+                Memory::WriteFloat32(slide + kPaneTrans + 4,
+                                     Memory::ReadFloat32(slide + kPaneTrans + 4) * kMapParkExtra / mapScale);
             }
             const uint32_t group = c.ctrl + kCtrlChildren;
             const uint32_t data = Memory::Read32(group);
@@ -1774,13 +2248,22 @@ void DrawSharedHud(CpuContext* ctx) {
                                   Memory::ReadFloat32(childPane + kPaneTrans + 4),
                                   Memory::ReadFloat32(childPane + kPaneScale),
                                   Memory::ReadFloat32(childPane + kPaneScale + 4)}});
-                ScaleAboutOrigin(childPane, kMapScale);
+                // The icons are controls of their own placed in the same layer units as the map, so
+                // they are scaled and moved with it. One parked below the screen before the start
+                // stays where it is: scaled toward the centre, it peeked out at the bottom (user
+                // playtest Dec 1, 2026).
+                const float parkedY = Memory::ReadFloat32(childPane + kPaneTrans + 4);
+                moveMap(childPane);
+                if (parkedY < -halfH) {
+                    // Twice as far: at its own distance the icon's highlight cone still showed.
+                    Memory::WriteFloat32(childPane + kPaneTrans + 4, parkedY * 2.0f);
+                }
             }
         } else {
             const uint32_t owner = static_cast<uint32_t>(c.owner);
             const Rect q = quadrant(QuadrantOf(owner));
             const Rect cl = cell(owner);
-            PlaceInCell(pane, q, cl, 0.5f);
+            PlaceInCell(pane, q, cl, CellScale());
             PlaceOuterEdge(pane, c.name, cl, owner);
             // The rank, lap and item window slide in and out by animating their "race_null"
             // child (parked 360 units up before the countdown, and for an empty item window).
@@ -1801,7 +2284,7 @@ void DrawSharedHud(CpuContext* ctx) {
                 const float margin = s.v[1] + kParkedSlide * scaleBefore - q.top; // above the quadrant
                 const float yAfter = Memory::ReadFloat32(pane + kPaneTrans + 4);
                 const float fy = std::max(0.0f, (cl.top + margin - yAfter) / (kParkedSlide * scaleAfter));
-                const float fx = scaleBefore / scaleAfter * kCellScale;
+                const float fx = scaleBefore / scaleAfter * CellScale();
                 Memory::WriteFloat32(slide + kPaneTrans, Memory::ReadFloat32(slide + kPaneTrans) * fx);
                 Memory::WriteFloat32(slide + kPaneTrans + 4, Memory::ReadFloat32(slide + kPaneTrans + 4) * fy);
             }
@@ -1822,6 +2305,7 @@ void DrawSharedHud(CpuContext* ctx) {
     const float vy = g_viewportState[1];
     const float vw = g_viewportState[2];
     const float vh = g_viewportState[3];
+    g_efbFrame = {vx, vy, vw, vh};
     const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
     std::vector<uint8_t> hidden(g_hudControls.size());
     for (size_t i = 0; i < g_hudControls.size(); ++i) {
@@ -1863,7 +2347,7 @@ void DrawSharedHud(CpuContext* ctx) {
                 Memory::WriteFloat32(pane + kPaneTrans + 4, sv.v[1]);
                 Memory::WriteFloat32(pane + kPaneScale, sv.v[2]);
                 Memory::WriteFloat32(pane + kPaneScale + 4, sv.v[3]);
-                PlaceInCell(pane, quadrant(static_cast<uint32_t>(from)), cell(screen), 0.5f);
+                PlaceInCell(pane, quadrant(static_cast<uint32_t>(from)), cell(screen), CellScale());
                 PlaceOuterEdge(pane, c.name, cell(screen), screen);
                 any = true;
             }
@@ -1875,15 +2359,31 @@ void DrawSharedHud(CpuContext* ctx) {
         }
     };
     for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
-        const float cw = vw / 4.0f;
+        if (IsTvScreen(screen)) {
+            continue; // no HUD of its own
+        }
+        const float cw = vw / static_cast<float>(GridColumns());
         const float ch = vh / 2.0f;
-        GX__SetScissor_80173430(static_cast<uint32_t>(vx + (screen & 3u) * cw + 0.5f),
-                                static_cast<uint32_t>(vy + (screen >> 2) * ch + 0.5f), static_cast<uint32_t>(cw + 0.5f),
+        const float cl = CellEdge(vx, vw, GridColumn(screen));
+        GX__SetScissor_80173430(static_cast<uint32_t>(cl + 0.5f),
+                                static_cast<uint32_t>(vy + GridRow(screen) * ch + 0.5f),
+                                static_cast<uint32_t>(CellEdge(vx, vw, GridColumn(screen) + 1) - cl + 0.5f),
                                 static_cast<uint32_t>(ch + 0.5f));
         drawWith(static_cast<int32_t>(screen));
         if (screen >= g_state.nativeScreens && countdownRunning) {
             drawBorrowedCountdown(screen);
         }
+    }
+    // The TV cell has no HUD of its own; it gets the tower's rows, clipped to the cell.
+    if (tower) {
+        const float cw = vw / static_cast<float>(GridColumns());
+        const float ch = vh / 2.0f;
+        const float cl = CellEdge(vx, vw, GridColumn(g_tvFirst));
+        GX__SetScissor_80173430(static_cast<uint32_t>(cl + 0.5f),
+                                static_cast<uint32_t>(vy + GridRow(g_tvFirst) * ch + 0.5f),
+                                static_cast<uint32_t>(CellEdge(vx, vw, GridColumn(g_tvFirst) + 1) - cl + 0.5f),
+                                static_cast<uint32_t>(ch + 0.5f));
+        drawWith(kTowerOwner);
     }
     GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
                             static_cast<uint32_t>(sh));
@@ -1976,15 +2476,377 @@ void ClearHudControls() {
     ResetDivider();
 }
 
+// ---- TV timing tower: the results screen's rows on the race HUD (docs/8-player/22) ------------
+// The game's own standings row, CtrlRaceResult (result/ctrl/ResultVS.brctr in Race.szs: position,
+// character face, name, player-coloured highlight), built 12 times on the race HUD page the way
+// Pages::GPVSLeaderboardUpdate::OnInit (USA 0x80859D50) builds them on the results page, filled from
+// the standings with the game's CtrlRaceResult::Fill / FillName (as its FillRows, USA 0x8085A1C8) and
+// drawn shrunk into the TV cell. MKW_EIGHT_VIEW_TV_TOWER=0 leaves it out.
+namespace {
+constexpr uint32_t kResultRowSize = 408;   // GPVSLeaderboardUpdate::OnInit: new(408)
+constexpr uint32_t kResultRowNumber = 372; // u8, 1-based: the row's layout variant (CtrlRaceResult::Load)
+constexpr uint32_t kResultRowFlag = 380;   // u8, 0 (as OnInit)
+constexpr uint32_t kResultRowTally = 384;  // f32 points count-up (CtrlRaceResult::OnUpdate); 0: none
+constexpr uint32_t kResultRowExtra = 404;  // u32, 0 (as OnInit)
+constexpr uint32_t kCtrlHidden = 0x80;     // u8, UIControl: not drawn
+uint32_t g_towerBase = 0;                  // first control index of the tower in the HUD page, 0 if none
+std::array<uint32_t, kTowerRows> g_towerRows{};
+std::array<int32_t, kTowerRows> g_towerShown{}; // racer each row was last filled with, -1 none
+constexpr uint32_t kLiveSize = 408; // RaceHUD::InitCtrlRaceBase: new(408) for CtrlRaceLive
+uint32_t g_liveVtable = 0;          // CtrlRaceLive's vtable when found (LiveVtable), else 0
+uint32_t g_towerLive = 0;           // the built CtrlRaceLive control
+uint32_t g_replayScreen = 0;        // the result row used as the replay screen
+// Replay rings (see "Instant replays" with the TV director): sizes, and the block keying the copies.
+constexpr uint32_t kHotSlots = 2;            // players recorded at once
+constexpr uint32_t kRingFrames = 70;         // 2.3 s at 30 copies a second
+uint32_t g_ringBlock = 0;                    // guest memory for the ring copies, one copy's size per slot
+uint32_t g_ringStride = 0;                   // bytes per slot (a copy's GX size: RGBA8 4x4 tiles, 64 bytes each)
+uint32_t g_ringSlots = 0;                    // hot players the block holds rings for (kHotSlots, or 1)
+constexpr uint32_t kCaptionRows = 2;         // the lower third's rows: the karts in the TV shot
+std::array<uint32_t, kCaptionRows> g_captionRows{};
+std::array<int32_t, kCaptionRows> g_captionShown{-1, -1}; // racer each was last filled with
+uint32_t g_captionTitle = 0;                 // a second CtrlRaceLive: the caption's title text
+const char* g_captionTitleText = nullptr;    // the title it shows
+const char* const kCaptionTitleKeep = "";    // FillCaption: show the title as it is (set by SetCaptionTitleMessage)
+
+// CtrlRaceLive's vtable has no entry in guest_versions.inc, but it follows CtrlRaceLiveMessage's
+// (PAL 0x808D3CC8, USA 0x808D52D8) at +0x54 in both builds read (USA 0x808D532C). Checked before
+// use: in PAL and USA alike, CtrlRaceLive's initLayout (vtable +80) sits 0x88 bytes before
+// CtrlRaceLiveMessage's (PAL 0x807EFA00 / 0x807EFA88, USA 0x808425DC / 0x80842664).
+uint32_t LiveVtable() {
+    const uint32_t message = MKW_GADDR(808D3CC8);
+    const uint32_t live = message + 0x54;
+    const uint32_t messageInit = Memory::Read32(message + 80);
+    const uint32_t liveInit = Memory::Read32(live + 80);
+    const bool ok = IsGuestPointer(messageInit) && liveInit + 0x88 == messageInit;
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "TV tower: CtrlRaceLive vtable %08X %s (initLayout %08X, message's %08X)%c", live,
+                ok ? "found" : "not confirmed, no LIVE graphic", liveInit, messageInit, 10);
+    }
+    return ok ? live : 0;
+}
+
+bool TowerSwitch() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_TOWER");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+bool TowerWanted() { return TowerSwitch() && HudForSpectators() && g_tvFirst < g_state.screens; }
+
+// Our own controls make no sound: CtrlRaceResult::Load gives a row the results screen's sounds (0xDF,
+// 0xE0, UIControl::SetSoundIds), which its animations play as the row appears; at the race start the
+// tower's rows played them off screen (user playtest Dec 2, 2026). The race HUD's controls have -1.
+void Mute(uint32_t control) {
+    Memory::Write32(control + 144, 0xFFFFFFFFu);
+    Memory::Write32(control + 148, 0xFFFFFFFFu);
+}
+
+// A results row (CtrlRaceResult) on the HUD page at index, built as GPVSLeaderboardUpdate::OnInit
+// builds one; number (1-12) picks its layout variant. 0 if it couldn't be allocated.
+uint32_t NewResultRow(CpuContext* ctx, uint32_t page, uint32_t index, uint32_t number) {
+    ctx->gpr[3] = kResultRowSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t row = ctx->gpr[3];
+    if (!IsGuestPointer(row)) {
+        return 0;
+    }
+    ctx->gpr[3] = row;
+    MKW_GUEST_FUNC(8063D798)(ctx); // LayoutUIControl::__ct
+    Memory::Write32(row, MKW_GADDR(808D3EE8)); // CtrlRaceResult vtable
+    Memory::Write8(row + kResultRowNumber, static_cast<uint8_t>(number));
+    Memory::Write8(row + kResultRowFlag, 0);
+    Memory::WriteFloat32(row + kResultRowTally, 0.0f);
+    Memory::Write32(row + kResultRowExtra, 0);
+    ctx->gpr[3] = page;
+    ctx->gpr[4] = index;
+    ctx->gpr[5] = row;
+    ctx->gpr[6] = 0;
+    MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+    const uint32_t load = Memory::Read32(Memory::Read32(row) + 60); // CtrlRaceResult::Load
+    ctx->gpr[3] = row;
+    ctx->gpr[12] = load;
+    ctx->ctr = load;
+    InvokeIndirectCpu(load, ctx);
+    Mute(row);
+    Memory::Write8(row + kCtrlHidden, 1); // shown once it has a racer
+    // The results screen places its rows at depth +50; the race HUD's controls sit at -150
+    // (UIControl position z: current +0x0C, base +0x24, +0x54), inside the HUD camera's depth
+    // range. At +50 nothing of the row was drawn.
+    for (const uint32_t z : {0x0Cu, 0x24u, 0x54u}) {
+        Memory::WriteFloat32(row + z, -150.0f);
+    }
+    return row;
+}
+
+// The game's "LIVE" graphic from Live View (online spectating), built as RaceHUD::InitCtrlRaceBase
+// builds it for bit 0x200 of GetEnabledCtrlRaceBases: new(408), LayoutUIControl::__ct, the
+// CtrlRaceLive vtable, Page::AddControl, then its initLayout (vtable +80: loads
+// game_image/Live.brctr and sets message 1337, "LIVE"). The caption's title is a second one.
+uint32_t NewLiveText(CpuContext* ctx, uint32_t page, uint32_t index) {
+    ctx->gpr[3] = kLiveSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t live = ctx->gpr[3];
+    if (!IsGuestPointer(live)) {
+        return 0;
+    }
+    ctx->gpr[3] = live;
+    MKW_GUEST_FUNC(8063D798)(ctx); // LayoutUIControl::__ct
+    Memory::Write32(live, g_liveVtable);
+    ctx->gpr[3] = page;
+    ctx->gpr[4] = index;
+    ctx->gpr[5] = live;
+    ctx->gpr[6] = 0;
+    MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+    const uint32_t init = Memory::Read32(g_liveVtable + 80);
+    ctx->gpr[3] = live;
+    ctx->gpr[12] = init;
+    ctx->ctr = init;
+    InvokeIndirectCpu(init, ctx);
+    Mute(live);
+    return live;
+}
+
+void BuildTower(CpuContext* ctx, uint32_t page) {
+    g_towerRows = {};
+    g_towerSlot.fill(0.0f);
+    g_towerFade.fill(0.0f);
+    g_towerShown.fill(-1);
+    g_captionRows = {};
+    g_captionShown = {-1, -1};
+    g_captionTitle = 0;
+    g_captionTitleText = nullptr;
+    const CpuContext saved = *ctx;
+    uint32_t index = g_towerBase;
+    uint32_t built = 0;
+    for (uint32_t i = 0; i < kTowerRows; ++i) {
+        const uint32_t row = NewResultRow(ctx, page, index++, i + 1);
+        if (row == 0) {
+            break;
+        }
+        g_towerRows[i] = row;
+        g_hudControls.push_back({row, "tower", kTowerOwner});
+        ++built;
+    }
+    // The replay screen: one more result row, of which only the character picture is shown, stretched over
+    // the TV cell, its texture pointed at a ring slot during a replay (RunReplay).
+    g_ringBlock = 0; // the ring memory is allocated per race, once the frame size is known (AllocateRings)
+    g_ringStride = 0;
+    g_ringSlots = 0;
+    g_replayScreen = NewResultRow(ctx, page, index++, 1);
+    if (g_replayScreen != 0) {
+        g_hudControls.push_back({g_replayScreen, "replayscreen", kTowerOwner});
+        Memory::WriteFloat32(g_replayScreen + 124, 1000.0f); // draw order key (ControlGroup::Draw sorts on it)
+    }
+    // The lower third: two more rows (the karts in the shot) under a title.
+    for (uint32_t i = 0; i < kCaptionRows; ++i) {
+        g_captionRows[i] = NewResultRow(ctx, page, index++, 1);
+        if (g_captionRows[i] != 0) {
+            g_hudControls.push_back({g_captionRows[i], i == 0 ? "caption0" : "caption1", kTowerOwner});
+        }
+    }
+    if (g_liveVtable != 0) {
+        g_towerLive = NewLiveText(ctx, page, index++);
+        if (g_towerLive != 0) {
+            g_hudControls.push_back({g_towerLive, "live", kTowerOwner});
+        }
+        g_captionTitle = NewLiveText(ctx, page, index++);
+        if (g_captionTitle != 0) {
+            Memory::Write8(g_captionTitle + kCtrlHidden, 1);
+            // Its text box holds 10 characters (the layout sizes it for "LIVE"): room for 40, with the
+            // game's own nw4r::lyt::TextBox::AllocStringBuffer(textBox, length) (PAL 0x8007C3A0).
+            const uint32_t root = Memory::Read32(g_captionTitle + kCtrlRootPane);
+            // Its width is set now too: the text is wrapped to the box's width when it is set, so a box
+            // widened only at draw time still broke "BIGGEST COMEBACK" after 10 characters. The width is the
+            // caption rows' width in the title's own units (the same value the draw-time placement writes).
+            if (const uint32_t text = root != 0 ? FindChildPane(root, "menu_text") : 0; text != 0) {
+                ctx->gpr[3] = text;
+                ctx->gpr[4] = 40;
+                MKW_GUEST_FUNC(8007C3A0)(ctx);
+                Memory::WriteFloat32(text + 0x4C, kTitleBoxWidth);
+            }
+            g_hudControls.push_back({g_captionTitle, "title", kTowerOwner});
+        }
+    }
+    *ctx = saved;
+    RT_LOGF("eight-view", "TV tower: %u result rows built on the race HUD (controls %u-%u), LIVE %s, caption %s%c", built,
+            g_towerBase, index - 1, g_towerLive != 0 ? "built" : "not built",
+            g_captionRows[0] != 0 && g_captionTitle != 0 ? "built" : "partly built", 10);
+}
+} // namespace
+
+void NoteTowerRow(uint32_t row, uint32_t racer); // with CtrlRaceResult_Fill below
+
+// Fills the tower from the standings: row i shows the racer in position i + 1. A row is refilled
+// only when its racer changes (Fill restarts the row's highlight animation).
+void FillTower(CpuContext* ctx, const int32_t* racerAt, uint32_t count, bool show) {
+    if (g_towerBase == 0 || g_towerRows[0] == 0) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    for (uint32_t i = 0; i < kTowerRows; ++i) {
+        const uint32_t row = g_towerRows[i];
+        if (row == 0) {
+            continue;
+        }
+        const int32_t racer = i < count ? racerAt[i] : -1;
+        Memory::Write8(row + kCtrlHidden, show && racer >= 0 ? 0 : 1);
+        if (racer >= 0 && racer == g_towerShown[i]) {
+            // Keep the row in the players 5-8 recolour list (it can be cleared between fills).
+            NoteTowerRow(row, static_cast<uint32_t>(racer));
+        }
+        if (racer < 0 || racer == g_towerShown[i]) {
+            continue;
+        }
+        g_towerShown[i] = racer;
+        ctx->gpr[3] = row;
+        ctx->gpr[4] = i + 1;
+        ctx->gpr[5] = static_cast<uint32_t>(racer);
+        MKW_GUEST_FUNC(807F5FEC)(ctx); // CtrlRaceResult::Fill(row, position, racer)
+        ctx->gpr[3] = row;
+        ctx->gpr[4] = static_cast<uint32_t>(racer);
+        MKW_GUEST_FUNC(807F52F4)(ctx); // CtrlRaceResult::FillName(row, racer)
+    }
+    *ctx = saved;
+}
+
+uint32_t EightViewCustomMessage(uint32_t styleMessage, const char* text); // eight_view_menu.cpp
+
+// The lower third: the karts in the TV shot (racer -1 for none), ahead first, under a title, shown
+// while show is true. Rows are refilled only when their racer or position changes.
+void FillCaption(CpuContext* ctx, int32_t racerA, uint32_t posA, int32_t racerB, uint32_t posB, const char* title,
+                 bool show) {
+    if (g_towerBase == 0 || g_captionRows[0] == 0) {
+        return;
+    }
+    static std::array<uint32_t, kCaptionRows> s_pos{};
+    const CpuContext saved = *ctx;
+    const int32_t racers[kCaptionRows] = {racerA, racerB};
+    const uint32_t positions[kCaptionRows] = {posA, posB};
+    for (uint32_t i = 0; i < kCaptionRows; ++i) {
+        const uint32_t row = g_captionRows[i];
+        if (row == 0) {
+            continue;
+        }
+        const int32_t racer = racers[i];
+        Memory::Write8(row + kCtrlHidden, show && racer >= 0 ? 0 : 1);
+        if (racer < 0) {
+            continue;
+        }
+        if (racer == g_captionShown[i] && positions[i] == s_pos[i]) {
+            NoteTowerRow(row, static_cast<uint32_t>(racer));
+            continue;
+        }
+        g_captionShown[i] = racer;
+        s_pos[i] = positions[i];
+        ctx->gpr[3] = row;
+        ctx->gpr[4] = positions[i];
+        ctx->gpr[5] = static_cast<uint32_t>(racer);
+        MKW_GUEST_FUNC(807F5FEC)(ctx); // CtrlRaceResult::Fill(row, position, racer)
+        ctx->gpr[3] = row;
+        ctx->gpr[4] = static_cast<uint32_t>(racer);
+        MKW_GUEST_FUNC(807F52F4)(ctx); // CtrlRaceResult::FillName(row, racer)
+    }
+    if (g_captionTitle != 0) {
+        Memory::Write8(g_captionTitle + kCtrlHidden, show && title != nullptr ? 0 : 1);
+        if (title != nullptr && title != kCaptionTitleKeep && title != g_captionTitleText) {
+            g_captionTitleText = title;
+            ctx->gpr[3] = g_captionTitle;
+            ctx->gpr[4] = EightViewCustomMessage(1337, title); // in the style of "LIVE"
+            ctx->gpr[5] = 0;
+            MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+        }
+    }
+    *ctx = saved;
+}
+
+// The tower as a broadcast shows it: compact (positions 1-3, then the karts in the TV shot) most of
+// the time; the full order on the grid, in the first 10 s, for 6 s each time the leader starts a lap, and
+// after the finish (full). At most the opacity below: a little see-through, quieter than the caption
+// (user playtest Dec 2, 2026: twelve solid rows were distracting). MKW_EIGHT_VIEW_TV_TOWER_FULL=1 keeps
+// every row.
+void LayoutTower(const int32_t* racerAt, uint32_t count, bool show, bool full, int32_t shotA, int32_t shotB) {
+    if (g_towerBase == 0 || g_towerRows[0] == 0) {
+        return;
+    }
+    static const bool s_alwaysFull = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_TOWER_FULL");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    static const float s_opacity = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_TOWER_OPACITY");
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.82f;
+    }();
+    // Rows always sit in one seamless stack: each shown row snaps to the next slot, a row that leaves
+    // goes at once, and only a row that arrives fades in. (Gliding rows and a gap left them misaligned
+    // and unevenly spaced mid-change, and a row fading out overlapped the one fading in; user playtest
+    // Dec 2, 2026.)
+    constexpr float kFadeInStep = 1.0f / 6.0f;
+    full = full || s_alwaysFull;
+    float slot = 0.0f;
+    for (uint32_t i = 0; i < kTowerRows; ++i) {
+        const int32_t racer = i < count ? racerAt[i] : -1;
+        const bool want = show && racer >= 0 && (full || i < 3 || racer == shotA || racer == shotB);
+        float& fade = g_towerFade[i];
+        if (!want) {
+            fade = 0.0f;
+            Memory::Write8(g_towerRows[i] + kCtrlHidden, 1);
+            continue;
+        }
+        g_towerSlot[i] = slot;
+        slot += 1.0f;
+        fade = std::min(s_opacity, fade + kFadeInStep);
+    }
+}
+
+// Sets the caption title to a message id directly (the story card's changing lines).
+void SetCaptionTitleMessage(CpuContext* ctx, uint32_t message) {
+    if (g_captionTitle == 0) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = g_captionTitle;
+    ctx->gpr[4] = message;
+    ctx->gpr[5] = 0;
+    MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+    *ctx = saved;
+    g_captionTitleText = kCaptionTitleKeep;
+}
+
+bool EightViewNativeCaption() { return g_towerBase != 0 && g_captionRows[0] != 0 && g_captionTitle != 0; }
+bool EightViewNativeTower() { return g_towerBase != 0 && g_towerRows[0] != 0; }
+bool EightViewNativeLive() { return g_towerBase != 0 && g_towerLive != 0; }
+namespace {
+uint32_t TowerRow(uint32_t i) { return EightViewNativeTower() && i < kTowerRows ? g_towerRows[i] : 0; }
+uint32_t TowerReplayScreen() { return g_towerBase != 0 ? g_replayScreen : 0; }
+uint32_t TowerCaptionRow(uint32_t i) { return g_towerBase != 0 && i < kCaptionRows ? g_captionRows[i] : 0; }
+} // namespace
+
 // Pages::RaceHUD::GetCtrlRaceBaseCount / InitCtrlRaceBase: size and build the HUD for 8 slots.
+// RaceHUD::OnInit sizes the page's control group with this count, so the tower's rows get room.
 extern "C" void RaceHUD_GetCtrlRaceBaseCount_80857b08(CpuContext* ctx) {
     WithHudLocalsRaised(false, [&] { MKW_GUEST_NEXT(80857B08)(ctx); });
+    g_towerBase = 0;
+    g_towerRows = {};
+    g_towerLive = 0;
+    g_liveVtable = 0;
+    if (TowerWanted()) {
+        g_towerBase = ctx->gpr[3];
+        g_liveVtable = LiveVtable();
+        ctx->gpr[3] += kTowerRows + kCaptionRows + 1 + (g_liveVtable != 0 ? 2u : 0u); // + the replay screen, LIVE, the title
+    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80857B08, RaceHUD_GetCtrlRaceBaseCount_80857b08, "RaceHUD_GetCtrlRaceBaseCount_80857b08");
 
 extern "C" void RaceHUD_InitCtrlRaceBase_80857cc0(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     WithHudLocalsRaised(true, [&] { MKW_GUEST_NEXT(80857CC0)(ctx); });
+    if (g_towerBase != 0) {
+        BuildTower(ctx, page);
+    }
     g_hudPage = g_hudControls.empty() ? 0 : page;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80857CC0, RaceHUD_InitCtrlRaceBase_80857cc0, "RaceHUD_InitCtrlRaceBase_80857cc0");
@@ -2013,7 +2875,7 @@ extern "C" void snprintf_80011938(CpuContext* ctx) {
     int32_t slot = -1;
     // Any count formatted into a variant name ("map_%d", "CtrlRace<Name>_%d_%d", ...) is the
     // raised one; variants only exist for the real player count.
-    if (fmt.find("%d") != std::string::npos && ctx->gpr[6] == g_state.nativeScreens + g_state.spectatedCount) {
+    if (fmt.find("%d") != std::string::npos && ctx->gpr[6] == HudSlots()) {
         ctx->gpr[6] = g_hudBuildLocals;
     }
     if (slotFormat) {
@@ -2027,13 +2889,13 @@ extern "C" void snprintf_80011938(CpuContext* ctx) {
     // A "CtrlRace..." variant names a per-player control; the countdown files that follow each
     // group ("count_<n>.brctr") belong to the same slot; any other name is a shared control.
     const std::string name = ReadGuestString(buffer);
-    if (slotFormat && fmt.rfind("CtrlRace", 0) == 0) {
+    if (IsPerPlayerFormat(fmt)) {
         g_hudBuildSlot = slot;
     }
     if (!g_hudControls.empty() && g_hudControls.back().name.empty()) {
         HudControl& c = g_hudControls.back();
         c.name = name;
-        if (slotFormat && fmt.rfind("CtrlRace", 0) == 0) {
+        if (IsPerPlayerFormat(fmt)) {
             c.owner = slot;
         } else if (name.rfind("count", 0) == 0) {
             c.owner = g_hudBuildSlot;
@@ -2058,7 +2920,7 @@ constexpr uint32_t kPaneChildHead = 0x14; // ut::LinkList sentinel node; a child
 constexpr uint32_t kPaneName = 0xBC;
 
 bool IsGuestPointer(uint32_t p) {
-    return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0xA0000000u);
+    return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
 }
 
 bool PaneTreeHasName(uint32_t pane, const char* name, int depth) {
@@ -2122,20 +2984,26 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
         return;
     }
     const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
-    // The lines are 1 unit wide (about 2 pixels). A quarter screen out they rasterise darker and
-    // wider than the game's line at the exact centre, so the added vertical lines are drawn
-    // narrower to look the same. MKW_EIGHT_VIEW_DIVIDER_WIDTH overrides that width.
+    // The added lines keep the game's own width (1 unit, 1.5 after the control's scale: about 4 px
+    // at 2560 wide), so every border looks like the 4-player cross. They were drawn 0.7 wide
+    // before, tuned against the 1-player race section, where the game hides its lines and only a
+    // 1 px seam shows. MKW_EIGHT_VIEW_DIVIDER_WIDTH overrides the width (0 or unset: the game's).
     static const float s_width = [] {
         const char* v = std::getenv("MKW_EIGHT_VIEW_DIVIDER_WIDTH");
-        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.7f;
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.0f;
     }();
     const uint32_t tate = FindChildPane(pane, "tate_line");
     const float tateWidth = tate != 0 ? Memory::ReadFloat32(tate + 0x4C) : 0.0f;
-    if (tate != 0) {
+    if (tate != 0 && s_width > 0.0f) {
         Memory::WriteFloat32(tate + 0x4C, s_width);
     }
     const float x = Memory::ReadFloat32(pane + kPaneTrans);
-    for (const float dx : {-halfW / 2.0f, halfW / 2.0f}) {
+    // Column borders: a quarter of the screen either side of the centre in 4x2; in 3x2 the column
+    // edges (CellEdge, in EFB units across the layer's 2 * halfW), whose centre has no border (the
+    // game's own centre line is hidden, see Page_Draw).
+    const float left = GridColumns() == 3 ? halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 1) / kEfbWidth - 1.0f) : -halfW / 2.0f;
+    const float right = GridColumns() == 3 ? halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 2) / kEfbWidth - 1.0f) : halfW / 2.0f;
+    for (const float dx : {left, right}) {
         Memory::WriteFloat32(pane + kPaneTrans, x + dx);
         ctx->gpr[3] = g_dividerCtrl;
         ctx->gpr[4] = pass;
@@ -2186,7 +3054,7 @@ extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
     }
     const uint32_t slot = ctx->gpr[3];
     // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp).
-    if (!((g_state.active && g_state.screens == 8) || EightViewMenuPlayers() > 4) || slot < 4 || slot > 7) {
+    if (!((g_state.active && g_state.screens > 4) || EightViewMenuPlayers() > 4) || slot < 4 || slot > 7) {
         MKW_GUEST_NEXT(805F0440)(ctx);
         return;
     }
@@ -2279,7 +3147,18 @@ extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
         const uint32_t page = ctx->gpr[3];
         const uint32_t pass = ctx->gpr[4];
         FindDivider(page);
+        // 3x2 has no vertical line at the centre: the game's "tate_line" is drawn 0 wide.
+        const uint32_t centre = page == g_dividerPage && GridColumns() == 3 && IsGuestPointer(g_dividerCtrl)
+                                    ? FindChildPane(Memory::Read32(g_dividerCtrl + kCtrlRootPane), "tate_line")
+                                    : 0;
+        const float centreWidth = centre != 0 ? Memory::ReadFloat32(centre + 0x4C) : 0.0f;
+        if (centre != 0) {
+            Memory::WriteFloat32(centre + 0x4C, 0.0f);
+        }
         MKW_GUEST_NEXT(8060235C)(ctx);
+        if (centre != 0) {
+            Memory::WriteFloat32(centre + 0x4C, centreWidth);
+        }
         if (page == g_dividerPage) {
             DrawExtraDividers(ctx, pass);
         }
@@ -2313,11 +3192,22 @@ constexpr uint32_t kBalloonsPerScreen = 2;
 extern "C" void VSMultiHUD_GetCtrlRaceNameBalloonCount_806339f8(CpuContext* ctx) {
     MKW_GUEST_NEXT(806339F8)(ctx);
     if (HudForSpectators() && ctx->gpr[3] == g_state.nativeScreens) {
-        ctx->gpr[3] = kBalloonsPerScreen * (g_state.nativeScreens + g_state.spectatedCount);
+        ctx->gpr[3] = kBalloonsPerScreen * HudSlots();
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806339F8, VSMultiHUD_GetCtrlRaceNameBalloonCount_806339f8,
                            "VSMultiHUD_GetCtrlRaceNameBalloonCount_806339f8");
+
+// Pages::BattleMultiHUD::GetCtrlRaceNameBalloonCount (USA 0x806029C4): the battle HUD page's count,
+// also 4. Same rule as VS.
+extern "C" void BattleMultiHUD_GetCtrlRaceNameBalloonCount_80633878(CpuContext* ctx) {
+    MKW_GUEST_NEXT(80633878)(ctx);
+    if (HudForSpectators() && ctx->gpr[3] == g_state.nativeScreens) {
+        ctx->gpr[3] = kBalloonsPerScreen * HudSlots();
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80633878, BattleMultiHUD_GetCtrlRaceNameBalloonCount_80633878,
+                           "BattleMultiHUD_GetCtrlRaceNameBalloonCount_80633878");
 
 // Pages::RaceHUD::UpdateRaceBalloons: updates RaceBalloons[0 .. locals).
 extern "C" void RaceHUD_UpdateRaceBalloons_80858ae4(CpuContext* ctx) {
@@ -2360,7 +3250,7 @@ extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
     int32_t screen = -1;
     if (g_hudPage != 0 && scenario != 0) {
         for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-            if (g_state.spectated[i] == racer) {
+            if (g_state.spectated[i] == racer && !IsTvIndex(i)) {
                 screen = static_cast<int32_t>(g_state.nativeScreens + i);
             }
         }
@@ -2397,6 +3287,9 @@ void ShowSpectatorFinish(CpuContext* ctx) {
         return;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount && i < g_spectatorFinishShown.size(); ++i) {
+        if (IsTvIndex(i)) {
+            continue; // no HUD on a TV screen
+        }
         const uint32_t info = Memory::Read32(players + g_state.spectated[i] * 4);
         const bool finished = IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) != 0;
         if (!finished) {
@@ -2431,6 +3324,11 @@ uint32_t EightViewScreenCount() {
     return g_state.active ? g_state.screens : 0u;
 }
 
+// A screen's stereo pan by grid column (4x2: -1, -0.4, +0.4, +1; 3x2: -1, 0, +1), for eight_view_audio.cpp.
+float EightViewColumnPan(uint32_t screen) {
+    return ColumnPan(screen);
+}
+
 // Whether every spectated racer has finished (Raceinfo +0xC players, +0x38 flag 0x2), for the race
 // end check (GMDataVS::CanRaceEnd in boot_race.cpp). True when not in 8-view.
 bool EightViewSpectatorsFinished() {
@@ -2443,6 +3341,9 @@ bool EightViewSpectatorsFinished() {
         return true;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (IsTvIndex(i)) {
+            continue; // a TV screen's racer is a CPU: the race doesn't wait for it
+        }
         const uint32_t info = Memory::Read32(players + g_state.spectated[i] * 4);
         if (IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) == 0) {
             return false;
@@ -2460,7 +3361,7 @@ extern "C" void CtrlRace2DMapCharacter_CalculatePosition_807eb3cc(CpuContext* ct
     const uint32_t scenario = RaceScenario();
     bool spectated = false;
     for (uint32_t i = 0; g_state.active && scenario != 0 && i < g_state.spectatedCount; ++i) {
-        spectated |= g_state.spectated[i] == racer;
+        spectated |= g_state.spectated[i] == racer && !IsTvIndex(i);
     }
     if (!spectated) {
         MKW_GUEST_NEXT(807EB3CC)(ctx);
@@ -2491,7 +3392,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80622764, Section_Draw_80622764, "Section_Draw_8062
 extern "C" void RendererRaceUIScreen_Draw_805b41ac(CpuContext* ctx) {
     const int32_t screen = g_state.active ? CurrentScreenIndex(ctx->gpr[3]) : -1;
     if (screen >= 4) {
-        if (g_hudPage == 0) {
+        if (g_hudPage == 0 || IsTvScreen(static_cast<uint32_t>(screen))) {
             return;
         }
         g_spectatorLayer = 2 + screen;
@@ -2505,7 +3406,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B41AC, RendererRaceUIScreen_Draw_805b41ac, "Rend
 
 // RendererRaceUIOrtho::Draw: the full-screen shared layer (Section::Draw(0)).
 extern "C" void RendererRaceUIOrtho_Draw_805b42d8(CpuContext* ctx) {
-    if (!g_state.active || g_state.screens != 8) {
+    if (!g_state.active || g_state.screens <= 4) {
         MKW_GUEST_NEXT(805B42D8)(ctx);
         return;
     }
@@ -2598,7 +3499,8 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
         }
         const uint32_t flags = Memory::Read32(address);
         savedFlags.emplace_back(address, flags);
-        const bool local = screen >= 4;
+        // A TV screen gets no Lakitu (as the 3-player race's 4th screen: its racer is a CPU).
+        const bool local = screen >= 4 && !IsTvScreen(screen);
         Memory::Write32(address, local ? (flags | kKartLocalFlag) : (flags & ~kKartLocalFlag));
     }
 
@@ -2644,7 +3546,7 @@ void WithSpectatorKartsLocal(uint32_t first, uint32_t last, Fn&& fn) {
          n < saved.size();
          ++screen) {
         const uint32_t playerId = Memory::Read8(scenario + kHudPlayerIds + screen);
-        const uint32_t address = playerId < kPlayerCount ? KartFlagsAddress(playerId) : 0;
+        const uint32_t address = playerId < kPlayerCount && !IsTvScreen(screen) ? KartFlagsAddress(playerId) : 0;
         if (address != 0) {
             const uint32_t flags = Memory::Read32(address);
             saved[n++] = {address, flags};
@@ -2751,11 +3653,21 @@ extern "C" void LakituManager_StartCountdownAnm_8071e8a4(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8071E8A4, LakituManager_StartCountdownAnm_8071e8a4,
                            "LakituManager_StartCountdownAnm_8071e8a4");
 
+// The TV's race event log (docs/8-player/23): what happened, to whom, when; defined with the TV director.
+enum TvEventType : uint32_t { kTvPass = 1, kTvLeadChange, kTvBlueShell, kTvBlueShellHit, kTvFall, kTvComeback, kTvDuel, kTvItem };
+void EightViewTvEvent(uint32_t type, int32_t a, int32_t b);
+// The game's GX copy functions as the runtime runs them (gx_copy.cpp: GX worker ordering included).
+extern "C" void GX__SetTexCopySrc_8016f478(uint32_t l, uint32_t t, uint32_t w, uint32_t h);
+extern "C" void GX__SetTexCopyDst_8016f4dc(uint32_t w, uint32_t h, uint32_t f, uint32_t m);
+extern "C" void GX__CopyTex_8016fd74(uint32_t da, uint32_t c);
+uint32_t EightViewDynamicMessage(uint32_t slot, uint32_t styleMessage, const char* text); // eight_view_menu.cpp
+
 // Lakitu::Manager::DoEnableRespawnAction(manager, playerId): Kart::Movement::DoRespawn asks the
 // manager to send the Lakitu of the respawning racer. The game's manager only holds the local racers'
 // Lakitus, so for a spectated CPU it is the holder that has one.
 extern "C" void LakituManager_DoEnableRespawnAction_8071e734(CpuContext* ctx) {
     const uint32_t playerId = ctx->gpr[4];
+    EightViewTvEvent(kTvFall, static_cast<int32_t>(playerId), -1);
     AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E734)(c); });
     static const bool s_log = std::getenv("MKW_EIGHT_VIEW_LAKITULOG") != nullptr;
     if (!s_log || g_lakituHolder == 0) {
@@ -2838,16 +3750,13 @@ constexpr uint32_t kSoundMgrParam = 0x8BC;  // a float UpdatePlayerMatrix reads 
 constexpr uint32_t kListenerBlockSize = 0x1E0;
 constexpr uint32_t kListenerSize = 88;
 constexpr uint32_t kListenerLink = 80; // ut::Link: +0 next, +4 prev
-constexpr uint32_t kRaceMgrScreenCount = 0x4C; // u8
-constexpr uint32_t kRaceMgrScreenData = 0x84;   // listener matrices and positions, through +0x175
-constexpr uint32_t kRaceMgrScreenDataEnd = 0x178;
+// Audio::RaceMgr's screen count, listener data and positions: mkw::audio::RaceMgr (mkw/guest_types.h).
 constexpr uint32_t kCameraArray = 0x18;
 
 uint32_t g_audioRaceMgr = 0;
 uint32_t g_shadowSoundMgr = 0;
 bool g_extraListenersReady = false;
 uint32_t g_extraListeners = 0; // how many of the shadow listeners follow a camera (0 = none)
-constexpr uint32_t kRaceMgrPositions = 0x144; // per-screen listener positions (Vec3), read for the pan
 std::array<uint32_t, 12> g_extraPositions{};  // the same for screens 4-7
 
 bool ExtraAudioDisabled() {
@@ -2896,10 +3805,65 @@ float ListenerDistanceSq(uint32_t listener, float x, float y, float z) {
 } // namespace
 
 // Audio::RaceMgr::UpdatePlayerMatrix(raceMgr).
+// The finish voice's conditions for each racer (PlayGoalVoice, USA 0x808608BC: CharacterActor +1791 != 0,
+// +1788 == 0, +1786 != 0, +1785 == 0, kart status +0xC without 0x80000 / 0x8000000; the finish timer in
+// CharacterActor::Update also needs kart status +0x8 bit 0x1 and +1748 past 120), logged when the racer
+// finishes and 150 frames later (racers 5-8 had no finish line; Dec 1, 2026 playtest).
+void LogFinishVoices() {
+    static std::array<int32_t, 8> s_after{-1, -1, -1, -1, -1, -1, -1, -1};
+    static std::array<bool, 8> s_finished{};
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    const uint32_t voices = Memory::Read32(MKW_GADDR(809C4740));
+    const uint32_t kartMgr = Memory::Read32(kKartObjectManager);
+    const uint32_t karts = IsGuestPointer(kartMgr) ? Memory::Read32(kartMgr + 0x20) : 0;
+    if (!IsGuestPointer(players) || !IsGuestPointer(voices) || !IsGuestPointer(karts)) {
+        return;
+    }
+    for (uint32_t r = 0; r < 8; ++r) {
+        const uint32_t info = Memory::Read32(players + r * 4);
+        const bool finished = IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) != 0;
+        if (!finished) {
+            s_finished[r] = false;
+            s_after[r] = -1;
+            continue;
+        }
+        bool log = false;
+        if (!s_finished[r]) {
+            s_finished[r] = true;
+            s_after[r] = 150;
+            log = true;
+        } else if (s_after[r] > 0 && --s_after[r] == 0) {
+            log = true;
+        }
+        if (!log) {
+            continue;
+        }
+        const uint32_t actor = Memory::Read32(voices + 16364 + r * 4);
+        const uint32_t kart = Memory::Read32(karts + r * 4);
+        const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
+        const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
+        if (!IsGuestPointer(actor) || !IsGuestPointer(status)) {
+            continue;
+        }
+        RT_LOGF("eight-view",
+                "finish voice: racer %u %s: place %u; lines %08X %08X %08X; actor +1785 %u +1786 %u +1788 %u +1791 %u +1773 %d +1748 %u; "
+                "kart +0x8 %08X +0xC %08X +0x14 %08X%c",
+                r + 1, s_after[r] == 0 ? "later" : "finished", Memory::Read8(info + 0x20), Memory::Read32(actor + 320),
+                Memory::Read32(actor + 324), Memory::Read32(actor + 328), Memory::Read8(actor + 1785),
+                Memory::Read8(actor + 1786), Memory::Read8(actor + 1788), Memory::Read8(actor + 1791),
+                static_cast<int8_t>(Memory::Read8(actor + 1773)), Memory::Read32(actor + 1748),
+                Memory::Read32(status + 0x8), Memory::Read32(status + 0xC), Memory::Read32(status + 0x14), 10);
+    }
+}
+
 extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
     const uint32_t raceMgr = ctx->gpr[3];
     const SavedRegs before = SaveRegisters(ctx);
     MKW_GUEST_NEXT(80711198)(ctx);
+    if (g_state.active) {
+        LogFinishVoices();
+    }
     g_extraListeners = 0;
     if (!g_state.active || g_state.screens <= 4 || ExtraAudioDisabled()) {
         return;
@@ -2939,24 +3903,25 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
     Memory::Write32(g_shadowSoundMgr + kSoundMgrParam, Memory::Read32(soundMgr + kSoundMgrParam));
 
     // Second pass over cameras 4.. into the shadow listeners; RaceMgr's per-screen data is put back.
-    std::array<uint32_t, (kRaceMgrScreenDataEnd - kRaceMgrScreenData) / 4> saved{};
+    const mkw::audio::RaceMgr mgr(raceMgr);
+    std::array<uint32_t, (mkw::audio::RaceMgr::kScreenDataEnd - mkw::audio::RaceMgr::kScreenDataBegin) / 4> saved{};
     for (uint32_t i = 0; i < saved.size(); ++i) {
-        saved[i] = Memory::Read32(raceMgr + kRaceMgrScreenData + i * 4);
+        saved[i] = mgr.ScreenDataWord(i).Get();
     }
-    const uint8_t count = Memory::Read8(raceMgr + kRaceMgrScreenCount);
-    Memory::Write8(raceMgr + kRaceMgrScreenCount, static_cast<uint8_t>(extra));
+    const uint8_t count = mgr.ScreenCount().Get();
+    mgr.ScreenCount().Set(static_cast<uint8_t>(extra));
     Memory::Write32(cameraMgr + kCameraArray, cameras + 4 * 4);
     Memory::Write32(kSoundMgrPtr, g_shadowSoundMgr);
     RestoreRegisters(ctx, before);
     MKW_GUEST_NEXT(80711198)(ctx);
     for (uint32_t i = 0; i < extra * 3; ++i) { // the spectator cameras' positions, for the pan
-        g_extraPositions[i] = Memory::Read32(raceMgr + kRaceMgrPositions + i * 4);
+        g_extraPositions[i] = mgr.PositionWord(i).Get();
     }
     Memory::Write32(kSoundMgrPtr, soundMgr);
     Memory::Write32(cameraMgr + kCameraArray, cameras);
-    Memory::Write8(raceMgr + kRaceMgrScreenCount, count);
+    mgr.ScreenCount().Set(count);
     for (uint32_t i = 0; i < saved.size(); ++i) {
-        Memory::Write32(raceMgr + kRaceMgrScreenData + i * 4, saved[i]);
+        mgr.ScreenDataWord(i).Set(saved[i]);
     }
     RestoreRegisters(ctx, after);
     g_extraListeners = extra;
@@ -2979,7 +3944,7 @@ uint32_t ListenerAt(uint32_t soundMgr, uint32_t index) {
     return index < 4 ? soundMgr + kSoundListeners + index * kListenerSize : ExtraListener(index - 4);
 }
 
-ListSnapshot RelinkListeners(uint32_t manager, uint32_t soundMgr, const std::array<uint32_t, 4>& chosen) {
+ListSnapshot RelinkListeners(uint32_t manager, uint32_t soundMgr, const uint32_t* chosen, uint32_t chosenCount) {
     ListSnapshot snap;
     snap.manager = manager;
     snap.count = 4 + g_extraListeners;
@@ -2990,7 +3955,8 @@ ListSnapshot RelinkListeners(uint32_t manager, uint32_t soundMgr, const std::arr
     }
     snap.links[8] = {Memory::Read32(sentinel), Memory::Read32(sentinel + 4)};
     uint32_t prev = sentinel;
-    for (const uint32_t index : chosen) {
+    for (uint32_t c = 0; c < chosenCount; ++c) {
+        const uint32_t index = chosen[c];
         const uint32_t node = ListenerAt(soundMgr, index) + kListenerLink;
         Memory::Write32(prev, node);
         Memory::Write32(node + 4, prev);
@@ -3014,21 +3980,15 @@ void RestoreListeners(const ListSnapshot& snap) {
 // follow screens 0-3 whoever is on them (with 3 local players, screen 3 is a spectator's), so the
 // fold works by screen, not by who is human.
 bool FullListenerSet(uint32_t manager, uint32_t soundMgr) {
-    return g_state.active && g_state.screens == 8 && g_extraListeners == 4 &&
+    return g_state.active && g_state.screens > 4 && g_extraListeners == g_state.screens - 4 &&
            !ExtraAudioDisabled() && IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
            IsGuestPointer(g_audioRaceMgr) && Memory::Read32(manager + 0xC) == 4;
 }
 
 // Stereo placement: screens in the left two columns of the 4x2 grid are heard on the left, the right
-// two on the right. MKW_EIGHT_VIEW_AUDIO_SPLIT=0..100 sets how far (percent, default 100: hard left
-// and right, as the game itself pans split-screen voice outputs; 0 = centred).
+// two on the right, hard left and right, as the game itself pans split-screen voice outputs.
 float StereoSplit() {
-    static const float split = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_SPLIT");
-        const long percent = v != nullptr ? std::strtol(v, nullptr, 10) : 100;
-        return static_cast<float>(std::clamp(percent, 0L, 100L)) / 100.0f;
-    }();
-    return split;
+    return 1.0f;
 }
 
 constexpr uint32_t kAmbientVoiceOuts = 0x1C; // SoundAmbientParam: 4 voice outputs of 24 bytes
@@ -3075,16 +4035,18 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
         Memory::Write32(ambient + w * 4, input[w]); // the engine may read what it is given
     }
 
-    const ListSnapshot snap = RelinkListeners(manager, soundMgr, {4, 5, 6, 7});
-    std::array<uint32_t, 12> positions{};
-    for (uint32_t w = 0; w < 12; ++w) {
-        positions[w] = Memory::Read32(g_audioRaceMgr + kRaceMgrPositions + w * 4);
-        Memory::Write32(g_audioRaceMgr + kRaceMgrPositions + w * 4, g_extraPositions[w]);
+    static constexpr uint32_t kExtraListenerIds[4] = {4, 5, 6, 7}; // as many as there are extra screens
+    const ListSnapshot snap = RelinkListeners(manager, soundMgr, kExtraListenerIds, g_extraListeners);
+    const mkw::audio::RaceMgr mgr(g_audioRaceMgr);
+    std::array<uint32_t, mkw::audio::RaceMgr::kPositionWords> positions{};
+    for (uint32_t w = 0; w < positions.size(); ++w) {
+        positions[w] = mgr.PositionWord(w).Get();
+        mgr.PositionWord(w).Set(g_extraPositions[w]);
     }
     RestoreRegisters(ctx, before);
     MKW_GUEST_NEXT(806F6DF4)(ctx); // screens 4-7
-    for (uint32_t w = 0; w < 12; ++w) {
-        Memory::Write32(g_audioRaceMgr + kRaceMgrPositions + w * 4, positions[w]);
+    for (uint32_t w = 0; w < positions.size(); ++w) {
+        mgr.PositionWord(w).Set(positions[w]);
     }
     RestoreListeners(snap);
     for (uint32_t w = 0; w < passB.size(); ++w) {
@@ -3106,14 +4068,20 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     int loudestScreen[2] = {-1, -1};
     float maxA = 0.0f;
     float maxB = 0.0f;
-    for (uint32_t screen = 0; screen < 8; ++screen) {
+    for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
         const auto& pass = screen < 4 ? passA : passB;
         const float volume = std::max(0.0f, asFloat(outWord(pass, screen & 3u, 0)));
-        const uint32_t side = (screen & 3u) < 2 ? 0u : 1u;
-        sum[side] += volume;
-        if (volume > loudest[side]) {
-            loudest[side] = volume;
-            loudestScreen[side] = static_cast<int>(screen);
+        // By grid column: left half left, right half right; 3x2's middle column is heard on both.
+        const int columnSide = ColumnSide(screen);
+        for (uint32_t side = 0; side < 2; ++side) {
+            if ((side == 0 && columnSide > 0) || (side == 1 && columnSide < 0)) {
+                continue;
+            }
+            sum[side] += volume;
+            if (volume > loudest[side]) {
+                loudest[side] = volume;
+                loudestScreen[side] = static_cast<int>(screen);
+            }
         }
         (screen < 4 ? maxA : maxB) = std::max(screen < 4 ? maxA : maxB, volume);
     }
@@ -3169,18 +4137,19 @@ extern "C" void Sound3DManager_GetAmbientPriority_8009da00(CpuContext* ctx) {
     const float x = Memory::ReadFloat32(actor);
     const float y = Memory::ReadFloat32(actor + 4);
     const float z = Memory::ReadFloat32(actor + 8);
+    const uint32_t listeners = 4 + g_extraListeners; // 8, or 6 in the 3x2 layout
     std::array<uint32_t, 8> order{0, 1, 2, 3, 4, 5, 6, 7};
     std::array<float, 8> distance{};
-    for (uint32_t i = 0; i < 8; ++i) {
+    for (uint32_t i = 0; i < listeners; ++i) {
         distance[i] = ListenerDistanceSq(ListenerAt(soundMgr, i), x, y, z);
     }
-    std::partial_sort(order.begin(), order.begin() + 4, order.end(),
+    std::partial_sort(order.begin(), order.begin() + 4, order.begin() + listeners,
                       [&](uint32_t a, uint32_t b) { return distance[a] < distance[b]; });
     if (order[0] < 4 && order[1] < 4 && order[2] < 4 && order[3] < 4) {
         MKW_GUEST_NEXT(8009DA00)(ctx);
         return;
     }
-    const ListSnapshot snap = RelinkListeners(manager, soundMgr, {order[0], order[1], order[2], order[3]});
+    const ListSnapshot snap = RelinkListeners(manager, soundMgr, order.data(), 4);
     MKW_GUEST_NEXT(8009DA00)(ctx);
     RestoreListeners(snap);
 }
@@ -3245,9 +4214,10 @@ void AfterActorPosition(CpuContext* ctx) {
             best = i;
         }
     }
+    const mkw::audio::RaceMgr raceMgr(g_budgetRaceMgr);
     for (uint32_t i = 0; i < g_budgetCount; ++i) {
         for (uint32_t c = 0; c < 3; ++c) {
-            Memory::Write32(g_budgetRaceMgr + kRaceMgrPositions + (i * 3 + c) * 4, (*bestSet)[best * 3 + c]);
+            raceMgr.PositionWord(i * 3 + c).Set((*bestSet)[best * 3 + c]);
         }
     }
 }
@@ -3260,12 +4230,10 @@ void AfterActorPosition(CpuContext* ctx) {
 //   +84 / +92 / +100 (other kinds)           6 / 4 / 2, shared, not one per player
 // With 8 screens, 8 karts and 8 voices sit next to a camera, more than the 5 and 6 places: which
 // ones lose changes each ranking, so players' voices (tricks, drifts, hits) and karts' sounds came
-// and went (MKW_EXP_TRICK_LOG, Dec 1, 2026 playtest: racer 6's voice muted at each of its 3 tricks,
+// and went (trick log, Dec 1, 2026 playtest: racer 6's voice muted at each of its 3 tricks,
 // racers 1-8's voices muted and back 11-35 times each). While the sort runs on 8 screens, the
 // 4-screen bytes of the two per-player rows hold the same rule for 8 players (+4 each: 9 and 10).
 // MKW_EIGHT_VIEW_AUDIO_BUDGET_SIZE=0 turns it off.
-constexpr uint32_t kBudgetKartRow = 68;
-constexpr uint32_t kBudgetVoiceRow = 76;
 constexpr uint8_t kBudgetKart4 = 5;  // the game's byte for 4 screens
 constexpr uint8_t kBudgetVoice4 = 6; // the game's byte for 4 screens
 constexpr uint8_t kBudgetExtraPlayers = 4;
@@ -3292,9 +4260,9 @@ uint32_t BudgetTable() {
                 const uint32_t addi = Memory::Read32(sort + j * 4);
                 if ((addi & 0xFFFF0000u) == 0x3BFF0000u) { // addi r31, r31, lo
                     const uint32_t t = (lis << 16) + static_cast<uint32_t>(static_cast<int16_t>(addi & 0xFFFFu));
-                    const uint32_t count = 4;
-                    if (IsGuestPointer(t) && Memory::Read8(t + kBudgetKartRow + count) == kBudgetKart4 &&
-                        Memory::Read8(t + kBudgetVoiceRow + count) == kBudgetVoice4) {
+                    const mkw::audio::BudgetTable sizes(t);
+                    if (sizes.Valid() && sizes.KartSize(4).Get() == kBudgetKart4 &&
+                        sizes.VoiceSize(4).Get() == kBudgetVoice4) {
                         RT_LOGF("eight-view", "audio: sound budget sizes at %08X%c", t, 10);
                         return t;
                     }
@@ -3315,30 +4283,32 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
         MKW_GUEST_NEXT(80712B58)(ctx);
         return;
     }
-    g_budgetCount = std::min<uint32_t>(Memory::Read8(raceMgr + kRaceMgrScreenCount), 4u);
-    for (uint32_t i = 0; i < 12; ++i) {
-        g_budgetSlots[i] = Memory::Read32(raceMgr + kRaceMgrPositions + i * 4);
+    const mkw::audio::RaceMgr mgr(raceMgr);
+    g_budgetCount = std::min<uint32_t>(mgr.ScreenCount().Get(), mkw::audio::RaceMgr::kListenerSlots);
+    for (uint32_t i = 0; i < mkw::audio::RaceMgr::kPositionWords; ++i) {
+        g_budgetSlots[i] = mgr.PositionWord(i).Get();
     }
     g_budgetRaceMgr = g_budgetCount > 0 ? raceMgr : 0;
     // The two per-player sizes for this screen count, one more place for each screen 5-8 player.
     const uint32_t table = AudioBudgetSizeOn() && g_budgetCount == 4 ? BudgetTable() : 0;
-    const uint32_t kartByte = table + kBudgetKartRow + g_budgetCount;
-    const uint32_t voiceByte = table + kBudgetVoiceRow + g_budgetCount;
-    const uint8_t kartSize = table ? Memory::Read8(kartByte) : 0;
-    const uint8_t voiceSize = table ? Memory::Read8(voiceByte) : 0;
+    const mkw::audio::BudgetTable sizes(table);
+    const auto kartByte = sizes.KartSize(g_budgetCount);
+    const auto voiceByte = sizes.VoiceSize(g_budgetCount);
+    const uint8_t kartSize = table ? kartByte.Get() : 0;
+    const uint8_t voiceSize = table ? voiceByte.Get() : 0;
     if (table != 0) {
         const uint32_t extra = std::min<uint32_t>(g_extraListeners, kBudgetExtraPlayers);
-        Memory::Write8(kartByte, static_cast<uint8_t>(std::min<uint32_t>(kartSize + extra, kBudgetListSlots)));
-        Memory::Write8(voiceByte, static_cast<uint8_t>(std::min<uint32_t>(voiceSize + extra, kBudgetListSlots)));
+        kartByte.Set(static_cast<uint8_t>(std::min<uint32_t>(kartSize + extra, kBudgetListSlots)));
+        voiceByte.Set(static_cast<uint8_t>(std::min<uint32_t>(voiceSize + extra, kBudgetListSlots)));
     }
     MKW_GUEST_NEXT(80712B58)(ctx);
     if (table != 0) {
-        Memory::Write8(kartByte, kartSize);
-        Memory::Write8(voiceByte, voiceSize);
+        kartByte.Set(kartSize);
+        voiceByte.Set(voiceSize);
     }
     g_budgetRaceMgr = 0;
-    for (uint32_t i = 0; i < 12; ++i) {
-        Memory::Write32(raceMgr + kRaceMgrPositions + i * 4, g_budgetSlots[i]);
+    for (uint32_t i = 0; i < mkw::audio::RaceMgr::kPositionWords; ++i) {
+        mgr.PositionWord(i).Set(g_budgetSlots[i]);
     }
     static bool s_logged = false;
     if (!s_logged) {
@@ -3351,23 +4321,6 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
         } else {
             RT_LOGF("eight-view", "audio: sound budget ranks by the nearest of %u listeners; the game's 4-screen sizes%c",
                     g_budgetCount + g_extraListeners, 10);
-        }
-    }
-    // MKW_EXP_TRICK_LOG: each change of a racer 1-8 voice's mute (CharacterActor +177).
-    static const bool s_log = std::getenv("MKW_EXP_TRICK_LOG") != nullptr;
-    static std::array<uint8_t, 8> s_muted = [] {
-        std::array<uint8_t, 8> a{};
-        a.fill(0xFF);
-        return a;
-    }();
-    const uint32_t voices = s_log ? Memory::Read32(MKW_GADDR(809C4740)) : 0;
-    for (uint32_t racer = 0; IsGuestPointer(voices) && racer < 8; ++racer) {
-        const uint32_t actor = Memory::Read32(voices + 16364 + racer * 4);
-        const uint8_t muted = IsGuestPointer(actor) ? Memory::Read8(actor + 177) : 0xFE;
-        if (muted != s_muted[racer]) {
-            s_muted[racer] = muted;
-            RT_LOGF("eight-view", "audio: racer %u voice %s%c", racer + 1,
-                    muted == 0 ? "in the sound budget" : muted == 0xFE ? "has no actor" : "muted by the sound budget", 10);
         }
     }
 }
@@ -3740,7 +4693,7 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
             }
         }
     }
-    if (!g_state.active || g_state.screens != 8 || g_state.nativeScreens < 3 || g_wipeControls.empty()) {
+    if (!g_state.active || g_state.screens <= 4 || g_state.nativeScreens < 3 || g_wipeControls.empty()) {
         MKW_GUEST_NEXT(805E9268)(ctx);
         return;
     }
@@ -3761,17 +4714,18 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
     const float quadX = (screen & 1u) ? 0.0f : -halfW;
     const float quadTop = (screen < 2) ? halfH : 0.0f;
     const uint32_t target = g_wipeTarget >= 0 ? static_cast<uint32_t>(g_wipeTarget) : screen;
-    const float cellX = -halfW + static_cast<float>(target & 3u) * halfW / 2.0f;
-    const float cellTop = target < 4 ? halfH : 0.0f;
+    const float cellW = 2.0f * halfW / static_cast<float>(GridColumns());
+    const float cellX = -halfW + static_cast<float>(GridColumn(target)) * cellW;
+    const float cellTop = GridRow(target) == 0 ? halfH : 0.0f;
     // The wipe doesn't quite reach the quarter's outer (TV) edge, which in a cell leaves a strip
     // uncovered on one side (about 5% of the cell, more in wider windows), so it is drawn 25% larger about the cell's
     // centre and clipped to the cell with the scissor.
     constexpr float kGrow = 1.25f;
-    const float cx = cellX + halfW / 4.0f;
+    const float cx = cellX + cellW / 2.0f;
     const float cy = cellTop - halfH / 2.0f;
-    const float sx = 0.5f * kGrow; // cell width / quarter width, grown
+    const float sx = CellScale() * kGrow; // cell width / quarter width, grown
     const float sy = kGrow;
-    const float bx = kGrow * (cellX - 0.5f * quadX) + (1.0f - kGrow) * cx;
+    const float bx = kGrow * (cellX - CellScale() * quadX) + (1.0f - kGrow) * cx;
     const float by = kGrow * (cellTop - quadTop) + (1.0f - kGrow) * cy;
 
     std::vector<uint32_t> panes;
@@ -3790,11 +4744,13 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
         Memory::WriteFloat32(m + 28, Memory::ReadFloat32(m + 28) + by); // row 1 translation
     }
     const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
-    const float cw = g_viewportState[2] / 4.0f;
+    const float cw = g_viewportState[2] / static_cast<float>(GridColumns());
     const float ch = g_viewportState[3] / 2.0f;
-    GX__SetScissor_80173430(static_cast<uint32_t>(g_viewportState[0] + (target & 3u) * cw + 0.5f),
-                            static_cast<uint32_t>(g_viewportState[1] + (target >> 2) * ch + 0.5f),
-                            static_cast<uint32_t>(cw + 0.5f), static_cast<uint32_t>(ch + 0.5f));
+    const float cl = CellEdge(g_viewportState[0], g_viewportState[2], GridColumn(target));
+    GX__SetScissor_80173430(static_cast<uint32_t>(cl + 0.5f),
+                            static_cast<uint32_t>(g_viewportState[1] + GridRow(target) * ch + 0.5f),
+                            static_cast<uint32_t>(CellEdge(g_viewportState[0], g_viewportState[2], GridColumn(target) + 1) - cl + 0.5f),
+                            static_cast<uint32_t>(ch + 0.5f));
     MKW_GUEST_NEXT(805E9268)(ctx);
     GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
                             static_cast<uint32_t>(sh));
@@ -3834,7 +4790,7 @@ extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
     const SavedRegs after = SaveRegisters(ctx);
     g_wipeRedrawing = true;
     for (uint32_t j = g_state.nativeScreens; j < g_state.screens; ++j) {
-        if (QuadrantOf(j) != static_cast<uint32_t>(own)) {
+        if (QuadrantOf(j) != static_cast<uint32_t>(own) || IsTvScreen(j)) {
             continue;
         }
         Memory::Write32(ctrl + kWipeScreen, j);
@@ -3922,6 +4878,19 @@ extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
                            "ItemWarningMgr_CreateInstance_806f7ee8");
 
+// Audio::ItemWarningMgr::Init(mgr, count) (USA 0x807143E8): sets up warnings 0..count-1 (+16 = count),
+// each with its screen and hudPlayerIds[screen]'s kart. The count is race audio's screen count, kept at
+// 4 (Audio::RaceMgr +76), so warnings 4-7 stayed at screen -1 and players 5-8 never heard an item
+// coming. The grown manager is set up for every screen.
+extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
+    if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8 && ctx->gpr[4] < g_state.screens) {
+        ctx->gpr[4] = g_state.screens;
+        RT_LOGF("eight-view", "item warnings: set up for %u screens%c", g_state.screens, 10);
+    }
+    MKW_GUEST_NEXT(806F8188)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F8188, ItemWarningMgr_Init_806f8188, "ItemWarningMgr_Init_806f8188");
+
 // Audio::ItemWarningMgr::~ItemWarningMgr(mgr, flags) (USA 0x8071430C).
 extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
@@ -3963,7 +4932,7 @@ extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
     const uint32_t soundId = ctx->gpr[4];
     const uint32_t screen = ctx->gpr[5];
     MKW_GUEST_NEXT(8071497C)(ctx);
-    if (!g_state.active || g_state.screens != 8 || !IsScreenPannedSound(soundId) || screen >= 8) {
+    if (!g_state.active || g_state.screens <= 4 || !IsScreenPannedSound(soundId) || screen >= g_state.screens) {
         return;
     }
     const uint32_t sound = Memory::Read32(kRsarPlayer + 0xC);
@@ -3977,15 +4946,14 @@ extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
         g_panRight = pan; // the game puts screen 1 on the right (2x2)
     }
     // Graded by column so each screen has its own place: the outer columns fully left and right,
-    // the inner ones 40% of the way (MKW_EIGHT_VIEW_INNER_PAN overrides the 0.4).
-    static const float s_inner = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_INNER_PAN");
-        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.4f;
-    }();
-    const uint32_t column = screen & 3u;
-    const bool left = column < 2;
+    // the inner ones 40% of the way.
+    constexpr float s_inner = 0.4f;
+    // In 3x2: the outer columns fully left and right, the middle one centred.
+    const int columnSide = ColumnSide(screen);
+    const bool left = columnSide < 0;
     const float side = left ? g_panLeft : g_panRight;
-    const float target = (column == 0 || column == 3) ? side : side * s_inner;
+    const bool outer = GridColumn(screen) == 0 || GridColumn(screen) == GridColumns() - 1;
+    const float target = columnSide == 0 ? 0.0f : outer ? side : side * s_inner;
     Memory::WriteFloat32(sound + kSoundPan, target);
     static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
     static uint32_t s_logged = 0;
@@ -4335,10 +5303,23 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
             // A count of 1 for every item: a triple then holds one shell or banana. Giving triples their
             // real count (3, or through Item::PlayerInventory::SetItem, USA 0x807ADEE0) froze the game.
             static const bool s_pad5Hold = std::getenv("MKW_EXP_PAD5_HOLD") != nullptr;
+            // Only as many as the game itself would hand out: the roulette's own check,
+            // Item::Manager::IsThereCapacityForItem(item) (USA 0x80790BDC), counts the objects out plus the
+            // items already held (so each give here is seen by the next). Past it, firing one makes
+            // Item::ObjHolder::Spawn (USA 0x8078CDF8) loop forever: blue shells (1 pooled object) froze every
+            // race with MKW_EXP_GIVE=7, 4 players too (docs/8-player/06-eight-view-mode.md, Dec 2, 2026).
+            const auto hasRoom = [ctx](long it) {
+                const SavedRegs regs = SaveRegisters(ctx);
+                ctx->gpr[3] = static_cast<uint32_t>(it);
+                MKW_GUEST_FUNC(80799BE8)(ctx); // Item::Manager::IsThereCapacityForItem
+                const bool room = (ctx->gpr[3] & 0xFFu) != 0;
+                RestoreRegisters(ctx, regs);
+                return room;
+            };
             for (uint32_t r = 0; r < kPlayerCount; ++r) {
                 const uint32_t inv = players + r * 0x248u + 0x88u;
                 // With the pad 5 test switch, racer 5's item is replaced even when it has one.
-                if (Memory::Read32(inv + 8) == 0 || (s_pad5Hold && r == 4)) {
+                if ((Memory::Read32(inv + 8) == 0 || (s_pad5Hold && r == 4)) && hasRoom(item)) {
                     Memory::Write32(inv + 4, static_cast<uint32_t>(item));
                     Memory::Write32(inv + 8, 1u);
                 }
@@ -4371,12 +5352,1575 @@ bool EightViewEndRaceRequested() {
     return g_endRaceRequested.load();
 }
 
+// Audio::RaceMgr +41, the number of local players still racing (u8). SetKartSound (USA 0x8070BCB0)
+// counts only the 4 karts it can list, but KartActor::UpdateLapSounds (USA 0x807048AC) takes one off
+// for every local kart (+224) that finishes. With more than 4 local racers it went 4 -> 0 -> 255.
+// Its reader, KartActor::PlayEngineSound (USA 0x80705BC0), mixes the engines for 2, 3 or 4 players
+// still racing and as solo otherwise. Kept at the number of local racers still racing, at most 4.
+namespace {
+void KeepAudioPlayersRacing() {
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    if (!IsGuestPointer(g_audioRaceMgr) || !IsGuestPointer(players)) {
+        return;
+    }
+    uint32_t locals = 0;
+    uint32_t racing = 0;
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        const uint32_t info = Memory::Read32(players + r * 4);
+        if (!IsLocalRacer(r) || !IsGuestPointer(info)) {
+            continue;
+        }
+        ++locals;
+        racing += (Memory::Read32(info + 0x38) & 0x2u) == 0 ? 1u : 0u;
+    }
+    if (locals > 4) {
+        Memory::Write8(g_audioRaceMgr + 41, static_cast<uint8_t>(std::min(racing, 4u)));
+    }
+}
+
+// The TV screen's racer, as the 3-player race's 4th screen does it. The game builds three extra TV
+// cameras for that screen, one per human (hudPlayerIds[0..2]), and every 600 frames switches the
+// screen to the next one (USA 0x8059E3F8, run from Kart::Manager::Update; set up by RaceCameraMgr::
+// __ct only when 3 local players race on 4 screens). Each runs its own automatic camera
+// (AutoCameraMoverRace), which follows the kart RaceCamera::Update reloads every frame from the
+// camera's racer index (+0x9C). So here: the TV screen's one camera gets the next player's racer
+// index every 600 race steps (10 s), starting with player 1, the same order as the game's.
+uint32_t g_tvSteps = 0;
+uint32_t g_tvPlayer = 0;
+constexpr uint32_t kTvSwitchSteps = 600;
+constexpr uint32_t kRaceCameraPlayer = 0x9C; // s8
+
+// ---- TV director (docs/8-player/22-tv-director-ideas.md, ideas 1-3) --------------------------
+// Instead of a fixed 10 s rotation, the TV screen follows the most interesting racer: the closest
+// fight for a position that has a human in it (following the kart behind, so the course camera
+// usually shows both), with an airtime bonus so every human is shown regularly. Only the camera's
+// racer index changes, as in the rotation; the game's automatic camera picks the shots.
+// Off until playtested (the plain rotation runs instead); MKW_EIGHT_VIEW_TV_DIRECTOR=1 turns it on.
+constexpr uint32_t kInfoCompletion = 0xC; // f32: lap (s16 +0x24) + lap fraction; written by
+                                          // RaceinfoPlayer::Update (USA 0x805307BC)
+constexpr uint32_t kInfoPosition = 0x20;  // u8, 1 = first
+constexpr uint32_t kInfoFlags = 0x38;     // bit 0x2 finished
+constexpr uint32_t kTvMinShot = 240;      // 4 s: no cut sooner
+constexpr uint32_t kTvMaxShot = 900;      // 15 s: then cut to the next-best racer
+constexpr float kTvBattleGap = 0.03f;     // lap fraction; about 1 s on a 40 s lap
+constexpr float kTvBattleWeight = 2.0f;   // a gap of 0 scores 2 (4 when both karts are humans')
+constexpr float kTvAirtimeSteps = 2700.0f; // 45 s off screen = airtime bonus 1
+constexpr float kTvAirtimeMax = 3.0f;
+constexpr float kTvMargin = 0.5f;         // a new racer must beat the current one by this much
+
+bool TvDirectorOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_DIRECTOR");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+struct TvShot {
+    int32_t racer = -1;  // the kart the camera follows
+    int32_t human = -1;  // the human shown (the racer, or the human it is fighting)
+    int32_t rival = -1;  // the other kart of the fight, -1 for a solo shot
+    float gap = 0.0f;
+    float score = -1.0f;
+    const char* story = nullptr; // caption title for this shot (an event or a storyline), nullptr: by kind
+    uint8_t tier = 0;            // what may interrupt it (see the arbitration in DirectTvCamera)
+    uint32_t until = 0;          // a moment's end (g_tvRaceStep); after it the shot counts as a story shot
+};
+
+int32_t g_tvCaptionRival = -1;                    // the fight partner of the director's last cut
+const char* g_tvTitleHint = nullptr;              // the caption title of the director's last cut, if any
+int32_t g_tvTitleHintRacer = -1;                  // ...for this racer's shot
+// Cut on action and storylines (docs/8-player/22, "the next round"): positions last step, positions once a
+// second for the last 20 s, and the times two humans swapped places.
+constexpr uint32_t kStorySample = 60;
+constexpr uint32_t kStorySamples = 20;
+constexpr uint32_t kEventsFrom = 600;      // positions churn in the first 10 s: no events before
+constexpr uint32_t kEventMinShot = 120;    // a new leader or a pass between humans cuts after 2 s of shot
+constexpr uint32_t kEventMinShotCpu = 240; // any other overtake waits for the normal 4 s (packs swap constantly)
+constexpr uint32_t kDuelWindow = 1800;     // DUEL: two humans swapped places twice in 30 s
+constexpr uint32_t kComebackPlaces = 3;    // COMEBACK: a human up 3 places in 20 s
+constexpr float kRunawayGap = 0.12f;       // RUNAWAY: a human leader 0.12 lap clear (about 5 s)
+std::array<uint8_t, kPlayerCount> g_tvPrevPosition{};
+std::array<std::array<uint8_t, kStorySamples>, kPlayerCount> g_tvPosHistory{};
+uint32_t g_tvHistoryCount = 0;
+struct TvSwap {
+    int32_t a, b;
+    uint32_t step;
+};
+std::vector<TvSwap> g_tvSwaps;
+// The race event log: every event the director sees (not only the ones it cuts to), for the story card at the
+// finish and, later, replays and the highlight reel (docs/8-player/23).
+struct TvEvent {
+    uint32_t step;
+    uint32_t type;
+    int32_t a, b;
+};
+std::vector<TvEvent> g_tvEvents;
+std::array<uint8_t, kPlayerCount> g_tvWorstPos{}; // each racer's worst place after the first 10 s
+int32_t g_tvLastLeader = -1;
+// BLUE SHELL: Item::Manager (PAL 0x809C3618) keeps one ObjHolder per item object kind (15 at +72, 36 bytes
+// each: +4 the objects, +20 how many are out); holder 5 is the blue shell (one pooled object; checked with
+// MKW_EXP_GIVE=7, Dec 2, 2026). While one flies the TV follows the kart nearest to it, so the shot hops up
+// the field with the shell to the leader; after it is gone the leader is held for the hit.
+constexpr uint32_t kBlueShellHolder = 5;
+constexpr uint32_t kBlueShellHop = 45;     // re-pick the kart nearest the shell at most every 0.75 s
+constexpr uint32_t kBlueShellAfter = 150;  // hold on the leader 2.5 s after the shell is gone
+bool g_blueShellOn = false;
+int32_t g_blueShellFollow = -1;
+uint32_t g_blueShellPicked = 0;
+uint32_t g_blueShellAfterUntil = 0;
+// THE PACK: a wide look at the biggest group (the middle kart of it, so the course cameras frame several
+// karts), when nothing better is on, about every 25 s.
+constexpr float kPackGap = 0.02f;          // a gap wider than this (lap fraction) splits groups
+constexpr uint32_t kPackMinKarts = 4;
+constexpr uint32_t kPackEvery = 1500;
+uint32_t g_tvLastPack = 0;
+// Acts (docs/8-player/23, principle 3): 1 = the leader's first lap (wide, settled), 2 = the middle, 3 = the
+// leader's final lap (only fights that change the humans' order; a FINAL LAP cut to the leader when it
+// starts), and the closing stretch of act 3 (the leader 85% round the last lap: hold, cut only for a new
+// leader).
+uint32_t g_tvAct = 0;
+constexpr uint32_t kAct1MinShot = 300;     // 5 s
+constexpr uint32_t kAct1PackEvery = 600;   // a pack shot every 10 s in lap 1
+constexpr float kAct1PackScore = 3.0f;
+constexpr uint32_t kClosingMinShot = 900;  // 15 s: in the closing stretch nothing but a new leader cuts
+constexpr float kClosingFrom = 0.85f;      // lap fraction of the final lap
+// Threats (docs/8-player/23, principle 2: show the audience the danger first): a fight where the kart behind
+// holds something that will hit the kart ahead scores higher, and its caption title is the weapon. Held
+// items: Item::Manager (PAL 0x809C3618) +0x14 Item::Player per racer, 0x248 bytes each; +0x88 the inventory
+// (+4 item, +8 count; the MKW_EXP_GIVE test switch). Item ids: 1 red shell, 17 triple red shells, 9 star,
+// 11 Mega Mushroom, 15 Bullet Bill.
+constexpr float kThreatBonus = 1.5f;
+const char* ThreatTitle(uint32_t item) {
+    switch (item) {
+    case 1:
+    case 17:
+        return "RED SHELL";
+    case 9:
+        return "STAR";
+    case 11:
+        return "MEGA";
+    case 15:
+        return "BULLET";
+    default:
+        return nullptr;
+    }
+}
+uint32_t g_tvRaceStep = 0;                        // steps since the race stage began
+// Instant replays (docs/8-player/23, step D), made inside the game's own frame: at the end of each frame
+// (just before the display copy) the cells of up to two "hot" players are copied out of the EFB with the
+// game's own GX copy (full rendering resolution; aurora keeps EFB copies on the GPU, keyed by their
+// destination address) into a ring per player. A replay is a picture in the TV cell's HUD whose texture
+// points at the ring slot of the moment shown, so the caption draws over it like the rest of the HUD.
+// Hot players: the players most likely to have a moment the TV is not showing (a close fight, a weapon
+// behind them, the lead under attack, a blue shell on its way); only they are recorded, and only while hot.
+// A moment for a player the TV was already on plays out live, with no replay.
+// MKW_EIGHT_VIEW_TV_REPLAY=0 turns it off.
+constexpr uint32_t kReplayDelay = 30;        // steps from the moment to the replay
+constexpr uint32_t kReplayBefore = 90;       // the replay starts 1.5 s before the moment...
+constexpr uint32_t kReplayLength = 120;      // ...and runs 2 s, at real speed
+constexpr uint32_t kReplayCooldown = 900;    // at most one replay every 15 s
+constexpr uint32_t kCopyEverySteps = 2;      // 30 copies a second
+constexpr uint32_t kHotHold = 180;           // a hot player stays recorded at least 3 s
+struct HotRing {
+    int32_t racer = -1;
+    uint32_t since = 0;                      // g_tvRaceStep it became hot
+    uint32_t head = 0, count = 0;
+    std::array<uint32_t, kRingFrames> step{}; // g_tvRaceStep of each copy
+    uint32_t w = 0, h = 0;                   // copy size (EFB units)
+};
+std::array<HotRing, kHotSlots> g_hot;
+void UpdateHotRings(const std::array<float, kPlayerCount>& risk, const std::array<bool, kPlayerCount>& human,
+                    uint32_t step);
+uint32_t g_lastCopyStep = 0xFFFFFFFFu;
+struct ReplayPlan {
+    bool pending = false;
+    uint32_t moment = 0; // g_tvRaceStep of the moment
+    int32_t racer = -1;
+    int32_t slot = -1;   // the hot ring it plays from
+    uint32_t endedAt = 0;
+};
+ReplayPlan g_replay;
+// Off by default (MKW_EIGHT_VIEW_TV_REPLAY=1 turns it on): a video buffer is the stopgap; replays are to be
+// re-simulated from recorded inputs, the game's own ghost/replay system (docs/8-player/29).
+bool ReplaySwitch() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_REPLAY");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+void RecordTvEvent(uint32_t type, int32_t a, int32_t b);
+void MaybeScheduleReplay(uint32_t type, int32_t a, int32_t b, uint32_t step);
+void RecordTvEvent(uint32_t type, int32_t a, int32_t b) {
+    if (g_tvEvents.size() < 2000) {
+        g_tvEvents.push_back({g_tvRaceStep, type, a, b});
+    }
+    MaybeScheduleReplay(type, a, b, g_tvRaceStep);
+}
+uint32_t g_tvShotStart = 0;                       // g_tvRaceStep when the current shot began
+TvShot g_tvShot;
+// The arbitration (user, Dec 3: decide which points of interest win over each other; stick to a choice, but be
+// open to changing it). Tiers: 3 must-show (blue shell, new leader, final lap), 2 moment (item uses, passes with
+// a human), 1 story (fights, storylines, threats, the pack), 0 filler (airtime, fallback).
+constexpr uint8_t kTierFiller = 0, kTierStory = 1, kTierMoment = 2, kTierMust = 3;
+constexpr uint32_t kMomentHold = 240;       // a pass is a moment for 4 s, then an ordinary shot
+constexpr float kCommitStart = 2.0f;        // the margin a challenger needs at the min shot...
+constexpr float kCommitEnd = 0.25f;         // ...falling to this at the max shot
+constexpr float kMomentOverride = 1.5f;     // a moment interrupts another moment only at 1.5x its score...
+constexpr uint32_t kMomentOverrideAge = 180; // ...and after 3 s of it
+constexpr uint32_t kReturnCooldown = 360;   // 6 s before a story/filler shot may go back to the racer just left
+int32_t g_tvLeftRacer = -1;
+uint32_t g_tvLeftAt = 0;
+bool g_tvFinalLapPending = false;
+// Item moments (user playtest, Dec 3: "which items should be interesting enough for the camera to switch to"):
+// a racer using a big item is a cut, and the shot is held while the item lasts. Use = the inventory count going
+// down (Item::Player +0x88: +4 item, +8 count). Item ids: 1 red shell, 6 Bob-omb, 8 Lightning, 9 Star,
+// 11 Mega Mushroom, 12 Blooper, 13 POW, 15 Bullet Bill, 17 triple red shells. Lightning takes everyone else's
+// items, so counts that drop right after one are not uses.
+struct TvItemMoment {
+    int32_t racer = -1;  // the kart to follow
+    int32_t rival = -1;
+    const char* title = nullptr;
+    float score = 0.0f;
+    uint32_t until = 0;  // g_tvRaceStep the moment ends
+};
+TvItemMoment g_tvItem;
+std::array<uint32_t, kPlayerCount> g_tvItemId{};
+std::array<uint32_t, kPlayerCount> g_tvItemCount{};
+uint32_t g_tvLightningAt = 0;
+constexpr uint32_t kLightningEcho = 90; // 1.5 s of item losses after a Lightning are not uses
+// Robustness (user playtest, Dec 3: the TV sat on one bumped human for minutes): a racer that has not moved
+// for 3 s scores less, the max shot always applies (longer in the closing stretch), and when no human shot is
+// left there is a fallback ladder: any fight still racing (CPUs too), the best-placed racing kart, any kart.
+std::array<std::array<float, 4>, kPlayerCount> g_tvCompHistory{}; // completion once a second, last 4 s
+uint32_t g_tvCompCount = 0;
+constexpr float kStillLaps = 0.004f;        // less than this in 3 s: not moving (about 0.15 s of normal racing)
+constexpr float kStillPenalty = 1.0f;
+constexpr uint32_t kClosingMaxShot = 1800;  // 30 s: even the closing stretch cuts away from a held shot
+std::array<uint32_t, kPlayerCount> g_tvLastSeen{}; // g_tvRaceStep when each human was last shown
+
+void WriteTvRacer(uint32_t cameras, uint32_t racer) {
+    for (uint32_t screen = g_tvFirst; screen < g_state.screens; ++screen) {
+        const uint32_t camera = Memory::Read32(cameras + screen * 4);
+        if (IsGuestPointer(camera) && racer < kPlayerCount) {
+            Memory::Write8(camera + kRaceCameraPlayer, static_cast<uint8_t>(racer));
+        }
+    }
+}
+
+// Picks the shot for this step and cuts to it when the shot rules allow. Returns false while the
+// race stage hasn't begun (the caller then keeps player 1 on screen, as the rotation does).
+bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
+    const uint32_t array = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    if (stage != 2 || !IsGuestPointer(array)) {
+        return stage > 2; // after the race: leave the last shot alone
+    }
+    const uint32_t step = g_tvRaceStep++;
+
+    std::array<bool, kPlayerCount> human{};
+    for (uint32_t i = 0; i < players; ++i) {
+        const uint8_t racer = Memory::Read8(scenario + kHudPlayerIds + i);
+        if (racer < kPlayerCount) {
+            human[racer] = true;
+        }
+    }
+    std::array<float, kPlayerCount> completion{};
+    std::array<bool, kPlayerCount> racing{};
+    std::array<int32_t, kPlayerCount + 1> atPosition;
+    atPosition.fill(-1);
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        const uint32_t info = Memory::Read32(array + r * 4);
+        if (!IsGuestPointer(info)) {
+            continue;
+        }
+        const uint8_t position = Memory::Read8(info + kInfoPosition);
+        if (position == 0 || position > kPlayerCount || atPosition[position] >= 0) {
+            continue;
+        }
+        atPosition[position] = static_cast<int32_t>(r);
+        completion[r] = Memory::ReadFloat32(info + kInfoCompletion);
+        racing[r] = (Memory::Read32(info + kInfoFlags) & 0x2u) == 0 && std::isfinite(completion[r]);
+    }
+    // The human(s) of the current shot count as seen.
+    for (const int32_t r : {g_tvShot.racer, g_tvShot.rival}) {
+        if (r >= 0 && human[r]) {
+            g_tvLastSeen[r] = step;
+        }
+    }
+    const auto airtime = [&](int32_t r) {
+        if (r < 0 || !human[r]) {
+            return 0.0f;
+        }
+        return std::min(static_cast<float>(step - g_tvLastSeen[r]) / kTvAirtimeSteps, kTvAirtimeMax);
+    };
+
+    // The act, from the leader's race completion (lap + fraction, 1.x on the first lap) and the lap count
+    // (settings.lapCount, racedata scenario +0xB48 +0x25 [I]; 0 when unknown: always act 2).
+    const uint8_t lapCount = Memory::Read8(scenario + 0xB48 + 0x25);
+    const float leadCompletion = atPosition[1] >= 0 ? completion[atPosition[1]] : 0.0f;
+    const uint32_t act = lapCount == 0 || lapCount > 9 ? 2u
+                         : leadCompletion < 2.0f       ? 1u
+                         : leadCompletion >= lapCount  ? 3u
+                                                       : 2u;
+    // The closing stretch: the leader's last 15% of the race, until the leader crosses the line (then the race
+    // goes on for the others with the normal rules; it used to stay "closing" for good).
+    const bool closing = act == 3 && atPosition[1] >= 0 && racing[atPosition[1]] && leadCompletion >= lapCount + kClosingFrom;
+    std::array<const char*, kPlayerCount> threat{};
+    {
+        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));
+        const uint32_t itemPlayers = IsGuestPointer(items) ? Memory::Read32(items + 0x14) : 0;
+        for (uint32_t r = 0; IsGuestPointer(itemPlayers) && r < kPlayerCount; ++r) {
+            const uint32_t player = itemPlayers + r * 0x248u;
+            if (Memory::Read32(player + 0x88 + 8) > 0) {
+                threat[r] = ThreatTitle(Memory::Read32(player + 0x88 + 4));
+            }
+        }
+    }
+    // Movement: progress over the last 3 s (sampled once a second).
+    if (step % 60 == 0) {
+        for (uint32_t r = 0; r < kPlayerCount; ++r) {
+            g_tvCompHistory[r][g_tvCompCount % 4] = completion[r];
+        }
+        ++g_tvCompCount;
+    }
+    std::array<bool, kPlayerCount> still{};
+    if (g_tvCompCount >= 4) {
+        for (uint32_t r = 0; r < kPlayerCount; ++r) {
+            const float then = g_tvCompHistory[r][g_tvCompCount % 4]; // the oldest of the four samples
+            still[r] = racing[r] && completion[r] - then < kStillLaps;
+        }
+    }
+    // Item uses.
+    {
+        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));
+        const uint32_t itemPlayers = IsGuestPointer(items) ? Memory::Read32(items + 0x14) : 0;
+        int32_t topHuman = -1;
+        for (uint32_t p = 1; p <= kPlayerCount; ++p) {
+            const int32_t r = atPosition[p];
+            if (r >= 0 && human[r] && racing[r]) {
+                topHuman = r;
+                break;
+            }
+        }
+        for (uint32_t r = 0; IsGuestPointer(itemPlayers) && r < kPlayerCount; ++r) {
+            const uint32_t player = itemPlayers + r * 0x248u;
+            const uint32_t id = Memory::Read32(player + 0x88 + 4), count = Memory::Read32(player + 0x88 + 8);
+            const uint32_t wasId = g_tvItemId[r], wasCount = g_tvItemCount[r];
+            g_tvItemId[r] = id;
+            g_tvItemCount[r] = count;
+            if (!racing[r] || wasCount == 0 || count >= wasCount || step < 60) {
+                continue;
+            }
+            if (wasId != 8 && step - g_tvLightningAt < kLightningEcho) {
+                continue; // lost to a Lightning, not used
+            }
+            const int32_t me = static_cast<int32_t>(r);
+            uint32_t place = 0;
+            for (uint32_t q = 1; q <= kPlayerCount; ++q) {
+                place = atPosition[q] == static_cast<int32_t>(r) ? q : place;
+            }
+            const int32_t ahead = place > 1 ? atPosition[place - 1] : -1;
+            const bool humanNear = human[r] || (ahead >= 0 && human[ahead]);
+            TvItemMoment m;
+            switch (wasId) {
+            case 15: // Bullet Bill: ride along as it carves through the field
+                m = {me, -1, "BULLET", human[r] ? 6.0f : 3.5f, step + 420};
+                break;
+            case 11: // Mega Mushroom
+                m = {me, -1, "MEGA", human[r] ? 5.5f : 3.5f, step + 480};
+                break;
+            case 9: // Star
+                m = {me, -1, "STAR", human[r] ? 5.0f : 3.0f, step + 420};
+                break;
+            case 8: // Lightning: the user if human, else the best-placed human (shrunk)
+                g_tvLightningAt = step;
+                m = {human[r] ? me : topHuman, -1, "LIGHTNING", 5.0f, step + 240};
+                break;
+            case 12: // Blooper
+            case 13: // POW
+                m = {human[r] ? me : topHuman, -1, wasId == 12 ? "BLOOPER" : "POW", 3.0f, step + 180};
+                break;
+            case 1:
+            case 17: // a red shell at the kart ahead: watch the target
+                if (humanNear && ahead >= 0) {
+                    m = {ahead, me, "RED SHELL", 4.0f, step + 150};
+                }
+                break;
+            case 6: // Bob-omb
+                if (humanNear) {
+                    m = {me, ahead, "BOB-OMB", 2.5f, step + 150};
+                }
+                break;
+            default:
+                break;
+            }
+            if (m.racer >= 0 && (step >= g_tvItem.until || m.score > g_tvItem.score)) {
+                g_tvItem = m;
+                RecordTvEvent(kTvItem, me, static_cast<int32_t>(wasId));
+            }
+        }
+    }
+    const bool finalLapStarts = act == 3 && g_tvAct == 2;
+    if (finalLapStarts) {
+        g_tvFinalLapPending = true; // cut once the current shot is 1 s old (not 0.3 s after another cut)
+    }
+    if (act != g_tvAct) {
+        RT_LOGF("eight-view", "TV director (%.1f s): act %u%c", step / 60.0f, act, 10);
+        g_tvAct = act;
+    }
+
+    // Hot players for the replay rings: risk of a moment the TV may not be showing.
+    {
+        std::array<float, kPlayerCount> risk{};
+        for (uint32_t p = 2; p <= kPlayerCount; ++p) {
+            const int32_t behind = atPosition[p], ahead = atPosition[p - 1];
+            if (behind < 0 || ahead < 0 || !racing[behind] || !racing[ahead]) {
+                continue;
+            }
+            const float gap = completion[ahead] - completion[behind];
+            if (gap < 0.0f || gap >= kTvBattleGap) {
+                continue;
+            }
+            risk[behind] += 1.0f;
+            risk[ahead] += 1.0f + (threat[behind] != nullptr ? 1.5f : 0.0f) + (p - 1 == 1 ? 1.0f : 0.0f);
+        }
+        if (g_blueShellOn && atPosition[1] >= 0) {
+            risk[atPosition[1]] += 3.0f;
+        }
+        UpdateHotRings(risk, human, step);
+    }
+
+    // Events: an overtake is a kart up a place with the kart it passed right behind it (the two swapped);
+    // NEW LEADER when it is for first. Only with a human in it.
+    std::array<uint8_t, kPlayerCount> pos{};
+    for (uint32_t p = 1; p <= kPlayerCount; ++p) {
+        if (atPosition[p] >= 0) {
+            pos[atPosition[p]] = static_cast<uint8_t>(p);
+        }
+    }
+    int32_t eventRacer = -1, eventRival = -1;
+    const char* eventTitle = nullptr;
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        const uint8_t was = g_tvPrevPosition[r], now = pos[r];
+        if (step < kEventsFrom || !racing[r] || was == 0 || now == 0 || now >= was || now >= kPlayerCount) {
+            continue;
+        }
+        const int32_t passed = atPosition[now + 1];
+        if (passed < 0 || g_tvPrevPosition[passed] != now || (!human[r] && !human[passed])) {
+            continue;
+        }
+        const bool lead = now == 1;
+        RecordTvEvent(kTvPass, static_cast<int32_t>(r), passed);
+        if (human[r] && human[passed]) {
+            g_tvSwaps.push_back({std::min(static_cast<int32_t>(r), passed), std::max(static_cast<int32_t>(r), passed), step});
+        }
+        if (eventTitle == nullptr || lead) {
+            eventRacer = static_cast<int32_t>(r);
+            eventRival = passed;
+            eventTitle = lead ? "NEW LEADER" : "OVERTAKE";
+        }
+    }
+    g_tvPrevPosition = pos;
+    // Lead changes (any racer), and each racer's worst place, after the first 10 s.
+    if (step >= kEventsFrom) {
+        if (atPosition[1] >= 0 && g_tvLastLeader >= 0 && atPosition[1] != g_tvLastLeader) {
+            RecordTvEvent(kTvLeadChange, atPosition[1], g_tvLastLeader);
+        }
+        for (uint32_t r = 0; r < kPlayerCount; ++r) {
+            g_tvWorstPos[r] = std::max(g_tvWorstPos[r], pos[r]);
+        }
+    }
+    g_tvLastLeader = atPosition[1];
+    if (step % kStorySample == 0) {
+        for (uint32_t r = 0; r < kPlayerCount; ++r) {
+            g_tvPosHistory[r][g_tvHistoryCount % kStorySamples] = pos[r];
+        }
+        ++g_tvHistoryCount;
+    }
+    while (!g_tvSwaps.empty() && step - g_tvSwaps.front().step > kDuelWindow) {
+        g_tvSwaps.erase(g_tvSwaps.begin());
+    }
+    // Storylines: they raise a shot's score while they last and name its caption.
+    const auto comeback = [&](int32_t r) {
+        if (r < 0 || !human[r] || g_tvHistoryCount < kStorySamples / 2 || pos[r] == 0) {
+            return false;
+        }
+        const uint8_t then = g_tvPosHistory[r][g_tvHistoryCount >= kStorySamples ? g_tvHistoryCount % kStorySamples : 0];
+        return then != 0 && then >= pos[r] + kComebackPlaces;
+    };
+    const auto duel = [&](int32_t a, int32_t b) {
+        if (a < 0 || b < 0 || !human[a] || !human[b]) {
+            return false;
+        }
+        uint32_t n = 0;
+        for (const TvSwap& sw : g_tvSwaps) {
+            n += sw.a == std::min(a, b) && sw.b == std::max(a, b) ? 1u : 0u;
+        }
+        return n >= 2;
+    };
+    const int32_t leader = atPosition[1], second = atPosition[2];
+    const bool runaway = leader >= 0 && second >= 0 && human[leader] && racing[leader] &&
+                         completion[leader] - completion[second] > kRunawayGap;
+
+    // Candidates: every fight (kart behind within kTvBattleGap of the kart ahead, a human in it),
+    // and every human alone. Best overall, best excluding the current racer, and the current racer's.
+    TvShot best, other, current;
+    const auto consider = [&](const TvShot& shot) {
+        if (shot.score > best.score) {
+            best = shot;
+        }
+        if (shot.racer != g_tvShot.racer && shot.score > other.score) {
+            other = shot;
+        }
+        if (shot.racer == g_tvShot.racer && shot.score > current.score) {
+            current = shot;
+        }
+    };
+    for (uint32_t p = 2; p <= kPlayerCount; ++p) {
+        const int32_t behind = atPosition[p], ahead = atPosition[p - 1];
+        if (behind < 0 || ahead < 0 || !racing[behind] || !racing[ahead] || (!human[behind] && !human[ahead])) {
+            continue;
+        }
+        const float gap = completion[ahead] - completion[behind];
+        if (gap < 0.0f || gap >= kTvBattleGap) {
+            continue;
+        }
+        float battle = (1.0f - gap / kTvBattleGap) * kTvBattleWeight * (human[behind] && human[ahead] ? 2.0f : 1.0f);
+        if (act == 3) {
+            battle *= human[behind] && human[ahead] ? 1.5f : 0.6f; // the final lap: the humans' order
+        }
+        if (still[behind] && still[ahead]) {
+            battle *= 0.3f; // two parked karts are not a fight
+        }
+        TvShot shot{behind, human[behind] ? behind : ahead, ahead, gap, battle + std::max(airtime(behind), airtime(ahead))};
+        shot.tier = kTierStory;
+        if (threat[behind] != nullptr) {
+            shot.score += kThreatBonus;
+            shot.story = threat[behind];
+        }
+        if (duel(behind, ahead)) {
+            shot.score += 2.0f;
+            shot.story = "DUEL";
+        } else if (comeback(behind)) {
+            shot.score += 1.5f;
+            shot.story = "COMEBACK";
+        }
+        consider(shot);
+    }
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        if (human[r] && racing[r]) {
+            TvShot shot{static_cast<int32_t>(r), static_cast<int32_t>(r), -1, 0.0f,
+                        airtime(static_cast<int32_t>(r)) - (still[r] ? kStillPenalty : 0.0f)};
+            if (comeback(static_cast<int32_t>(r))) {
+                shot.score += 1.5f;
+                shot.story = "COMEBACK";
+            } else if (runaway && act != 3 && static_cast<int32_t>(r) == leader) {
+                shot.score += 0.8f;
+                shot.story = "RUNAWAY";
+            }
+            shot.tier = shot.story != nullptr ? kTierStory : kTierFiller;
+            consider(shot);
+        }
+    }
+
+    const uint32_t age = step - g_tvShotStart;
+    // The blue shell: the kart nearest to it (ClipInfo +0 points at an object's live position; karts are
+    // the first 12 ClipInfos, the shell's own is at +164 of its object, its position also at +0x44).
+    TvShot shellShot;
+    {
+        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));
+        const uint32_t holder = IsGuestPointer(items) ? items + 72 + kBlueShellHolder * 36 : 0;
+        const bool flying = holder != 0 && Memory::Read32(holder + 20) > 0;
+        const int32_t leaderNow = atPosition[1];
+        if (flying) {
+            const uint32_t objects = Memory::Read32(holder + 4);
+            const uint32_t obj = IsGuestPointer(objects) ? Memory::Read32(objects) : 0;
+            uint32_t shellPos = 0;
+            if (IsGuestPointer(obj)) {
+                const uint32_t clip = Memory::Read32(obj + 164);
+                shellPos = IsGuestPointer(clip) && IsGuestPointer(Memory::Read32(clip)) ? Memory::Read32(clip) : obj + 0x44;
+            }
+            if (!g_blueShellOn) {
+                g_blueShellOn = true;
+                g_blueShellFollow = -1;
+                RT_LOGF("eight-view", "TV director (%.1f s): BLUE SHELL out%c", step / 60.0f, 10);
+                RecordTvEvent(kTvBlueShell, -1, -1);
+            }
+            if (shellPos != 0 && g_clipPool != 0 && (g_blueShellFollow < 0 || step - g_blueShellPicked >= kBlueShellHop)) {
+                const float sx = Memory::ReadFloat32(shellPos), sy = Memory::ReadFloat32(shellPos + 4),
+                            sz = Memory::ReadFloat32(shellPos + 8);
+                float bestDist = 1e30f;
+                int32_t nearest = -1;
+                for (uint32_t r = 0; r < kPlayerCount; ++r) {
+                    const uint32_t kp = racing[r] ? Memory::Read32(g_clipPool + r * kClipStride) : 0;
+                    if (!IsGuestPointer(kp)) {
+                        continue;
+                    }
+                    const float dx = Memory::ReadFloat32(kp) - sx, dy = Memory::ReadFloat32(kp + 4) - sy,
+                                dz = Memory::ReadFloat32(kp + 8) - sz;
+                    const float d = dx * dx + dy * dy + dz * dz;
+                    if (d < bestDist) {
+                        bestDist = d;
+                        nearest = static_cast<int32_t>(r);
+                    }
+                }
+                if (nearest >= 0) {
+                    g_blueShellFollow = nearest;
+                    g_blueShellPicked = step;
+                }
+            }
+            if (g_blueShellFollow >= 0) {
+                shellShot = {g_blueShellFollow, g_blueShellFollow, leaderNow != g_blueShellFollow ? leaderNow : -1, 0.0f, 100.0f,
+                             "BLUE SHELL"};
+            }
+        } else if (g_blueShellOn) {
+            g_blueShellOn = false;
+            g_blueShellAfterUntil = step + kBlueShellAfter;
+            RecordTvEvent(kTvBlueShellHit, leaderNow, -1);
+        }
+        if (!flying && step < g_blueShellAfterUntil && leaderNow >= 0) {
+            shellShot = {leaderNow, leaderNow, -1, 0.0f, 100.0f, "BLUE SHELL"};
+        }
+    }
+    // THE PACK: the middle kart of the biggest group (groups split where the gap is wider than kPackGap).
+    TvShot packShot;
+    {
+        uint32_t bestSize = 0, bestFrom = 0, from = 1;
+        for (uint32_t p = 2; p <= kPlayerCount + 1; ++p) {
+            const bool split = p > kPlayerCount || atPosition[p] < 0 || atPosition[p - 1] < 0 || !racing[atPosition[p]] ||
+                               completion[atPosition[p - 1]] - completion[atPosition[p]] > kPackGap;
+            if (split) {
+                if (p - from > bestSize) {
+                    bestSize = p - from;
+                    bestFrom = from;
+                }
+                from = p;
+            }
+        }
+        const uint32_t packEvery = act == 1 ? kAct1PackEvery : kPackEvery;
+        if (act != 3 && bestSize >= kPackMinKarts && step - g_tvLastPack >= packEvery) {
+            const int32_t middle = atPosition[bestFrom + bestSize / 2];
+            if (middle >= 0) {
+                packShot = {middle, -1, -1, 0.0f, act == 1 ? kAct1PackScore : 2.5f, "THE PACK", kTierStory};
+            }
+        }
+    }
+
+    // The fallback ladder, used only when no other shot exists at the max shot: the closest fight still racing
+    // (any karts), else the best-placed racing kart, else the best-placed kart at all (the winner, after the finish).
+    TvShot fallback;
+    {
+        for (uint32_t p = 2; p <= kPlayerCount; ++p) {
+            const int32_t behind = atPosition[p], ahead = atPosition[p - 1];
+            if (behind < 0 || ahead < 0 || !racing[behind] || !racing[ahead] || behind == g_tvShot.racer) {
+                continue;
+            }
+            const float gap = completion[ahead] - completion[behind];
+            const float score = 0.3f - std::max(gap, 0.0f) - (still[behind] ? 0.2f : 0.0f);
+            if (gap >= 0.0f && score > fallback.score) {
+                fallback = {behind, -1, ahead, gap, score, nullptr};
+            }
+        }
+        for (uint32_t p = 1; fallback.racer < 0 && p <= kPlayerCount; ++p) {
+            const int32_t r = atPosition[p];
+            if (r >= 0 && r != g_tvShot.racer && racing[r]) {
+                fallback = {r, -1, -1, 0.0f, 0.1f, nullptr};
+            }
+        }
+        for (uint32_t pass = 0; pass < 2 && fallback.racer < 0; ++pass) {
+            for (uint32_t p = 1; fallback.racer < 0 && p <= kPlayerCount; ++p) {
+                const int32_t r = atPosition[p];
+                if (r >= 0 && r != g_tvShot.racer && (pass == 1 || r != g_tvLeftRacer)) {
+                    fallback = {r, -1, -1, 0.0f, 0.05f, nullptr};
+                }
+            }
+        }
+    }
+    // The item moment, while it lasts.
+    TvShot itemShot;
+    if (g_tvItem.racer >= 0 && step < g_tvItem.until && g_tvItem.racer < static_cast<int32_t>(kPlayerCount)) {
+        itemShot = {g_tvItem.racer, human[g_tvItem.racer] ? g_tvItem.racer : g_tvItem.rival, g_tvItem.rival, 0.0f,
+                    g_tvItem.score, g_tvItem.title, kTierMoment, g_tvItem.until};
+    }
+    const uint32_t maxShot = closing ? kClosingMaxShot : kTvMaxShot;
+    const uint32_t minShot = act == 1 ? kAct1MinShot : closing ? kClosingMinShot : kTvMinShot;
+    if (packShot.racer >= 0 && packShot.score > best.score) {
+        best = packShot;
+    }
+
+    // The pass of this step, as a candidate.
+    if (eventRacer >= 0 && std::strcmp(eventTitle, "OVERTAKE") == 0 && duel(eventRacer, eventRival)) {
+        eventTitle = "DUEL"; // a pass between two humans who keep trading places is their duel
+    }
+    // The two karts on screen swapped: no cut (the shot already shows it), just the caption's word.
+    const bool sameFight = eventRacer >= 0 && eventRacer == g_tvShot.rival && eventRival == g_tvShot.racer;
+    if (sameFight) {
+        g_tvTitleHint = eventTitle;
+        g_tvTitleHintRacer = g_tvShot.racer;
+    }
+    TvShot passShot;
+    uint32_t passMinAge = kEventMinShot;
+    if (eventRacer >= 0 && !sameFight && eventRacer != g_tvShot.racer) {
+        const bool newLeader = std::strcmp(eventTitle, "NEW LEADER") == 0;
+        const bool important = std::strcmp(eventTitle, "OVERTAKE") != 0 || (human[eventRacer] && human[eventRival]);
+        passMinAge = important ? kEventMinShot : kEventMinShotCpu;
+        if (!closing || newLeader) {
+            passShot = {eventRacer, human[eventRacer] ? eventRacer : eventRival, eventRival, 0.0f, newLeader ? 99.0f : important ? 6.0f : 4.0f,
+                        eventTitle, newLeader ? kTierMust : kTierMoment, step + kMomentHold};
+        }
+    }
+
+    // ---- Arbitration ----
+    // The current shot's standing: its tier until its moment ends (then a story shot), and its score now (the
+    // best candidate on the same kart; an item moment on it holds while the item lasts).
+    if (itemShot.racer >= 0 && itemShot.racer == g_tvShot.racer) {
+        current = itemShot;
+    }
+    const bool momentLive = g_tvShot.until == 0 || step < g_tvShot.until;
+    const uint8_t curTier = g_tvShot.tier >= kTierMoment && !momentLive ? kTierStory : g_tvShot.tier;
+    // (A shot with no candidate on its kart any more, e.g. a fallback shot of a finished kart, keeps its own score.)
+    const float curScore = std::max(current.racer >= 0 ? current.score : g_tvShot.score, curTier >= kTierMoment ? g_tvShot.score : -1.0f);
+    // A story or filler challenger needs the min shot and a margin over the current score that shrinks as the
+    // shot ages: the director commits to a choice, and is more and more open to change.
+    const float t = age <= minShot ? 0.0f
+                    : std::min(1.0f, static_cast<float>(age - minShot) / static_cast<float>(maxShot > minShot ? maxShot - minShot : 1));
+    const float margin = kCommitStart + (kCommitEnd - kCommitStart) * t;
+    const bool coolingDown = [&](int32_t r) { return r == g_tvLeftRacer && step - g_tvLeftAt < kReturnCooldown; }(best.racer);
+    // A moment (or must-show) challenger: the item moment or this step's pass, the higher scoring.
+    TvShot moment = itemShot.racer >= 0 && itemShot.racer != g_tvShot.racer ? itemShot : TvShot{};
+    uint32_t momentMinAge = kEventMinShot;
+    if (passShot.racer >= 0 && (passShot.tier > moment.tier || passShot.score > moment.score || moment.racer < 0)) {
+        moment = passShot;
+        momentMinAge = passMinAge;
+    }
+    if (moment.racer >= 0 && closing && moment.tier < kTierMust && !(moment.story == itemShot.story && pos[moment.racer] <= 2)) {
+        moment = TvShot{}; // the closing stretch: only a new leader, or an item at the front
+    }
+    const bool momentWins =
+        moment.racer >= 0 &&
+        (moment.tier > curTier ? age >= (moment.tier == kTierMust ? 60u : momentMinAge)
+                               : moment.tier == curTier && age >= kMomentOverrideAge && moment.score >= curScore * kMomentOverride);
+
+    TvShot next;
+    if (shellShot.racer >= 0) {
+        // The blue shell is must-show and beats everything; a new kart nearest to it is a new shot.
+        if (shellShot.racer != g_tvShot.racer || g_tvShot.story == nullptr || std::strcmp(g_tvShot.story, "BLUE SHELL") != 0) {
+            next = shellShot;
+            next.tier = kTierMust;
+        } else {
+            g_tvShot.rival = shellShot.rival; // same kart near the shell: keep the shot as it is
+            return true;
+        }
+    } else if (g_tvShot.racer < 0) {
+        next = best.racer >= 0 ? best : fallback;
+    } else if (g_tvFinalLapPending && age >= 60 && atPosition[1] >= 0) {
+        g_tvFinalLapPending = false;
+        // The final lap begins: the leader, captioned FINAL LAP.
+        next = {atPosition[1], atPosition[1], -1, 0.0f, 99.0f, "FINAL LAP", kTierMust, step + kMomentHold};
+    } else if (momentWins) {
+        next = moment;
+    } else if (age >= maxShot) {
+        // Never hold one shot for good: the best other shot, else the fallback ladder (the other humans finished
+        // or idle, or the race stalled).
+        next = other.racer >= 0 && (fallback.racer < 0 || other.score >= fallback.score) ? other : fallback;
+    } else if (curTier <= kTierStory && age >= minShot && best.racer >= 0 && best.racer != g_tvShot.racer && !coolingDown &&
+               best.score > curScore + margin) {
+        next = best;
+    }
+    if (next.racer < 0) {
+        if (current.racer >= 0) {
+            const TvShot held = g_tvShot;
+            g_tvShot = current; // same kart; its fight partner may have changed
+            if (momentLive && held.tier >= kTierMoment) {
+                g_tvShot.tier = held.tier; // a moment stays a moment until it ends
+                g_tvShot.until = held.until;
+                g_tvShot.story = held.story;
+                g_tvShot.score = std::max(current.score, held.score);
+            }
+        }
+        return true;
+    }
+    if (g_tvShot.racer >= 0 && g_tvShot.racer != next.racer) {
+        g_tvLeftRacer = g_tvShot.racer;
+        g_tvLeftAt = step;
+    }
+    g_tvShot = next;
+    g_tvShotStart = step;
+    g_tvCaptionRival = next.rival; // for the lower third (UpdateTvBoard)
+    g_tvTitleHint = next.story;
+    g_tvTitleHintRacer = next.racer;
+    if (next.story != nullptr && std::strcmp(next.story, "COMEBACK") == 0) {
+        RecordTvEvent(kTvComeback, next.racer, -1);
+    } else if (next.story != nullptr && std::strcmp(next.story, "DUEL") == 0) {
+        RecordTvEvent(kTvDuel, next.racer, next.rival);
+    }
+    if (next.story != nullptr && std::strcmp(next.story, "THE PACK") == 0) {
+        g_tvLastPack = step;
+    }
+    WriteTvRacer(cameras, static_cast<uint32_t>(next.racer));
+    static uint32_t s_logged = 0;
+    static const uint32_t s_logLimit = std::getenv("MKW_RACE_TRACE") != nullptr ? 100000u : 80u;
+    if (s_logged < s_logLimit) {
+        ++s_logged;
+        uint32_t playerNumber = 0;
+        for (uint32_t i = 0; i < players; ++i) {
+            if (Memory::Read8(scenario + kHudPlayerIds + i) == static_cast<uint32_t>(next.human)) {
+                playerNumber = i + 1;
+            }
+        }
+        if (next.story != nullptr) {
+            RT_LOGF("eight-view", "TV director (%.1f s): %s, racer %d with racer %d, player %u, score %.2f%c", step / 60.0f,
+                    next.story, next.racer + 1, next.rival + 1, playerNumber, next.score, 10);
+        } else if (next.rival >= 0) {
+            RT_LOGF("eight-view", "TV director (%.1f s): racer %d, fight for P%u with racer %d (gap %.3f lap), player %u, score %.2f%c",
+                    step / 60.0f, next.racer + 1, static_cast<unsigned>(Memory::Read8(Memory::Read32(array + next.rival * 4) + kInfoPosition)),
+                    next.rival + 1, next.gap, playerNumber, next.score, 10);
+        } else if (next.human < 0 && next.racer >= 0) {
+            RT_LOGF("eight-view", "TV director (%.1f s): fallback, racer %d (no human shot left), score %.2f%c", step / 60.0f,
+                    next.racer + 1, next.score, 10);
+        } else {
+            RT_LOGF("eight-view", "TV director (%.1f s): player %u (racer %d), airtime, score %.2f%c", step / 60.0f,
+                    playerNumber, next.racer + 1, next.score, 10);
+        }
+    }
+    return true;
+}
+
+void RotateTvCamera() {
+    if (g_tvFirst >= g_state.screens || !g_state.assigned) {
+        return;
+    }
+    const uint32_t scenario = RaceScenario();
+    const uint32_t mgr = Memory::Read32(kRaceCameraMgrPtr);
+    const uint32_t cameras = IsGuestPointer(mgr) ? Memory::Read32(mgr + kCameraArray) : 0;
+    const uint32_t players = HudSlots();
+    if (scenario == 0 || !IsGuestPointer(cameras) || players == 0) {
+        return;
+    }
+    if (TvDirectorOn()) {
+        if (g_tvSteps == 0) {
+            g_tvRaceStep = 0;
+            g_tvShotStart = 0;
+            g_tvShot = TvShot{};
+            g_tvLastSeen.fill(0);
+            g_tvTitleHint = nullptr;
+            g_tvTitleHintRacer = -1;
+            g_tvPrevPosition = {};
+            g_tvPosHistory = {};
+            g_tvHistoryCount = 0;
+            g_tvSwaps.clear();
+            g_tvEvents.clear();
+            g_replay = {};
+            g_tvWorstPos = {};
+            g_tvLastLeader = -1;
+            g_blueShellOn = false;
+            g_blueShellFollow = -1;
+            g_blueShellAfterUntil = 0;
+            g_tvLastPack = 0;
+            g_tvAct = 0;
+            g_tvItem = {};
+            g_tvItemId = {};
+            g_tvItemCount = {};
+            g_tvLightningAt = 0;
+            g_tvCompHistory = {};
+            g_tvCompCount = 0;
+            g_tvLeftRacer = -1;
+            g_tvLeftAt = 0;
+            g_tvFinalLapPending = false;
+        }
+        if (g_tvSteps == 0 || !DirectTvCamera(scenario, cameras, players)) {
+            // Before the race stage: player 1, as the game's rotation starts.
+            WriteTvRacer(cameras, Memory::Read8(scenario + kHudPlayerIds));
+        }
+        ++g_tvSteps;
+        return;
+    }
+    const bool start = g_tvSteps == 0;
+    if (!start && g_tvSteps % kTvSwitchSteps != 0) {
+        ++g_tvSteps;
+        return;
+    }
+    if (!start) {
+        g_tvPlayer = (g_tvPlayer + 1) % players;
+    }
+    ++g_tvSteps;
+    const uint8_t racer = Memory::Read8(scenario + kHudPlayerIds + g_tvPlayer);
+    for (uint32_t screen = g_tvFirst; screen < g_state.screens; ++screen) {
+        const uint32_t camera = Memory::Read32(cameras + screen * 4);
+        if (IsGuestPointer(camera) && racer < kPlayerCount) {
+            Memory::Write8(camera + kRaceCameraPlayer, racer);
+        }
+    }
+    static uint32_t s_logged = 0;
+    if (s_logged < 6) {
+        ++s_logged;
+        RT_LOGF("eight-view", "six-screen: TV screen now follows player %u (racer %u)%c", g_tvPlayer + 1, racer + 1, 10);
+    }
+}
+
+// ---- TV timing tower and lower third (docs/8-player/22, idea 5) ----------------------------------
+// Read-only: a snapshot of the standings for settings_overlay.cpp to draw over the TV cell.
+std::mutex g_tvBoardMutex;
+EightViewTvBoard g_tvBoard;
+bool g_tvBoardValid = false;
+std::array<float, kPlayerCount> g_tvSpeed{};          // laps per step, smoothed
+std::array<float, kPlayerCount> g_tvPrevCompletion{};
+int32_t g_tvBoardRacer = -1;                          // the racer the caption was made for
+int32_t g_tvShotRival = -1;                           // its fight partner, -1 for a solo shot
+uint32_t g_tvCaptionSteps = 0;
+char g_tvTitle[48] = {};
+char g_tvSubtitle[64] = {};
+uint8_t g_tvCaptionPlayer = 0;
+constexpr uint32_t kSettingsLapCount = 0xB48 + 0x25; // u8 settings.lapCount [I] (community layout;
+                                                     // hudPlayerIds +0x1C and cupId +0x20 match it)
+constexpr uint32_t kInfoLap = 0x24;                  // s16, 1 on the first lap (see kInfoCompletion)
+
+const char* CharacterCode(uint32_t id) {
+    static constexpr const char* kCodes[24] = {"MAR", "BPC", "WAL", "BOW", "BDS", "DRY", "BMA", "LUI",
+                                               "TOA", "DK",  "YOS", "WAR", "BLU", "TTE", "KOO", "DAI",
+                                               "PEA", "BIR", "DID", "KBO", "BJR", "DBW", "FUN", "ROS"};
+    return id < 24 ? kCodes[id] : (id < 48 ? "MII" : "---");
+}
+
+const char* Ordinal(uint32_t n) {
+    static constexpr const char* kOrdinals[13] = {"", "1ST", "2ND", "3RD", "4TH", "5TH", "6TH",
+                                                  "7TH", "8TH", "9TH", "10TH", "11TH", "12TH"};
+    return n <= 12 ? kOrdinals[n] : "";
+}
+
+void ClearTvBoard() {
+    std::lock_guard<std::mutex> lock(g_tvBoardMutex);
+    g_tvBoardValid = false;
+    g_tvBoardRacer = -1;
+    g_tvShotRival = -1;
+    g_tvCaptionRival = -1;
+    g_tvSpeed.fill(0.0f);
+    g_tvPrevCompletion.fill(0.0f);
+}
+
+
+// The story of the race, told by the TV cell when the race is over: a few cards in the caption's style, each
+// a title over the player it is about (their results row): lead changes, the biggest comeback, the most
+// passes, the blue shells, the most falls, and the winner last. Built from the event log once, at the finish.
+// Titles are at most 10 characters: the game's text drawing for this layout's pane stops there (its own
+// limit, sized for "LIVE"; neither the nw4r text buffer nor the box width is it, checked Dec 2, 2026).
+struct StoryItem {
+    char text[32];
+    int32_t racer;
+};
+std::vector<StoryItem> g_storyItems;
+bool g_storyBuilt = false;
+uint32_t g_storySteps = 0;
+uint32_t g_storyShown = 0xFFFFFFFFu;
+constexpr uint32_t kStoryCardSteps = 120; // 2 s a card: the race HUD stays only ~4 s after the finish
+constexpr size_t kStoryCards = 3;
+
+bool RunStoryCard(CpuContext* ctx, uint32_t stage, const EightViewTvBoard& board,
+                  const std::array<int32_t, kPlayerCount>& rowOf) {
+    if (stage < 4 || !EightViewNativeCaption()) {
+        g_storyBuilt = false;
+        g_storyItems.clear();
+        g_storySteps = 0;
+        g_storyShown = 0xFFFFFFFFu;
+        return false;
+    }
+    const auto human = [&](int32_t r) {
+        return r >= 0 && r < static_cast<int32_t>(kPlayerCount) && rowOf[r] >= 0 && board.row[rowOf[r]].player != 0;
+    };
+    const auto place = [&](int32_t r) { return r >= 0 && rowOf[r] >= 0 ? board.row[rowOf[r]].position : 0u; };
+    if (!g_storyBuilt) {
+        g_storyBuilt = true;
+        std::array<uint32_t, kPlayerCount> passes{}, falls{}, hits{};
+        uint32_t leadChanges = 0, blueShells = 0;
+        for (const TvEvent& e : g_tvEvents) {
+            if (e.type == kTvLeadChange) {
+                ++leadChanges;
+            } else if (e.type == kTvBlueShell) {
+                ++blueShells;
+            } else if (e.a >= 0 && e.a < static_cast<int32_t>(kPlayerCount)) {
+                passes[e.a] += e.type == kTvPass ? 1u : 0u;
+                falls[e.a] += e.type == kTvFall ? 1u : 0u;
+                hits[e.a] += e.type == kTvBlueShellHit ? 1u : 0u;
+            }
+        }
+        const auto add = [&](const char* text, int32_t racer) {
+            StoryItem item{};
+            std::snprintf(item.text, sizeof(item.text), "%s", text);
+            item.racer = racer;
+            g_storyItems.push_back(item);
+        };
+        const auto bestHuman = [&](const std::function<int32_t(int32_t)>& value, int32_t atLeast) {
+            int32_t best = -1, bestValue = atLeast - 1;
+            for (int32_t r = 0; r < static_cast<int32_t>(kPlayerCount); ++r) {
+                if (human(r) && value(r) > bestValue) {
+                    bestValue = value(r);
+                    best = r;
+                }
+            }
+            return best;
+        };
+        char text[32];
+        const int32_t comeback = bestHuman([&](int32_t r) {
+            return g_tvWorstPos[r] != 0 && place(r) != 0 ? static_cast<int32_t>(g_tvWorstPos[r]) - static_cast<int32_t>(place(r)) : 0;
+        }, 3);
+        if (comeback >= 0) {
+            add("COMEBACK", comeback);
+        }
+        const int32_t passer = bestHuman([&](int32_t r) { return static_cast<int32_t>(passes[r]); }, 3);
+        if (passer >= 0) {
+            add("TOP PASSER", passer);
+        }
+        if (blueShells > 0) {
+            std::snprintf(text, sizeof(text), "SHELLS x%u", blueShells);
+            add(text, bestHuman([&](int32_t r) { return static_cast<int32_t>(hits[r]); }, 1));
+        }
+        if (leadChanges > 1) {
+            std::snprintf(text, sizeof(text), "LEADS x%u", leadChanges);
+            add(text, -1);
+        }
+        const int32_t faller = bestHuman([&](int32_t r) { return static_cast<int32_t>(falls[r]); }, 2);
+        if (faller >= 0) {
+            add("MOST FALLS", faller);
+        }
+        if (g_storyItems.size() > kStoryCards) {
+            g_storyItems.resize(kStoryCards);
+        }
+        for (const StoryItem& item : g_storyItems) {
+            if (item.racer >= 0) {
+                RT_LOGF("eight-view", "TV story: %s, racer %d%c", item.text, item.racer + 1, 10);
+            } else {
+                RT_LOGF("eight-view", "TV story: %s%c", item.text, 10);
+            }
+        }
+        RT_LOGF("eight-view", "TV story: %zu events logged%c", g_tvEvents.size(), 10);
+    }
+    if (g_storyItems.empty()) {
+        return false;
+    }
+    // One card at a time; the last one stays.
+    const uint32_t index = std::min<uint32_t>(g_storySteps / kStoryCardSteps, static_cast<uint32_t>(g_storyItems.size()) - 1);
+    const bool last = index + 1 == g_storyItems.size();
+    const uint32_t local = last && g_storySteps >= index * kStoryCardSteps + 100 ? 100 : g_storySteps - index * kStoryCardSteps;
+    ++g_storySteps;
+    const StoryItem& item = g_storyItems[index];
+    if (index != g_storyShown) {
+        g_storyShown = index;
+        SetCaptionTitleMessage(ctx, EightViewDynamicMessage(0, 1337, item.text));
+    }
+    g_captionSlide = local;
+    FillCaption(ctx, item.racer, place(item.racer), -1, 0, kCaptionTitleKeep, true);
+    return true;
+}
+
+// Which events earn a replay: a blue shell landing on a player, a player taking the lead, a player falling.
+bool IsHumanRacer(int32_t racer) {
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0 || racer < 0 || racer >= static_cast<int32_t>(kPlayerCount)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < HudSlots(); ++i) {
+        if (Memory::Read8(scenario + kHudPlayerIds + i) == static_cast<uint32_t>(racer)) {
+            return true;
+        }
+    }
+    return false;
+}
+void MaybeScheduleReplay(uint32_t type, int32_t a, int32_t b, uint32_t step) {
+    if (!ReplaySwitch() || g_replay.pending || (g_replay.endedAt != 0 && step < g_replay.endedAt + kReplayCooldown) ||
+        TowerReplayScreen() == 0) {
+        return;
+    }
+    int32_t racer = -1;
+    if (type == kTvBlueShellHit && IsHumanRacer(a)) {
+        racer = a;
+    } else if (type == kTvLeadChange && (IsHumanRacer(a) || IsHumanRacer(b))) {
+        racer = IsHumanRacer(a) ? a : b;
+    } else if (type == kTvFall && IsHumanRacer(a)) {
+        racer = a;
+    }
+    if (racer < 0) {
+        return;
+    }
+    // A replay shows what live coverage missed: none when the TV was already on that player (e.g. the blue
+    // shell it chased up the field, which played out live; user, Dec 2, 2026).
+    if (g_tvShot.racer == racer || g_tvShot.rival == racer) {
+        RT_LOGF("eight-view", "TV replay: none for racer %d, the TV showed it live%c", racer + 1, 10);
+        return;
+    }
+    // Only from a ring that holds the whole replay (recorded since before the replay's first frame).
+    int32_t slot = -1;
+    for (uint32_t i = 0; i < kHotSlots; ++i) {
+        if (g_hot[i].racer == racer && g_hot[i].count > 0 && g_hot[i].since + kReplayBefore <= step) {
+            slot = static_cast<int32_t>(i);
+        }
+    }
+    if (slot < 0) {
+        RT_LOGF("eight-view", "TV replay: none for racer %d, not recorded%c", racer + 1, 10);
+        return;
+    }
+    g_replay.pending = true;
+    g_replay.moment = step;
+    g_replay.racer = racer;
+    g_replay.slot = slot;
+    RT_LOGF("eight-view", "TV replay: scheduled for racer %d (event %u) at %.1f s, ring %d%c", racer + 1, type,
+            step / 60.0f, slot, 10);
+}
+
+// Keeps up to kHotSlots players recorded: the riskiest players with a screen of their own; a hot player
+// stays at least kHotHold steps, and the ring a pending replay plays from is never reassigned.
+void UpdateHotRings(const std::array<float, kPlayerCount>& risk, const std::array<bool, kPlayerCount>& human,
+                    uint32_t step) {
+    const uint32_t scenario = RaceScenario();
+    const auto hasScreen = [&](int32_t r) {
+        if (scenario == 0 || r < 0) {
+            return false;
+        }
+        const int8_t own = static_cast<int8_t>(Memory::Read8(PlayerEntry(scenario, static_cast<uint32_t>(r)) + kPlayerScreen));
+        return own >= 0 && static_cast<uint32_t>(own) < g_state.screens && !IsTvScreen(static_cast<uint32_t>(own));
+    };
+    for (uint32_t i = 0; i < kHotSlots; ++i) {
+        HotRing& ring = g_hot[i];
+        const bool locked = g_replay.pending && g_replay.slot == static_cast<int32_t>(i);
+        if (ring.racer >= 0 && !locked && step - ring.since >= kHotHold && risk[ring.racer] <= 0.0f) {
+            ring = HotRing{};
+        }
+    }
+    for (uint32_t i = 0; i < g_ringSlots; ++i) {
+        if (g_hot[i].racer >= 0) {
+            continue;
+        }
+        int32_t best = -1;
+        for (int32_t r = 0; r < static_cast<int32_t>(kPlayerCount); ++r) {
+            bool taken = false;
+            for (const HotRing& other : g_hot) {
+                taken = taken || other.racer == r;
+            }
+            if (!taken && human[r] && risk[r] > 0.0f && hasScreen(r) && (best < 0 || risk[r] > risk[best])) {
+                best = r;
+            }
+        }
+        if (best >= 0) {
+            g_hot[i] = HotRing{};
+            g_hot[i].racer = best;
+            g_hot[i].since = step;
+        }
+    }
+}
+
+// The ring memory: each slot is a copy's full GX size, so no two copies overlap (with only an address apart,
+// aurora treated the copies as writes into each other's memory and the replay was full of speckles; user
+// test, Dec 2, 2026). Two players' rings, or one when the heap is short.
+void AllocateRings(CpuContext* ctx) {
+    if (!ReplaySwitch() || g_ringBlock != 0 || g_efbFrame[2] <= 0.0f || g_towerBase == 0) {
+        return;
+    }
+    const uint32_t w = static_cast<uint32_t>(g_efbFrame[2] / static_cast<float>(GridColumns())) & ~1u;
+    const uint32_t h = static_cast<uint32_t>(g_efbFrame[3] / 2.0f) & ~1u;
+    g_ringStride = (((w + 3) / 4) * ((h + 3) / 4) * 64 + 31) & ~31u;
+    const CpuContext saved = *ctx;
+    for (uint32_t slots = kHotSlots; slots >= 1 && g_ringBlock == 0; --slots) {
+        ctx->gpr[3] = slots * kRingFrames * g_ringStride;
+        MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+        if (IsGuestPointer(ctx->gpr[3])) {
+            g_ringBlock = ctx->gpr[3];
+            g_ringSlots = slots;
+        }
+    }
+    *ctx = saved;
+    RT_LOGF("eight-view", "TV replay: ring memory %s (%u player%s x %u copies of %ux%u, %u KB)%c",
+            g_ringBlock != 0 ? "allocated" : "not available", g_ringSlots, g_ringSlots == 1 ? "" : "s", kRingFrames, w, h,
+            g_ringSlots * kRingFrames * g_ringStride / 1024, 10);
+}
+
+// Runs a scheduled replay; true while it is on screen (the caller then shows the REPLAY caption). The
+// replay screen control (TowerReplayScreen) shows the ring slot of the moment being replayed.
+bool RunReplay(uint32_t stage) {
+    const uint32_t screenCtrl = TowerReplayScreen();
+    const auto hideScreen = [&] {
+        if (screenCtrl != 0) {
+            Memory::Write8(screenCtrl + 0x80, 1);
+        }
+    };
+    if (!ReplaySwitch() || g_tvFirst >= g_state.screens || stage < 2 || stage >= 4) {
+        if (stage >= 4 || stage < 1) {
+            g_replay = {};
+            g_hot = {};
+        }
+        hideScreen();
+        return false;
+    }
+    if (!g_replay.pending || screenCtrl == 0) {
+        hideScreen();
+        return false;
+    }
+    const uint32_t now = g_tvRaceStep;
+    if (now < g_replay.moment + kReplayDelay) {
+        hideScreen();
+        return false;
+    }
+    const uint32_t k = now - (g_replay.moment + kReplayDelay);
+    const HotRing& ring = g_hot[static_cast<uint32_t>(g_replay.slot)];
+    if (k >= kReplayLength || ring.racer != g_replay.racer) {
+        hideScreen();
+        g_replay.pending = false;
+        g_replay.endedAt = now;
+        return false;
+    }
+    // The newest copy taken at or before the moment shown (real speed: shown = moment - before + k).
+    const uint32_t shown = g_replay.moment - kReplayBefore + k;
+    int32_t pick = -1;
+    for (uint32_t back = 0; back < ring.count; ++back) {
+        const uint32_t i = (ring.head + kRingFrames - 1 - back) % kRingFrames;
+        if (ring.step[i] <= shown) {
+            pick = static_cast<int32_t>(i);
+            break;
+        }
+    }
+    if (pick < 0 || ring.w == 0) {
+        hideScreen();
+        return true; // keep the caption; nothing older is held
+    }
+    // Point the screen's picture at that copy: nw4r::lyt::TexMap (Material +64): +0 image, +8/+10 width/
+    // height, +24 bits (format in the top 4 bits; GX_TF_RGBA8 = 6, no mipmap).
+    const uint32_t root = Memory::Read32(screenCtrl + kCtrlRootPane);
+    const uint32_t row = root != 0 ? FindChildPane(root, "ranking_null") : 0;
+    const uint32_t iconNull = row != 0 ? FindChildPane(row, "chara_icon_null") : 0;
+    const uint32_t icon = iconNull != 0 ? FindChildPane(iconNull, "chara_icon") : 0;
+    const uint32_t material = icon != 0 ? Memory::Read32(icon + kPaneMaterial) : 0;
+    const uint32_t texMap = IsGuestPointer(material) ? Memory::Read32(material + 64) : 0;
+    if (!IsGuestPointer(texMap)) {
+        hideScreen();
+        return true;
+    }
+    Memory::Write32(texMap + 0, g_ringBlock + (static_cast<uint32_t>(g_replay.slot) * kRingFrames + static_cast<uint32_t>(pick)) * g_ringStride);
+    Memory::Write16(texMap + 8, static_cast<uint16_t>(ring.w));
+    Memory::Write16(texMap + 10, static_cast<uint16_t>(ring.h));
+    Memory::Write32(texMap + 24, (Memory::Read32(texMap + 24) & 0x07FFFFFFu) | (6u << 28));
+    Memory::Write8(screenCtrl + 0x80, 0);
+    g_captionSlide = k;
+    return true;
+}
+
+void UpdateTvBoard(CpuContext* ctx) {
+    const uint32_t scenario = RaceScenario();
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
+    const uint32_t array = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    const uint32_t mgr = Memory::Read32(kRaceCameraMgrPtr);
+    const uint32_t cameras = IsGuestPointer(mgr) ? Memory::Read32(mgr + kCameraArray) : 0;
+    const uint32_t players = HudSlots();
+    if (g_tvFirst >= g_state.screens || !g_state.assigned || scenario == 0 || !IsGuestPointer(array) ||
+        !IsGuestPointer(cameras) || players == 0 || stage < 1) {
+        RunReplay(0); // no race on: stop capturing, free the replay buffer
+        std::lock_guard<std::mutex> lock(g_tvBoardMutex);
+        g_tvBoardValid = false;
+        return;
+    }
+    EightViewTvBoard board;
+    const uint32_t tv = g_tvFirst;
+    const float cols = static_cast<float>(GridColumns());
+    board.cellX = static_cast<float>(GridColumn(tv)) / cols;
+    board.cellY = static_cast<float>(GridRow(tv)) * 0.5f;
+    board.cellW = 1.0f / cols;
+    board.cellH = 0.5f;
+    board.stage = stage;
+    const uint32_t camera = Memory::Read32(cameras + tv * 4);
+    const int32_t tvRacer = IsGuestPointer(camera) ? static_cast<int8_t>(Memory::Read8(camera + kRaceCameraPlayer)) : -1;
+
+    const auto playerOf = [&](uint32_t racer) -> uint8_t {
+        for (uint32_t i = 0; i < players; ++i) {
+            if (Memory::Read8(scenario + kHudPlayerIds + i) == racer) {
+                return static_cast<uint8_t>(i + 1);
+            }
+        }
+        return 0;
+    };
+    struct Entry {
+        uint32_t racer;
+        uint8_t position;
+        float completion;
+        bool finished;
+        uint32_t lap;
+    };
+    std::array<Entry, kPlayerCount> entries{};
+    std::array<int32_t, kPlayerCount> rowOf;
+    rowOf.fill(-1);
+    uint32_t count = 0;
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        const uint32_t info = Memory::Read32(array + r * 4);
+        if (!IsGuestPointer(info) || Memory::Read32(PlayerEntry(scenario, r) + kPlayerType) == kTypeNone) {
+            continue;
+        }
+        const uint8_t position = Memory::Read8(info + kInfoPosition);
+        const float completion = Memory::ReadFloat32(info + kInfoCompletion);
+        if (position == 0 || position > kPlayerCount || !std::isfinite(completion)) {
+            continue;
+        }
+        const bool finished = (Memory::Read32(info + kInfoFlags) & 0x2u) != 0;
+        if (stage == 2 && !finished) {
+            const float delta = completion - g_tvPrevCompletion[r];
+            if (delta >= 0.0f && delta < 0.01f) {
+                g_tvSpeed[r] = g_tvSpeed[r] == 0.0f ? delta : g_tvSpeed[r] * 0.97f + delta * 0.03f;
+            }
+        }
+        g_tvPrevCompletion[r] = completion;
+        const int16_t lap = static_cast<int16_t>(Memory::Read16(info + kInfoLap));
+        entries[count++] = {r, position, completion, finished, lap > 0 ? static_cast<uint32_t>(lap) : 0u};
+    }
+    std::sort(entries.begin(), entries.begin() + count,
+              [](const Entry& a, const Entry& b) { return a.position < b.position; });
+    std::array<int32_t, kPlayerCount> racerAt;
+    racerAt.fill(-1);
+    for (uint32_t i = 0; i < count; ++i) {
+        racerAt[i] = static_cast<int32_t>(entries[i].racer);
+    }
+    FillTower(ctx, racerAt.data(), count, stage >= 1);
+    board.nativeTower = EightViewNativeTower();
+    board.nativeLive = EightViewNativeLive();
+    const uint8_t lapCount = Memory::Read8(scenario + kSettingsLapCount);
+    board.laps = lapCount >= 1 && lapCount <= 99 ? lapCount : 0;
+    board.rows = count;
+    for (uint32_t i = 0; i < count; ++i) {
+        const Entry& e = entries[i];
+        EightViewTvBoardRow& row = board.row[i];
+        rowOf[e.racer] = static_cast<int32_t>(i);
+        row.position = e.position;
+        row.player = playerOf(e.racer);
+        std::snprintf(row.character, sizeof(row.character), "%s",
+                      CharacterCode(Memory::Read32(PlayerEntry(scenario, e.racer) + 0xC)));
+        row.finished = e.finished;
+        row.onTv = static_cast<int32_t>(e.racer) == tvRacer;
+        if (i == 0) {
+            board.lap = board.laps != 0 ? std::min(e.lap, board.laps) : e.lap;
+            continue;
+        }
+        const float gap = entries[i - 1].completion - e.completion;
+        if (gap >= 1.0f) {
+            row.lapsBehind = static_cast<uint8_t>(std::min(gap, 99.0f));
+        } else if (gap >= 0.0f && g_tvSpeed[e.racer] > 1e-6f) {
+            row.interval = std::min(gap / g_tvSpeed[e.racer] / 60.0f, 99.9f);
+        }
+    }
+
+    // Lower third: a new caption whenever the TV screen's racer changes; its text follows the race
+    // (positions, gap) while it is shown.
+    if (tvRacer != g_tvBoardRacer && tvRacer >= 0 && tvRacer < static_cast<int32_t>(kPlayerCount) && rowOf[tvRacer] >= 0) {
+        g_tvBoardRacer = tvRacer;
+        g_tvCaptionSteps = 0;
+        g_tvShotRival = g_tvCaptionRival;
+        g_tvCaptionRival = -1;
+    } else if (stage == 2 || stage == 4) {
+        g_tvCaptionSteps = std::min(g_tvCaptionSteps + 1, 0x7FFFFFFFu);
+    }
+    if (g_tvBoardRacer >= 0 && g_tvBoardRacer < static_cast<int32_t>(kPlayerCount) && rowOf[g_tvBoardRacer] >= 0) {
+        const int32_t shown = g_tvBoardRacer;
+        const auto label = [&](int32_t racer, char* out, size_t size) {
+            const EightViewTvBoardRow& row = board.row[rowOf[racer]];
+            if (row.player != 0) {
+                std::snprintf(out, size, "P%u %s", row.player, row.character);
+            } else {
+                std::snprintf(out, size, "%s", row.character);
+            }
+        };
+        char me[16], them[16];
+        label(shown, me, sizeof(me));
+        const EightViewTvBoardRow& mine = board.row[rowOf[shown]];
+        const int32_t rival = g_tvShotRival;
+        if (rival >= 0 && rival < static_cast<int32_t>(kPlayerCount) && rowOf[rival] >= 0) {
+            const EightViewTvBoardRow& theirs = board.row[rowOf[rival]];
+            label(rival, them, sizeof(them));
+            const bool behind = mine.position > theirs.position;
+            std::snprintf(g_tvTitle, sizeof(g_tvTitle), "BATTLE FOR %s", Ordinal(std::min(mine.position, theirs.position)));
+            const float gap = behind ? mine.interval : theirs.interval;
+            const char* verb = behind ? "CHASING" : "AHEAD OF";
+            if (gap >= 0.0f) {
+                std::snprintf(g_tvSubtitle, sizeof(g_tvSubtitle), "%s %s %s  %.1fs", me, verb, them, gap);
+            } else {
+                std::snprintf(g_tvSubtitle, sizeof(g_tvSubtitle), "%s %s %s", me, verb, them);
+            }
+            g_tvCaptionPlayer = mine.player != 0 ? mine.player : theirs.player;
+        } else {
+            std::snprintf(g_tvTitle, sizeof(g_tvTitle), "%s", me);
+            const bool finalLap = board.laps != 0 && entries[rowOf[shown]].lap == board.laps;
+            std::snprintf(g_tvSubtitle, sizeof(g_tvSubtitle), "%s%s%s", mine.position == 1 ? "LEADING" : "RUNNING ",
+                          mine.position == 1 ? "" : Ordinal(mine.position), finalLap ? "  -  FINAL LAP" : "");
+            g_tvCaptionPlayer = mine.player;
+        }
+    }
+    // The game-made lower third (FillCaption): the karts in the shot, ahead first, under a title.
+    {
+        int32_t a = -1, b = -1;
+        uint32_t posA = 0, posB = 0;
+        const char* title = nullptr;
+        const int32_t shown = g_tvBoardRacer;
+        if (shown >= 0 && shown < static_cast<int32_t>(kPlayerCount) && rowOf[shown] >= 0) {
+            const EightViewTvBoardRow& mine = board.row[rowOf[shown]];
+            const int32_t rival = g_tvShotRival;
+            if (rival >= 0 && rival < static_cast<int32_t>(kPlayerCount) && rowOf[rival] >= 0) {
+                const EightViewTvBoardRow& theirs = board.row[rowOf[rival]];
+                const bool behind = mine.position > theirs.position;
+                a = behind ? rival : shown;
+                b = behind ? shown : rival;
+                posA = std::min(mine.position, theirs.position);
+                posB = std::max(mine.position, theirs.position);
+                title = g_tvTitleHint != nullptr && g_tvTitleHintRacer == shown ? g_tvTitleHint : "BATTLE";
+            } else {
+                a = shown;
+                posA = mine.position;
+                const bool finalLap = board.laps != 0 && entries[rowOf[shown]].lap == board.laps;
+                title = finalLap                                              ? "FINAL LAP"
+                        : g_tvTitleHint != nullptr && g_tvTitleHintRacer == shown ? g_tvTitleHint
+                        : mine.position == 1                                      ? "LEADER"
+                                                                                  : "ON BOARD";
+            }
+        }
+        constexpr uint32_t kCaptionShownSteps = 14 + 270 + 14; // slide in, hold, slide out (as the overlay's)
+        // THE PACK is about the group, not a kart: its title alone.
+        const bool pack = title != nullptr && std::strcmp(title, "THE PACK") == 0;
+        if (pack) {
+            a = -1;
+            b = -1;
+        }
+        const bool show = (a >= 0 || pack) && stage >= 2 && g_tvCaptionSteps < kCaptionShownSteps;
+        g_captionSlide = g_tvCaptionSteps;
+        AllocateRings(ctx);
+        if (RunReplay(stage)) {
+            if (g_towerLive != 0) {
+                Memory::Write8(g_towerLive + 0x80, 1);
+            }
+            for (uint32_t i = 0; i < kTowerRows; ++i) {
+                if (g_towerRows[i] != 0) {
+                    Memory::Write8(g_towerRows[i] + 0x80, 1);
+                }
+            }
+            const int32_t r = g_replay.racer;
+            const uint32_t place = r >= 0 && rowOf[r] >= 0 ? board.row[rowOf[r]].position : 0u;
+            FillCaption(ctx, place != 0 ? r : -1, place, -1, 0, "REPLAY", true);
+        } else if (!RunStoryCard(ctx, stage, board, rowOf)) {
+            FillCaption(ctx, a, posA, b, posB, title, show);
+        }
+        // Full tower: grid and countdown, the first 10 s, 6 s from each new lap of the leader, the finish.
+        static uint32_t s_leaderLap = 0, s_fullUntil = 0, s_steps = 0;
+        s_steps = stage >= 2 ? s_steps + 1 : 0;
+        const uint32_t leaderLap = count > 0 ? entries[0].lap : 0;
+        if (stage < 2) {
+            s_leaderLap = leaderLap;
+            s_fullUntil = 600;
+        } else if (leaderLap > s_leaderLap) {
+            s_leaderLap = leaderLap;
+            s_fullUntil = s_steps + 360;
+        }
+        const bool full = stage < 2 || stage >= 4 || s_steps < s_fullUntil;
+        LayoutTower(racerAt.data(), count, stage >= 1, full, a, b);
+        board.nativeCaption = EightViewNativeCaption();
+    }
+    std::snprintf(board.title, sizeof(board.title), "%s", g_tvTitle);
+    std::snprintf(board.subtitle, sizeof(board.subtitle), "%s", g_tvSubtitle);
+    board.captionPlayer = g_tvCaptionPlayer;
+    board.captionSteps = g_tvCaptionSteps;
+    std::lock_guard<std::mutex> lock(g_tvBoardMutex);
+    g_tvBoard = board;
+    g_tvBoardValid = true;
+}
+} // namespace
+
+// Just before the game's display copy (gx_copy.cpp GX__CopyDisp): the hot players' cells, copied out of
+// the finished frame into their rings, 30 times a second.
+void EightViewBeforeDisplayCopy() {
+    if (!g_state.active || g_ringBlock == 0 || g_efbFrame[2] <= 0.0f || g_tvRaceStep == g_lastCopyStep ||
+        (g_lastCopyStep != 0xFFFFFFFFu && g_tvRaceStep - g_lastCopyStep < kCopyEverySteps && g_tvRaceStep > g_lastCopyStep)) {
+        return;
+    }
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0) {
+        return;
+    }
+    g_lastCopyStep = g_tvRaceStep;
+    const float cw = g_efbFrame[2] / static_cast<float>(GridColumns());
+    const float ch = g_efbFrame[3] / 2.0f;
+    for (uint32_t i = 0; i < g_ringSlots; ++i) {
+        HotRing& ring = g_hot[i];
+        if (ring.racer < 0) {
+            continue;
+        }
+        const int8_t screen = static_cast<int8_t>(Memory::Read8(PlayerEntry(scenario, static_cast<uint32_t>(ring.racer)) + kPlayerScreen));
+        if (screen < 0 || static_cast<uint32_t>(screen) >= g_state.screens) {
+            continue;
+        }
+        // EFB copy rectangles are on even coordinates and sizes.
+        const uint32_t x = static_cast<uint32_t>(g_efbFrame[0] + GridColumn(static_cast<uint32_t>(screen)) * cw) & ~1u;
+        const uint32_t y = static_cast<uint32_t>(g_efbFrame[1] + GridRow(static_cast<uint32_t>(screen)) * ch) & ~1u;
+        const uint32_t w = static_cast<uint32_t>(cw) & ~1u;
+        const uint32_t h = static_cast<uint32_t>(ch) & ~1u;
+        if (w == 0 || h == 0 || ((w + 3) / 4) * ((h + 3) / 4) * 64 > g_ringStride) {
+            continue;
+        }
+        const uint32_t dest = g_ringBlock + (i * kRingFrames + ring.head) * g_ringStride;
+        GX__SetTexCopySrc_8016f478(x, y, w, h);
+        GX__SetTexCopyDst_8016f4dc(w, h, 6 /* GX_TF_RGBA8 */, 0);
+        GX__CopyTex_8016fd74(dest, 0);
+        ring.w = w;
+        ring.h = h;
+        ring.step[ring.head] = g_tvRaceStep;
+        ring.head = (ring.head + 1) % kRingFrames;
+        ring.count = std::min(ring.count + 1, kRingFrames);
+    }
+}
+
+void EightViewTvEvent(uint32_t type, int32_t a, int32_t b) {
+    if (g_state.active && g_tvFirst < g_state.screens) {
+        RecordTvEvent(type, a, b);
+    }
+}
+
+bool EightViewGetTvBoard(EightViewTvBoard& out) {
+    std::lock_guard<std::mutex> lock(g_tvBoardMutex);
+    if (!g_tvBoardValid || !g_state.active) {
+        return false;
+    }
+    out = g_tvBoard;
+    return true;
+}
+
 // Once per race logic step, after RaceScene::OnCalc (called from split_screen_experiment.cpp's
 // OnCalc hook): the per-step work of this file, in this order.
 void EightViewRaceTick(CpuContext* ctx) {
     if (!g_state.active) {
         g_countdownSteps = 0;
+        g_tvSteps = 0;
+        g_tvPlayer = 0;
+        ClearTvBoard();
+        RunReplay(0);
         return;
+    }
+    RotateTvCamera();
+    UpdateTvBoard(ctx);
+    // Determinism test (docs/8-player/29): MKW_RACE_TRACE=1 logs every racer's place and race progress
+    // once a second of race, to compare two runs of the same race.
+    {
+        static const bool s_trace = std::getenv("MKW_RACE_TRACE") != nullptr;
+        static uint32_t s_steps = 0;
+        const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+        const uint32_t raceStage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
+        s_steps = raceStage == 2 ? s_steps + 1 : 0;
+        if (s_trace && raceStage == 2 && s_steps % 60 == 0) {
+            const uint32_t players = Memory::Read32(raceinfo + 0xC);
+            std::string line;
+            for (uint32_t r = 0; IsGuestPointer(players) && r < kPlayerCount; ++r) {
+                const uint32_t info = Memory::Read32(players + r * 4);
+                if (!IsGuestPointer(info)) {
+                    continue;
+                }
+                char b[24];
+                std::snprintf(b, sizeof(b), " %u:%u/%.4f", r + 1, Memory::Read8(info + 0x20), Memory::ReadFloat32(info + 0xC));
+                line += b;
+            }
+            RT_LOGF("eight-view", "trace %u s:%s%c", s_steps / 60, line.c_str(), 10);
+        }
     }
     const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
     const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
@@ -4420,6 +6964,7 @@ void EightViewRaceTick(CpuContext* ctx) {
         RT_LOGF("eight-view", "test: finished %u racers (MKW_TEST_END_RACE)%c", finished, 10);
     }
     ShowSpectatorFinish(ctx);
+    KeepAudioPlayersRacing();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
 
@@ -4437,7 +6982,8 @@ uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResu
 
 
 void NoteResultRow(uint32_t row, uint32_t racer) {
-    if (!g_state.active || !HudForSpectators()) {
+    // Team rows are the game's red/blue (animations 5/6): no player colour to repaint.
+    if (!g_state.active || !HudForSpectators() || TeamsOn()) {
         return;
     }
     for (auto it = g_spectatorRows.begin(); it != g_spectatorRows.end(); ++it) {
@@ -4447,7 +6993,7 @@ void NoteResultRow(uint32_t row, uint32_t racer) {
         }
     }
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        if (g_state.spectated[i] == racer) {
+        if (g_state.spectated[i] == racer && !IsTvIndex(i)) {
             g_spectatorRows.emplace_back(row, g_state.nativeScreens + i);
             return;
         }
@@ -4463,9 +7009,32 @@ void NoteResultRow(uint32_t row, uint32_t racer) {
     }
 }
 }
+void NoteTowerRow(uint32_t row, uint32_t racer) { NoteResultRow(row, racer); }
+
+// A TV screen's racer is a CPU: its row must be a plain one, but the game colours a row by the racer's
+// screen (+0x5). Runs fn with that racer's screen hidden (-1), as the screenless CPU it is.
+template <typename Fn>
+void WithTvRacerScreenless(uint32_t racer, Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0 || !IsTvRacer(racer)) {
+        fn();
+        return;
+    }
+    const uint32_t addr = PlayerEntry(scenario, racer) + kPlayerScreen;
+    const uint8_t screen = Memory::Read8(addr);
+    Memory::Write8(addr, 0xFF);
+    fn();
+    Memory::Write8(addr, screen);
+}
+
 extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     const uint32_t row = ctx->gpr[3];
     const uint32_t racer = ctx->gpr[5];
+    if (IsTvRacer(racer)) {
+        WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5FEC)(ctx); });
+        NoteResultRow(row, racer);
+        return;
+    }
     const uint32_t groups = Memory::Read32(row + 0x98);
     // Only for the spectated racers' rows: animation 4 is also the plain (no highlight) row.
     g_resultRowGroup =
@@ -4494,9 +7063,11 @@ extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
     const uint32_t row = ctx->gpr[3];
     const uint32_t racer = ctx->gpr[4] & 0xFFu;
     const uint32_t groups = Memory::Read32(row + 0x98);
-    g_resultRowGroup =
-        g_state.active && HudForSpectators() && IsSpectated(racer) && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
-    MKW_GUEST_NEXT(807F5D24)(ctx);
+    g_resultRowGroup = g_state.active && HudForSpectators() && IsSpectated(racer) && !IsTvRacer(racer) &&
+                               IsGuestPointer(groups)
+                           ? groups + 4 * 0x44
+                           : 0;
+    WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5D24)(ctx); });
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
 }
@@ -4504,7 +7075,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F5D24, CtrlRaceResult_SetHighlight_807f5d24, "Ct
 
 // AnimationGroup::SetAnimation(group, index, frame) (USA 0x8060B4FC).
 extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
-    if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8) {
+    // With teams, Fill asks for 5/6 (team red/blue) for every racer: that is the row's colour, keep it.
+    if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8 &&
+        !TeamsOn()) {
         ctx->gpr[4] -= 4;
     }
     MKW_GUEST_NEXT(8063C91C)(ctx);
@@ -4679,6 +7252,55 @@ struct ExtraPad {
     uint32_t flagsBeforeCpu = 0; // the kart's flags before it was made a CPU, put back if a pad turns up
 };
 std::array<ExtraPad, 4> g_extraPads{};
+} // namespace
+
+// Audio::RaceRSARPlayer::LoadCharacterGroups (USA 0x8070E6CC): for each kart it loads the character's
+// voice bank, and for a local kart (status +0x14 bit 0x2) three more (USA 0x80862094(character, 0..2)):
+// the finish lines among them. Racers 5-8 are still CPU-built here, so their finish line had no sound
+// data and failed to start every frame (Dec 1, 2026 log: racers 5-6 +1785 stayed 0 with valid line
+// ids). The pad-driven racers' karts count as local just for this call. MKW_EIGHT_VIEW_PADS_VOICE=0
+// leaves it. Only with MKW_EXP_LOCAL_AT_BUILD=0: built as local players, racers 5-8 get the banks
+// from the game itself when the race scene loads them again after the menu route's restart
+// (checked Dec 1, 2026: their finish lines start with this off; docs/8-player/20-local-parity.md).
+namespace {
+bool LocalAtBuild(); // with the pads 5-8 code below
+}
+extern "C" void Audio_RaceRSARPlayer_LoadCharacterGroups_80716170(CpuContext* ctx) {
+    static const bool s_off = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_VOICE");
+        return LocalAtBuild() || (v != nullptr && std::strcmp(v, "0") == 0);
+    }();
+    std::array<std::pair<uint32_t, uint32_t>, 4> changed{};
+    uint32_t count = 0;
+    const uint32_t kartMgr = Memory::Read32(MKW_GADDR(809C18F8));
+    const uint32_t karts = IsGuestPointer(kartMgr) ? Memory::Read32(kartMgr + 0x20) : 0;
+    // Which racers: players 5-N of the menus' 5-8 player pick are racers 4..N-1 (the pads come later,
+    // in the race scene: this runs first, in the course flyover's scene).
+    const uint32_t players = EightViewMenuPlayers();
+    for (uint32_t racer = 4; !s_off && IsGuestPointer(karts) && players > 4 && racer < players && racer < 8; ++racer) {
+        const uint32_t kart = Memory::Read32(karts + racer * 4);
+        const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
+        const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
+        if (!IsGuestPointer(status)) {
+            continue;
+        }
+        const uint32_t flags = Memory::Read32(status + 0x14);
+        if ((flags & 0x2u) == 0) {
+            changed[count++] = {status, flags};
+            Memory::Write32(status + 0x14, flags | 0x2u);
+        }
+    }
+    MKW_GUEST_NEXT(80716170)(ctx);
+    for (uint32_t k = 0; k < count; ++k) {
+        Memory::Write32(changed[k].first + 0x14, changed[k].second);
+    }
+    RT_LOGF("eight-view", "audio: character sound banks loaded; %u pad-driven racers 5-8 got their player banks%c",
+            count, 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80716170, Audio_RaceRSARPlayer_LoadCharacterGroups_80716170,
+                           "Audio_RaceRSARPlayer_LoadCharacterGroups_80716170");
+
+namespace {
 constexpr uint16_t kPadStart = 0x1000;     // PADStatus button bit
 std::array<bool, 4> g_extraStartHeld{};    // pad 5-8's Start was down last update
 int g_extraPausePending = 0; // updates left for the HUD to pause after a pad 5-8 Start press (expires while paused)
@@ -4686,7 +7308,6 @@ int32_t g_extraPausePad = -1; // the pad 5-8 whose Start press it was
 int32_t g_extraPadUpdating = -1; // extra pad whose controller is being updated
 uint32_t g_extraPadUpdatingController = 0; // that controller (a race's, or a menu's: eight_view_picks.cpp)
 int32_t g_extraPadErr = 0;       // PAD error of the status just copied for it (0 = a pad is there)
-bool g_extraPadsLocal = false;   // racers 5-8 made local players for this race
 // Racers made local players for this race, with the scenario type they had, put back at race end.
 std::array<std::pair<uint8_t, uint32_t>, 4> g_madeLocal{};
 uint32_t g_madeLocalCount = 0;
@@ -4701,12 +7322,14 @@ bool PadsForSpectators() {
         const char* v = std::getenv("MKW_EIGHT_VIEW_PADS");
         return v != nullptr && std::strcmp(v, "0") != 0;
     }();
-    return on || g_menuPlayers > 4;
+    return on || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
 }
 
 // How many of the spectated screens get a pad: players 5-N for a menu pick of N, else all four.
 uint32_t PadSlotCount() {
-    return g_menuPlayers > 4 ? g_menuPlayers - 4 : 4u;
+    // The menu pick, or the test pick MKW_TEST_MENU_PLAYERS=5..8 (EightViewMenuPlayers answers both).
+    const uint32_t players = EightViewMenuPlayers();
+    return players > 4 ? players - 4 : 4u;
 }
 } // namespace
 
@@ -5031,29 +7654,7 @@ void WriteTexel(uint32_t sheets, uint32_t glyph, uint32_t x, uint32_t y, const T
     Memory::Write16(TexelAddress(sheets, glyph, x, y), v);
 }
 
-// Player `slot`'s HUD colour (the middle of GetHudSlotIdColor's two), RGB 0-255.
-std::array<float, 3> HudColour(CpuContext* ctx, uint32_t slot) {
-    if (slot >= 4) {
-        const auto& c = kExtraHudColours[slot - 4];
-        return {(c[0][0] + c[1][0]) / 2.0f, (c[0][1] + c[1][1]) / 2.0f, (c[0][2] + c[1][2]) / 2.0f};
-    }
-    const CpuContext saved = *ctx;
-    const uint32_t scratch = (ctx->gpr[1] - 0x100u) & ~0xFu;
-    ctx->gpr[1] = scratch - 0x80u;
-    ctx->gpr[3] = slot;
-    ctx->gpr[4] = scratch;
-    ctx->gpr[5] = scratch + 8;
-    MKW_GUEST_FUNC(805F0440)(ctx); // ControlManipulator::GetHudSlotIdColor
-    *ctx = saved;
-    std::array<float, 3> out{};
-    for (uint32_t i = 0; i < 3; ++i) {
-        out[i] = (static_cast<int16_t>(Memory::Read16(scratch + i * 2)) +
-                  static_cast<int16_t>(Memory::Read16(scratch + 8 + i * 2))) / 2.0f;
-    }
-    return out;
-}
-
-void MakeIndicatorGrids(CpuContext* ctx, uint32_t sheets) {
+void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
     std::vector<Texel> lit[4];
     std::vector<Texel> unlit(kFontCellW * kFontCellH);
     for (uint32_t l = 0; l < 4; ++l) {
@@ -5076,9 +7677,6 @@ void MakeIndicatorGrids(CpuContext* ctx, uint32_t sheets) {
     for (uint32_t player = 0; player < 8; ++player) {
         const std::vector<Texel>& top = player < 4 ? lit[player] : unlit;
         const std::vector<Texel>& bottom = player >= 4 ? lit[player - 4] : unlit;
-        const std::array<float, 3> hud = HudColour(ctx, player);
-        float th, ts, tv;
-        RgbToHsv(hud[0], hud[1], hud[2], th, ts, tv);
         for (uint32_t y = 0; y < kFontCellH; ++y) {
             // Rows 0-23: the bar's rows 1-24 (top line and cells); rows 24-49: its rows 5-30 (cells,
             // bottom line and shadow), so the halves share one middle line.
@@ -5090,15 +7688,9 @@ void MakeIndicatorGrids(CpuContext* ctx, uint32_t sheets) {
                 RgbToHsv(t.r, t.g, t.b, h, sat, v);
                 const bool light = h > 2.4f && h < 4.5f; // the cyan light keeps its colour
                 // The frame is white, like the outline of the controller art next to it (the box
-                // around it already has the player's colour; MKW_EIGHT_VIEW_GRID_COLOUR=1: the
-                // player's HUD colour instead).
-                static const bool s_coloured = std::getenv("MKW_EIGHT_VIEW_GRID_COLOUR") != nullptr;
+                // around it already has the player's colour).
                 if (sat >= 0.15f && !light) {
-                    if (s_coloured) {
-                        HsvToRgb(th, sat * ts, v * (tv / 255.0f), t.r, t.g, t.b);
-                    } else {
-                        t.r = t.g = t.b = std::max({t.r, t.g, t.b});
-                    }
+                    t.r = t.g = t.b = std::max({t.r, t.g, t.b});
                 }
                 WriteTexel(sheets, kIndicatorGrid + player, x, y, t);
             }
@@ -5147,7 +7739,7 @@ uint32_t PatchIndicatorFont(CpuContext* ctx, uint32_t file) {
 // when another is needed and at the end of the race, as the menus use the same bars.
 namespace {
 void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
-    if (!g_state.active || g_state.screens != 8 || !IsGuestPointer(page)) {
+    if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(page)) {
         return;
     }
     const uint32_t control = page + 68;
@@ -5242,12 +7834,14 @@ uint16_t EightViewIndicatorGrids(CpuContext* ctx, uint32_t control) {
 }
 
 void EightViewMenuAfterPadIcon(CpuContext* ctx, uint32_t control); // eight_view_menu.cpp
+void NoteMultiplayerMessage(uint32_t control, uint32_t message); // main menu code below
 // LayoutUIControl::SetMessage(control, message, info): the reconnect window's icon is message 9502;
 // in an 8-player race the grid replaces it right after (SetReconnectIcon). Needs the build shards
 // generated with this hook (LocalBuild.ps1), as the function is also reached by indirect dispatch.
 extern "C" void LayoutUIControl_SetMessage_8063ddb4(CpuContext* ctx) {
     const uint32_t control = ctx->gpr[3];
     const uint32_t message = ctx->gpr[4];
+    NoteMultiplayerMessage(control, message);
     MKW_GUEST_NEXT(8063DDB4)(ctx);
     if (message == 9502 && g_state.active && IsGuestPointer(control)) {
         SetReconnectIcon(ctx, control - 68);
@@ -5262,22 +7856,21 @@ void ClearExtraPads() {
     ReturnBorrowedSlot();
     RestoreSwappedGlyph();
     g_extraPads = {};
-    g_extraPadsLocal = false;
     g_extraPausePending = 0;
     g_extraStartHeld = {};
 }
 
-// Experiment MKW_EXP_LOCAL_AT_BUILD=1 (docs/8-player/16-build-as-local-plan.md, step 1): racers 5-8
-// are local players from the start of the race build, with their screens 4-7 and hudPlayerIds[4..7]
-// set right after Racedata::InitRace, instead of getting their screens once the camera manager is
-// built and their type and kart flags after the race is built. The local count (+38) stays as
-// InitRace computed it (4). Everything the game decides at build from "local" and "screen" is then
-// its own decision. This is to find what that overruns or freezes before it becomes the default.
+// Racers 5-8 (pads mode) are local players from the start of the race build, with their screens 4-7
+// and hudPlayerIds[4..7] set right after Racedata::InitRace (docs/8-player/16-build-as-local-plan.md).
+// The local count (+38) stays as InitRace computed it (4). Everything the game decides at build from
+// "local" and "screen" is then its own decision; what that overran or got wrong for racers 5-8 is listed
+// in docs/8-player/20-local-parity.md. On by default; MKW_EXP_LOCAL_AT_BUILD=0 builds them as CPUs
+// (still driven by their pads), the way it was before.
 namespace {
 bool LocalAtBuild() {
     static const bool on = [] {
         const char* v = std::getenv("MKW_EXP_LOCAL_AT_BUILD");
-        return v != nullptr && std::strcmp(v, "0") != 0;
+        return v == nullptr || std::strcmp(v, "0") != 0; // on by default
     }();
     return on;
 }
@@ -5299,8 +7892,6 @@ void MakeSpectatorsLocalAtBuild() {
         }
         Memory::Write32(typeAddr, kTypeLocal);
     }
-    // The game sets their kart flags itself now; InputManager_Update's after-the-build swap is skipped.
-    g_extraPadsLocal = true;
     RT_LOGF("eight-view", "local at build: racers on screens %u-%u are local players from the start (local count %u)%c",
             g_state.nativeScreens, g_state.nativeScreens + g_state.spectatedCount - 1,
             Memory::Read8(scenario + kLocalCount), 10);
@@ -5403,7 +7994,7 @@ extern "C" void AI_Manager_Init_80739328(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x80739328, AI_Manager_Init_80739328, "AI_Manager_Init_80739328");
 
 
-// Racers 5-8 were made local players for the race (see InputManager_Update); the race scenario
+// Racers 5-8 were made local players for the race (MakeSpectatorsLocalAtBuild); the race scenario
 // keeps that until the next Racedata::InitRace copies the menu scenario over it, so anything that
 // reads it after the race (results, standings) would see local players without a screen. Put the
 // CPU type back.
@@ -5490,7 +8081,7 @@ bool g_itemSoundBank = false;
 // Item::Player +24: the racer. Returns whether the call is for a racer on screen 4-7, after setting
 // its +564 to its bank index.
 bool EnterItemSoundBank(uint32_t itemPlayer) {
-    if (!g_state.active || g_state.screens != 8 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
+    if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
         return false;
     }
     const uint32_t scenario = RaceScenario();
@@ -5739,8 +8330,6 @@ bool TestPadDropped(uint32_t pad) {
     return std::chrono::steady_clock::now() - s_since < std::chrono::seconds(8);
 }
 
-void LogTrickInputs(); // MKW_EXP_TRICK_LOG, below
-void EightViewAudioRacerBecameLocal(uint32_t racer, uint32_t kart); // eight_view_audio.cpp
 
 // Updates an extra controller and its holder for pad 5-8 (padIndex 0-3) the way the race loop below
 // does, for controllers made outside races (players 5-8's select screens, eight_view_picks.cpp).
@@ -5815,7 +8404,8 @@ void UpdateExtraPadInput(CpuContext* ctx, uint32_t manager, uint32_t i) {
 }
 } // namespace
 
-extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
+namespace {
+void InputManagerUpdateBody(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
     MKW_GUEST_NEXT(805238F0)(ctx);
     EightViewPicksAfterInputUpdate(ctx, manager); // players 5-8's select screens
@@ -5837,79 +8427,11 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
         *ctx = saved;
         return;
     }
-    // Step 4: once the race is built, racers 5-8 become local players (scenario type +0x10 = 0), so
-    // the game's checks during the race (items, results, balloons, sounds, ...) treat them as the
-    // humans they now are. Not before: building a local racer makes per-player structures that only
-    // have room for 4. MKW_EIGHT_VIEW_PADS_LOCAL=0 keeps them CPU-type.
-    static const bool s_local = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_LOCAL");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    if (s_local && !g_extraPadsLocal && IsGuestPointer(g_extraPads[0].holder)) {
-        const uint32_t scenario = RaceScenario();
-        const uint32_t kartMgr = Memory::Read32(kKartObjectManager);
-        const uint32_t karts = IsGuestPointer(kartMgr) ? Memory::Read32(kartMgr + 0x20) : 0;
-        for (uint32_t i = 0; scenario != 0 && i < g_state.spectatedCount && i < g_extraPads.size(); ++i) {
-            if (!IsGuestPointer(g_extraPads[i].holder)) {
-                continue;
-            }
-            const uint32_t typeAddr = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType;
-            if (g_madeLocalCount < g_madeLocal.size()) {
-                g_madeLocal[g_madeLocalCount++] = {g_state.spectated[i], Memory::Read32(typeAddr)};
-            }
-            Memory::Write32(typeAddr, kTypeLocal);
-            // The kart's own flags (kart status +0x14, KartObject -> +0 -> +4) were set when it was
-            // built as a CPU's: bit 0x1 CPU, bit 0x2 local player. Things like the stick lean before
-            // the start only react for a local kart, so the bits are swapped.
-            // MKW_EIGHT_VIEW_PADS_KARTLOCAL=0 leaves them.
-            static const bool s_kartLocal = [] {
-                const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_KARTLOCAL");
-                return v == nullptr || std::strcmp(v, "0") != 0;
-            }();
-            const uint32_t kart = IsGuestPointer(karts) ? Memory::Read32(karts + g_state.spectated[i] * 4) : 0;
-            const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
-            const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
-            if (s_kartLocal && IsGuestPointer(status)) {
-                const uint32_t flags = Memory::Read32(status + 0x14);
-                // Not bit 0x4000: Kart::Sub::InitEntity (USA 0x80591BE8) sets it at build for a local
-                // non-bike kart, but setting it here mid-setup froze a pad-driven racer 5 (steering
-                // only, no acceleration, camera fixed; user playtest Nov 30, 2026). Its meaning isn't
-                // known yet; racers 5-8 should be built as local players instead (bank 1, note 13).
-                Memory::Write32(status + 0x14, (flags & ~0x1u) | 0x2u);
-                RT_LOGF("eight-view", "pads: racer %u kart flags %08X -> %08X%c", g_state.spectated[i] + 1, flags,
-                        Memory::Read32(status + 0x14), 10);
-                // The voice: Audio::CharacterActor::Link (USA 0x8085F66C) runs while the race is built
-                // and copies the kart's local-player bit (the 0x2 just set) into the actor (+1786) and
-                // the racer's screen (racedata + racer * 240 + 45) into +1773. Racers 5-8 were
-                // CPU-flagged then, so their voices behaved like a CPU's (fewer lines). Link also lists
-                // the actor per racer: [USA 0x809BFF90, PAL 0x809C4740] + 16364 + racer * 4, with the
-                // racer at actor +1772. MKW_EIGHT_VIEW_PADS_VOICE=0 leaves them.
-                static const bool s_voice = [] {
-                    const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_VOICE");
-                    return v == nullptr || std::strcmp(v, "0") != 0;
-                }();
-                const uint32_t racer = g_state.spectated[i];
-                const uint32_t voices = Memory::Read32(MKW_GADDR(809C4740));
-                const uint32_t actor = IsGuestPointer(voices) ? Memory::Read32(voices + 16364 + racer * 4) : 0;
-                const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-                if (s_voice && IsGuestPointer(actor) && Memory::Read8(actor + 1772) == racer &&
-                    IsGuestPointer(racedata)) {
-                    const uint8_t screen = Memory::Read8(racedata + racer * 240 + 45);
-                    Memory::Write8(actor + 1786, 1);
-                    Memory::Write8(actor + 1773, screen);
-                    RT_LOGF("eight-view", "pads: racer %u voice set up as a player's (screen %d)%c", racer + 1,
-                            static_cast<int8_t>(screen), 10);
-                } else if (s_voice) {
-                    RT_LOGF("eight-view",
-                            "pads: racer %u voice actor not found (table %08X, actor %08X); left as a CPU's%c",
-                            racer + 1, voices, actor, 10);
-                }
-                EightViewAudioRacerBecameLocal(racer, kart); // eight_view_audio.cpp: the kart sounds
-            }
-        }
-        g_extraPadsLocal = true;
-        RT_LOGF("eight-view", "pads: racers 5-8 are local players now%c", 10);
-    }
+    // Racers 5-8 are local players from the race build (MakeSpectatorsLocalAtBuild): the game itself
+    // sets their kart flags, voice (CharacterActor::Link: +1786, +1773, +1785, finish lines) and kart
+    // sounds (KartActor::Link: +179, +224). The after-the-build flip that patched those for CPU-built
+    // racers is gone (docs/8-player/20-local-parity.md). With MKW_EXP_LOCAL_AT_BUILD=0 they stay
+    // CPU-type racers driven by their pads.
     if (g_extraPausePending > 0) {
         --g_extraPausePending;
     }
@@ -5935,7 +8457,14 @@ extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
         UpdateExtraHolder(ctx, manager, i);
     }
     *ctx = saved;
-    LogTrickInputs();
+}
+} // namespace
+
+void RaceInputsAfterInputUpdate(uint32_t manager); // race_determinism.cpp: record / play back racers' inputs
+extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    InputManagerUpdateBody(ctx);
+    RaceInputsAfterInputUpdate(manager); // after every holder, players 5-8's included
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManager_Update_805238f0");
 
@@ -6023,8 +8552,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x80525A74, RumbleController_Request_80525a74, "Rumbl
 // button/ctrl/TopMenuMulti.brctr with the variants ButtonMulti2P/3P/4P (button ids 1-3, kept at
 // page +3220 + 4 * id). OnButtonClick (USA 0x80831AF8) turns id 1-3 into a local player count of
 // id + 1 (MainMenu::ResetSectionParamsAndRacedataScenario1) and goes to the multiplayer section
-// (0x54). This adds four more buttons beside the box, 5-8 Players (ids 8-11, which the game's own
-// handler ignores), built the way the 4P button is and moved into a 2x2 grid. Clicking one runs the
+// (0x54). This adds a "5-8 Players" button to the box, which turns the four buttons into 5-8 Players
+// (ids 8-11, which the game's own handler ignores), built the way the 4P button is. Clicking one runs the
 // 4P click (4 players join as usual) and records the pick, which turns this mode on for the race
 // with players 5-N on pads 5-8. Their text is the 4P text ("4", a size tag, "Players") with the
 // digit changed, given out under message ids the BMG lookups below answer.
@@ -6046,21 +8575,26 @@ bool g_multiLoadSeen = false;
 uint32_t g_multiCropName = 0;
 std::array<double, 4> g_multiCrop{};
 bool g_multiCropSeen = false;
-uint32_t g_extraTextBuffer = 0; // 8 x 256 bytes in the system heap: 4 button texts, 4 instructions
+uint32_t g_extraTextBuffer = 0; // 10 x 256 bytes in the system heap: 4 button texts, 4 instructions, the 5-8 button's text and instruction
 int32_t g_lastExtraButton = -1;    // 5-8 player button last clicked (0-3), to select it again
 uint32_t g_instructionPlayers = 0; // while the instruction line is set for a 5-8 player button
 constexpr uint32_t kSyntheticInstruction = 0x20000000; // with kSyntheticIndex: instruction text
 constexpr uint32_t kExtraTextSlot = 256;
 std::array<uint32_t, 4> g_extraButtons{}; // this page's 5-8 player buttons
 uint32_t g_extraButtonsPage = 0;
+
+// The in-box layout:
+// the Multiplayer box holds four buttons, 2, 3, 4 Players and "5-8 Players". Clicking 5-8 turns the
+// same four buttons into 5, 6, 7 and 8 Players (their ids and texts change; nothing is hidden or
+// added, so moving between them stays the game's own); B turns them back.
+constexpr uint32_t kMoreButtonId = 12;
+constexpr uint32_t kMorePlayers = 9; // the "player count" that stands for the 5-8 button's texts
+bool g_moreMode = false;
+std::array<uint32_t, 4> g_boxButtons{};    // 2P, 3P, 4P (the game's) and 5-8 (ours)
+std::array<uint32_t, 3> g_gameMessages{};  // the 2P, 3P, 4P buttons' own texts
+std::vector<std::pair<uint32_t, uint32_t>> g_multiMessages; // (control, message) set while building
 uint32_t g_extraButtonsFourP = 0;
 uint32_t g_extraButtonsThreeP = 0;
-
-// Where each of the four buttons goes, in steps of the 3P-to-4P spacing from the 4P button: a 2x2
-// grid right of the Multiplayer box (widescreen space), each button at 0.62 of its size (the widescreen space ends close to the box).
-constexpr float kGridX[4] = {1.28f, 1.95f, 1.28f, 1.95f};
-constexpr float kGridY[4] = {0.70f, 0.70f, -0.16f, -0.16f};
-constexpr float kGridScale = 0.62f;
 } // namespace
 
 // PushButton::Load(button, dir, ctrl, variant, playerFlags, ...): remember the Multiplayer buttons'.
@@ -6091,7 +8625,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8063E5C4, LayoutUIControl_CropMovie_8063e5c4, "Layo
 // UIControl::InitControlGroup(group, count): room for the four extra buttons in the Multiplayer group.
 extern "C" void UIControl_InitControlGroup_8063d268(CpuContext* ctx) {
     if (g_buildingMulti && ctx->gpr[4] == 3) {
-        ctx->gpr[4] = 7;
+        ctx->gpr[4] = 4;
     }
     MKW_GUEST_NEXT(8063D268)(ctx);
 }
@@ -6103,22 +8637,11 @@ namespace {
 // both are set. The 4P button gives the parent's offset and scale.
 constexpr uint32_t kControlPos = 0x4;
 constexpr uint32_t kControlScreenPos = 0x1C;
-void PlaceExtraButton(uint32_t button, uint32_t fourP, uint32_t threeP, uint32_t index) {
-    const float x4 = Memory::ReadFloat32(fourP + kControlPos);
-    const float y4 = Memory::ReadFloat32(fourP + kControlPos + 4);
-    const float sx4 = Memory::ReadFloat32(fourP + kControlPos + 0xC);
-    const float sy4 = Memory::ReadFloat32(fourP + kControlPos + 0x10);
-    const float step = x4 - Memory::ReadFloat32(threeP + kControlPos);
-    if (!(sx4 > 0.0f) || !(step > 0.0f)) {
-        return;
-    }
-    const float parentScale = Memory::ReadFloat32(fourP + kControlScreenPos + 0xC) / sx4;
-    const float parentX = Memory::ReadFloat32(fourP + kControlScreenPos) - x4 * parentScale;
-    const float parentY = Memory::ReadFloat32(fourP + kControlScreenPos + 4) - y4 * parentScale;
-    const float x = x4 + kGridX[index] * step;
-    const float y = y4 + kGridY[index] * step;
-    const float sx = sx4 * kGridScale;
-    const float sy = sy4 * kGridScale;
+
+// A control's own place and size, and its screen place and size from its parent's (taken from a
+// reference control with the same parent).
+void SetControlPlace(uint32_t button, float x, float y, float sx, float sy, float parentX, float parentY,
+                     float parentScale) {
     Memory::WriteFloat32(button + kControlPos, x);
     Memory::WriteFloat32(button + kControlPos + 4, y);
     Memory::WriteFloat32(button + kControlPos + 0xC, sx);
@@ -6128,7 +8651,74 @@ void PlaceExtraButton(uint32_t button, uint32_t fourP, uint32_t threeP, uint32_t
     Memory::WriteFloat32(button + kControlScreenPos + 0xC, sx * parentScale);
     Memory::WriteFloat32(button + kControlScreenPos + 0x10, sy * parentScale);
 }
+
+// The four box buttons side by side where the game's three were: the same total width, each at
+// 3/4 of its size (uniform, so the text and the movie in it keep their shape), centred on the 3P
+// button's place.
+void PlaceBoxButtons(uint32_t twoP, uint32_t threeP, uint32_t fourP, uint32_t more) {
+    const float x3 = Memory::ReadFloat32(threeP + kControlPos);
+    const float y3 = Memory::ReadFloat32(threeP + kControlPos + 4);
+    const float sx = Memory::ReadFloat32(threeP + kControlPos + 0xC);
+    const float sy = Memory::ReadFloat32(threeP + kControlPos + 0x10);
+    const float step = Memory::ReadFloat32(fourP + kControlPos) - x3;
+    if (!(sx > 0.0f) || !(step > 0.0f)) {
+        return;
+    }
+    const float parentScale = Memory::ReadFloat32(threeP + kControlScreenPos + 0xC) / sx;
+    const float parentX = Memory::ReadFloat32(threeP + kControlScreenPos) - x3 * parentScale;
+    const float parentY = Memory::ReadFloat32(threeP + kControlScreenPos + 4) - y3 * parentScale;
+    constexpr float k = 0.75f;
+    const uint32_t buttons[4] = {twoP, threeP, fourP, more};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const float x = x3 + (static_cast<float>(i) - 1.5f) * step * k;
+        SetControlPlace(buttons[i], x, y3, sx * k, sy * k, parentX, parentY, parentScale);
+    }
+}
+
+// Moves player 1's cursor to a button with PushButton::Select (USA 0x805B5EA0, PAL 0x805BDB44): it
+// leaves a request in the menu input manager (button +432, per player +168), which moves the cursor
+// on its next update and deselects the old button the usual way. (The page's select call, vtable
+// +120, lights the new button directly and left the old one lit too.)
+void MoveCursorTo(CpuContext* ctx, uint32_t button) {
+    if (!IsGuestPointer(button) || !IsGuestPointer(Memory::Read32(button + 432))) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = button;
+    ctx->gpr[4] = 0; // player 1
+    MKW_GUEST_FUNC(805BDB44)(ctx); // PushButton::Select
+    *ctx = saved;
+}
+
+// Turns the box's four buttons into 5-8 Players (on) or back into 2, 3, 4 and 5-8 Players.
+void SetMoreMode(CpuContext* ctx, bool on) {
+    for (const uint32_t b : g_boxButtons) {
+        if (!IsGuestPointer(b)) {
+            return;
+        }
+    }
+    g_moreMode = on;
+    const CpuContext saved = *ctx;
+    for (uint32_t k = 0; k < 4; ++k) {
+        const uint32_t button = g_boxButtons[k];
+        const uint32_t id = on ? kFirstExtraButtonId + k : (k < 3 ? k + 1 : kMoreButtonId);
+        const uint32_t message = on ? kExtraMessageBase + 5 + k
+                                    : (k < 3 ? g_gameMessages[k] : kExtraMessageBase + kMorePlayers);
+        Memory::Write32(button + kPushButtonId, id);
+        ctx->gpr[3] = button;
+        ctx->gpr[4] = message;
+        ctx->gpr[5] = 0;
+        MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+    }
+    *ctx = saved;
+}
 } // namespace
+
+void NoteMultiplayerMessage(uint32_t control, uint32_t message) {
+    if (g_buildingMulti) {
+        g_multiMessages.emplace_back(control, message);
+    }
+}
 
 // Pages::MainMenu::CreateControl(page, group index).
 extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
@@ -6141,6 +8731,9 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
     g_buildingMulti = true;
     g_multiLoadSeen = false;
     g_multiCropSeen = false;
+    g_multiMessages.clear();
+    g_moreMode = false;
+    g_boxButtons = {};
     MKW_GUEST_NEXT(80850580)(ctx);
     g_buildingMulti = false;
     const uint32_t fourP = Memory::Read32(page + kMainMenuButtons + 3 * 4);
@@ -6152,7 +8745,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
     const uint32_t fourPWrapper = fourP - kPushButtonWrapper;
     const uint32_t group = page + kMainMenuGroups + kMainMenuGroupSize;
     const CpuContext saved = *ctx;
-    for (uint32_t k = 0; k < 4; ++k) {
+    for (uint32_t k = 0; k < 1u; ++k) {
         ctx->gpr[3] = kPushButtonSize;
         MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
         const uint32_t wrapper = ctx->gpr[3];
@@ -6181,7 +8774,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
         const uint32_t setup = Memory::Read32(Memory::Read32(page) + 140);
         ctx->ctr = setup;
         InvokeIndirectCpu(setup, ctx); // the page's button setup, as for its own
-        Memory::Write32(button + kPushButtonId, kFirstExtraButtonId + k);
+        Memory::Write32(button + kPushButtonId, kMoreButtonId);
         if (g_multiCropSeen) {
             ctx->gpr[3] = button;
             ctx->gpr[4] = g_multiCropName;
@@ -6191,17 +8784,41 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
             MKW_GUEST_FUNC(8063E5C4)(ctx); // LayoutUIControl::CropMovie
         }
         ctx->gpr[3] = button;
-        ctx->gpr[4] = kExtraMessageBase + 5 + k;
+        ctx->gpr[4] = kExtraMessageBase + kMorePlayers;
         ctx->gpr[5] = 0;
         MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
-        PlaceExtraButton(button, fourP, threeP, k);
-        g_extraButtons[k] = button;
+        g_boxButtons[3] = button;
     }
     g_extraButtonsPage = page;
     g_extraButtonsFourP = fourP;
     g_extraButtonsThreeP = threeP;
+    if (IsGuestPointer(g_boxButtons[3])) {
+        const uint32_t twoP = Memory::Read32(page + kMainMenuButtons + 1 * 4);
+        g_boxButtons[0] = twoP;
+        g_boxButtons[1] = threeP;
+        g_boxButtons[2] = fourP;
+        // Their own texts, to put back after 5-8 mode (the 4P text is message 0x900; the others
+        // are taken from what the page set while building, else the two before it).
+        for (uint32_t k = 0; k < 3; ++k) {
+            g_gameMessages[k] = kFourPlayersMessage - (2 - k);
+            for (const auto& [control, message] : g_multiMessages) {
+                if (control == g_boxButtons[k]) {
+                    g_gameMessages[k] = message;
+                }
+            }
+        }
+        g_extraButtons = g_boxButtons; // in 5-8 mode they are the 5, 6, 7, 8 Players buttons
+        PlaceBoxButtons(twoP, threeP, fourP, g_boxButtons[3]);
+        // Back from a 5-8 player race: the box opens in 5-8 mode (MainMenu::OnActivate then
+        // selects the button last clicked).
+        if (g_lastExtraButton >= 0 && g_menuPlayers >= 5) {
+            SetMoreMode(ctx, true);
+        }
+    }
     *ctx = saved;
-    RT_LOGF("eight-view", "menu: added the 5-8 player buttons%c", 10);
+    RT_LOGF("eight-view", "menu: added the 5-8 player %s (2P/3P/4P texts %X %X %X)%c",
+            "button in the Multiplayer box", g_gameMessages[0], g_gameMessages[1],
+            g_gameMessages[2], 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80850580, MainMenu_CreateControl_80850580, "MainMenu_CreateControl_80850580");
 
@@ -6209,6 +8826,13 @@ REGISTER_NATIVE_WRAPPER_AS(0x80850580, MainMenu_CreateControl_80850580, "MainMen
 extern "C" void MainMenu_OnButtonClick_8085110c(CpuContext* ctx) {
     const uint32_t button = ctx->gpr[4];
     const uint32_t id = IsGuestPointer(button) ? Memory::Read32(button + kPushButtonId) : 0;
+    if (id == kMoreButtonId) {
+        // 5-8 Players: the box's buttons become 5, 6, 7 and 8 Players, the cursor on 5.
+        SetMoreMode(ctx, true);
+        MoveCursorTo(ctx, g_boxButtons[0]);
+        RT_LOGF("eight-view", "menu: 5-8 Players opened%c", 10);
+        return;
+    }
     if (id >= kFirstExtraButtonId && id < kFirstExtraButtonId + 4) {
         g_menuPlayers = 5 + (id - kFirstExtraButtonId);
         g_lastExtraButton = static_cast<int32_t>(id - kFirstExtraButtonId);
@@ -6247,7 +8871,7 @@ extern "C" void BMGHolder_GetMsgId_805f8c88(CpuContext* ctx) {
         }
         return;
     }
-    if (message < kExtraMessageBase + 5 || message > kExtraMessageBase + 8) {
+    if (message < kExtraMessageBase + 5 || message > kExtraMessageBase + kMorePlayers) {
         MKW_GUEST_NEXT(805F8C88)(ctx);
         return;
     }
@@ -6274,14 +8898,14 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
     ctx->gpr[4] = (index & 0x0FFFFFF0u) >> 4;
     MKW_GUEST_NEXT(805F8CF0)(ctx);
     const uint32_t text = ctx->gpr[3];
-    if (!IsGuestPointer(text) || players < 5 || players > 8) {
+    if (!IsGuestPointer(text) || players < 5 || players > kMorePlayers) {
         return;
     }
     if (g_extraTextBuffer == 0) {
         const CpuContext saved = *ctx;
         MKW_GUEST_FUNC(80008E84)(ctx); // RKSystem::GetStaticInstance
         const uint32_t heap = Memory::Read32(ctx->gpr[3] + 100); // system heap
-        ctx->gpr[3] = 8 * kExtraTextSlot;
+        ctx->gpr[3] = 10 * kExtraTextSlot; // 4 button texts, 4 instructions, the 5-8 button's two
         ctx->gpr[4] = 4;
         ctx->gpr[5] = heap;
         MKW_GUEST_FUNC(80229814)(ctx); // EGG::Heap::Alloc
@@ -6293,12 +8917,14 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
     }
     if (instruction) {
         char line[128];
-        if (players == 5) {
+        if (players == kMorePlayers) {
+            std::snprintf(line, sizeof(line), "Race with 5 to 8 players. Players 5-8 use extra controllers.");
+        } else if (players == 5) {
             std::snprintf(line, sizeof(line), "Race with 5 players. Player 5 uses an extra controller.");
         } else {
             std::snprintf(line, sizeof(line), "Race with %u players. Players 5-%u use extra controllers.", players, players);
         }
-        const uint32_t out = g_extraTextBuffer + (4 + players - 5) * kExtraTextSlot;
+        const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 9 : 4 + players - 5) * kExtraTextSlot;
         uint32_t i = 0;
         for (; line[i] != 0; ++i) {
             Memory::Write16(out + i * 2, static_cast<uint16_t>(line[i]));
@@ -6307,11 +8933,13 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         ctx->gpr[3] = out;
         return;
     }
-    const uint32_t out = g_extraTextBuffer + (players - 5) * kExtraTextSlot;
+    const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 8 : players - 5) * kExtraTextSlot;
     // Copy up to the terminating 0; a tag (0x1A, then its length in bytes in the next unit's high
-    // byte) is copied whole, as its parameters can hold zeros.
+    // byte) is copied whole, as its parameters can hold zeros. The leading '4' becomes the player
+    // count ("5-8" for the 5-8 Players button).
     uint32_t i = 0;
-    while (i < 31) {
+    uint32_t o = 0;
+    while (i < 31 && o < 120) {
         const uint16_t c = Memory::Read16(text + i * 2);
         if (c == 0) {
             break;
@@ -6322,10 +8950,16 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         }
         for (uint32_t u = 0; u < units && i < 31; ++u, ++i) {
             const uint16_t v = Memory::Read16(text + i * 2);
-            Memory::Write16(out + i * 2, i == 0 && v == '4' ? static_cast<uint16_t>('0' + players) : v);
+            if (i == 0 && v == '4' && players == kMorePlayers) {
+                Memory::Write16(out + o++ * 2, '5');
+                Memory::Write16(out + o++ * 2, '-');
+                Memory::Write16(out + o++ * 2, '8');
+            } else {
+                Memory::Write16(out + o++ * 2, i == 0 && v == '4' ? static_cast<uint16_t>('0' + players) : v);
+            }
         }
     }
-    Memory::Write16(out + i * 2, 0);
+    Memory::Write16(out + o * 2, 0);
     ctx->gpr[3] = out;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805F8CF0, BMGHolder_GetMessageById_805f8cf0, "BMGHolder_GetMessageById_805f8cf0");
@@ -6350,11 +8984,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F8D2C, BMGHolder_GetFontIndex_805f8d2c, "BMGHold
 extern "C" void MainMenu_OnExternalButtonSelect_8085151c(CpuContext* ctx) {
     const uint32_t button = ctx->gpr[4];
     const uint32_t id = IsGuestPointer(button) ? Memory::Read32(button + kPushButtonId) : 0;
-    if (id < kFirstExtraButtonId || id >= kFirstExtraButtonId + 4) {
+    if ((id < kFirstExtraButtonId || id >= kFirstExtraButtonId + 4) && id != kMoreButtonId) {
         MKW_GUEST_NEXT(8085151C)(ctx);
         return;
     }
-    g_instructionPlayers = 5 + (id - kFirstExtraButtonId);
+    g_instructionPlayers = id == kMoreButtonId ? kMorePlayers : 5 + (id - kFirstExtraButtonId);
     Memory::Write32(button + kPushButtonId, 3);
     MKW_GUEST_NEXT(8085151C)(ctx);
     Memory::Write32(button + kPushButtonId, id);
@@ -6385,196 +9019,19 @@ extern "C" void MainMenu_OnActivate_80850db0(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80850DB0, MainMenu_OnActivate_80850db0, "MainMenu_OnActivate_80850db0");
 
-// MKW_EXP_TRICK_LOG=1 (testing): logs each racer's trick press as the kart reads it (controller
-// holder +58: 1 up, 2 down, 3 left, 4 right, for one input update) and each trick that starts
-// (Kart::Trick::Start, USA 0x8056F684; Kart::TrickBike::Start, USA 0x8056FEF4), to compare racers
-// 1-4 with 5-8.
-namespace {
-bool TrickLog() {
-    static const bool on = std::getenv("MKW_EXP_TRICK_LOG") != nullptr;
-    return on;
-}
-int TrickRacer(uint32_t trick) {
-    const uint32_t accessor = IsGuestPointer(trick) ? Memory::Read32(trick) : 0;
-    const uint32_t params = IsGuestPointer(accessor) ? Memory::Read32(accessor) : 0;
-    return IsGuestPointer(params) ? static_cast<int>(Memory::Read8(params + 0x10)) + 1 : -1;
-}
-// What decides the trick's look and voice, read just after Start ran:
-// - DriverController ([[trick] +20]): +168 low-detail driver, +180 far from every camera (either one
-//   makes the trick call, USA 0x807C2E8C, do nothing), +200 full detail; +44 the trick pose timer
-//   and +56 / +60 the trick type it took (30 / type / variant when the call was accepted).
-// - CharacterActor (DriverController +12): the trick voice (sound type 11, USA 0x808621F8) needs
-//   +177 = 0 (LinkedRaceActor +29: not muted by the sound budget), +1786 (player) set, +1788 = 0,
-//   and the racer's Raceinfo player +56 bit 0x2 clear.
-//   +252 is the voice it queued (-1 none).
-void LogTrickPresentation(uint32_t trick) {
-    const uint32_t pointers = IsGuestPointer(trick) ? Memory::Read32(trick) : 0;
-    const uint32_t driver = IsGuestPointer(pointers) ? Memory::Read32(pointers + 20) : 0;
-    if (!IsGuestPointer(driver)) {
+// Pages::MainMenu::OnBackPress(page, ...) (USA 0x80832098): in 5-8 mode, B turns the box's buttons
+// back into 2, 3, 4 and 5-8 Players (with 5-8 selected) instead of leaving the main menu.
+extern "C" void MainMenu_OnBackPress_808516ac(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    if (g_moreMode && page == g_extraButtonsPage) {
+        SetMoreMode(ctx, false);
+        MoveCursorTo(ctx, g_boxButtons[3]); // back on 5-8 Players
+        RT_LOGF("eight-view", "menu: back from 5-8 Players%c", 10);
         return;
     }
-    const uint32_t actor = Memory::Read32(driver + 12);
-    const int racer = TrickRacer(trick);
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 12) : 0;
-    const uint32_t player = IsGuestPointer(players) && racer >= 1 ? Memory::Read32(players + (racer - 1) * 4) : 0;
-    RT_LOGF("eight-view",
-            "trick log: racer %d driver low %u far %u full %u pose %d type %d/%d; voice actor %u player %u "
-            "+1788 %u +1791 %u queued %d; raceinfo flags %08X%c",
-            racer, Memory::Read8(driver + 168), Memory::Read8(driver + 180), Memory::Read8(driver + 200),
-            static_cast<int32_t>(Memory::Read32(driver + 44)), static_cast<int32_t>(Memory::Read32(driver + 56)),
-            static_cast<int32_t>(Memory::Read32(driver + 60)),
-            IsGuestPointer(actor) ? Memory::Read8(actor + 177) : 0xFFu,
-            IsGuestPointer(actor) ? Memory::Read8(actor + 1786) : 0xFFu,
-            IsGuestPointer(actor) ? Memory::Read8(actor + 1788) : 0xFFu,
-            IsGuestPointer(actor) ? Memory::Read8(actor + 1791) : 0xFFu,
-            IsGuestPointer(actor) ? static_cast<int32_t>(Memory::Read32(actor + 252)) : -2,
-            IsGuestPointer(player) ? Memory::Read32(player + 56) : 0u, 10);
+    MKW_GUEST_NEXT(808516AC)(ctx);
 }
-} // namespace
-extern "C" void Trick_Start_80575ee8(CpuContext* ctx) {
-    const uint32_t trick = ctx->gpr[3];
-    if (TrickLog()) {
-        RT_LOGF("eight-view", "trick log: racer %d trick starts%c", TrickRacer(trick), 10);
-    }
-    MKW_GUEST_NEXT(80575EE8)(ctx);
-    if (TrickLog()) {
-        LogTrickPresentation(trick);
-    }
-}
-REGISTER_NATIVE_WRAPPER_AS(0x80575EE8, Trick_Start_80575ee8, "Trick_Start_80575ee8");
-extern "C" void TrickBike_Start_80576758(CpuContext* ctx) {
-    const uint32_t trick = ctx->gpr[3];
-    if (TrickLog()) {
-        RT_LOGF("eight-view", "trick log: racer %d trick starts (bike)%c", TrickRacer(trick), 10);
-    }
-    MKW_GUEST_NEXT(80576758)(ctx);
-    if (TrickLog()) {
-        LogTrickPresentation(trick);
-    }
-}
-REGISTER_NATIVE_WRAPPER_AS(0x80576758, TrickBike_Start_80576758, "TrickBike_Start_80576758");
-
-// Kart::Trick::TryStart (USA 0x8056F518), every frame: while a trick press is buffered (+26 > 0),
-// logs what it checks, once per change: kart status +0x14 (bit 0x8), +0x8 (bit 0x400000), +0x4,
-// and the floor's trickable bits (0x200) at +24 / +28 of the kart's collision data (+64 -> +100).
-// Airborne frames (status +28, 1-12) are logged with the air count: a kart trick needs status +8
-// bit 0x20, which Kart::Trick::UpdateNext sets at 3-10 frames of air with a press buffered and either
-// trickable ground (status +8 bit 0x40000000) or a jump pad (status +116 >= 0).
-//
-// MKW_EXP_TRICK_MASH=1 (test, TEMP): racers 1-8 act as if trick were pressed every frame: the buffer
-// a press leaves (+24 direction 1 = up, +26 = 14 frames) is refilled here, so the next frame's
-// UpdateNext sees it as a human's press. UpdateNext and its caller Trick::Update can't be hooked
-// (generated indirect dispatch); TryStart can.
-extern "C" void Trick_TryStart_80575d7c(CpuContext* ctx) {
-    const uint32_t trick = ctx->gpr[3];
-    static const bool s_mash = std::getenv("MKW_EXP_TRICK_MASH") != nullptr;
-    if (s_mash && IsGuestPointer(trick)) {
-        const int mashRacer = TrickRacer(trick);
-        if (mashRacer >= 1 && mashRacer <= 8 && static_cast<int16_t>(Memory::Read16(trick + 26)) <= 0) {
-            Memory::Write8(trick + 24, 1);
-            Memory::Write16(trick + 26, 14);
-        }
-    }
-    MKW_GUEST_NEXT(80575D7C)(ctx);
-    if (TrickLog() && IsGuestPointer(trick)) {
-        // A fresh buffer (UpdateNext stored a press this frame: timer 14) and the press the holder
-        // still shows here, so a press seen by the holder but not buffered stands out.
-        const int bufRacer = TrickRacer(trick);
-        const auto timer = static_cast<int16_t>(Memory::Read16(trick + 26));
-        const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-        const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-        const uint32_t info = IsGuestPointer(players) && bufRacer >= 1 && bufRacer <= 12
-                                  ? Memory::Read32(players + static_cast<uint32_t>(bufRacer - 1) * 4)
-                                  : 0;
-        const uint32_t holder = IsGuestPointer(info) ? Memory::Read32(info + 0x48) : 0;
-        const uint32_t press = IsGuestPointer(holder) ? Memory::Read8(holder + 58) : 0;
-        if (timer == 14 || press != 0) {
-            const uint32_t acc = Memory::Read32(trick);
-            const uint32_t st = IsGuestPointer(acc) ? Memory::Read32(acc + 4) : 0;
-            RT_LOGF("eight-view", "trick log: racer %d holder press %u buffer timer %d status8 %08X%c", bufRacer, press,
-                    timer, IsGuestPointer(st) ? Memory::Read32(st + 8) : 0u, 10);
-        }
-        const int airRacer = TrickRacer(trick);
-        const uint32_t airAccessor = Memory::Read32(trick);
-        const uint32_t airStatus = IsGuestPointer(airAccessor) ? Memory::Read32(airAccessor + 4) : 0;
-        const uint32_t air = IsGuestPointer(airStatus) ? Memory::Read32(airStatus + 28) : 0;
-        // Every airborne frame for racers 1-8 (with or without a press buffered), so a jump with no
-        // press still shows; CPUs 9-12 only with a press buffered.
-        if (airRacer >= 1 && airRacer <= 12 && air >= 1 && air <= 12 &&
-            (airRacer <= 8 || static_cast<int16_t>(Memory::Read16(trick + 26)) > 0)) {
-            const uint32_t flags8 = Memory::Read32(airStatus + 8);
-            RT_LOGF("eight-view", "trick log: racer %d air %u status8 %08X jumppad %d trickable %d%s%c", airRacer, air,
-                    flags8, static_cast<int32_t>(Memory::Read32(airStatus + 116)), (flags8 >> 30) & 1,
-                    (flags8 & 0x20u) != 0 ? " READY" : "", 10);
-        }
-        // One line per jump for racers 1-8, at landing: how long it was in the air, whether the
-        // takeoff was trickable ground or a jump pad, and whether a trick started (trick state +20).
-        struct Jump {
-            uint32_t frames = 0;
-            bool trickable = false;
-            bool jumpPad = false;
-            bool tricked = false;
-        };
-        static std::array<Jump, 8> s_jumps{};
-        if (airRacer >= 1 && airRacer <= 8 && IsGuestPointer(airStatus)) {
-            Jump& j = s_jumps[static_cast<size_t>(airRacer - 1)];
-            if (air > 0) {
-                const uint32_t flags8 = Memory::Read32(airStatus + 8);
-                j.frames = air;
-                j.trickable |= ((flags8 >> 30) & 1) != 0;
-                j.jumpPad |= static_cast<int32_t>(Memory::Read32(airStatus + 116)) >= 0;
-                j.tricked |= Memory::Read32(trick + 20) != 0;
-            } else if (j.frames > 0) {
-                if (j.frames >= 4) {
-                    RT_LOGF("eight-view", "trick log: racer %d jump %u frames%s%s%s%c", airRacer, j.frames,
-                            j.trickable ? " trickable" : "", j.jumpPad ? " jump-pad" : "", j.tricked ? " TRICK" : "", 10);
-                }
-                j = {};
-            }
-        }
-    }
-    if (!TrickLog() || !IsGuestPointer(trick) || static_cast<int16_t>(Memory::Read16(trick + 26)) <= 0) {
-        return;
-    }
-    const int racer = TrickRacer(trick);
-    const uint32_t accessor = Memory::Read32(trick);
-    const uint32_t status = IsGuestPointer(accessor) ? Memory::Read32(accessor + 4) : 0;
-    const uint32_t sub = IsGuestPointer(accessor) ? Memory::Read32(accessor + 64) : 0;
-    const uint32_t col = IsGuestPointer(sub) ? Memory::Read32(sub + 100) : 0;
-    if (racer < 1 || racer > 12 || !IsGuestPointer(status) || !IsGuestPointer(col)) {
-        return;
-    }
-    const std::array<uint32_t, 5> now = {Memory::Read32(status + 0x14), Memory::Read32(status + 0x8),
-                                         Memory::Read32(status + 0x4), Memory::Read32(col + 24), Memory::Read32(col + 28)};
-    static std::array<std::array<uint32_t, 5>, 12> s_last{};
-    if (now == s_last[racer - 1]) {
-        return;
-    }
-    s_last[racer - 1] = now;
-    RT_LOGF("eight-view", "trick log: racer %d buffered: status14 %08X status8 %08X status4 %08X floor %08X/%08X%c",
-            racer, now[0], now[1], now[2], now[3], now[4], 10);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x80575D7C, Trick_TryStart_80575d7c, "Trick_TryStart_80575d7c");
-
-// Called after each input update: logs racers 1-8's trick presses.
-void LogTrickInputs() {
-    if (!TrickLog()) {
-        return;
-    }
-    static uint32_t s_update = 0;
-    ++s_update;
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-    for (uint32_t r = 0; IsGuestPointer(players) && r < 12; ++r) {
-        const uint32_t info = Memory::Read32(players + r * 4);
-        const uint32_t holder = IsGuestPointer(info) ? Memory::Read32(info + 0x48) : 0;
-        if (IsGuestPointer(holder) && Memory::Read8(holder + 58) != 0) {
-            RT_LOGF("eight-view", "trick log: update %u racer %u trick press %u%c", s_update, r + 1,
-                    Memory::Read8(holder + 58), 10);
-        }
-    }
-}
+REGISTER_NATIVE_WRAPPER_AS(0x808516AC, MainMenu_OnBackPress_808516ac, "MainMenu_OnBackPress_808516ac");
 
 // ---- Per-race state ----------------------------------------------------------------------------
 // Pointers into the race heap and per-race lists, dropped when the race scene exits so that nothing
@@ -6603,6 +9060,7 @@ void ResetPerRaceState() {
     g_extraListeners = 0;
     g_spectatorFinishShown = {};
     g_countdownSteps = 0;
+    g_booModels.clear();
     // (Not g_archiveKind: it describes what ArchiveMgr loaded, which a menu race keeps across its
     // scene restart; wiping it here made the restarted race build T-posed drivers.)
 }

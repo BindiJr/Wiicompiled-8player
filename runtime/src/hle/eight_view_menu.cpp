@@ -13,6 +13,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_types.h"
 #include "runtime_log.h"
 
 #include <dolphin/pad.h>
@@ -49,7 +50,7 @@ uint32_t EightViewVtxColourOffset(uint32_t pane);
 namespace {
 
 bool IsGuestPointer(uint32_t p) {
-    return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0xA0000000u); // MEM1, MEM2
+    return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
 }
 
 // Pages::RegisteredPads (USA ctor 0x805DE624): 4 PadControl boxes of 388 bytes inline from +68,
@@ -126,19 +127,14 @@ void SetPos(uint32_t control, float x, float y, float sx, float sy) {
 // The 4x2 grid: players 1-4 on the top row, 5-8 below, across the whole screen (the Wii Remote
 // pairing panel on the right is hidden in this mode, see RegisterPad_OnInit). Box size and place
 // come from the control's position and scale (UIControl +0x4; the root pane's scale is reset by the
-// layout); the defaults were set by eye
-// from screenshots, and can be tuned with MKW_EIGHT_VIEW_CONNECT_GRID="centreX,stepX,rowY,scale".
+// layout); the values were set by eye from screenshots.
 constexpr uint32_t kCtrlRoot = 0xBC;     // LayoutUIControl: root nw4r::lyt::Pane
 constexpr uint32_t kPaneScale = 0x44;    // nw4r::lyt::Pane: scale (x, y)
 struct GridLook {
     float centreX = -112.0f, stepX = 88.0f, rowY = 60.0f, scale = 0.68f; // left of the OK / Change buttons
 };
 GridLook ConnectGridLook() {
-    GridLook look;
-    if (const char* v = std::getenv("MKW_EIGHT_VIEW_CONNECT_GRID"); v != nullptr) {
-        std::sscanf(v, "%f,%f,%f,%f", &look.centreX, &look.stepX, &look.rowY, &look.scale);
-    }
-    return look;
+    return GridLook{};
 }
 
 void PlaceGrid(uint32_t page) {
@@ -167,6 +163,13 @@ void PlaceGrid(uint32_t page) {
 // answer it with the style (font, colour tags) of a game message of the same kind and our text.
 constexpr uint32_t kCustomMessageBase = 0x00EF0000;
 constexpr uint32_t kCustomIndexTag = 0x80000000; // index: tag | style index << 8 | text number
+// Text::PaneHandler::GetBMGInfo (USA 0x805C23F0), the race HUD's text path, takes a negative index as
+// "not found" (it then tries the second BMG and hides the text pane). Texts asked for through
+// EightViewCustomMessage (the TV caption title) get message ids kPositiveIdFlag higher and a
+// positive index tag; the menus' texts keep the tag above.
+constexpr uint32_t kPositiveIdFlag = 0x8000;
+constexpr uint32_t kPositiveIndexTag = 0x20000000;
+constexpr uint32_t kCustomStyleMask = 0x0FFFFF00u; // the style index field of either tag
 constexpr uint32_t kCustomSlotBytes = 256;
 constexpr uint32_t kCustomSlots = 32;
 struct CustomText {
@@ -204,6 +207,34 @@ const char* Ordinal(uint32_t player) {
     return player >= 1 && player <= 8 ? kNames[player - 1] : "next";
 }
 } // namespace
+
+// For eight_view_mode.cpp (the TV screen's caption title): a message id for text, styled like styleMessage.
+// A message id whose text can change (the TV story card's lines): slot (0-3) claims one custom text entry
+// the first time and then has its text replaced in place; the BMG lookup reads the text at each SetMessage.
+uint32_t EightViewDynamicMessage(uint32_t slot, uint32_t styleMessage, const char* text) {
+    static std::array<int32_t, 4> s_entry{-1, -1, -1, -1};
+    if (slot >= s_entry.size()) {
+        return styleMessage;
+    }
+    std::array<uint16_t, 120> t{};
+    for (uint32_t i = 0; text[i] != 0 && i + 1 < t.size(); ++i) {
+        t[i] = static_cast<uint8_t>(text[i]);
+    }
+    if (s_entry[slot] < 0) {
+        if (g_customCount >= kCustomSlots) {
+            return styleMessage;
+        }
+        s_entry[slot] = static_cast<int32_t>(g_customCount);
+        g_customTexts[g_customCount++] = {styleMessage, t};
+    }
+    g_customTexts[static_cast<size_t>(s_entry[slot])] = {styleMessage, t};
+    return kCustomMessageBase + static_cast<uint32_t>(s_entry[slot]) + kPositiveIdFlag;
+}
+
+uint32_t EightViewCustomMessage(uint32_t styleMessage, const char* text) {
+    const uint32_t id = CustomMessage(styleMessage, text);
+    return id >= kCustomMessageBase ? id + kPositiveIdFlag : id; // (the style message itself when the slots are full)
+}
 
 // Page::InitControlGroup(page, count) (USA 0x805DDB7C): room for players 5-N's boxes on the
 // RegisteredPads page.
@@ -835,10 +866,12 @@ void EightViewMenuBeforeLayoutDraw(uint32_t control) {
 // BMGHolder::GetMsgId(holder, id) -> index.
 bool EightViewMenuGetMsgId(CpuContext* ctx) {
     const uint32_t message = ctx->gpr[4];
-    if (message < kCustomMessageBase || message >= kCustomMessageBase + g_customCount) {
+    const bool positive = message >= kCustomMessageBase + kPositiveIdFlag;
+    const uint32_t plain = positive ? message - kPositiveIdFlag : message;
+    if (plain < kCustomMessageBase || plain >= kCustomMessageBase + g_customCount) {
         return false;
     }
-    const uint32_t k = message - kCustomMessageBase;
+    const uint32_t k = plain - kCustomMessageBase;
     ctx->gpr[4] = g_customTexts[k].styleMessage;
     MKW_GUEST_NEXT(805F8C88)(ctx);
     const int32_t index = static_cast<int32_t>(ctx->gpr[3]);
@@ -847,11 +880,14 @@ bool EightViewMenuGetMsgId(CpuContext* ctx) {
         ++s_logged;
         RT_LOGF("eight-view", "menu: custom text %u looked up (style index %d)%c", k, index, 10);
     }
-    ctx->gpr[3] = index < 0 ? 0xFFFFFFFFu : kCustomIndexTag | (static_cast<uint32_t>(index) << 8) | k;
+    ctx->gpr[3] = index < 0 ? 0xFFFFFFFFu
+                            : (positive ? kPositiveIndexTag : kCustomIndexTag) | (static_cast<uint32_t>(index) << 8) | k;
     return true;
 }
 
-bool IsCustomIndex(uint32_t index) { return (index & 0xC0000000u) == kCustomIndexTag; }
+bool IsCustomIndex(uint32_t index) {
+    return (index & 0xC0000000u) == kCustomIndexTag || (index & 0xF0000000u) == kPositiveIndexTag;
+}
 
 // BMGHolder::GetMessageById(holder, index) -> UTF-16 text.
 bool EightViewMenuGetMessageById(CpuContext* ctx) {
@@ -872,7 +908,7 @@ bool EightViewMenuGetMessageById(CpuContext* ctx) {
         *ctx = saved;
     }
     if (g_customBuffer == 0 || k >= g_customCount) {
-        ctx->gpr[4] = (index & 0x3FFFFF00u) >> 8;
+        ctx->gpr[4] = (index & kCustomStyleMask) >> 8;
         MKW_GUEST_NEXT(805F8CF0)(ctx);
         return true;
     }
@@ -893,7 +929,7 @@ bool EightViewMenuGetFontIndex(CpuContext* ctx) {
     if (!IsCustomIndex(index)) {
         return false;
     }
-    ctx->gpr[4] = (index & 0x3FFFFF00u) >> 8;
+    ctx->gpr[4] = (index & kCustomStyleMask) >> 8;
     MKW_GUEST_NEXT(805F8D2C)(ctx);
     return true;
 }
@@ -1034,27 +1070,18 @@ struct CharacterNames {
 };
 CharacterNames g_names;
 
-// Where player 5+i's tag goes: under player 1+i's, by MKW_EIGHT_VIEW_NAME_DY (default 34) units.
+// Where player 5+i's tag goes: 34 units under player 1+i's.
 float NameRowOffset() {
-    static const float s_dy = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_NAME_DY");
-        return v != nullptr ? static_cast<float>(std::atof(v)) : 34.0f;
-    }();
-    return s_dy;
+    return 34.0f;
 }
 
 // Players 1+i and 5+i share player 1+i's model panel, side by side (5-8 toward the middle of the
-// screen), each a little smaller: by MKW_EIGHT_VIEW_MODEL_PAIR="dx,scale" (units from the panel's
-// middle, scale; default 22,0.8).
+// screen), each a little smaller (dx: units from the panel's middle).
 struct ModelPair {
     float dx = 24.0f, scale = 0.8f, outward = 46.0f; // outward: the pair's middle, toward the screen edge
 };
 ModelPair ModelPairLook() {
-    ModelPair look;
-    if (const char* v = std::getenv("MKW_EIGHT_VIEW_MODEL_PAIR"); v != nullptr) {
-        std::sscanf(v, "%f,%f,%f", &look.dx, &look.scale, &look.outward);
-    }
-    return look;
+    return ModelPair{};
 }
 
 void SetNameTag(CpuContext* ctx, uint32_t i, uint32_t character) {
@@ -2161,8 +2188,10 @@ struct ModelBank {
     std::array<int32_t, 4> kartCharacter{-1, -1, -1, -1}; // in holder 4+i
     std::array<uint32_t, 4> kartType{};
     bool loadingKarts = false; // bank 1's MenuKartModelMgr::Update: kart holder p is 4+p
+    bool picksPut = false;     // players 5-8's earlier picks put in this bank (PutEarlierPicks)
 };
 ModelBank g_bank;
+bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character); // Part 3: player 5+i's kart archive
 
 uint32_t ModelRendererPage() {
     const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
@@ -2362,6 +2391,39 @@ void FreeExtraKarts(CpuContext* ctx) {
     g_bank.karts = false;
     RT_LOGF("eight-view", "menu: players 5-8's kart holders let go of%c", 10);
 }
+
+// Every menu scene makes a new MenuModelMgr, so a new bank 1 with empty driver slots and nothing in kart
+// holders 4-7. Players 1-4's slots are filled from their picks by the game; players 5-8's were filled by
+// the character and vehicle selects (SetModel, LoadExtraKart), which the menus after a race ("Next race":
+// straight to the cup and course selects) don't have, so their pictures there stayed empty. Their picks
+// from earlier go into the new bank the same way, once it has started: the driver slot (the game's
+// MenuDriverModel::SetPlayerCharacter, what RequestDriverModel ends in) and the kart archive.
+void PutEarlierPicks(CpuContext* ctx) {
+    g_bank.picksPut = true;
+    std::array<uint32_t, 4> characters{};
+    if (!EightViewMenuExtraCharacters(characters)) {
+        return; // (none picked yet: the character select fills the slots)
+    }
+    const uint32_t drivers = DriverModels();
+    for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
+        const uint32_t character = characters[i];
+        if (character >= kFirstMiiCharacter || !IsGuestPointer(drivers)) {
+            continue;
+        }
+        if (GetBE32(g_bank.driver.data() + i * 12) != character) {
+            const CpuContext saved = *ctx;
+            SwapDriverSlots(); // bank 1's slots in
+            ctx->gpr[3] = drivers;
+            ctx->gpr[4] = i;
+            ctx->gpr[5] = character;
+            MKW_GUEST_FUNC(80830D00)(ctx); // MenuDriverModel::SetPlayerCharacter
+            *ctx = saved;
+            SwapDriverSlots();
+        }
+        LoadExtraKart(ctx, i, character); // (nothing when this character's are already in)
+        RT_LOGF("eight-view", "menu: player %u's earlier pick (character %u) in the new model bank%c", 5 + i, character, 10);
+    }
+}
 } // namespace
 
 // Players 5-8's bank in (their slots, renderer blocks and textures where players 1-4's are) or out.
@@ -2474,6 +2536,9 @@ extern "C" void MenuModelMgr_Update_8059e4a8(CpuContext* ctx) {
     MKW_GUEST_NEXT(8059E4A8)(ctx);
     if (mgr != g_bank.mgr || g_bank.in || !BankReady() || Memory::Read8(mgr + 32) == 0) {
         return;
+    }
+    if (!g_bank.picksPut) {
+        PutEarlierPicks(ctx);
     }
     const uint32_t drivers = DriverModels();
     const CpuContext saved = *ctx;

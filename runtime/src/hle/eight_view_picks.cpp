@@ -18,6 +18,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_types.h"
 #include "runtime_log.h"
 
 #include <array>
@@ -30,6 +31,7 @@ bool EightViewMenuExtraCharacters(std::array<uint32_t, 4>& out); // eight_view_m
 bool EightViewMenuExtraVehicles(std::array<uint32_t, 4>& out);   // eight_view_menu.cpp: likewise, vehicles
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
+void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
 // eight_view_mode.cpp: updates an extra GCNController and its holder for pad 5-8 (padIndex 0-3), as
 // the race does each input update; returns the PAD error of the status read (-1: no pad).
 int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint32_t controller, uint32_t holder,
@@ -135,7 +137,7 @@ struct Picks {
 Picks g_picks;
 
 bool IsGuestPointer(uint32_t p) {
-    return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0xA0000000u); // MEM1, MEM2
+    return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
 }
 
 uint32_t SectionMgr() { return Memory::Read32(kSectionMgrPtr); }
@@ -392,6 +394,7 @@ void FinishRound(CpuContext* ctx) {
     RestoreBank0(ctx);
     g_picks = picks;
     WritePicksToMenuScenario(racedata, "after their round");
+    EightViewCpuPicksAfterExtraPicks(racedata);
 }
 
 void AbortRound(CpuContext* ctx, const char* why) {
@@ -420,6 +423,7 @@ void EightViewPicksSetShared(const std::array<uint32_t, 4>& characters, const st
     }
     g_picks = picks;
     WritePicksToMenuScenario(Memory::Read32(kRacedataPtr), "shared pages");
+    EightViewCpuPicksAfterExtraPicks(Memory::Read32(kRacedataPtr));
 }
 
 // After each SectionPad::Update (boot_race.cpp): during the round, slots 0..N-5 are pads 5-8's, as

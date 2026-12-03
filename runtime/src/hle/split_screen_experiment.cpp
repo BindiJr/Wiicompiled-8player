@@ -1,237 +1,161 @@
-// Split-screen cost experiment for 8-player research (docs/8-player/05-double-draw-experiment.md).
-//
-// Off unless an environment variable asks for it:
-//   MKW_EXP_SCREENS=2|3|4        force the race screen count; screens without a local human follow
-//                                other racers (InitScreens' own fill path)
-//   MKW_EXP_DOUBLE_DRAW=same     draw every race 3D screen twice into the same rectangle
-//   MKW_EXP_DOUBLE_DRAW=split    draw every race 3D screen twice, once into each half of its rectangle
-//
-// Both draws reuse the screen's camera and culling, so this measures draw cost (game thread GX
-// work, the GX worker, aurora), not the per-camera update cost of four real extra players.
+// Frame rate for split-screen races (3+ screens, and 8-view): native 60, 30 interpolated to 60, or
+// 30, chosen by setting or automatically (below). The first split-screen cost experiment that lived
+// here (forced screen counts, drawing each screen twice) is history in docs/8-player/05.
 
 #include "abi_bridge.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "runtime_config.h"
 #include "runtime_log.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdio>
+#include <optional>
+#include <vector>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
-namespace {
 
-// Racedata singleton pointer. ComputePlayerCounts runs on the menu scenario (+0xC10), which
-// Racedata::InitRace later copies into the race scenario (+0x20); accept either.
-const uint32_t kRacedataPtr = MKW_GADDR(809BD728);
-constexpr uint32_t kRaceScenarioOffset = 0x20;
-constexpr uint32_t kMenuScenarioOffset = 0xC10;
-
-// Renderer node -> its GameScreen; GameScreen (EGG::Screen) fields written by
-// GameScreen::CalcDimensions (PAL 0x80566E38).
-constexpr uint32_t kRendererScreenOffset = 0x10;
-constexpr uint32_t kScreenWidthOffset = 0x08;  // f32
-constexpr uint32_t kScreenXOffset = 0x40;      // f32, position in the EFB
-constexpr uint32_t kScreenFlagsOffset = 0x34;  // u16
-constexpr uint16_t kScreenFlagDirty = 0x0001;
-
-enum class DoubleDraw { Off, Same, Split };
-
-uint32_t ForcedScreens() {
-    static const uint32_t value = [] {
-        const char* text = std::getenv("MKW_EXP_SCREENS");
-        if (text == nullptr) {
-            return 0u;
-        }
-        const long parsed = std::strtol(text, nullptr, 10);
-        if (parsed < 1 || parsed > 4) {
-            RT_LOGF("split-exp", "MKW_EXP_SCREENS=%s ignored (expected 1-4)\n", text);
-            return 0u;
-        }
-        RT_LOGF("split-exp", "forcing %ld race screens\n", parsed);
-        return static_cast<uint32_t>(parsed);
-    }();
-    return value;
-}
-
-DoubleDraw DoubleDrawMode() {
-    static const DoubleDraw mode = [] {
-        const char* text = std::getenv("MKW_EXP_DOUBLE_DRAW");
-        if (text == nullptr) {
-            return DoubleDraw::Off;
-        }
-        if (std::strcmp(text, "same") == 0) {
-            RT_LOGF("split-exp", "double draw: same rectangle\n");
-            return DoubleDraw::Same;
-        }
-        if (std::strcmp(text, "split") == 0) {
-            RT_LOGF("split-exp", "double draw: split each screen into halves\n");
-            return DoubleDraw::Split;
-        }
-        RT_LOGF("split-exp", "MKW_EXP_DOUBLE_DRAW=%s ignored (expected same or split)\n", text);
-        return DoubleDraw::Off;
-    }();
-    return mode;
-}
-
-void MarkScreenDirty(uint32_t screen) {
-    Memory::Write16(screen + kScreenFlagsOffset,
-                    static_cast<uint16_t>(Memory::Read16(screen + kScreenFlagsOffset) | kScreenFlagDirty));
-}
-
-} // namespace
-
-// RacedataScenario::ComputePlayerCounts(scenario, u8* players, u8* screens, u8* locals).
-// RacedataScenario::Init passes the screen count it gets back to InitScreens as the minimum
-// screen count, so overriding it here is enough to get extra screens with one controller.
-extern "C" void RacedataScenario_ComputePlayerCounts_8052f788(CpuContext* ctx) {
-    const uint32_t scenario = ctx->gpr[3];
-    const uint32_t screensOut = ctx->gpr[5];
-    MKW_GUEST_NEXT(8052F788)(ctx);
-
-    const uint32_t forced = ForcedScreens();
-    if (forced == 0) {
-        return;
-    }
-    const uint32_t racedata = Memory::Read32(kRacedataPtr);
-    static uint32_t s_logged = 0;
-    if (s_logged < 16) {
-        ++s_logged;
-        RT_LOGF("split-exp", "ComputePlayerCounts scenario=0x%08X racedata=0x%08X (offset 0x%X) screens=%u\n",
-                scenario, racedata, scenario - racedata, Memory::Read8(screensOut));
-    }
-    if (racedata == 0 ||
-        (scenario != racedata + kRaceScenarioOffset && scenario != racedata + kMenuScenarioOffset)) {
-        return;
-    }
-    const uint8_t original = Memory::Read8(screensOut);
-    Memory::Write8(screensOut, static_cast<uint8_t>(forced));
-    RT_LOGF("split-exp", "race screen count %u -> %u\n", original, forced);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x8052F788, RacedataScenario_ComputePlayerCounts_8052f788,
-                           "RacedataScenario_ComputePlayerCounts_8052f788");
-
-// RendererRaceModels::Draw: one call per race screen from ScnMgr::DrawMain's list walk. The
-// screen is found through the list's current node, so calling through twice redraws this screen.
-extern "C" void RendererRaceModels_Draw_805b4488(CpuContext* ctx) {
-    const DoubleDraw mode = DoubleDrawMode();
-    const uint32_t renderer = ctx->gpr[3];
-    static bool s_loggedFirst = false;
-    if (!s_loggedFirst) {
-        s_loggedFirst = true;
-        RT_LOGF("split-exp", "RendererRaceModels::Draw reached (renderer=0x%08X)\n", renderer);
-    }
-    if (mode == DoubleDraw::Off) {
-        MKW_GUEST_NEXT(805B4488)(ctx);
-        return;
-    }
-
-    if (mode == DoubleDraw::Same) {
-        MKW_GUEST_NEXT(805B4488)(ctx);
-        ctx->gpr[3] = renderer;
-        MKW_GUEST_NEXT(805B4488)(ctx);
-        return;
-    }
-
-    const uint32_t screen = Memory::Read32(renderer + kRendererScreenOffset);
-    if (screen == 0) {
-        MKW_GUEST_NEXT(805B4488)(ctx);
-        return;
-    }
-    const float x = Memory::ReadFloat32(screen + kScreenXOffset);
-    const float width = Memory::ReadFloat32(screen + kScreenWidthOffset);
-    const float half = width * 0.5f;
-
-    for (int pass = 0; pass < 2; ++pass) {
-        Memory::WriteFloat32(screen + kScreenWidthOffset, half);
-        Memory::WriteFloat32(screen + kScreenXOffset, x + half * static_cast<float>(pass));
-        MarkScreenDirty(screen);
-        ctx->gpr[3] = renderer;
-        MKW_GUEST_NEXT(805B4488)(ctx);
-    }
-
-    Memory::WriteFloat32(screen + kScreenWidthOffset, width);
-    Memory::WriteFloat32(screen + kScreenXOffset, x);
-    MarkScreenDirty(screen);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x805B4488, RendererRaceModels_Draw_805b4488, "RendererRaceModels_Draw_805b4488");
-
-// ---- Frame rate for 3-4 player races -----------------------------------------------------------
+// ---- Frame rate for races drawn at 30 fps (3+ screens) -----------------------------------------
 // GameScene::SetFramerate(scene, is30) sets the display's retraces per frame (display +0x8: 2 or 1)
 // and a flag (+0x69 in a global system struct) that makes GameScene::calc run the race logic twice
 // per drawn frame, so 3-4 player races draw at 30 fps with 60 Hz logic. RaceScene asks for
 // is30 = true with 3 or more screens. Nothing else is touched, so it can be called mid-race.
 //
-// MKW_FRAMERATE picks the rate for those races:
-//   30            the game's own choice (the default, except in 8-view mode, MKW_EIGHT_VIEW or a
-//                 5-8 Players pick on the main menu)
-//   60            one logic step and one retrace per frame: draws every step at normal speed
-//   auto          starts at 60 and drops to 30 when the machine can't keep up (see below)
-// MKW_FORCE_60FPS=1 is the older spelling of MKW_FRAMERATE=60. With MKW_EIGHT_VIEW=1 and neither
-// set, the default is auto.
+// Three levels for those races, best first (docs/8-player/28-wild-performance-ideas.md):
+//   native 60     one logic step and one retrace per frame
+//   60i           the game's 30 fps, shown at 60 by aurora's frame interpolation
+//   30            the game's 30 fps as is
+// The mode picks one (F10 "Split-screen frame rate", saved as video.split_screen_frame_rate, or
+// MKW_FRAMERATE=auto|60|60i|30, which wins): fixed 60, 60i or 30, or auto, which moves between them.
+// Without a choice, 5-8 player races (8-view) use auto and 3-4 player races the game's own 30.
 //
-// At 60 fps every logic step needs its own frame, so a slow machine makes the race run in slow
-// motion rather than drop frames. Auto mode watches the time between RaceScene::OnCalc calls: once
-// race logic is warm (kAutoWarmupSteps), it looks at windows of kAutoWindow steps, and when more
-// than kAutoMissShare of the steps in two windows in a row took longer than kAutoMissMs, it switches
-// to 30 fps. The switch sticks for the rest of the session, so later races start at 30.
+// Auto measures each drawn frame's work (time between presents minus the game thread's idle time,
+// vi.cpp) over 1-second windows of race:
+//   - Down from native 60 quickly: at 60 fps a late frame slows the race down (every logic step needs
+//     its own frame). A window with more than 40% late frames, or two in a row with more than 15%,
+//     drops to 60i.
+//   - Down from 60i to 30 after three windows in a row with more than 25% late frames (each loses
+//     its in-between frame, so 60i stutters there).
+//   - Up carefully: after 10 calm windows in a row (at most one late frame each) whose predicted
+//     native-60 work (p90) fits in 16.0 ms, try 60 again. The prediction is the 30 fps work minus a
+//     difference D (one logic step fewer per frame, no interpolation): 5 ms at first, then learned
+//     from each try (the last 30 fps window before it against the first native-60 window after it,
+//     so both see the same conditions; extra load adds the same milliseconds at both rates). 30 -> 60i needs
+//     10 calm windows with 6 ms to spare for the interpolation.
+//   - Backoff: going back down within 20 s of a step up counts as a failed try; the wait before the
+//     next try grows 10 s, 30 s, 2 min, 5 min, and resets after 2 minutes held at native 60.
+//   - The level carries over to the next race, which starts at it.
+// Every switch is logged ("[exp] frame rate: ..."). The FPS overlay shows the level.
 //
 // MKW_EXP_LOGIC_RATE=1 logs how many RaceScene::OnCalc updates run per real second.
-// MKW_EXP_SLOW_MS=N busy-waits N ms per drawn frame of the race (in the frame's first logic step),
-// to try auto mode on a fast machine.
+// MKW_EXP_SLOW_MS=N busy-waits N ms per drawn frame of the race, to try auto mode on a fast machine;
+// MKW_EXP_SLOW_FROM / MKW_EXP_SLOW_TO (seconds since the game started) limit it to a stretch.
 bool EightViewMenuPicked(); // eight_view_mode.cpp
+void SetRaceInterpolationOverride(int mode); // settings_overlay.cpp: -1 the user's choice, 0 off, 60 at least 60
 namespace {
-enum class FrameRateMode { Game30, Force60, Auto };
+enum class FrameRateMode { Auto, Native60, Interp60, Plain30 };
+enum class FrameLevel { Native60, Interp60, Plain30 };
 
-FrameRateMode GetFrameRateMode() {
-    static const FrameRateMode mode = [] {
-        const char* text = std::getenv("MKW_FRAMERATE");
-        if (text != nullptr) {
-            if (std::strcmp(text, "60") == 0) {
-                return FrameRateMode::Force60;
-            }
-            if (std::strcmp(text, "auto") == 0) {
-                return FrameRateMode::Auto;
-            }
-            if (std::strcmp(text, "30") != 0) {
-                RT_LOGF("exp", "MKW_FRAMERATE=%s ignored (expected 30, 60 or auto)\n", text);
-            }
-            return FrameRateMode::Game30;
-        }
-        const char* legacy = std::getenv("MKW_FORCE_60FPS");
-        if (legacy != nullptr) {
-            return std::strcmp(legacy, "0") != 0 ? FrameRateMode::Force60 : FrameRateMode::Game30;
-        }
-        const char* eightView = std::getenv("MKW_EIGHT_VIEW");
-        return eightView != nullptr && std::strcmp(eightView, "0") != 0 ? FrameRateMode::Auto : FrameRateMode::Game30;
-    }();
-    // A 5-8 Players pick on the main menu turns 8-view on without MKW_EIGHT_VIEW; it gets the same
-    // default (auto) unless MKW_FRAMERATE or MKW_FORCE_60FPS chose a rate.
-    static const bool s_rateChosen = std::getenv("MKW_FRAMERATE") != nullptr || std::getenv("MKW_FORCE_60FPS") != nullptr;
-    if (mode == FrameRateMode::Game30 && !s_rateChosen && EightViewMenuPicked()) {
-        return FrameRateMode::Auto;
+const char* LevelName(FrameLevel level) {
+    switch (level) {
+    case FrameLevel::Native60:
+        return "native 60";
+    case FrameLevel::Interp60:
+        return "30 interpolated to 60";
+    default:
+        return "30";
     }
-    return mode;
 }
 
-constexpr uint32_t kAutoWarmupSteps = 180; // 3 s of race logic before judging
-constexpr uint32_t kAutoWindow = 120;      // 2 s windows
-constexpr double kAutoMissMs = 20.0;       // a step that took longer than a 60 Hz frame plus slack
-constexpr double kAutoMissShare = 0.15;    // missed steps that make a window bad
-constexpr uint32_t kAutoBadWindows = 2;    // bad windows in a row before dropping to 30
+bool ParseFrameRateMode(const char* text, FrameRateMode& mode) {
+    if (std::strcmp(text, "auto") == 0) {
+        mode = FrameRateMode::Auto;
+    } else if (std::strcmp(text, "60") == 0) {
+        mode = FrameRateMode::Native60;
+    } else if (std::strcmp(text, "60i") == 0) {
+        mode = FrameRateMode::Interp60;
+    } else if (std::strcmp(text, "30") == 0) {
+        mode = FrameRateMode::Plain30;
+    } else {
+        return false;
+    }
+    return true;
+}
 
-struct AutoFrameRate {
-    bool wanted30 = false;  // the game asked for 30 fps for this race
-    bool running60 = false; // we overrode it to 60
-    bool dropped = false;   // auto mode gave up on 60 for this session
-    uint32_t steps = 0;
-    uint32_t windowSteps = 0;
-    uint32_t windowMisses = 0;
-    uint32_t badWindows = 0;
-    std::chrono::steady_clock::time_point last{};
+FrameRateMode GetFrameRateMode() {
+    static const std::optional<FrameRateMode> s_env = []() -> std::optional<FrameRateMode> {
+        if (const char* text = std::getenv("MKW_FRAMERATE")) {
+            FrameRateMode mode{};
+            if (ParseFrameRateMode(text, mode)) {
+                return mode;
+            }
+            RT_LOGF("exp", "MKW_FRAMERATE=%s ignored (expected auto, 60, 60i or 30)\n", text);
+        }
+        return std::nullopt;
+    }();
+    if (s_env) {
+        return *s_env;
+    }
+    if (const auto saved = RuntimeConfigFile::SplitScreenFrameRate()) {
+        FrameRateMode mode{};
+        if (ParseFrameRateMode(saved->c_str(), mode)) {
+            return mode;
+        }
+    }
+    static const bool s_eightViewEnv = [] {
+        const char* text = std::getenv("MKW_EIGHT_VIEW");
+        return text != nullptr && std::strcmp(text, "0") != 0;
+    }();
+    return s_eightViewEnv || EightViewMenuPicked() ? FrameRateMode::Auto : FrameRateMode::Plain30;
+}
+
+// Retraces per drawn frame the game last set (EGG display +0x8, written only by
+// GameScene::SetFramerate): 1 at 60 fps, 2 at 30. vi.cpp paces and interpolates from it.
+uint32_t g_retracesPerFrame = 1;
+
+using SteadyClock = std::chrono::steady_clock;
+
+constexpr uint32_t kWarmupSteps = 180;        // 3 s of race logic before judging
+constexpr double kBudget60 = 1000.0 / 60.0;
+constexpr double kBudget30 = 2000.0 / 60.0;
+constexpr double kLateSlackMs = 0.5;          // a frame this much over its budget is late
+constexpr double kUpTarget60Ms = 16.0;        // predicted native-60 work (p90) that allows a try
+constexpr double kInterpReserveMs = 6.0;      // headroom 30 -> 60i needs for the interpolation
+constexpr double kDefaultDeltaMs = 5.0;       // 30 fps work - native-60 work, until a try measured it
+constexpr uint32_t kCalmWindowsToStepUp = 10;
+constexpr auto kFailedTryWindow = std::chrono::seconds(20);
+constexpr auto kBackoffResetAfter = std::chrono::seconds(120);
+constexpr std::array<std::chrono::seconds, 4> kBackoff{std::chrono::seconds(10), std::chrono::seconds(30),
+                                                        std::chrono::seconds(120), std::chrono::seconds(300)};
+
+struct FrameRateController {
+    bool wanted30 = false;          // the game asked for 30 fps in this race
+    FrameRateMode appliedMode = FrameRateMode::Plain30;
+    FrameLevel level = FrameLevel::Plain30;
+    FrameLevel carriedLevel = FrameLevel::Native60; // auto: where the next race starts
+    bool pending = false;           // a decision for the next OnCalc to apply
+    FrameLevel pendingLevel = FrameLevel::Native60;
+    const char* pendingReason = "";
+    uint32_t raceSteps = 0;         // RaceScene::OnCalc calls since the race asked for 30
+    uint32_t stepsSinceFrame = 0;   // OnCalc calls since the last observed frame (0: not racing)
+    uint32_t settleFrames = 0;      // frames to skip after a switch
+    std::vector<double> window;
+    uint32_t lateWindowsInRow = 0;
+    uint32_t calmWindowsInRow = 0;
+    SteadyClock::time_point levelSince{};
+    SteadyClock::time_point upAllowedAt{};
+    bool lastSwitchWasUp = false;
+    uint32_t failedTries = 0;
+    double deltaMs = 0.0;           // learned 30 fps work - native-60 work (0: not measured yet)
+    double lastWork30 = 0.0;        // p90 work of the last 30 fps window
+    bool measureDelta = false;      // the next native-60 window is the first after a try
 };
-AutoFrameRate g_auto;
+FrameRateController g_fr;
 
 void SetGameFramerate(CpuContext* ctx, bool is30) {
     uint32_t saved[13];
@@ -240,49 +164,191 @@ void SetGameFramerate(CpuContext* ctx, bool is30) {
     const uint32_t cr = ctx->cr;
     ctx->gpr[3] = 0; // the scene argument is unused
     ctx->gpr[4] = is30 ? 1u : 0u;
+    g_retracesPerFrame = is30 ? 2u : 1u;
     MKW_GUEST_NEXT(8051AF84)(ctx);
     std::memcpy(ctx->gpr, saved, sizeof(saved));
     ctx->lr = lr;
     ctx->cr = cr;
 }
 
-void ResetAutoWindow() {
-    g_auto.steps = 0;
-    g_auto.windowSteps = 0;
-    g_auto.windowMisses = 0;
-    g_auto.badWindows = 0;
-    g_auto.last = {};
+FrameLevel FixedLevel(FrameRateMode mode) {
+    switch (mode) {
+    case FrameRateMode::Native60:
+        return FrameLevel::Native60;
+    case FrameRateMode::Interp60:
+        return FrameLevel::Interp60;
+    default:
+        return FrameLevel::Plain30;
+    }
+}
+
+void ResetWindows() {
+    g_fr.window.clear();
+    g_fr.lateWindowsInRow = 0;
+    g_fr.calmWindowsInRow = 0;
+}
+
+// Makes a level current: the interpolation setting here, the game's frame rate by the caller.
+void EnterLevel(FrameLevel level, const char* reason) {
+    const auto now = SteadyClock::now();
+    if (g_fr.appliedMode == FrameRateMode::Auto && g_fr.levelSince != SteadyClock::time_point{}) {
+        const bool up = level < g_fr.level;
+        if (!up) {
+            // Back down soon after a step up: that try failed, so wait longer before the next.
+            if (g_fr.lastSwitchWasUp && now - g_fr.levelSince < kFailedTryWindow) {
+                g_fr.failedTries = std::min<uint32_t>(g_fr.failedTries + 1, kBackoff.size() - 1);
+            }
+            g_fr.upAllowedAt = now + kBackoff[g_fr.failedTries];
+        }
+        g_fr.lastSwitchWasUp = up;
+        g_fr.measureDelta = up && level == FrameLevel::Native60 && g_fr.lastWork30 > 0.0;
+    }
+    g_fr.level = level;
+    g_fr.levelSince = now;
+    g_fr.settleFrames = level == FrameLevel::Native60 ? 60 : 30;
+    ResetWindows();
+    if (g_fr.appliedMode == FrameRateMode::Auto) {
+        g_fr.carriedLevel = level;
+    }
+    SetRaceInterpolationOverride(level == FrameLevel::Interp60 ? 60 : level == FrameLevel::Plain30 ? 0 : -1);
+    RT_LOGF("exp", "frame rate: %s (%s)\n", LevelName(level), reason);
+}
+
+double Percentile90(std::vector<double> values) {
+    if (values.empty()) {
+        return 0.0;
+    }
+    const size_t index = (values.size() * 9) / 10;
+    std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(index), values.end());
+    return values[index];
+}
+
+char g_reason[160];
+
+void Request(FrameLevel level) {
+    g_fr.pending = true;
+    g_fr.pendingLevel = level;
+}
+
+// One full window of frame work at the current level: decides whether to move.
+void JudgeWindow() {
+    const bool at60 = g_fr.level == FrameLevel::Native60;
+    const double budget = at60 ? kBudget60 : kBudget30;
+    const auto& w = g_fr.window;
+    const size_t late = static_cast<size_t>(
+        std::count_if(w.begin(), w.end(), [budget](double ms) { return ms > budget + kLateSlackMs; }));
+    const double lateShare = static_cast<double>(late) / static_cast<double>(w.size());
+    const double p90 = Percentile90(w);
+    const auto now = SteadyClock::now();
+    const auto ema = [](double& value, double sample) { value = value == 0.0 ? sample : value * 0.8 + sample * 0.2; };
+
+    if (at60) {
+        if (g_fr.measureDelta) {
+            g_fr.measureDelta = false;
+            ema(g_fr.deltaMs, std::clamp(g_fr.lastWork30 - p90, 1.0, 20.0));
+        }
+        if (g_fr.failedTries != 0 && now - g_fr.levelSince > kBackoffResetAfter) {
+            g_fr.failedTries = 0;
+        }
+        g_fr.lateWindowsInRow = lateShare > 0.15 ? g_fr.lateWindowsInRow + 1 : 0;
+        if (lateShare > 0.40 || g_fr.lateWindowsInRow >= 2) {
+            std::snprintf(g_reason, sizeof(g_reason), "%.0f%% of frames over 16.7 ms, p90 work %.1f ms",
+                          lateShare * 100.0, p90);
+            Request(FrameLevel::Interp60);
+        }
+        return;
+    }
+
+    g_fr.lastWork30 = p90;
+    // One late frame in a window is noise (60i drops its in-between frame about every 10 s).
+    const bool calm = late <= 1;
+    if (g_fr.level == FrameLevel::Interp60) {
+        g_fr.lateWindowsInRow = lateShare > 0.25 ? g_fr.lateWindowsInRow + 1 : 0;
+        if (g_fr.lateWindowsInRow >= 3) {
+            std::snprintf(g_reason, sizeof(g_reason), "%.0f%% of frames over 33.3 ms, p90 work %.1f ms",
+                          lateShare * 100.0, p90);
+            Request(FrameLevel::Plain30);
+            return;
+        }
+    }
+    const double delta = g_fr.deltaMs > 0.0 ? g_fr.deltaMs : kDefaultDeltaMs;
+    const double predicted60 = p90 - delta;
+    const bool fits60 = calm && predicted60 <= kUpTarget60Ms;
+    const bool fitsInterp = calm && p90 <= kBudget30 - kInterpReserveMs;
+    const bool upCandidate = fits60 || (g_fr.level == FrameLevel::Plain30 && fitsInterp);
+    g_fr.calmWindowsInRow = upCandidate ? g_fr.calmWindowsInRow + 1 : 0;
+    // With MKW_PERF_STATS, a status line every 10 windows below native 60.
+    static const bool s_log = std::getenv("MKW_PERF_STATS") != nullptr;
+    static uint32_t s_windows = 0;
+    if (s_log && ++s_windows % 10 == 0) {
+        const double wait = std::max(0.0, std::chrono::duration<double>(g_fr.upAllowedAt - now).count());
+        RT_LOGF("exp", "frame rate: holding %s: p90 work %.1f ms, %zu late, predicts %.1f ms at 60 (D %.1f), "
+                "calm streak %u, next try allowed in %.0f s%c",
+                LevelName(g_fr.level), p90, late, predicted60, delta, g_fr.calmWindowsInRow, wait, 10);
+    }
+    if (g_fr.calmWindowsInRow < kCalmWindowsToStepUp || now < g_fr.upAllowedAt) {
+        return;
+    }
+    if (fits60) {
+        std::snprintf(g_reason, sizeof(g_reason), "trying again: 30 fps work %.1f ms - %.1f predicts %.1f ms at 60",
+                      p90, delta, predicted60);
+        Request(FrameLevel::Native60);
+    } else {
+        std::snprintf(g_reason, sizeof(g_reason), "30 fps work %.1f ms leaves room to interpolate", p90);
+        Request(FrameLevel::Interp60);
+    }
+}
+
+void ApplyPending(CpuContext* ctx) {
+    if (!g_fr.pending) {
+        return;
+    }
+    g_fr.pending = false;
+    const FrameLevel level = g_fr.pendingLevel;
+    const bool was30 = g_fr.level != FrameLevel::Native60;
+    const bool is30 = level != FrameLevel::Native60;
+    EnterLevel(level, g_reason);
+    if (was30 != is30) {
+        SetGameFramerate(ctx, is30);
+    }
+}
+
+// Picks up a mode changed in F10 mid-race.
+void FollowModeChange(CpuContext* ctx) {
+    const FrameRateMode mode = GetFrameRateMode();
+    if (mode == g_fr.appliedMode) {
+        return;
+    }
+    g_fr.appliedMode = mode;
+    g_fr.failedTries = 0;
+    g_fr.upAllowedAt = {};
+    std::snprintf(g_reason, sizeof(g_reason), "setting changed");
+    Request(mode == FrameRateMode::Auto ? FrameLevel::Native60 : FixedLevel(mode));
+    ApplyPending(ctx);
 }
 
 void UpdateAutoFrameRate(CpuContext* ctx) {
-    if (GetFrameRateMode() != FrameRateMode::Auto || !g_auto.running60) {
+    if (!g_fr.wanted30) {
         return;
     }
-    const auto now = std::chrono::steady_clock::now();
-    const bool first = g_auto.last == std::chrono::steady_clock::time_point{};
-    const double ms = first ? 0.0 : std::chrono::duration<double, std::milli>(now - g_auto.last).count();
-    g_auto.last = now;
-    if (first || ++g_auto.steps <= kAutoWarmupSteps) {
-        return;
-    }
-    ++g_auto.windowSteps;
-    if (ms > kAutoMissMs) {
-        ++g_auto.windowMisses;
-    }
-    if (g_auto.windowSteps < kAutoWindow) {
-        return;
-    }
-    const double share = static_cast<double>(g_auto.windowMisses) / g_auto.windowSteps;
-    g_auto.badWindows = share > kAutoMissShare ? g_auto.badWindows + 1 : 0;
-    g_auto.windowSteps = 0;
-    g_auto.windowMisses = 0;
-    if (g_auto.badWindows < kAutoBadWindows) {
-        return;
-    }
-    RT_LOGF("exp", "auto frame rate: %.0f%% of race steps missed 60 fps; switching to 30 fps\n", share * 100.0);
-    g_auto.dropped = true;
-    g_auto.running60 = false;
-    SetGameFramerate(ctx, true);
+    ++g_fr.raceSteps;
+    ++g_fr.stepsSinceFrame;
+    FollowModeChange(ctx);
+    ApplyPending(ctx);
+}
+
+bool SlowStretchActive() {
+    static const double from = [] {
+        const char* text = std::getenv("MKW_EXP_SLOW_FROM");
+        return text != nullptr ? std::strtod(text, nullptr) : 0.0;
+    }();
+    static const double to = [] {
+        const char* text = std::getenv("MKW_EXP_SLOW_TO");
+        return text != nullptr ? std::strtod(text, nullptr) : 1e30;
+    }();
+    static const auto start = SteadyClock::now();
+    const double seconds = std::chrono::duration<double>(SteadyClock::now() - start).count();
+    return seconds >= from && seconds < to;
 }
 
 void SimulateSlowMachine() {
@@ -290,37 +356,82 @@ void SimulateSlowMachine() {
         const char* text = std::getenv("MKW_EXP_SLOW_MS");
         return text != nullptr ? std::strtod(text, nullptr) : 0.0;
     }();
-    if (slowMs <= 0.0) {
+    if (slowMs <= 0.0 || !SlowStretchActive()) {
         return;
     }
     // At 30 fps the race logic runs twice per drawn frame; wait on every other step only.
     static uint32_t s_step = 0;
-    const bool twoStepsPerFrame = g_auto.wanted30 && !g_auto.running60;
-    if (twoStepsPerFrame && (s_step++ & 1) != 0) {
+    if (g_retracesPerFrame == 2 && (s_step++ & 1) != 0) {
         return;
     }
-    const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(slowMs);
-    while (std::chrono::steady_clock::now() < until) {
+    const auto until = SteadyClock::now() + std::chrono::duration<double, std::milli>(slowMs);
+    while (SteadyClock::now() < until) {
     }
 }
 } // namespace
 
-extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
-    const FrameRateMode mode = GetFrameRateMode();
-    const bool is30 = ctx->gpr[4] != 0;
-    g_auto.wanted30 = is30;
-    g_auto.running60 = false;
-    ResetAutoWindow();
-    if (is30 && (mode == FrameRateMode::Force60 || (mode == FrameRateMode::Auto && !g_auto.dropped))) {
-        RT_LOGF("exp", "SetFramerate(30 fps) overridden to 60 fps%s\n", mode == FrameRateMode::Auto ? " (auto)" : "");
-        ctx->gpr[4] = 0;
-        g_auto.running60 = true;
-    } else if (is30 && mode == FrameRateMode::Auto) {
-        RT_LOGF("exp", "SetFramerate: staying at 30 fps (auto mode dropped to 30 earlier this session)\n");
+// vi.cpp, at every present: the work time of the frame just drawn.
+void FrameRateObserveFrame(double workMs) {
+    if (!g_fr.wanted30 || g_fr.appliedMode != FrameRateMode::Auto) {
+        return;
     }
+    const bool racing = g_fr.stepsSinceFrame != 0;
+    g_fr.stepsSinceFrame = 0;
+    if (!racing || g_fr.raceSteps < kWarmupSteps || g_fr.pending) {
+        return;
+    }
+    if (g_fr.settleFrames != 0) {
+        --g_fr.settleFrames;
+        return;
+    }
+    g_fr.window.push_back(workMs);
+    const size_t windowFrames = g_fr.level == FrameLevel::Native60 ? 60 : 30;
+    if (g_fr.window.size() >= windowFrames) {
+        JudgeWindow();
+        g_fr.window.clear();
+    }
+}
+
+// For the FPS overlay: the split-screen frame rate level in this race, or nullptr outside one.
+const char* SplitScreenFrameRateLabel() {
+    if (!g_fr.wanted30) {
+        return nullptr;
+    }
+    static char label[96];
+    std::snprintf(label, sizeof(label), "Split screen: %s%s", LevelName(g_fr.level),
+                  g_fr.appliedMode == FrameRateMode::Auto ? " (auto)" : "");
+    return label;
+}
+
+extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
+    const bool is30 = ctx->gpr[4] != 0;
+    g_fr.wanted30 = is30;
+    g_fr.pending = false;
+    g_fr.raceSteps = 0;
+    g_fr.stepsSinceFrame = 0;
+    if (is30) {
+        const FrameRateMode mode = GetFrameRateMode();
+        g_fr.appliedMode = mode;
+        const FrameLevel level = mode == FrameRateMode::Auto ? g_fr.carriedLevel : FixedLevel(mode);
+        // A race that starts below native 60 waits a little before trying it again.
+        if (mode == FrameRateMode::Auto && level != FrameLevel::Native60) {
+            g_fr.upAllowedAt = std::max(g_fr.upAllowedAt, SteadyClock::now() + kBackoff[0]);
+        }
+        g_fr.levelSince = {}; // a race start is not a step up or down
+        EnterLevel(level, mode == FrameRateMode::Auto ? "race start, auto" : "race start, set by the setting");
+        ctx->gpr[4] = level == FrameLevel::Native60 ? 0u : 1u;
+    } else {
+        SetRaceInterpolationOverride(-1);
+    }
+    g_retracesPerFrame = ctx->gpr[4] != 0 ? 2u : 1u;
     MKW_GUEST_NEXT(8051AF84)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8051AF84, GameScene_SetFramerate_8051af84, "GameScene_SetFramerate_8051af84");
+
+// For vi.cpp: 2 while the game draws every other retrace (30 fps), else 1.
+uint32_t GameRetracesPerFrame() {
+    return g_retracesPerFrame;
+}
 
 void EightViewRaceTick(CpuContext* ctx); // eight_view_mode.cpp
 
