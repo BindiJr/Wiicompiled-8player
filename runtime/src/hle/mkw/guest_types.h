@@ -238,6 +238,11 @@ public:
     GuestRef<uint32_t> CharacterId() const noexcept { return Field<uint32_t>(0xC); }
     // u32 player type, see Type (eight_view_mode.cpp kPlayerType; docs/8-player/08 step 4).
     GuestRef<uint32_t> PlayerType() const noexcept { return Field<uint32_t>(0x10); }
+    // u32 team, 0 or 1 (RacedataPlayer::GetTeam USA 0x805291D0 reads +0xCC; written by
+    // MultiTeamSelect::OnButtonClick / AssignCPUTeams USA 0x80856EFC / 0x80857600; 2 = none picked
+    // yet). 0 = blue, 1 = red: the page's even buttons are "ButtonBlue" (CreateExternalControl USA
+    // 0x808569A8) and write 0. docs/8-player/24-battle-mode.md.
+    GuestRef<uint32_t> Team() const noexcept { return Field<uint32_t>(0xCC); }
 
     bool IsLocal() const { return PlayerType().Get() == kTypeLocal; }
     bool IsCpu() const { return PlayerType().Get() == kTypeCpu; }
@@ -261,6 +266,9 @@ public:
     GuestRef<uint32_t> GameMode() const noexcept { return Field<uint32_t>(0x08); }    // eight_view kGameMode
     // u32 written 0 by boot_race.cpp. community name: gameType [unverified].
     GuestRef<uint32_t> GameType() const noexcept { return Field<uint32_t>(0x0C); }
+    // u32 battle type: 0 Balloon Battle, 1 Coin Runners (BattleModeSelect::OnButtonClick USA
+    // 0x80821758 writes the menu scenario's). docs/8-player/24-battle-mode.md.
+    GuestRef<uint32_t> BattleType() const noexcept { return Field<uint32_t>(0x10); }
     GuestRef<uint32_t> CpuMode() const noexcept { return Field<uint32_t>(0x14); }  // boot_race.cpp
     GuestRef<uint32_t> ItemMode() const noexcept { return Field<uint32_t>(0x18); } // boot_race.cpp
 

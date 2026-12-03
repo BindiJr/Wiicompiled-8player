@@ -4,6 +4,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_types.h"
 #include "runtime_log.h"
 
 #include <array>
@@ -23,15 +24,7 @@ constexpr uint32_t kFirstArena = 0x20; // battle arenas 0x20-0x29 (Block Plaza f
 constexpr uint32_t kLastArena = 0x29;
 
 // Racedata (menu scenario, copied into the race scenario by Racedata::InitRace)
-constexpr uint32_t kMenuScenarioOffset = 0xC10;
-constexpr uint32_t kPlayersOffset = 0x8;
-constexpr uint32_t kPlayerSize = 0xF0;
-constexpr uint32_t kPlayerKartOffset = 0x8;
-constexpr uint32_t kPlayerCharacterOffset = 0xC;
-constexpr uint32_t kPlayerTypeOffset = 0x10;
-constexpr uint32_t kPlayerControllerChannelOffset = 0x6;
 constexpr uint32_t kPlayerCount = 12;
-constexpr uint32_t kSettingsOffset = 0xB48;
 
 constexpr uint32_t kSectionPadOffset = 0x34;
 constexpr uint32_t kSectionPadNewId = 0x8; // slot 0's new controller id
@@ -42,7 +35,6 @@ constexpr uint32_t kSectionP1Vs = 0x20;
 
 enum : uint32_t { kPlayerRealLocal = 0, kPlayerCpu = 1 };
 enum : uint32_t { kGameModeVs = 1, kGameModeBattle = 3, kCc50 = 0, kCc150 = 2, kCpuHard = 2, kItemsBalanced = 0 };
-constexpr uint32_t kPlayerTeamOffset = 0xCC; // 0 / 1 (RacedataPlayer::GetTeam)
 constexpr uint32_t kModeFlagTeams = 0x2;     // settings.modeFlags (+0x28)
 
 struct Racer {
@@ -72,22 +64,21 @@ uint32_t g_localPlayers = 1; // --race-players=N: racers 0..N-1 are local (CPU d
 bool g_humanFirst = false;    // --race-human: racer 0 keeps the controller, the other locals are CPU driven
 int g_battle = -1;            // --race-battle=balloon|coin: 0 Balloon Battle, 1 Coin Runners; -1 VS
 
-bool IsRam(uint32_t p) { return p >= 0x80000000u && p < 0x81800000u; }
+// Guest pointers: MEM1 or MEM2 (mkw/guest_types.h; this file checked MEM1 only before Dec 3, 2026).
+bool IsRam(uint32_t p) { return mkw::IsGuestPointer(p); }
 
-// Kart::Link (KartObjectProxy) -> accessor -> parameters, player index at +0x10; -1 if unreadable.
+// Kart::Link (a KartProxy) -> pointers -> parameters: the racer index; -1 if unreadable.
 int LinkPlayerId(uint32_t link) {
-    const uint32_t accessor = IsRam(link) ? Memory::Read32(link) : 0;
-    const uint32_t params = IsRam(accessor) ? Memory::Read32(accessor) : 0;
-    return IsRam(params) ? Memory::Read8(params + 0x10) : -1;
+    const mkw::KartParams params = mkw::KartProxy(link).Pointers().Params();
+    return params.Valid() ? params.PlayerIndex().Get() : -1;
 }
 
 bool IsHumanRacer(int playerId) { return g_humanFirst && playerId == 0; }
 
-// Kart::Link -> accessor -> settings (+4), flags at +0x14: bit 1 marks a local racer.
+// Kart::Link -> pointers -> status: whether the kart is flagged as a local player's.
 bool LinkIsLocal(uint32_t link) {
-    const uint32_t accessor = IsRam(link) ? Memory::Read32(link) : 0;
-    const uint32_t settings = IsRam(accessor) ? Memory::Read32(accessor + 4) : 0;
-    return IsRam(settings) && (Memory::Read32(settings + 0x14) & 2u) != 0;
+    const mkw::KartStatus status = mkw::KartProxy(link).Pointers().Status();
+    return status.Valid() && status.Flags().Has(mkw::KartStatus::kFlagLocal);
 }
 
 // MKW_HUMAN_PLAYERS=N (1-3): in a race started from the menus, only the first N local players drive
@@ -140,35 +131,35 @@ uint32_t ParseCourse(std::string_view text) {
 }
 
 void SetUpMenuScenario(uint32_t course) {
-    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-    if (racedata == 0) {
+    const mkw::Racedata racedata = mkw::Racedata::Get();
+    if (!racedata.Valid()) {
         throw std::runtime_error("--race: Racedata does not exist yet at SectionMgr::Init");
     }
-    const uint32_t scenario = racedata + kMenuScenarioOffset;
+    const mkw::RaceScenario scenario = racedata.Menu();
     for (uint32_t i = 0; i < kRacers.size(); ++i) {
-        const uint32_t player = scenario + kPlayersOffset + i * kPlayerSize;
+        const mkw::ScenarioPlayer player = scenario.Player(i);
         // MKW_EXP_BOOT_BIKES=1 (test): each racer on the standard bike of its weight class (karts
         // 0x00-0x02 are the standard karts S/M/L, 0x12-0x14 the standard bikes).
         static const bool s_bikes = std::getenv("MKW_EXP_BOOT_BIKES") != nullptr;
-        Memory::Write32(player + kPlayerKartOffset, kRacers[i].kart + (s_bikes ? 0x12u : 0u));
-        Memory::Write32(player + kPlayerCharacterOffset, kRacers[i].character);
-        Memory::Write32(player + kPlayerTypeOffset, i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
+        player.KartId().Set(kRacers[i].kart + (s_bikes ? 0x12u : 0u));
+        player.CharacterId().Set(kRacers[i].character);
+        player.PlayerType().Set(i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
         // Battle is always a team battle: alternate red/blue, as the team menu's CPU balance does.
-        Memory::Write32(player + kPlayerTeamOffset, g_battle >= 0 ? i % 2 : 0);
+        player.Team().Set(g_battle >= 0 ? i % 2 : 0);
     }
-    const uint32_t settings = scenario + kSettingsOffset;
-    Memory::Write32(settings + 0x00, course);
+    const mkw::Settings settings = scenario.Settings();
+    settings.CourseId().Set(course);
     const bool battle = g_battle >= 0;
     // Battle: 50cc (BattleModeSelect writes engine class 0), gameMode 3, battleType, teams on.
-    Memory::Write32(settings + 0x04, battle ? kCc50 : kCc150);
-    Memory::Write32(settings + 0x08, battle ? kGameModeBattle : kGameModeVs);
-    Memory::Write32(settings + 0x0C, 0);
-    Memory::Write32(settings + 0x10, battle ? static_cast<uint32_t>(g_battle) : 0u);
-    Memory::Write32(settings + 0x14, kCpuHard);
-    Memory::Write32(settings + 0x18, kItemsBalanced);
-    Memory::Write8(settings + 0x24, 0);
-    Memory::Write8(settings + 0x25, 3);
-    Memory::Write32(settings + 0x28, battle ? kModeFlagTeams : 0u);
+    settings.EngineClass().Set(battle ? kCc50 : kCc150);
+    settings.GameMode().Set(battle ? kGameModeBattle : kGameModeVs);
+    settings.GameType().Set(0);
+    settings.BattleType().Set(battle ? static_cast<uint32_t>(g_battle) : 0u);
+    settings.CpuMode().Set(kCpuHard);
+    settings.ItemMode().Set(kItemsBalanced);
+    settings.RaceNumber().Set(0);
+    settings.LapCount().Set(3);
+    settings.ModeFlags().Set(battle ? kModeFlagTeams : 0u);
 }
 
 // Input::Manager: real controller holders at +4 (236 bytes each), GameCube controllers at +0x3BA0
@@ -185,7 +176,7 @@ bool AttachesController() { return g_course.has_value() && (!g_cpuDriven || g_hu
 // Attaches GameCube port 1 to holder 0 the way ConnectController does, if it is not attached.
 void AttachFirstGcnController(CpuContext* ctx) {
     const uint32_t inputMgr = Memory::Read32(MKW_GADDR(809BD70C));
-    if (!IsRam(inputMgr) && (inputMgr < 0x90000000u || inputMgr >= 0x94000000u)) {
+    if (!IsRam(inputMgr)) {
         return;
     }
     const uint32_t holder = inputMgr + 4;
@@ -323,22 +314,22 @@ extern "C" void RacedataScenario_InitScreens_8052f4e8(CpuContext* ctx) {
         MKW_GUEST_NEXT(8052F4E8)(ctx);
         return;
     }
-    const uint32_t players = ctx->gpr[3] + kPlayersOffset;
-    std::array<uint8_t, kPlayerCount> channels{};
+    const mkw::RaceScenario scenario(ctx->gpr[3]);
+    std::array<int8_t, kPlayerCount> channels{};
     for (uint32_t i = 0; i < kPlayerCount; ++i) {
-        channels[i] = Memory::Read8(players + i * kPlayerSize + kPlayerControllerChannelOffset);
+        channels[i] = scenario.Player(i).ControllerChannel().Get();
     }
     MKW_GUEST_NEXT(8052F4E8)(ctx);
     for (uint32_t i = 0; i < kPlayerCount; ++i) {
-        const uint32_t player = players + i * kPlayerSize;
-        if (Memory::Read32(player + kPlayerTypeOffset) == kPlayerRealLocal && !IsHumanRacer(static_cast<int>(i))) {
-            Memory::Write8(player + kPlayerControllerChannelOffset, channels[i]);
+        const mkw::ScenarioPlayer player = scenario.Player(i);
+        if (player.PlayerType().Get() == kPlayerRealLocal && !IsHumanRacer(static_cast<int>(i))) {
+            player.ControllerChannel().Set(channels[i]);
         }
     }
     for (uint32_t i = 0; i < g_localPlayers; ++i) {
-        const uint32_t player = players + i * kPlayerSize;
-        RT_LOGF("boot-race", "racer %u: type %u, controller channel %u%s%c", i + 1,
-                Memory::Read32(player + kPlayerTypeOffset), Memory::Read8(player + kPlayerControllerChannelOffset),
+        const mkw::ScenarioPlayer player = scenario.Player(i);
+        RT_LOGF("boot-race", "racer %u: type %u, controller channel %u%s%c", i + 1, player.PlayerType().Get(),
+                static_cast<uint8_t>(player.ControllerChannel().Get()),
                 IsHumanRacer(static_cast<int>(i)) ? " (on the controller)" : "", 10);
     }
     // The multiplayer menus record the local player count in the global context (+0x124). The
@@ -377,8 +368,9 @@ extern "C" void RacedataScenario_InitRng_8052f924(CpuContext* ctx) {
     const uint32_t scenario = ctx->gpr[3];
     MKW_GUEST_FUNC(8052F924)(ctx);
     if (g_cpuDriven) {
-        Memory::Write32(scenario + kSettingsOffset + 0x2C, 0x74A1B095u);
-        Memory::Write32(scenario + kSettingsOffset + 0x30, 0x1234567u);
+        const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
+        settings.Seed1().Set(0x74A1B095u);
+        settings.Seed2().Set(0x1234567u);
     }
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8052F924, RacedataScenario_InitRng_8052f924, "RacedataScenario_InitRng_8052f924");
@@ -435,22 +427,19 @@ extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
     if (ctx->gpr[3] != 0) {
         return;
     }
-    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    if (!IsRam(racedata) || !IsRam(raceinfo)) {
+    const mkw::Racedata racedata = mkw::Racedata::Get();
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    if (!racedata.Valid() || !raceinfo.Valid() || raceinfo.PlayersArray() == 0) {
         return;
     }
-    const uint32_t players = Memory::Read32(raceinfo + 0xC);
-    if (!IsRam(players)) {
-        return;
-    }
+    const mkw::Settings settings = racedata.Race().Settings();
     for (int slot = 0; slot < limit; ++slot) {
-        const int8_t racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(slot)));
+        const int8_t racer = settings.HudPlayerId(static_cast<uint32_t>(slot)).Get();
         if (racer < 0) {
             continue;
         }
-        const uint32_t info = Memory::Read32(players + static_cast<uint32_t>(racer) * 4);
-        if (!IsRam(info) || (Memory::Read32(info + 0x38) & 0x2u) == 0) {
+        const mkw::RaceinfoPlayer info = raceinfo.Player(static_cast<uint32_t>(racer));
+        if (!info.Valid() || !info.Finished()) {
             return;
         }
     }
