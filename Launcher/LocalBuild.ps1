@@ -31,7 +31,11 @@ param(
     # corrupted translation or build directory can never contribute to the repaired product.
     [switch]$ForceCleanBuild,
     [int]$Parallel = 0,
-    [ValidateSet('v2', 'v3')] [string]$X86CpuProfile = 'v3'
+    [ValidateSet('v2', 'v3')] [string]$X86CpuProfile = 'v3',
+    # Build without the profile-guided optimisation profile in runtime\pgo (see the configure step).
+    [switch]$NoPgo,
+    # Thin LTO on top: faster game, much slower links. For one-off product builds such as Setup's.
+    [switch]$Lto
 )
 
 $ErrorActionPreference = 'Stop'
@@ -387,11 +391,66 @@ try {
         if ($X86CpuProfile -eq 'v2') {
             Write-Host 'MKWCBUILD: This CPU does not support x86-64-v3; building for x86-64-v2'
         }
+        # Profile-guided optimisation (docs/8-player/30-pgo.md). On by default when the sources carry
+        # a profile for this disc's translation project (runtime\pgo\<project>.profdata.gz, trained by
+        # Launcher\Train-Pgo.ps1); without one (e.g. a PAL or Japanese disc with no trained profile),
+        # or with -NoPgo, the build is plain. The profile is unpacked into the build folder under the
+        # hash of its contents, so a new profile changes the configure flags and recompiles everything
+        # once, and an unchanged one rebuilds nothing (Ninja can't see the file itself).
+        # -Lto adds thin LTO: ~+0.5 ms per frame at 8 players, but every link gets much slower, so
+        # it's for one-off product builds, not for iterative work in a shared workspace.
+        $pgoProjectName = Split-Path -Leaf (Split-Path -Parent $project)
+        $pgoSource = Join-Path $Workspace "runtime\pgo\$pgoProjectName.profdata.gz"
+        $pgoFlags = ''
+        $pgoUse = ''
+        if ($NoPgo) {
+            Write-Host 'MKWCBUILD: Profile-guided optimisation off (-NoPgo)'
+        } elseif (-not (Test-Path -LiteralPath $pgoSource -PathType Leaf)) {
+            Write-Host "MKWCBUILD: No PGO profile for $pgoProjectName; building without profile-guided optimisation"
+        } else {
+            $pgoDir = Join-Path $build 'pgo'
+            [IO.Directory]::CreateDirectory($pgoDir) | Out-Null
+            $pgoUnpacked = Join-Path $pgoDir 'unpacking.profdata'
+            $pgoIn = [IO.File]::OpenRead($pgoSource)
+            try {
+                $pgoGz = New-Object IO.Compression.GZipStream($pgoIn, [IO.Compression.CompressionMode]::Decompress)
+                $pgoOut = [IO.File]::Create($pgoUnpacked)
+                try { $pgoGz.CopyTo($pgoOut) } finally { $pgoOut.Dispose(); $pgoGz.Dispose() }
+            } finally { $pgoIn.Dispose() }
+            $pgoHash = (Get-MkwFileSha256 $pgoUnpacked).Substring(0, 16)
+            $pgoCopy = Join-Path $pgoDir "$pgoProjectName-$pgoHash.profdata"
+            if (Test-Path -LiteralPath $pgoCopy -PathType Leaf) {
+                Remove-Item -LiteralPath $pgoUnpacked -Force
+            } else {
+                Get-ChildItem -LiteralPath $pgoDir -Filter "$pgoProjectName-*.profdata" | Remove-Item -Force
+                Move-Item -LiteralPath $pgoUnpacked -Destination $pgoCopy
+            }
+            $pgoUse = ConvertTo-MkwCMakePath $pgoCopy
+            $pgoFlags = "-fprofile-instr-use=$pgoUse -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
+            $pgoAge = ''
+            $pgoInfo = Join-Path $Workspace "runtime\pgo\$pgoProjectName.json"
+            if (Test-Path -LiteralPath $pgoInfo -PathType Leaf) {
+                try {
+                    $trained = [DateTime]::Parse((Get-Content -LiteralPath $pgoInfo -Raw | ConvertFrom-Json).TrainedUtc)
+                    $pgoAge = " (trained $([int]([DateTime]::UtcNow - $trained.ToUniversalTime()).TotalDays) days ago)"
+                } catch { }
+            }
+            Write-Host "MKWCBUILD: Profile-guided optimisation with $pgoProjectName.profdata.gz$pgoAge"
+        }
+        $ltoLink = ''
+        if ($Lto) {
+            $pgoFlags = ("$pgoFlags -flto=thin").Trim()
+            $ltoLink = '-flto=thin'
+            Write-Host 'MKWCBUILD: Thin LTO on (-Lto)'
+        }
+        # Always passed, empty when off, so switching back clears the cached flags.
+        $pgoArguments = @("-DMKW_TRANSLATED_PGO_USE=$pgoUse", "-DCMAKE_C_FLAGS=$pgoFlags", "-DCMAKE_CXX_FLAGS=$pgoFlags",
+            "-DCMAKE_EXE_LINKER_FLAGS=$ltoLink", "-DCMAKE_SHARED_LINKER_FLAGS=$ltoLink")
         $configure = Get-MkwNativeConfigureArguments `
             -SourceDirectory (Join-Path $Workspace 'runtime') -BuildDirectory $build `
             -Ninja $ninja -CCompiler $cc -CxxCompiler $cxx -ResourceCompiler $windres `
             -DependenciesDirectory $dependencies -NativePrebuiltDirectory $nativePrebuilt `
-            -AdditionalArguments @("-DMKW_TRANSLATED_COMPILE_JOBS=$translatedJobs", "-DMKW_X86_CPU_PROFILE=$X86CpuProfile")
+            -AdditionalArguments (@("-DMKW_TRANSLATED_COMPILE_JOBS=$translatedJobs", "-DMKW_X86_CPU_PROFILE=$X86CpuProfile") + $pgoArguments)
 
         # The native-toolchain identity covers the compiler, CMake and its modules, Ninja, and the
         # shipped fixed configure flags. What it cannot see is recorded here beside the cache: the

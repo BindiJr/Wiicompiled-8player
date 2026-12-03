@@ -1,5 +1,9 @@
 # Profile-guided build of WiiCompiled (docs/8-player/25-performance-roadmap.md, phase 1b).
 #
+# Since Dec 3, 2026 LocalBuild.ps1 builds with PGO by default, from the profile kept in runtime\pgo,
+# and Train-Pgo.ps1 refreshes that profile (docs/8-player/30-pgo.md). This script remains for
+# experiments: a self-contained gen/train/use cycle into separate folders, with thin LTO.
+#
 # Measured on a Ryzen 9 5900X (Dec 2-3, 2026): with the whole program profiled, +1.5 ms of idle per frame
 # at 8 players and +1.0 ms at native 4 players (game thread ~8-9% faster, GX worker ~10-13%); thin LTO
 # on top (the default) adds ~+0.55 ms at 8P. Same code and floating-point options; only the compiler's
