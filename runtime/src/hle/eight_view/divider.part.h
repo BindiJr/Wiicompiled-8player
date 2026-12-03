@@ -1,0 +1,260 @@
+// Part of eight_view_mode.cpp: split-screen divider lines.
+// Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_mode.cpp above the includes.
+
+// ---- Split-screen divider lines -------------------------------------------------------------
+// The 4-player section draws its "+" divider with a layout control (panes "tate_line", vertical,
+// and "yoko_line", horizontal) in a page drawn in the same layer as the HUD. In the 4x2 grid the
+// same control is drawn twice more with its root pane shifted a quarter of the screen left and
+// right, which adds the two missing vertical lines (the horizontal line just overdraws itself).
+namespace {
+constexpr uint32_t kGroupData = 0x0;   // ControlGroup: UIControl** controls
+constexpr uint32_t kGroupCount = 0x10; // ControlGroup: u32 count
+constexpr uint32_t kPageControls = 36; // Page: ControlGroup
+constexpr uint32_t kPaneChildCount = 0x10;
+constexpr uint32_t kPaneChildHead = 0x14; // ut::LinkList sentinel node; a child's node is pane+4
+constexpr uint32_t kPaneName = 0xBC;
+
+bool IsGuestPointer(uint32_t p) {
+    return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
+}
+
+bool PaneTreeHasName(uint32_t pane, const char* name, int depth) {
+    if (!IsGuestPointer(pane) || depth > 6) {
+        return false;
+    }
+    if (ReadGuestString(pane + kPaneName, 16) == name) {
+        return true;
+    }
+    const uint32_t count = Memory::Read32(pane + kPaneChildCount);
+    if (count > 64) {
+        return false;
+    }
+    const uint32_t head = pane + kPaneChildHead;
+    uint32_t node = Memory::Read32(head);
+    for (uint32_t i = 0; i < count && node != head && IsGuestPointer(node); ++i) {
+        if (PaneTreeHasName(node - 4, name, depth + 1)) {
+            return true;
+        }
+        node = Memory::Read32(node);
+    }
+    return false;
+}
+
+uint32_t g_dividerCtrl = 0;   // the partition_line control, once found
+uint32_t g_dividerPage = 0;
+std::vector<uint32_t> g_dividerSearched; // pages already searched
+
+void FindDivider(uint32_t page) {
+    if (g_dividerCtrl != 0 || std::find(g_dividerSearched.begin(), g_dividerSearched.end(), page) != g_dividerSearched.end()) {
+        return;
+    }
+    g_dividerSearched.push_back(page);
+    const uint32_t group = page + kPageControls;
+    const uint32_t data = Memory::Read32(group + kGroupData);
+    const uint32_t count = Memory::Read32(group + kGroupCount);
+    if (!IsGuestPointer(data) || count > 256) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t ctrl = Memory::Read32(data + i * 4);
+        if (!IsGuestPointer(ctrl)) {
+            continue;
+        }
+        const uint32_t root = Memory::Read32(ctrl + kCtrlRootPane);
+        if (PaneTreeHasName(root, "tate_line", 0)) {
+            g_dividerCtrl = ctrl;
+            g_dividerPage = page;
+            RT_LOGF("eight-view", "split-screen divider control found (page %08X control %u)\n", page, i);
+            return;
+        }
+    }
+}
+
+void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
+    if (g_dividerCtrl == 0 || Memory::Read32(g_dividerCtrl + kCtrlPass) != pass) {
+        return;
+    }
+    const uint32_t pane = Memory::Read32(g_dividerCtrl + kCtrlRootPane);
+    if (!IsGuestPointer(pane)) {
+        return;
+    }
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
+    // The added lines keep the game's own width (1 unit, 1.5 after the control's scale: about 4 px
+    // at 2560 wide), so every border looks like the 4-player cross. They were drawn 0.7 wide
+    // before, tuned against the 1-player race section, where the game hides its lines and only a
+    // 1 px seam shows.
+    const float x = Memory::ReadFloat32(pane + kPaneTrans);
+    // Column borders: a quarter of the screen either side of the centre in 4x2; in 3x2 the column
+    // edges (CellEdge, in EFB units across the layer's 2 * halfW), whose centre has no border (the
+    // game's own centre line is hidden, see Page_Draw).
+    const float left = GridColumns() == 3 ? halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 1) / kEfbWidth - 1.0f) : -halfW / 2.0f;
+    const float right = GridColumns() == 3 ? halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 2) / kEfbWidth - 1.0f) : halfW / 2.0f;
+    for (const float dx : {left, right}) {
+        Memory::WriteFloat32(pane + kPaneTrans, x + dx);
+        ctx->gpr[3] = g_dividerCtrl;
+        ctx->gpr[4] = pass;
+        MKW_GUEST_FUNC(8063DB84)(ctx); // LayoutUIControl::Draw
+    }
+    Memory::WriteFloat32(pane + kPaneTrans, x);
+}
+} // namespace
+
+void ResetDivider() {
+    g_dividerCtrl = 0;
+    g_dividerPage = 0;
+    g_dividerSearched.clear();
+}
+
+// HUD colours of players 5-8 (GetHudSlotIdColor slots 4-7; two colours, RGBA): unlike players 1-4's
+// (yellow, blue, pink, green) and each other's by hue, saturation and brightness. Every player 5-8
+// colour comes from here (HUD, results rows, the reconnect icon); docs/8-player/11-player-colours.md.
+static constexpr int16_t kExtraHudColours[4][2][4] = {
+    {{150, 70, 255, 255}, {205, 165, 255, 255}}, // purple
+    {{150, 90, 40, 255}, {210, 165, 115, 255}},  // brown
+    {{0, 190, 160, 255}, {120, 235, 215, 255}},  // teal
+    {{190, 195, 205, 255}, {240, 240, 245, 255}}, // silver
+};
+
+// ControlManipulator::GetHudSlotIdColor(slot, outA, outB): the HUD's two player colours (RGBA as
+// s16) for slots 0-3 (yellow, blue, red, green); any other slot gets a neutral default. Slots 4-7
+// get kExtraHudColours.
+// Set while a spectated racer's name balloon is updated: the colour lookup gets the racer's
+// screen instead of its racer index (see CtrlRaceNameBalloon_UpdateInfo below).
+static int32_t g_colourSlotOverride = -1;
+
+// Players 5-8's two HUD colours (slot 4-7), for eight_view_menu.cpp's menu cursors.
+void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]) {
+    const auto& colour = kExtraHudColours[(slot - 4u) & 3u];
+    for (uint32_t i = 0; i < 4; ++i) {
+        a[i] = colour[0][i];
+        b[i] = colour[1][i];
+    }
+}
+
+extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
+    if (g_colourSlotOverride >= 0) {
+        ctx->gpr[3] = static_cast<uint32_t>(g_colourSlotOverride);
+    }
+    const uint32_t slot = ctx->gpr[3];
+    // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp).
+    if (!((g_state.active && g_state.screens > 4) || EightViewMenuPlayers() > 4) || slot < 4 || slot > 7) {
+        MKW_GUEST_NEXT(805F0440)(ctx);
+        return;
+    }
+    const auto& colour = kExtraHudColours[slot - 4];
+    for (uint32_t i = 0; i < 4; ++i) {
+        Memory::Write16(ctx->gpr[4] + i * 2, static_cast<uint16_t>(colour[0][i]));
+        Memory::Write16(ctx->gpr[5] + i * 2, static_cast<uint16_t>(colour[1][i]));
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805F0440, ControlManipulator_GetHudSlotIdColor_805f0440,
+                           "ControlManipulator_GetHudSlotIdColor_805f0440");
+
+// Page::Draw(page, pass): the HUD page's shared layer is drawn with each control in its cell.
+// Incoming-item alerts (CtrlRaceItemBalloon, layout "chase_icon") in a per-player layer: the icon
+// pane (+0x190) is placed at the threat's projected position, and its scale is driven by the
+// pop/pulse animation, so the alert is shrunk at draw time through its root pane instead: scaled
+// by kItemAlertScale and shifted so the icon stays where the game put it.
+constexpr float kItemAlertScale = 0.6f;
+constexpr float kItemAlertMargin = 40.0f; // half an alert icon, in the alert's own units
+
+void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
+    const uint32_t pass = ctx->gpr[4];
+    struct Saved {
+        uint32_t pane;
+        float v[4];
+    };
+    std::vector<Saved> saved;
+    for (const HudControl& c : g_hudControls) {
+        if (c.name.rfind("chase_icon", 0) != 0 || Memory::Read32(c.ctrl + kCtrlPass) != pass) {
+            continue;
+        }
+        const uint32_t root = Memory::Read32(c.ctrl + kCtrlRootPane);
+        const uint32_t icon = Memory::Read32(c.ctrl + 0x190);
+        if (root == 0 || icon == 0) {
+            continue;
+        }
+        Saved sv{root,
+                 {Memory::ReadFloat32(root + kPaneTrans), Memory::ReadFloat32(root + kPaneTrans + 4),
+                  Memory::ReadFloat32(root + kPaneScale), Memory::ReadFloat32(root + kPaneScale + 4)}};
+        saved.push_back(sv);
+        const float k = kItemAlertScale;
+        const float ix = Memory::ReadFloat32(icon + kPaneTrans) * sv.v[2];
+        const float iy = Memory::ReadFloat32(icon + kPaneTrans + 4) * sv.v[3];
+        float rx = sv.v[0] + (1.0f - k) * ix;
+        float ry = sv.v[1] + (1.0f - k) * iy;
+        // Keep the icon inside this layer (the cell): the threat's direction is projected for a
+        // 4-player quadrant, so in a half-width cell an item from a wide angle put the alert
+        // outside it, heard but not seen. Clamp the icon's centre to the layer's extent less a
+        // margin of half an icon.
+        const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 0.0f;
+        const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 0.0f;
+        if (halfW > 0.0f && halfH > 0.0f) {
+            const float margin = kItemAlertMargin * sv.v[2] * k;
+            const float wx = rx + ix * k; // icon centre in layer units
+            const float wy = ry + iy * k;
+            const float cx = std::clamp(wx, -halfW + margin, halfW - margin);
+            const float cy = std::clamp(wy, -halfH + margin, halfH - margin);
+            rx += cx - wx;
+            ry += cy - wy;
+        }
+        Memory::WriteFloat32(root + kPaneTrans, rx);
+        Memory::WriteFloat32(root + kPaneTrans + 4, ry);
+        Memory::WriteFloat32(root + kPaneScale, sv.v[2] * k);
+        Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * k);
+        static const bool s_alertLog = std::getenv("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
+        if (g_hudLogNow || s_alertLog) {
+            static uint32_t n = 0;
+            if (Memory::Read8(c.ctrl + 0x80) == 0 && ++n % 10 == 1) {
+                RT_LOGF("eight-view", "alert pass %u icon (%.1f %.1f) -> (%.1f %.1f) layer %.1f x %.1f%c", pass,
+                        sv.v[0] + ix, sv.v[1] + iy, rx + ix * k, ry + iy * k, halfW, halfH, 10);
+            }
+        }
+    }
+    MKW_GUEST_NEXT(8060235C)(ctx);
+    for (const Saved& sv : saved) {
+        Memory::WriteFloat32(sv.pane + kPaneTrans, sv.v[0]);
+        Memory::WriteFloat32(sv.pane + kPaneTrans + 4, sv.v[1]);
+        Memory::WriteFloat32(sv.pane + kPaneScale, sv.v[2]);
+        Memory::WriteFloat32(sv.pane + kPaneScale + 4, sv.v[3]);
+    }
+}
+
+extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
+    if (!g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] == g_hudPage) {
+        DrawPlayerLayerWithSmallAlerts(ctx);
+        return;
+    }
+    if (g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] != g_hudPage) {
+        // Another page in the shared layer: the one holding the divider gets two extra lines.
+        const uint32_t page = ctx->gpr[3];
+        const uint32_t pass = ctx->gpr[4];
+        FindDivider(page);
+        // 3x2 has no vertical line at the centre: the game's "tate_line" is drawn 0 wide.
+        const uint32_t centre = page == g_dividerPage && GridColumns() == 3 && IsGuestPointer(g_dividerCtrl)
+                                    ? FindChildPane(Memory::Read32(g_dividerCtrl + kCtrlRootPane), "tate_line")
+                                    : 0;
+        const float centreWidth = centre != 0 ? Memory::ReadFloat32(centre + 0x4C) : 0.0f;
+        if (centre != 0) {
+            Memory::WriteFloat32(centre + 0x4C, 0.0f);
+        }
+        MKW_GUEST_NEXT(8060235C)(ctx);
+        if (centre != 0) {
+            Memory::WriteFloat32(centre + 0x4C, centreWidth);
+        }
+        if (page == g_dividerPage) {
+            DrawExtraDividers(ctx, pass);
+        }
+        return;
+    }
+    if (!g_drawingSharedHud || g_hudPage == 0 || ctx->gpr[3] != g_hudPage) {
+        MKW_GUEST_NEXT(8060235C)(ctx);
+        return;
+    }
+    DumpHudControls();
+    DrawSharedHud(ctx);
+    g_hudLogNow = false;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8060235C, Page_Draw_8060235c, "Page_Draw_8060235c");

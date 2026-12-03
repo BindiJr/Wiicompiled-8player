@@ -51,3 +51,17 @@ went with it), `MKW_EIGHT_VIEW_AUDIO`, `_AUDIO_BUDGET`, `_AUDIO_BUDGET_SIZE`, `_
 `_AUDIO_KART` (with its dead stage-2 code), `_CPU_PICKS`, `_PICKS`, `_DRIVER_NEAR`, `_FLYOVER_DETAIL`, `_FLYOVER_PADS`,
 `_KART_DETAIL`, `_KART_LAYOUT`, `_LAKITU`, `_MENU_MODELS`, `_RUMBLE`, `_SHADOWS`, `_HIDE_PAIRING`, `_SIX_EVEN`,
 `_DIVIDER_WIDTH`, and `MKW_EXP_PAD5_RECORD`/`_REPLAY` (replaced by `MKW_RACE_RECORD`/`MKW_RACE_PLAY`).
+
+## Code layout (Dec 3, 2026)
+
+`eight_view_mode.cpp` and `eight_view_menu.cpp` were split by topic into parts in `runtime/src/hle/eight_view/`. Each
+`*.part.h` is included once, in order, at the end of its main file, so the compiler still sees one translation unit
+with the same code (checked by comparing the preprocessed output before and after). Edit the part for your topic;
+shared state and helpers stay at the top of the main file. Parts are not standalone headers: never include them
+anywhere else. Turning a part into its own `.cpp` (with the shared declarations in a header and a named namespace,
+because the runtime is built in unity batches) can be done one part at a time later.
+
+| Main file | Parts |
+| --- | --- |
+| `eight_view_mode.cpp` (state, scenario helpers, activation) | `screens` (six-screen layout, TV screen), `detail_culling`, `hud`, `tv_tower_rows`, `divider`, `name_balloons`, `lakitu`, `audio_3d` (listeners, sound budget), `wipe`, `audio_2d` (item warnings, stereo placement), `items` (POW, Bloopers), `tv_director`, `tv_tower`, `results_music`, `pads`, `reconnect`, `race_input` (item sounds, finish handover, pads 5-8 input, rumble), `main_menu`, `per_race_state` |
+| `eight_view_menu.cpp` (menu state and helpers) | `menu_texts`, `menu_box_colours`, `menu_texts_bmg`, `menu_connect`, `menu_character_select`, `menu_models`, `menu_kart_select`, `menu_drift_select`, `menu_team_select`, `menu_course_select` |

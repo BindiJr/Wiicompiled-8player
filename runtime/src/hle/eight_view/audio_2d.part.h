@@ -1,0 +1,159 @@
+// Part of eight_view_mode.cpp: item warning sounds, stereo placement of 2D sounds.
+// Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_mode.cpp above the includes.
+
+// ---- Item warning sounds for 8 screens --------------------------------------------------------
+// Audio::ItemWarningMgr (the "item incoming" warning) keeps one 12-byte ItemWarning per screen, a
+// fixed array of four at +0x14 (each: +0 u8 screen, -1 when unused; +8 nw4r SoundHandle). Its Init
+// takes the race's screen count and sets up one warning per screen, and GetItemWarning(screen) has
+// no bound, so with 8 screens warnings 4-7 lived past the end of the 68-byte object: their sound
+// handles were attached to sounds from inside whatever the heap put next, and those sounds later
+// read and cleared "their" handle there (memory corruption; seen as bad pointers in SeqSound).
+//
+// So while CreateInstance runs its allocation grows to eight warnings, the four extra ones are
+// constructed like the game's (ItemWarning::ItemWarning: screen -1, no sound), and the manager's
+// destructor, which destroys four, first destroys the extra four (detaching their sounds).
+namespace {
+constexpr uint32_t kItemWarnings = 0x14;
+constexpr uint32_t kItemWarningSize = 12;
+constexpr uint32_t kItemWarningMgrSize = 68; // what CreateInstance allocates: 4 warnings
+constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + 8 * kItemWarningSize;
+bool g_growItemWarningMgr = false;
+uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
+} // namespace
+
+// operator new: only changes the ItemWarningMgr allocation, while CreateInstance runs.
+bool GrowPowMgrAllocation(CpuContext* ctx); // with the POW code below
+void PowMgrAllocated(uint32_t mgr);         // with the POW code below
+bool GrowGessoMgrAllocation(CpuContext* ctx); // with the Blooper code below
+void GessoMgrAllocated(uint32_t mgr);
+void EightViewAudioGrowAllocation(CpuContext* ctx); // eight_view_audio.cpp
+
+extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
+    if (g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize) {
+        g_growItemWarningMgr = false;
+        ctx->gpr[3] = kItemWarningMgrSize8;
+    }
+    const bool pow = GrowPowMgrAllocation(ctx);
+    const bool gesso = GrowGessoMgrAllocation(ctx);
+    EightViewAudioGrowAllocation(ctx); // eight_view_audio.cpp: race audio managers for 8 screens
+    MKW_GUEST_NEXT(80229DCC)(ctx);
+    if (pow) {
+        PowMgrAllocated(ctx->gpr[3]);
+    }
+    if (gesso) {
+        GessoMgrAllocated(ctx->gpr[3]);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229dcc");
+
+// Audio::ItemWarningMgr::CreateInstance (USA 0x80714148): returns the instance, made on first call.
+extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
+    const bool grow = g_state.active && g_state.screens > 4;
+    g_growItemWarningMgr = grow;
+    MKW_GUEST_NEXT(806F7EE8)(ctx);
+    const bool grown = grow && !g_growItemWarningMgr; // the allocation happened and was grown
+    g_growItemWarningMgr = false;
+    const uint32_t mgr = ctx->gpr[3];
+    if (!grown || !IsGuestPointer(mgr)) {
+        return;
+    }
+    for (uint32_t i = 4; i < 8; ++i) {
+        const uint32_t warning = mgr + kItemWarnings + i * kItemWarningSize;
+        Memory::Write8(warning, 0xFF);
+        Memory::Write32(warning + 8, 0);
+    }
+    g_itemWarningMgr8 = mgr;
+    RT_LOGF("eight-view", "item warnings: room for 8 screens%c", 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
+                           "ItemWarningMgr_CreateInstance_806f7ee8");
+
+// Audio::ItemWarningMgr::Init(mgr, count) (USA 0x807143E8): sets up warnings 0..count-1 (+16 = count),
+// each with its screen and hudPlayerIds[screen]'s kart. The count is race audio's screen count, kept at
+// 4 (Audio::RaceMgr +76), so warnings 4-7 stayed at screen -1 and players 5-8 never heard an item
+// coming. The grown manager is set up for every screen.
+extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
+    if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8 && ctx->gpr[4] < g_state.screens) {
+        ctx->gpr[4] = g_state.screens;
+        RT_LOGF("eight-view", "item warnings: set up for %u screens%c", g_state.screens, 10);
+    }
+    MKW_GUEST_NEXT(806F8188)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F8188, ItemWarningMgr_Init_806f8188, "ItemWarningMgr_Init_806f8188");
+
+// Audio::ItemWarningMgr::~ItemWarningMgr(mgr, flags) (USA 0x8071430C).
+extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
+    const uint32_t mgr = ctx->gpr[3];
+    if (mgr != 0 && mgr == g_itemWarningMgr8) {
+        g_itemWarningMgr8 = 0;
+        const SavedRegs regs = SaveRegisters(ctx);
+        for (uint32_t i = 4; i < 8; ++i) {
+            ctx->gpr[3] = mgr + kItemWarnings + i * kItemWarningSize;
+            ctx->gpr[4] = 0; // destroy only, no delete
+            MKW_GUEST_FUNC(806F7F70)(ctx); // ItemWarning::~ItemWarning (detaches its sound)
+        }
+        RestoreRegisters(ctx, regs);
+    }
+    MKW_GUEST_NEXT(806F80AC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F80AC, ItemWarningMgr_dt_806f80ac, "ItemWarningMgr_dt_806f80ac");
+
+
+
+// ---- Stereo placement of per-player 2D sounds --------------------------------------------------
+// Audio::RSARPlayer::PlaySound(player, soundId, screen) (USA 0x8070CED8) plays the non-3D sounds a
+// player hears on their own screen (ids 116, 218, 227-230). With 2-4 audio screens it pans them by
+// screen for the 2x2 layout: screens 0 and 2 to one side, 1 and 3 to the other (BasicSound::SetPan,
+// float at sound +0xA8; the sound is the one in the RSAR player's handle at +0xC). In the 4x2 grid
+// screen 1 is in the left half and screen 2 in the right, and screens 4-7 got no pan at all. After
+// the call the pan is set by the screen's column instead, graded so each column has its own place:
+// columns 1 and 4 fully left and right (the values the game itself used for screens 0 and 1),
+// columns 2 and 3 40% of the way.
+namespace {
+const uint32_t kRsarPlayer = MKW_GADDR(809C2820); // Audio::RSARPlayer state; +0xC: SoundHandle
+constexpr uint32_t kSoundPan = 0xA8;
+float g_panLeft = -1.0f;  // learned from a screen 0 sound
+float g_panRight = 1.0f;  // learned from a screen 1 sound
+
+bool IsScreenPannedSound(uint32_t id) { return id == 116 || id == 218 || (id >= 227 && id <= 230); }
+} // namespace
+
+extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
+    const uint32_t soundId = ctx->gpr[4];
+    const uint32_t screen = ctx->gpr[5];
+    MKW_GUEST_NEXT(8071497C)(ctx);
+    if (!g_state.active || g_state.screens <= 4 || !IsScreenPannedSound(soundId) || screen >= g_state.screens) {
+        return;
+    }
+    const uint32_t sound = Memory::Read32(kRsarPlayer + 0xC);
+    if (!IsGuestPointer(sound)) {
+        return;
+    }
+    const float pan = Memory::ReadFloat32(sound + kSoundPan);
+    if (screen == 0 && pan != 0.0f) {
+        g_panLeft = pan;
+    } else if (screen == 1 && pan != 0.0f) {
+        g_panRight = pan; // the game puts screen 1 on the right (2x2)
+    }
+    // Graded by column so each screen has its own place: the outer columns fully left and right,
+    // the inner ones 40% of the way.
+    constexpr float s_inner = 0.4f;
+    // In 3x2: the outer columns fully left and right, the middle one centred.
+    const int columnSide = ColumnSide(screen);
+    const bool left = columnSide < 0;
+    const float side = left ? g_panLeft : g_panRight;
+    const bool outer = GridColumn(screen) == 0 || GridColumn(screen) == GridColumns() - 1;
+    const float target = columnSide == 0 ? 0.0f : outer ? side : side * s_inner;
+    Memory::WriteFloat32(sound + kSoundPan, target);
+    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
+    static uint32_t s_logged = 0;
+    if (s_log && s_logged < 40) {
+        ++s_logged;
+        RT_LOGF("eight-view", "audio: 2D sound %u on screen %u: pan %.2f -> %.2f%c", soundId, screen + 1, pan,
+                target, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8071497C, Audio_RSARPlayer_PlaySound_8071497c, "Audio_RSARPlayer_PlaySound_8071497c");
+
