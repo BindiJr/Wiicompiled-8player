@@ -88,13 +88,11 @@ extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
         MKW_GUEST_NEXT(807F0044)(ctx);
         return;
     }
-    const uint32_t entry = PlayerEntry(scenario, racer) + kPlayerType;
-    const uint32_t type = Memory::Read32(entry);
-    Memory::Write32(entry, kTypeLocal);
+    const mkw::ScopedGuestWrite<uint32_t> local(mkw::RaceScenario(scenario).Player(racer).PlayerType(),
+                                                mkw::ScenarioPlayer::kTypeLocal);
     g_colourSlotOverride = screen;
     MKW_GUEST_NEXT(807F0044)(ctx);
     g_colourSlotOverride = -1;
-    Memory::Write32(entry, type);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F0044, CtrlRaceNameBalloon_UpdateInfo_807f0044, "CtrlRaceNameBalloon_UpdateInfo_807f0044");
 
@@ -196,11 +194,9 @@ extern "C" void CtrlRace2DMapCharacter_CalculatePosition_807eb3cc(CpuContext* ct
         MKW_GUEST_NEXT(807EB3CC)(ctx);
         return;
     }
-    const uint32_t entry = PlayerEntry(scenario, racer) + kPlayerType;
-    const uint32_t type = Memory::Read32(entry);
-    Memory::Write32(entry, kTypeLocal);
+    const mkw::ScopedGuestWrite<uint32_t> local(mkw::RaceScenario(scenario).Player(racer).PlayerType(),
+                                                mkw::ScenarioPlayer::kTypeLocal);
     MKW_GUEST_NEXT(807EB3CC)(ctx);
-    Memory::Write32(entry, type);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807EB3CC, CtrlRace2DMapCharacter_CalculatePosition_807eb3cc,
                            "CtrlRace2DMapCharacter_CalculatePosition_807eb3cc");
