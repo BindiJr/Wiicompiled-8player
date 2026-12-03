@@ -93,7 +93,7 @@ Forcing only the retrace count to 1 draws at 60 fps but keeps two logic steps pe
 | Value | Behaviour |
 | --- | --- |
 | `30` (default) | The game's own choice: 30 fps for 3–4 screens |
-| `60` | 60 fps (`MKW_FORCE_60FPS=1` still works for this) |
+| `60` | 60 fps |
 | `auto` | Starts at 60. After 3 s of race, if more than 15% of race steps take longer than 20 ms in two 2-second windows in a row, it calls `SetFramerate(30)` mid-race and stays at 30 for the rest of the session |
 
 At 60 fps every logic step needs its own frame, so a machine that can't keep up makes the race run in slow motion rather than drop frames; that is why auto mode switches to 30 instead of just skipping frames. `MKW_EXP_LOGIC_RATE=1` logs the race logic rate. `MKW_EXP_SLOW_MS=N` adds N ms of busy work per drawn frame to try auto mode on a fast machine: with 9 ms in 8-view it switched to 30 and held 30 fps with 60 Hz logic; without it, it stayed at 60.

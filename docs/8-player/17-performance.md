@@ -171,7 +171,7 @@ The cache cuts the walking (the call-display-list writer's own time drops from ~
 
 ### Thread pinning (Dec 1, 2026, quiet window 13:12–13:45)
 
-`MKW_PIN_THREADS` in [perf_sampler.cpp](../../runtime/src/perf_sampler.cpp) (experiment only): `split` puts the game thread and the GX worker on two different physical cores, `siblings` on the two hyper-threads of one core. 8P at 60 fps, 2 runs each, "on" = display-list following + cache:
+`MKW_PIN_THREADS` in [perf_sampler.cpp](../../runtime/src/perf_sampler.cpp) (experiment only, removed Dec 3, 2026 after this result): `split` puts the game thread and the GX worker on two different physical cores, `siblings` on the two hyper-threads of one core. 8P at 60 fps, 2 runs each, "on" = display-list following + cache:
 
 | ms per frame | off, unpinned | on, unpinned | off, split | on, split | off, siblings | on, siblings |
 | --- | --- | --- | --- | --- | --- | --- |

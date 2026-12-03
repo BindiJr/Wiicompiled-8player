@@ -220,6 +220,14 @@ for 5–8). The character select has 8 cursors on the shared roster:
   - After `MenuModelMgr::Update`, bank 1's models are switched on (vtable `+20`), which the
     game's Update had switched off.
   - Players 5–8 can't pick Miis, so Mii state is not banked.
+  - Every menu scene makes a new `MenuModelMgr`, so a new bank 1 with empty driver slots and
+    nothing in kart holders 4–7. The character and vehicle selects fill them (`SetModel`,
+    `LoadExtraKart`), but "Next race" after a race goes straight to the cup and course selects,
+    so from the second race on players 5–8's pictures there were empty (user report, Dec 2,
+    2026: "the 5th player disappears"). Now the first `MenuModelMgr::Update` of each new bank
+    puts their earlier picks in (`PutEarlierPicks`: `MenuDriverModel::SetPlayerCharacter` in
+    bank 1, then the kart archive). Log: "player N's earlier pick (character C) in the new
+    model bank".
   - Studies: `study_models.md` and `study_cursors.md` in the session scratchpad. The findings
     are summarised here.
 - **Still to do:** vehicle and drift for 8 at once. The banked second round handles 5–8 there.
@@ -262,3 +270,61 @@ Hand-placing each screen kept going wrong, so every 5–8 menu now goes through 
   controller is unplugged.
 - **ConfirmPads' OK handler is USA `0x805E0980`.** names.tsv swaps it with Reset (`0x805E0924`).
   The "OK waits for players 5–N" guard is now on the real OK.
+
+## 9. Main menu: 5–8 Players inside the Multiplayer box (Dec 2, 2026)
+
+The first version put four small 5/6/7/8 Players buttons in a 2×2 grid beside the Multiplayer box. It looked
+out of place, so the box now holds four buttons: **2, 3, 4 and 5-8 Players**, each at 3/4 of the game's size
+(uniform, so the text and the movie each button shows keep their shape), side by side in the space the three
+used. Code: `MainMenu_CreateControl`, `PlaceBoxButtons`, `SetMoreMode` in `eight_view_mode.cpp`.
+
+- **5-8 Players** (button id 12) turns the same four buttons into **5, 6, 7 and 8 Players** (ids 8–11, which
+  click as the 4P button and record the pick, as before). Only ids and texts change; nothing is hidden or added,
+  so moving between the buttons stays the game's own.
+- **B** (`Pages::MainMenu::OnBackPress`, PAL `0x808516AC`, USA `0x80832098`) turns them back while in 5-8 mode,
+  instead of leaving the main menu.
+- The cursor goes to 5 Players on opening and back to 5-8 Players on B, with `PushButton::Select` (USA
+  `0x805B5EA0`, PAL `0x805BDB44`): it leaves a request in the menu input manager (button `+432`, per player
+  `+168`), which moves the cursor on its next update and deselects the old button the usual way. The page's own
+  select call (vtable `+120`, `SelectInitial`) lights the new button directly, and left the old one lit too.
+- Coming back from a 5–8 player game, the box opens in 5-8 mode with the last pick selected.
+- Texts: the 4P text with its digit changed ("5-8" for the new button); the instruction line reads "Race with
+  5 to 8 players. Players 5-8 use extra controllers." The game's own 2P/3P/4P texts (`0x8FE`, `0x8FF`, `0x900`)
+  are put back after 5-8 mode.
+- The old 2×2 grid beside the box (`MKW_EIGHT_VIEW_MENU_GRID=1`) was removed on Dec 3, 2026.
+
+Checked in a window with `MKW_TEST_PADS`: open, move, back, reopen, pick 6 Players (log: "6 players picked"),
+pick 3 and 4 Players after going back. One highlight at a time.
+
+## 10. Rare crash as the 5–8 connect screen opens (found and fixed, Dec 3, 2026)
+
+About 1 boot in 100 that reached the 5–8 connect screen stopped with a native crash right after the log
+line "connect screen with N boxes" (Dec 1 with 5 players, Dec 2 with 8; read at host address 0x41, at
+an offset ending in `…1FF3` both times). Not specific to 5–8 players: it is a Dawn data race that can hit
+whenever two threads create or free bind groups with samplers at the same moment; a scene change that
+loads many new textures while EFB copies run made it likeliest there.
+
+- **Cause.** Dawn's D3D12 backend keeps a device-wide *sampler heap cache* (a hash set keyed by a bind
+  group's samplers). Every bind group with samplers adds to it when created and removes from it when
+  freed, with no lock unless the device has the `ImplicitDeviceSynchronization` feature. Aurora didn't
+  ask for it, yet creates such bind groups on two threads: the GX producer (`bind_group_ref`, textured
+  draws) and the render worker (`tex_copy_conv::execute`, one per EFB copy). Two threads changing the set
+  at once corrupted it.
+- **Evidence.** A crash caught with the new crash report (below), boot 168 of an overnight loop:
+  `webgpu_dawn.dll +0x1C1FF3` on aurora's render worker, stack `render` → `tex_copy_conv::execute` →
+  `wgpuDeviceCreateBindGroup`; the instruction is the slot compare of a hash-set probe that met a
+  garbage slot. `AURORA_TEST_BINDGROUP_STRESS=1` (a thread creating and freeing sampler bind groups
+  while the game runs) crashes the same way within seconds to a minute: twice at `+0x1C2690` and
+  `+0x1C1FF3`, the very instruction.
+- **Fix** (`aurora-main/lib/webgpu/gpu.cpp`, local aurora change): the device asks for
+  `ImplicitDeviceSynchronization` when the adapter has it, so Dawn locks the device in its API calls.
+  The stress test then ran 5 minutes (127 million bind groups) with no crash. `AURORA_DEVICE_LOCK=0`
+  turns it off for comparison. (The "Enabling features" log line prints it as a blank line: the
+  logger can't name that value.)
+- **Red herrings, for the record.** The popup's "while executing func_800060A4" is `__start`, printed
+  for whichever thread faults; it was never the game thread. The faulting address was in no loaded
+  module at first glance because our bundled DLLs (`webgpu_dawn`, `SDL3`, `dxcompiler`, …) load at a
+  different base each run. DXC itself is created once at device creation (no race there).
+- **Crash report** (`runtime/src/main.cpp`): now names the module + offset and the thread, and writes
+  the stack, a minidump (`crash.dmp`, all threads, loaded and unloaded modules) and the crash files
+  before the popup. `MKW_TEST_NATIVE_CRASH=<seconds>` crashes a host thread on purpose to check it.

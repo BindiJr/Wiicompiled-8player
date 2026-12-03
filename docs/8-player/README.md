@@ -14,6 +14,15 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 | [8. Eight controllers](08-eight-controllers.md) | Players 5–8 on their own pads; 5–8 Players buttons on the main menu |
 | [10. Race audio inventory](10-audio-inventory.md) | Every per-screen audio structure, what 8-view covers, and a two-bank design |
 | [20. Local parity](20-local-parity.md) | Racers 5–8 built as local players (the default): every game reader of the local/screen state, its status, and what was fixed or retired |
+| [21. Six-screen layout](21-six-screen-layout.md) | `MKW_EIGHT_VIEW_SIX=1` (off by default): 5–6 players in a 3×2 grid; a spare screen (5 or 7 players) gets the game's automatic TV camera |
+| [23. Broadcast philosophy](23-broadcast-philosophy.md) | Rethinking sports-broadcast conventions for Mario Kart: who watches, dramatic irony, three acts, replays and the film of the race, a second monitor; roadmap |
+| [29. Race replays](29-race-replays.md) | Replays bottom-up: record every player's inputs (the game's own ghost writer), re-run the race (its ghost and replay modes); why video buffers were dropped; plan and risks |
+| [22. TV director ideas](22-tv-director-ideas.md) | Design ideas, ranked: choosing the TV screen's racer like a sports broadcast (battles, final lap, blue shell, captions) |
+| [28. Wild performance ideas](28-wild-performance-ideas.md) | Brainstorm, ranked: 30 → 60 frame interpolation (prototyped and optimized), auto frame rate (built), PGO, culling, native g3d, threads |
+| [24. Battle mode](24-battle-mode.md) | Design note: what Balloon Battle and Coin Runners need for 5–8 players (coin manager overrun, battle HUD, teams, menus), hook points and order of work |
+| [25. Performance roadmap](25-performance-roadmap.md) | The order to try performance work in: measure, free speed, fallback quality, less repeated work, translator, native g3d, then draw-once or a core per screen |
+| [26. CPU character picks](26-cpu-character-picks.md) | How the game picks CPU characters and vehicles, why CPUs could get players 5-8's characters, and the fix: the game's own pickers run again with the real player count (`MKW_EIGHT_VIEW_CPU_PICKS=0` turns it off) |
+| [27. Typed game structures](27-typed-structs.md) | Plan for reading game structures through typed accessors instead of raw offsets (`runtime/src/hle/mkw/guest_types.h`; not used by the 8-player code yet) |
 
 ## Conventions
 
@@ -31,3 +40,7 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 - **Input:** 4 ports are hard-coded in three layers. GameCube-style pads are the easier route to 8 than Wii Remotes.
 - **Run the experiment first.** It tells you whether performance work is needed before any of the above.
 - **Performance:** 8 views fit inside the game's 30 fps split-screen budget with about 12 ms to spare; the renderer is not the limit ([07](07-profiling.md)).
+
+## Removed switches (Dec 3, 2026)
+
+Older notes still mention these as history. Finished investigations: `MKW_EXP_FLYOVER_LOG`, `MKW_EXP_TRICK_LOG`, `MKW_EXP_TRICK_MASH`, `MKW_PIN_THREADS`. Replaced experiments and old spellings: `MKW_EXP_SCREENS`, `MKW_EXP_DOUBLE_DRAW`, `MKW_FORCE_60FPS` (use `MKW_FRAMERATE=60`). Options not chosen: `MKW_EIGHT_VIEW_MAP_IN_TV`, `MKW_EIGHT_VIEW_MENU_GRID`, `MKW_EIGHT_VIEW_GRID_COLOUR`. Tuning knobs now fixed values: `MKW_EIGHT_VIEW_MAP_SCALE`, `MKW_EIGHT_VIEW_AUDIO_SPLIT`, `MKW_EIGHT_VIEW_INNER_PAN`, `MKW_EIGHT_VIEW_CONNECT_GRID`, `MKW_EIGHT_VIEW_MODEL_PAIR`, `MKW_EIGHT_VIEW_NAME_DY`.
