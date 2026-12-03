@@ -319,6 +319,63 @@ void PressOrderJoin() {
 }
 } // namespace
 
+// The title screen: any controller can press A to start, not just one on ports 1-4 (with more than
+// four controllers connected, or a controller aurora left off the ports, the title never saw its
+// press). As on the connect screen, a controller off the ports that presses A while the title page
+// (id 0x57, Pages::Title) is on top is moved onto a port, an empty one first, else port 1, and its
+// press is replayed there (PAD_HLE_MaskAButton), so the game takes it as the controller that
+// started. Called after each SectionPad::Update (boot_race.cpp, through eight_view_picks.cpp).
+void EightViewMenuTitlePress() {
+    constexpr uint32_t kPageIdTitle = 0x57;
+    static std::array<bool, 32> s_a{};
+    static bool s_onTitle = false;
+    static uint32_t s_wait = 0; // updates left for the game to take a moved controller's press
+    if (PAD_HLE_TestPadsActive()) {
+        return;
+    }
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
+    const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
+    const uint32_t depth = IsGuestPointer(section) ? Memory::Read32(section + 892) : 0;
+    const uint32_t top = depth >= 1 && depth <= 10 ? Memory::Read32(section + 852 + (depth - 1) * 4) : 0;
+    const bool onTitle = IsGuestPointer(top) && Memory::Read32(top + 4) == kPageIdTitle;
+    const bool entered = onTitle && !s_onTitle;
+    s_onTitle = onTitle;
+    if (!onTitle) {
+        s_wait = 0;
+        return;
+    }
+    if (s_wait > 0) {
+        --s_wait;
+    }
+    const uint32_t count = std::min<uint32_t>(PADCount(), static_cast<uint32_t>(s_a.size()));
+    for (uint32_t c = 0; c < count; ++c) {
+        const bool a = PAD_HLE_ControllerAHeld(c);
+        const bool pressed = a && !s_a[c] && !entered; // (A already down as the title came up: not a press)
+        s_a[c] = a;
+        if (!pressed || s_wait > 0) {
+            continue;
+        }
+        bool onPort = false;
+        for (uint32_t p = 0; p < 4; ++p) {
+            onPort |= PortPadIndex(p) == static_cast<int32_t>(c);
+        }
+        if (onPort) {
+            continue; // the game sees it itself
+        }
+        uint32_t port = 0;
+        for (uint32_t p = 0; p < 4; ++p) {
+            if (PortPadIndex(p) < 0) {
+                port = p;
+                break;
+            }
+        }
+        PADSetPortForIndex(c, port);
+        PAD_HLE_MaskAButton(port, 5);
+        s_wait = 30;
+        RT_LOGF("eight-view", "menu: controller %u pressed A on the title screen; on port %u to start%c", c + 1, port + 1, 10);
+    }
+}
+
 // Pages::RegisteredPads::AfterControlUpdate(page) (USA 0x805DE978): players 5-N's boxes show their
 // pad (a GameCube controller while one is there) and light up when it presses A.
 void TestJumpFromConfirmPads(CpuContext* ctx); // below
