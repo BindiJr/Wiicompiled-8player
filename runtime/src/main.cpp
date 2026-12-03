@@ -993,6 +993,21 @@ void ReportStructuredException(EXCEPTION_POINTERS* info) {
     const auto faultAddress = reinterpret_cast<uintptr_t>(record->ExceptionAddress);
     std::cerr << std::hex << std::uppercase;
     RT_LOG(RT_TAG_RUNTIME) << "Fault address: 0x" << faultAddress << std::dec << std::nouppercase << std::endl;
+    // Which module and thread: the game thread's last entry label above says nothing when another
+    // thread (a driver's, audio, a worker) faulted.
+    {
+        HMODULE module = nullptr;
+        char path[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(faultAddress), &module) &&
+            module != nullptr) {
+            GetModuleFileNameA(module, path, MAX_PATH);
+        }
+        const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+        RT_LOGF(RT_TAG_RUNTIME, "Fault module: %s +0x%llX; thread %lu (%s)\n", path,
+                static_cast<unsigned long long>(module != nullptr ? faultAddress - base : 0), GetCurrentThreadId(),
+                t_runningGuest ? "the guest thread" : "not the guest thread");
+    }
 
     if (code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
         const auto accessType = record->ExceptionInformation[0];
@@ -1112,11 +1127,26 @@ LONG ReportFatalSehAndExit(EXCEPTION_POINTERS* info) {
                      << " at host address 0x" << record->ExceptionInformation[1];
     }
     popupDetails << ".\n\nThe process transcript and crash log contain the full CPU and stack diagnostics.";
+    // Everything on disk before the popup (a window closed from the taskbar or killed by a test
+    // script loses whatever comes after it): this thread's stack, a small minidump (every thread's
+    // stack, the loaded and unloaded modules: names the DLL even when it is already gone), the logs.
+    DumpHostStackTrace();
+    {
+        const std::filesystem::path dumpPath = GetRunLogDirectory() / "crash.dmp";
+        const HANDLE file = CreateFileW(dumpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            MINIDUMP_EXCEPTION_INFORMATION exception{GetCurrentThreadId(), info, FALSE};
+            const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules |
+                                                         MiniDumpWithIndirectlyReferencedMemory);
+            const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &exception, nullptr, nullptr);
+            CloseHandle(file);
+            RT_LOGF(RT_TAG_RUNTIME, "minidump %s: %s\n", ok ? "written" : "NOT written",
+                    RuntimeConfigFile::PathToUtf8(dumpPath).c_str());
+        }
+    }
+    WriteFatalLogImpl("seh");
     SteamInputLayout::Release();
     ShowRuntimeFatalPopup("a native crash occurred", popupDetails.str());
-    DumpHostStackTrace();
-
-    WriteFatalLogImpl("seh");
     
     // CRITICAL: Explicitly flush all output to ensure visibility with PowerShell redirection
     std::cerr << '\n';
@@ -1133,6 +1163,16 @@ void InstallSehLogger() {
     if (!g_vectoredSehHandle) {
         g_vectoredSehHandle = AddVectoredExceptionHandler(1, SehLogger);
         SetUnhandledExceptionFilter(UnhandledSehFilter);
+    }
+    // Test: MKW_TEST_NATIVE_CRASH=<seconds> faults a host thread (not the guest thread) after that
+    // long, to check the crash report (module, thread, minidump) end to end.
+    if (const char* s = std::getenv("MKW_TEST_NATIVE_CRASH"); s != nullptr && std::atoi(s) > 0) {
+        const int seconds = std::atoi(s);
+        std::thread([seconds] {
+            std::this_thread::sleep_for(std::chrono::seconds(seconds));
+            volatile const uint8_t* bad = reinterpret_cast<volatile const uint8_t*>(uintptr_t{0x41});
+            (void)*bad;
+        }).detach();
     }
 }
 #else

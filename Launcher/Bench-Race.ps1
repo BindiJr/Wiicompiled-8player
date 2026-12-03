@@ -1,0 +1,187 @@
+# Interleaved A/B benchmark of headless boot races (docs/8-player/17-performance.md, 28-wild-performance-ideas.md).
+#
+# Runs every configuration in turn (A B C A B C ...), each a headless boot race with MKW_PERF_STATS=2, and
+# averages the per-frame lines of the race windows. Measurements on a shared machine are easily spoiled, so:
+#   - each run waits until no build (ninja, clang, cmake) and no other WiiCompiled has run for -QuietSeconds;
+#   - while a run is going, any such process that appears marks the run "disturbed", and disturbed runs are
+#     left out of the averages (they are still listed);
+#   - the log is found by the process id, never by "newest folder".
+# Never point -Exe at a build someone is playing (Experiment while the game is open) or at native-build.
+#
+# Example (8 players at 60 fps, three switches against the default):
+#   .\Launcher\Bench-Race.ps1 -Exe "$env:LOCALAPPDATA\Programs\WiiCompiled\InterpTest\WiiCompiled.exe" `
+#       -Configs ([ordered]@{ default = @{}; dl = @{ MKW_GX_VTX_SHADOW_DL = '1' } })
+# A configuration's EXE entry runs another build instead of -Exe (to compare builds); AFFINITY and PRIORITY
+# override -Affinity and -Priority for that configuration. E.g.
+#   -Configs ([ordered]@{ base = @{}; pgo = @{ EXE = 'C:\...\PgoUseTest\WiiCompiled.exe' } })
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Exe,
+    # name -> hashtable of environment variables for that configuration
+    [System.Collections.IDictionary]$Configs = ([ordered]@{ default = @{} }),
+    # environment shared by every configuration (default: 8 screens, racers 5-8 local and CPU-driven, 60 fps)
+    [hashtable]$BaseEnv = @{
+        MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1'
+        MKW_FRAMERATE = '60'; MKW_BOOT_SECTION = '27'
+    },
+    [string[]]$GameArgs = @('--race-players=4', '--race-cpu', '--headless'),
+    [int]$Runs = 2,
+    [int]$Seconds = 110,
+    # race windows (240 frames each) dropped at the start of every run
+    [int]$SkipWindows = 1,
+    # a window counts as race only with at least this many draws (menus and loading draw a handful)
+    [int]$MinDraws = 1000,
+    [int]$QuietSeconds = 30,
+    [int]$MaxWaitMinutes = 30,
+    # a disturbed run is repeated (after waiting for quiet again) up to this many times in all
+    [int]$Attempts = 3,
+    # restrict the game to these logical CPUs (bit mask; 0 = all), e.g. 0xFF = the first 8, to imitate a smaller CPU
+    [long]$Affinity = 0,
+    # process priority class for the game (Normal, AboveNormal, High)
+    [string]$Priority = 'Normal',
+    [string]$OutDir = ''
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+
+if (-not (Test-Path -LiteralPath $Exe)) { throw "No executable at $Exe" }
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
+if ($Exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
+$logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled\Logs'
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $env:TEMP ("wiicompiled-bench-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+}
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+function Get-Company([int]$OwnPid) {
+    $names = 'ninja', 'clang', 'clang++', 'cmake', 'WiiCompiled', 'x86_64-w64-mingw32-clang++', 'lld', 'ld.lld'
+    @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            ($names -contains $_.ProcessName -or $_.ProcessName -like 'clang*') -and $_.Id -ne $OwnPid
+        } | ForEach-Object { "$($_.ProcessName):$($_.Id)" })
+}
+
+function Wait-Quiet {
+    $deadline = (Get-Date).AddMinutes($MaxWaitMinutes)
+    $quietSince = Get-Date
+    while ($true) {
+        $company = @(Get-Company -OwnPid 0)
+        if ($company.Count -gt 0) {
+            $quietSince = Get-Date
+            if ((Get-Date) -gt $deadline) { throw "Machine not quiet after $MaxWaitMinutes min: $($company -join ' ')" }
+        } elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSeconds) {
+            return
+        }
+        Start-Sleep -Seconds 2
+    }
+}
+
+$lineRegex = [regex]('\[perf\] per frame: wall (?<wall>[\d.]+) \| game busy (?<busy>[\d.]+), waits: vi (?<vi>[\d.]+) ' +
+    'gx-mid (?<gxmid>[\d.]+) gx-end (?<gxend>[\d.]+) aurora [\d.]+ audio (?<audio>[\d.]+) \| gx worker busy (?<gxw>[\d.]+) ' +
+    '\(frame begin [\d.]+, end [\d.]+\) \| render worker busy (?<rw>[\d.]+) \| present (?<fps>[\d.]+) fps')
+$drawRegex = [regex]'\| draws (?<draws>\d+)'
+$fields = 'wall', 'busy', 'vi', 'gxmid', 'gxend', 'audio', 'gxw', 'rw', 'fps'
+
+function Measure-Log([string]$Path) {
+    $windows = @()
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $m = $lineRegex.Match($line)
+        if (-not $m.Success) { continue }
+        $d = $drawRegex.Match($line)
+        if (-not $d.Success -or [int]$d.Groups['draws'].Value -lt $MinDraws) { continue }
+        $w = [ordered]@{}
+        foreach ($f in $fields) { $w[$f] = [double]$m.Groups[$f].Value }
+        $windows += [pscustomobject]$w
+    }
+    $windows = @($windows | Select-Object -Skip $SkipWindows)
+    if ($windows.Count -eq 0) { return $null }
+    $avg = [ordered]@{ windows = $windows.Count }
+    foreach ($f in $fields) { $avg[$f] = [math]::Round(($windows | Measure-Object -Property $f -Average).Average, 2) }
+    [pscustomobject]$avg
+}
+
+$results = @()
+$names = @($Configs.Keys)
+for ($run = 1; $run -le $Runs; ++$run) {
+    foreach ($name in $names) {
+      for ($attempt = 1; $attempt -le $Attempts; ++$attempt) {
+        Wait-Quiet
+        $runEnv = @{}
+        $runExe = $Exe
+        $runAffinity = $Affinity
+        $runPriority = $Priority
+        foreach ($k in $BaseEnv.Keys) { $runEnv[$k] = $BaseEnv[$k] }
+        foreach ($k in $Configs[$name].Keys) {
+            if ($k -eq 'EXE') { $runExe = (Resolve-Path -LiteralPath $Configs[$name][$k]).Path; continue }
+            if ($k -eq 'AFFINITY') { $runAffinity = [long]$Configs[$name][$k]; continue }
+            if ($k -eq 'PRIORITY') { $runPriority = [string]$Configs[$name][$k]; continue }
+            $runEnv[$k] = $Configs[$name][$k]
+        }
+        $runEnv["MKW_PERF_STATS"] = '2'
+        $saved = @{}
+        foreach ($k in $runEnv.Keys) {
+            $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+            [Environment]::SetEnvironmentVariable($k, [string]$runEnv[$k], 'Process')
+        }
+        $started = Get-Date
+        try {
+            $proc = Start-Process -FilePath $runExe -ArgumentList $GameArgs -PassThru -WorkingDirectory (Split-Path $runExe)
+        } finally {
+            foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+        }
+        if ($runAffinity -ne 0) { $proc.ProcessorAffinity = [IntPtr]$runAffinity }
+        if ($runPriority -ne 'Normal') { $proc.PriorityClass = $runPriority }
+        $company = @{}
+        $end = (Get-Date).AddSeconds($Seconds)
+        while ((Get-Date) -lt $end -and -not $proc.HasExited) {
+            foreach ($c in (Get-Company -OwnPid $proc.Id)) { $company[$c] = $true }
+            Start-Sleep -Seconds 2
+        }
+        $crashed = $proc.HasExited
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
+        # Process ids get reused: take the folder for this id created after this run started.
+        $logDir = Get-ChildItem -LiteralPath $logRoot -Directory |
+            Where-Object { $_.Name -like "*_pid$($proc.Id)" -and $_.CreationTime -ge $started.AddSeconds(-2) } |
+            Sort-Object CreationTime | Select-Object -Last 1
+        $log = if ($logDir) { Join-Path $logDir.FullName 'console.log' } else { $null }
+        $m = if ($log -and (Test-Path -LiteralPath $log)) { Measure-Log $log } else { $null }
+        # Split-screen frame rate levels this run went through (auto mode), e.g. "native 60 > 30 interpolated to 60"
+        $levels = if ($log -and (Test-Path -LiteralPath $log)) {
+            (Select-String -LiteralPath $log -Pattern '\[exp\] frame rate: ([^(:]+) \(' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }) -join ' > '
+        } else { '' }
+        $row = [ordered]@{
+            config    = $name
+            run       = $run
+            disturbed = ($company.Count -gt 0)
+            crashed   = $crashed
+            # e.g. "clang-22 x41, ninja x1"
+            company   = (($company.Keys | ForEach-Object { ($_ -split ':')[0] } | Group-Object |
+                    ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
+            log       = $log
+            levels    = $levels
+        }
+        foreach ($f in @('windows') + $fields) { $row[$f] = if ($m) { $m.$f } else { $null } }
+        $results += [pscustomobject]$row
+        $flag = if ($row.disturbed) { "  DISTURBED by $($row.company)" } elseif ($crashed) { '  EXITED EARLY' } else { '' }
+        if ($levels) { $flag += "  [levels: $levels]" }
+        Write-Host ("{0,-12} run {1}.{2}: busy {3} gx-mid {4} gx-end {5} idle {6} fps {7} ({8} windows){9}" -f
+            $name, $run, $attempt, $row.busy, $row.gxmid, $row.gxend, $row.vi, $row.fps, $row.windows, $flag)
+        if (-not $row.disturbed) { break }
+      }
+    }
+}
+
+$results | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir 'runs.csv')
+$summary = foreach ($name in $names) {
+    $good = @($results | Where-Object { $_.config -eq $name -and -not $_.disturbed -and -not $_.crashed -and $_.windows })
+    $s = [ordered]@{ config = $name; runs = $good.Count }
+    foreach ($f in $fields) {
+        $s[$f] = if ($good.Count) { [math]::Round(($good | Measure-Object -Property $f -Average).Average, 2) } else { $null }
+    }
+    [pscustomobject]$s
+}
+$summary | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir 'summary.csv')
+Write-Host ''
+Write-Host 'ms per frame, mean of undisturbed runs (vi = idle):'
+$summary | Format-Table config, runs, wall, busy, gxmid, gxend, vi, gxw, rw, fps -AutoSize | Out-String | Write-Host
+Write-Host "CSV: $OutDir"

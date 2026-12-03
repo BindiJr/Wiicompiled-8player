@@ -11,6 +11,7 @@
 #include "perf_stats.h"
 
 #include <dolphin/vi.h>
+#include <aurora/gfx.h>
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -160,9 +162,18 @@ std::chrono::microseconds IntervalForFormat(uint32_t tvFormat) {
 // presenter spin window). Larger windows burn a core for no visible gain.
 constexpr std::chrono::microseconds kFinalSpinWindow{500};
 
+// Time this thread spent in SleepPreciselyUntil: on the game thread, its idle time (waiting for the
+// next retrace or for a guest thread to become ready). VI_HLE_PresentFrame turns it into the
+// frame's work time for the split-screen frame rate controller (split_screen_experiment.cpp).
+thread_local Clock::duration t_idleTime{};
+
 void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false,
                          std::chrono::microseconds spinWindow = 750us) {
     PerfStats::WaitScope wait{PerfStats::Wait::Vi};
+    struct IdleScope {
+        Clock::time_point start = Clock::now();
+        ~IdleScope() { t_idleTime += Clock::now() - start; }
+    } idleScope;
     const auto now = Clock::now();
     if (now >= deadline) {
         return;
@@ -475,6 +486,15 @@ void VI_HLE_WaitForNextRetracePoll() {
                         kFinalSpinWindow);
 }
 
+uint32_t GameRetracesPerFrame(); // split_screen_experiment.cpp
+#if defined(MKW_PGO_GENERATE)
+// Instrumented (PGO) builds only, see runtime/cmake/PublicProducts.cmake: the profile runtime
+// writes its counts at exit, but profiling runs end with a kill, so write them every 30 s too
+// (the counts are cumulative; each write replaces the file, named by LLVM_PROFILE_FILE).
+extern "C" int __llvm_profile_write_file(void);
+#endif
+void FrameRateObserveFrame(double workMs); // split_screen_experiment.cpp
+
 namespace {
 
 // Retrace count consumed by the most recent paced present. This is a slot memo
@@ -556,7 +576,32 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         // cadence, and zero only happens when production outruns VI. "Kept up" means <=1 retrace
         // elapsed; 2+ means a boundary was missed, so Aurora seals that frame without its interpolated
         // slots (a windowed backstop lowers the slot target only under sustained overload).
-        aurora_report_producer_paced(retracesElapsed <= 1);
+        //
+        // A game that draws every other retrace (Mario Kart Wii's 3-4 screen races, and 8-player:
+        // GameScene::SetFramerate) produces one frame per two retraces when healthy, so "kept up"
+        // scales with the retraces per frame, and Aurora is told the guest frame rate so a 60 FPS
+        // target inserts one frame between two 30 fps frames.
+        const uint32_t retracesPerFrame = std::clamp(GameRetracesPerFrame(), 1u, 2u);
+        // The frame's work: time since the last present minus this (game) thread's idle time.
+        {
+            static Clock::time_point s_lastPresent{};
+            const auto now = Clock::now();
+            if (s_lastPresent != Clock::time_point{}) {
+                const auto work = (now - s_lastPresent) - t_idleTime;
+                FrameRateObserveFrame(std::chrono::duration<double, std::milli>(work).count());
+            }
+            s_lastPresent = now;
+            t_idleTime = {};
+        }
+#if defined(MKW_PGO_GENERATE)
+        {
+            static uint32_t s_pgoFrames = 0;
+            if (++s_pgoFrames % 1800 == 0) {
+                __llvm_profile_write_file();
+            }
+        }
+#endif
+        aurora_report_producer_paced(retracesElapsed <= retracesPerFrame);
         // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
         // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
         // since slots anchored to the current period would already be expired by seal time. Encoding
@@ -564,12 +609,36 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         // same grid, so this stays the single cadence authority. Anchors must also be strictly
         // monotonic: two frames sealed before lastRetrace advances would collide on one boundary and
         // burst-present, so a colliding anchor steps onto the next grid point instead of repeating it.
+        //
+        // At 30 fps the slot group spans the guest frame (two retraces): the interpolated frame at
+        // the anchor, the real one a retrace later. Consecutive groups must not overlap, so an anchor
+        // closer than one guest frame to the previous one moves to exactly one guest frame after it
+        // (at 60 fps that is the rule above: the next grid point). The guest itself waits for its two
+        // retraces, so the anchors can't run ahead of the VI timeline.
+        const uint64_t frameIntervalNanos = intervalNanos * retracesPerFrame;
         uint64_t anchorNanos = baseNanos + intervalNanos;
-        if (s_lastPresentAnchorNanos != 0 && anchorNanos <= s_lastPresentAnchorNanos) {
-            anchorNanos = s_lastPresentAnchorNanos + intervalNanos;
+        if (s_lastPresentAnchorNanos != 0 && anchorNanos < s_lastPresentAnchorNanos + frameIntervalNanos) {
+            anchorNanos = s_lastPresentAnchorNanos + frameIntervalNanos;
         }
         s_lastPresentAnchorNanos = anchorNanos;
-        aurora_set_present_schedule(anchorNanos, intervalNanos);
+        aurora_set_present_schedule(anchorNanos, frameIntervalNanos);
+
+        // With MKW_PERF_STATS, a line every 240 frames while interpolation is on: how many draws
+        // found their previous-frame counterpart, and frames sealed without in-between frames.
+        static const bool s_logInterpolation = std::getenv("MKW_PERF_STATS") != nullptr;
+        static uint32_t s_interpolationLogFrames = 0;
+        if (s_logInterpolation && aurora_get_frame_interpolation_fps() != 0 && ++s_interpolationLogFrames >= 240) {
+            s_interpolationLogFrames = 0;
+            AuroraFrameInterpolationDiagnostics d{};
+            aurora_get_frame_interpolation_diagnostics(&d);
+            RT_LOGF("perf", "interpolation: target %u fps (guest %u fps), slots %u/%u, draws matched %u of %u "
+                    "(%u candidates), sealed %llu, low match %llu, late drops %llu, reductions %llu\n",
+                    d.targetFps, retracesPerFrame == 2 ? 30u : 60u, d.activeSamples, d.targetSamples, d.matches,
+                    d.matchable, d.candidates, static_cast<unsigned long long>(d.framesSealed),
+                    static_cast<unsigned long long>(d.framesLowMatch),
+                    static_cast<unsigned long long>(d.lateSealDrops),
+                    static_cast<unsigned long long>(d.slotReductions));
+        }
     } else {
         // Retrace-context presents (VI black, boot) have no display period of
         // their own to subdivide; present as soon as the frame is ready. The

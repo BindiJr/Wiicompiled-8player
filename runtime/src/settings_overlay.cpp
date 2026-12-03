@@ -11,6 +11,7 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "wiimote_host.h"
+#include "hle/eight_view_tv_board.h"
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -29,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <iostream>
 #include <string>
@@ -58,6 +60,8 @@ void EightViewRequestEndRace(); // hle/eight_view_mode.cpp: test switch MKW_TEST
 namespace AxDspHle {
 void SetMixWorkerEnabled(bool enabled);
 }
+
+const char* SplitScreenFrameRateLabel(); // split_screen_experiment.cpp
 
 namespace settings_overlay {
 namespace {
@@ -94,7 +98,13 @@ int32_t g_muteHotkey = RuntimeConfigFile::MuteHotkey(SDL_SCANCODE_BACKSLASH);
 bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
 bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
 int g_frameInterpolationMode = [] {
-    switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
+    // MKW_FRAME_INTERPOLATION=0|120|180 overrides the saved choice for this run (test switch). The
+    // 30 -> 60 interpolation of split-screen races is the split-screen frame rate setting instead.
+    uint32_t fps = RuntimeConfigFile::FrameInterpolationFps(0);
+    if (const char* text = std::getenv("MKW_FRAME_INTERPOLATION")) {
+        fps = static_cast<uint32_t>(std::strtoul(text, nullptr, 10));
+    }
+    switch (fps) {
     case 120:
         return 1;
     case 180:
@@ -103,6 +113,9 @@ int g_frameInterpolationMode = [] {
         return 0;
     }
 }();
+// Set by the split-screen frame rate controller (split_screen_experiment.cpp) for the current race:
+// -1 the user's interpolation choice, 0 off, 60 at least 60 (the game runs at 30 there).
+int g_raceInterpolationOverride = -1;
 int g_displayMode = [] {
     const std::string mode = RuntimeConfigFile::DisplayMode("windowed");
     if (mode == "borderless") {
@@ -189,6 +202,24 @@ constexpr std::array<ResolutionItem, 8> kResolutions = {{
 }};
 
 constexpr std::array<uint32_t, 3> kFrameInterpolationTargetFps{0, 120, 180};
+
+// The interpolation target aurora gets: the user's choice, unless the split-screen frame rate
+// controller overrides it for the current race.
+uint32_t EffectiveInterpolationFps() {
+    const uint32_t user = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
+    if (g_raceInterpolationOverride == 0) {
+        return 0;
+    }
+    if (g_raceInterpolationOverride > 0) {
+        return std::max<uint32_t>(user, static_cast<uint32_t>(g_raceInterpolationOverride));
+    }
+    return user;
+}
+
+void ApplyInterpolationFps() {
+    GX_SYNC_INLINE();
+    aurora_set_frame_interpolation_fps(EffectiveInterpolationFps());
+}
 
 bool IsHighResolutionScale(float scale) {
     return std::fabs(scale - 6.0f) < 0.001f || std::fabs(scale - 8.0f) < 0.001f;
@@ -1538,9 +1569,8 @@ void DrawGraphicsSettings() {
         ImGui::EndCombo();
     }
     if (frameInterpolationModeChanged) {
-        GX_SYNC_INLINE();
         const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
-        aurora_set_frame_interpolation_fps(targetFps);
+        ApplyInterpolationFps();
         RuntimeConfigFile::SetFrameInterpolationFps(targetFps);
         LimitResolutionForFrameRate();
         if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_EXCLUSIVE) {
@@ -1551,6 +1581,38 @@ void DrawGraphicsSettings() {
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
     ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
     ImGui::PopTextWrapPos();
+    {
+        // Races with 3 or more screens (the game draws those at 30 fps); split_screen_experiment.cpp.
+        constexpr std::array<const char*, 4> kValues{"auto", "60", "60i", "30"};
+        constexpr std::array<const char*, 4> kLabels{
+            "Auto", "Native 60", "60 (30 interpolated)", "30 (game default)",
+        };
+        const auto saved = RuntimeConfigFile::SplitScreenFrameRate();
+        int current = -1;
+        for (size_t i = 0; i < kValues.size(); ++i) {
+            if (saved && *saved == kValues[i]) {
+                current = static_cast<int>(i);
+            }
+        }
+        const char* preview = current >= 0 ? kLabels[static_cast<size_t>(current)]
+                                            : "Default (Auto for 5-8 players, 30 for 3-4)";
+        if (ImGui::BeginCombo("Split-screen frame rate (3+ screens)", preview)) {
+            for (size_t i = 0; i < kValues.size(); ++i) {
+                const bool selected = current == static_cast<int>(i);
+                if (ImGui::Selectable(kLabels[i], selected)) {
+                    RuntimeConfigFile::SetSplitScreenFrameRate(kValues[i]);
+                }
+                if (selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::TextDisabled("Auto runs native 60 while this PC keeps up, 30 interpolated to 60 when it "
+                            "doesn't, and plain 30 as a last resort. It tries 60 again by itself.");
+        ImGui::PopTextWrapPos();
+    }
 #if defined(__APPLE__)
     const bool metalFxSupported = aurora_is_metalfx_spatial_supported();
     ImGui::BeginDisabled(!metalFxSupported);
@@ -1640,6 +1702,11 @@ void DrawFpsOverlay() {
                 presentTiming.framesPerSecond * 0.95) {
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Motion: %.1f",
                                    presentTiming.effectiveFramesPerSecond);
+            }
+        }
+        if (g_showFps) {
+            if (const char* label = SplitScreenFrameRateLabel()) {
+                ImGui::TextUnformatted(label);
             }
         }
         if (interpolationInactive) {
@@ -1950,9 +2017,8 @@ void InitializeRuntimeSettings() noexcept {
 #if defined(__APPLE__)
     aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
 #endif
-    const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
     LimitResolutionForFrameRate();
-    aurora_set_frame_interpolation_fps(targetFps);
+    aurora_set_frame_interpolation_fps(EffectiveInterpolationFps());
     aurora_set_display_mode(static_cast<AuroraDisplayMode>(g_displayMode));
     g_displayMode = static_cast<int>(aurora_get_display_mode());
     aurora_set_disable_copy_filter(g_disableCopyFilter);
@@ -2036,6 +2102,162 @@ void ReleaseControllers() noexcept {
     if (queued) SDL_Delay(120);
 }
 
+// The 8-player TV screen's broadcast graphics (docs/8-player/22-tv-director-ideas.md, idea 5): a
+// timing tower down the left of the TV cell, a LIVE bug and a lower third for each new shot. The
+// data comes from eight_view_mode.cpp (EightViewGetTvBoard); this only draws.
+static ImU32 TvPlayerColour(uint8_t player, float alpha = 1.0f) {
+    // Colour A of players 1-8 (docs/8-player/11-player-colours.md).
+    static constexpr uint8_t kRgb[8][3] = {{255, 255, 0}, {0, 111, 255}, {255, 0, 0},    {0, 186, 0},
+                                           {150, 70, 255}, {150, 90, 40}, {0, 190, 160}, {190, 195, 205}};
+    if (player < 1 || player > 8) {
+        return IM_COL32(110, 110, 120, static_cast<int>(alpha * 255));
+    }
+    const uint8_t* c = kRgb[player - 1];
+    return IM_COL32(c[0], c[1], c[2], static_cast<int>(alpha * 255));
+}
+
+static void DrawTvBoard() {
+    EightViewTvBoard board;
+    if (StartupScreenVisible() || !EightViewGetTvBoard(board)) {
+        return;
+    }
+    // Where the game picture sits in the window (dynamic_aspect.cpp's viewport policies).
+    const ImGuiIO& io = ImGui::GetIO();
+    float px = 0.0f, py = 0.0f, pw = io.DisplaySize.x, ph = io.DisplaySize.y;
+    if (g_forceAspect && pw > 0.0f && ph > 0.0f) {
+        const float aspect = g_widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+        if (pw / ph > aspect) {
+            px = (pw - ph * aspect) * 0.5f;
+            pw = ph * aspect;
+        } else {
+            py = (ph - pw / aspect) * 0.5f;
+            ph = pw / aspect;
+        }
+    }
+    const ImVec2 cellMin(px + board.cellX * pw, py + board.cellY * ph);
+    const ImVec2 cellMax(cellMin.x + board.cellW * pw, cellMin.y + board.cellH * ph);
+    const float cellW = cellMax.x - cellMin.x, cellH = cellMax.y - cellMin.y;
+    if (cellW < 40.0f || cellH < 40.0f) {
+        return;
+    }
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    dl->PushClipRect(cellMin, cellMax, true);
+
+    const float margin = std::max(4.0f, cellH * 0.03f);
+    const float rowH = std::max(9.0f, std::min(cellH * 0.86f / 13.0f, cellH * 0.058f));
+    const float fontSize = rowH * 0.74f;
+    const auto text = [&](float x, float y, ImU32 colour, const char* s, float size) {
+        dl->AddText(font, size, ImVec2(x, y), colour, s);
+    };
+    const auto textWidth = [&](const char* s, float size) {
+        return font->CalcTextSizeA(size, FLT_MAX, 0.0f, s).x;
+    };
+    // Wide enough for "12 | P8 BDS  +99.9" without the interval touching the name.
+    const float towerW = std::max(rowH * 1.25f + rowH * 0.45f + textWidth("P8", fontSize) + rowH * 0.3f +
+                                      textWidth("WWW", fontSize) + rowH * 0.6f + textWidth("LEADER", fontSize * 0.88f) +
+                                      rowH * 0.3f,
+                                  cellW * 0.27f);
+
+    // The tower, unless the game's own result rows show the standings (eight_view_mode.cpp BuildTower).
+    if (!board.nativeTower) {
+        // Tower header: lap counter.
+        float x = cellMin.x + margin, y = cellMin.y + margin;
+        char header[32];
+        if (board.stage >= 4) {
+            std::snprintf(header, sizeof(header), "FINISH");
+        } else if (board.stage < 2) {
+            std::snprintf(header, sizeof(header), "GRID");
+        } else if (board.laps != 0 && board.lap >= board.laps) {
+            std::snprintf(header, sizeof(header), "FINAL LAP");
+        } else if (board.laps != 0) {
+            std::snprintf(header, sizeof(header), "LAP %u/%u", board.lap, board.laps);
+        } else {
+            std::snprintf(header, sizeof(header), "LAP %u", board.lap);
+        }
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + towerW, y + rowH * 1.15f), IM_COL32(200, 16, 30, 235), rowH * 0.15f,
+                          ImDrawFlags_RoundCornersTop);
+        text(x + rowH * 0.35f, y + rowH * 0.2f, IM_COL32_WHITE, header, fontSize);
+        y += rowH * 1.15f;
+
+        // One row per racer: position, colour stripe, name, interval to the kart ahead.
+        for (uint32_t i = 0; i < board.rows && i < 12; ++i) {
+            const EightViewTvBoardRow& row = board.row[i];
+            const ImVec2 a(x, y), b(x + towerW, y + rowH);
+            const ImU32 bg = row.onTv ? IM_COL32(245, 245, 248, 235)
+                                      : (i % 2 == 0 ? IM_COL32(14, 16, 24, 200) : IM_COL32(26, 28, 38, 200));
+            const ImU32 fg = row.onTv ? IM_COL32(15, 15, 20, 255) : IM_COL32(240, 240, 245, 255);
+            const ImU32 dim = row.onTv ? IM_COL32(70, 70, 80, 255) : IM_COL32(150, 150, 165, 255);
+            dl->AddRectFilled(a, b, bg);
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "%u", row.position);
+            const float posW = rowH * 1.25f;
+            text(a.x + (posW - textWidth(buf, fontSize)) * 0.5f, a.y + rowH * 0.13f, fg, buf, fontSize);
+            dl->AddRectFilled(ImVec2(a.x + posW, a.y + rowH * 0.12f), ImVec2(a.x + posW + rowH * 0.2f, b.y - rowH * 0.12f),
+                              TvPlayerColour(row.player));
+            float nx = a.x + posW + rowH * 0.45f;
+            if (row.player != 0) {
+                std::snprintf(buf, sizeof(buf), "P%u", row.player);
+                text(nx, a.y + rowH * 0.13f, fg, buf, fontSize);
+                nx += textWidth("P8", fontSize) + rowH * 0.3f;
+                text(nx, a.y + rowH * 0.13f, dim, row.character, fontSize);
+            } else {
+                text(nx, a.y + rowH * 0.13f, dim, row.character, fontSize);
+            }
+            if (row.finished && board.stage >= 2) {
+                std::snprintf(buf, sizeof(buf), "FIN");
+            } else if (i == 0) {
+                std::snprintf(buf, sizeof(buf), "%s", board.stage >= 2 ? "LEADER" : "");
+            } else if (row.lapsBehind > 0) {
+                std::snprintf(buf, sizeof(buf), "+%u LAP%s", row.lapsBehind, row.lapsBehind > 1 ? "S" : "");
+            } else if (row.interval >= 0.0f && board.stage >= 2) {
+                std::snprintf(buf, sizeof(buf), "+%.1f", row.interval);
+            } else {
+                buf[0] = '\0';
+            }
+            const float small = fontSize * 0.88f;
+            text(b.x - rowH * 0.3f - textWidth(buf, small), a.y + rowH * 0.18f, dim, buf, small);
+            y += rowH;
+        }
+
+    }
+
+    // LIVE bug, top right (unless the game's own CtrlRaceLive is shown).
+    if (!board.nativeLive) {
+        const float size = fontSize * 0.9f;
+        const float w = textWidth("LIVE", size) + rowH * 1.1f;
+        const ImVec2 a(cellMax.x - margin - w, cellMin.y + margin), b(cellMax.x - margin, cellMin.y + margin + rowH);
+        dl->AddRectFilled(a, b, IM_COL32(14, 16, 24, 190), rowH * 0.15f);
+        dl->AddCircleFilled(ImVec2(a.x + rowH * 0.45f, a.y + rowH * 0.5f), rowH * 0.2f, IM_COL32(230, 30, 40, 255));
+        text(a.x + rowH * 0.8f, a.y + rowH * 0.15f, IM_COL32_WHITE, "LIVE", size);
+    }
+
+    // Lower third: slides in at each new shot, stays ~4.5 s, slides out.
+    constexpr float kIn = 14.0f, kHold = 270.0f, kOut = 14.0f;
+    const float t = static_cast<float>(board.captionSteps);
+    if (!board.nativeCaption && board.title[0] != '\0' && t < kIn + kHold + kOut) {
+        float show = 1.0f;
+        if (t < kIn) {
+            show = t / kIn;
+        } else if (t > kIn + kHold) {
+            show = 1.0f - (t - kIn - kHold) / kOut;
+        }
+        show = 1.0f - (1.0f - show) * (1.0f - show) * (1.0f - show); // ease out
+        const float titleSize = fontSize * 1.3f, subSize = fontSize * 0.95f;
+        const float w = std::min(cellW - 2.0f * margin,
+                                 std::max(textWidth(board.title, titleSize), textWidth(board.subtitle, subSize)) +
+                                     rowH * 1.6f);
+        const float h = titleSize + subSize + rowH * 0.7f;
+        const float left = cellMin.x + margin - (1.0f - show) * (w + margin);
+        const float top = cellMax.y - margin - h;
+        dl->AddRectFilled(ImVec2(left, top), ImVec2(left + w, top + h), IM_COL32(14, 16, 24, 215), rowH * 0.12f);
+        dl->AddRectFilled(ImVec2(left, top), ImVec2(left + rowH * 0.28f, top + h), TvPlayerColour(board.captionPlayer));
+        text(left + rowH * 0.7f, top + rowH * 0.25f, IM_COL32_WHITE, board.title, titleSize);
+        text(left + rowH * 0.7f, top + rowH * 0.35f + titleSize, IM_COL32(185, 188, 200, 255), board.subtitle, subSize);
+    }
+    dl->PopClipRect();
+}
+
 void Draw() noexcept {
     // ImGui is only touched on this thread; the render worker replays a frozen copy.
     ApplyConfiguredMappings();
@@ -2046,6 +2268,7 @@ void Draw() noexcept {
     if (!StartupScreenVisible()) {
         DrawShaderCompilationStatus();
     }
+    DrawTvBoard();
     DrawFpsOverlay();
     DrawTopBar();
     DrawExitPrompt();
@@ -2071,3 +2294,13 @@ void NotifyStrapInputAccepted() noexcept {
 
 void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }
 } // namespace settings_overlay
+
+// split_screen_experiment.cpp: the split-screen frame rate controller's interpolation for the
+// current race (-1 the user's choice, 0 off, 60 at least 60). Game thread, rare (level changes).
+void SetRaceInterpolationOverride(int mode) {
+    if (settings_overlay::g_raceInterpolationOverride == mode) {
+        return;
+    }
+    settings_overlay::g_raceInterpolationOverride = mode;
+    settings_overlay::ApplyInterpolationFps();
+}

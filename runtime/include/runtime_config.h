@@ -46,6 +46,7 @@ struct RuntimeUserConfig {
     std::optional<std::string> graphicsApi;
     std::optional<std::string> displayMode;
     std::optional<uint32_t> frameInterpolationFps;
+    std::optional<std::string> splitScreenFrameRate;
     std::optional<bool> metalFxSpatialUpscaling;
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> vsync;
@@ -165,6 +166,13 @@ inline bool IsSupportedGraphicsApi(std::string_view value) {
 #elif defined(_WIN32)
     static constexpr std::array<std::string_view, 3> values{"auto", "d3d12", "vulkan"};
 #endif
+    return std::find(values.begin(), values.end(), value) != values.end();
+}
+
+// Frame rate for races the game draws at 30 fps (3+ screens): "auto" (native 60 when the machine
+// keeps up, else 30 interpolated to 60, else 30), "60", "60i" (30 interpolated to 60) or "30".
+inline bool IsSupportedSplitScreenFrameRate(std::string_view value) {
+    static constexpr std::array<std::string_view, 4> values{"auto", "60", "60i", "30"};
     return std::find(values.begin(), values.end(), value) != values.end();
 }
 
@@ -484,6 +492,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         value && IsSupportedDisplayMode(*value)) {
         config.displayMode = *value;
     }
+    if (auto value = FindConfigValue<std::string>(document, "video", "split_screen_frame_rate");
+        value && IsSupportedSplitScreenFrameRate(*value)) {
+        config.splitScreenFrameRate = *value;
+    }
     if (auto value = FindConfigUint(document, "video", "frame_interpolation_fps")) {
         const uint32_t migrated = *value == 240u ? 180u : *value;
         if (IsSupportedFrameInterpolationFps(migrated)) {
@@ -695,6 +707,14 @@ inline bool SetFrameInterpolationFps(uint32_t value) {
     }
     Mutable().frameInterpolationFps = value;
     return WriteSetting("video", "frame_interpolation_fps", std::to_string(value));
+}
+
+inline bool SetSplitScreenFrameRate(std::string value) {
+    if (!IsSupportedSplitScreenFrameRate(value)) {
+        return false;
+    }
+    Mutable().splitScreenFrameRate = value;
+    return WriteSetting("video", "split_screen_frame_rate", FormatString(value));
 }
 
 inline bool SetMetalFxSpatialUpscaling(bool value) {
@@ -1049,6 +1069,11 @@ inline bool WiiRumbleEnabled(bool fallback = true) {
 inline bool SetWiiRumbleEnabled(bool value) {
     Mutable().wiiRumble = value;
     return WriteSetting("controller", "wii_rumble", value ? "true" : "false");
+}
+
+// The saved split-screen frame rate choice, if any (see IsSupportedSplitScreenFrameRate).
+inline std::optional<std::string> SplitScreenFrameRate() {
+    return Get().splitScreenFrameRate;
 }
 
 // Target frame rate for frame interpolation, or 0 to disable it.

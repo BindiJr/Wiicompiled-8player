@@ -29,12 +29,14 @@
 #include "memory.h"
 #include "runtime_log.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
-uint32_t EightViewScreenCount(); // eight_view_mode.cpp: 8 in an 8-screen race, else 0
+uint32_t EightViewScreenCount(); // eight_view_mode.cpp: 6 or 8 in a 6/8-screen race, else 0
+float EightViewColumnPan(uint32_t screen); // eight_view_mode.cpp: the screen's pan by grid column
 
 namespace {
 // MEM1 or MEM2 (the race data and parts of the race heap live in MEM2).
@@ -356,17 +358,17 @@ extern "C" void Ambience_Update_806fd818(CpuContext* ctx) {
     if (!IsRam(sound)) {
         return;
     }
-    static constexpr std::array<float, 4> kColumnPan = {-1.0f, -0.4f, 0.4f, 1.0f};
     const CpuContext saved = *ctx;
     float sum = 0.0f;
     float panned = 0.0f;
-    for (uint32_t s = 0; s < 8; ++s) {
+    const uint32_t screens = std::min<uint32_t>(std::max<uint32_t>(EightViewScreenCount(), 5u), 8u); // 6 or 8
+    for (uint32_t s = 0; s < screens; ++s) {
         const uint32_t mgr = s < 4 ? g_ambienceMgr : g_ambienceShadow;
         const float v = UpdateFader(ctx, Fader(mgr, k, s & 3));
         sum += v;
-        panned += v * kColumnPan[s & 3];
+        panned += v * EightViewColumnPan(s);
     }
-    const float volume = sum / 8.0f;
+    const float volume = sum / static_cast<float>(screens);
     if (volume <= 0.0f) {
         ctx->gpr[3] = sound;
         ctx->gpr[4] = 0;
@@ -490,7 +492,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x80711514, RaceMgr_UpdateLocalPlayerParams_80711514,
 namespace {
 std::array<uint8_t, 4> g_itemFlags{};                     // screens 4-7
 const uint32_t kItemSound = MKW_GADDR(809C283C);         // the item sound (BasicSound*), pan at +168
-constexpr std::array<float, 4> kColumnPan = {-1.0f, -0.4f, 0.4f, 1.0f};
 void ResetItemSound() { g_itemFlags = {}; }
 } // namespace
 
@@ -557,7 +558,7 @@ extern "C" void RaceRsarPlayer_UpdateItemSound_807156f4(CpuContext* ctx) {
     int count = 0;
     for (uint32_t s = 0; s < 8; ++s) {
         if (asked[s]) {
-            pan += kColumnPan[s & 3];
+            pan += EightViewColumnPan(s);
             ++count;
         }
     }

@@ -36,6 +36,9 @@ static_assert(ClipInfo::kSize == 0x24 && ClipInfo::kFlagCulled == 0x01, "ClipInf
 static_assert(lakitu::Manager::kSize == 0x28 && 0x14 + lakitu::Manager::kMaxPlayers * 4 == 0x24,
               "Lakitu manager: 4 players, then the count");
 static_assert(KartStatus::kFlagCpu == 0x1 && KartStatus::kFlagLocal == 0x2, "kart flags");
+// Audio::RaceMgr: listener positions Vec3[4] at 0x144 end inside the per-screen data (0x84..0x178).
+static_assert(0x144 + audio::RaceMgr::kPositionWords * 4 <= audio::RaceMgr::kScreenDataEnd, "listener positions");
+static_assert(audio::BudgetTable::kVoiceRow - audio::BudgetTable::kKartRow == 8, "budget rows, 8 screen counts each");
 
 // Zero-cost: a view is one guest address.
 static_assert(sizeof(GuestObject) == sizeof(uint32_t), "view size");
@@ -92,6 +95,25 @@ void GuestTypesCompileCheck() {
     (void)karts.Kart(0).Pointers().Params().PlayerIndex().Get();
     const DriverController driver(0);
     (void)driver.ModelA();
+    (void)driver.Voice().MutedByBudget().Get();
+    (void)driver.LowDetail().Get();
+    (void)driver.FarLimit().Get();
+    (void)driver.FarFromCameras().Get();
+    (void)driver.ClipPointer().Get();
+    (void)driver.FullDetail().Get();
+    (void)driver.Pointers().Params().PlayerIndex().Get();
+
+    const audio::RaceMgr raceMgr(0);
+    (void)raceMgr.ScreenCount().Get();
+    (void)raceMgr.ScreenDataWord(0).Get();
+    (void)raceMgr.PositionWord(0).Get();
+    const audio::BudgetTable budget(0);
+    (void)budget.KartSize(4).Get();
+    (void)budget.VoiceSize(4).Get();
+    const audio::CharacterActor voice = audio::CharacterActor::ForRacer(0);
+    (void)voice.QueuedVoice().Get();
+    (void)voice.IsPlayer().Get();
+    (void)voice.Byte1788().Get();
     (void)driver.ModelB();
     (void)driver.Pointers();
 
