@@ -1,0 +1,16 @@
+{
+  "SchemaVersion": 1,
+  "Project": "mkwii-ntsc-u",
+  "TrainedUtc": "2026-12-03T07:44:48Z",
+  "SourceCommit": "ba1b836 (trained by Build-Pgo.ps1 from the BuildWorkspace sources of that day)",
+  "Compiler": "clang version 22.1.8 (https://github.com/llvm/llvm-project.git ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
+  "Scenarios": [
+    "8p-60",
+    "8p-60i",
+    "4p",
+    "8p-course"
+  ],
+  "TrainSecondsEach": 110,
+  "Sha256": "01e1394988de0dbb1b03251a1c228cddfea5dad94fba7314b2f80126ba47b0bb",
+  "GzipSha256": "f8ef3a01dbe5a606498f97643202a413dbd018a678f7f8d5aa6e8cd690602c75"
+}
