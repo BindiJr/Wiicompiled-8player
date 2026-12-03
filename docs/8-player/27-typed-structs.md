@@ -108,10 +108,28 @@ while the sections below are moved one at a time.
     and InitRNG use `ScenarioPlayer`/`Settings`, and `GMDataVS_CanRaceEnd` uses `Settings::HudPlayerId` and `Raceinfo`.
     All the scenario layout constants are gone. `ScenarioPlayer::Team()` and `Settings::BattleType()` added to the
     header for `SetUpMenuScenario`.
-  - Not done: step 6 (`lakitu.part.h`) and the rest of step 2 (`screens.part.h`), because other sessions had
-    uncommitted work in both; the `hud`, `tv_*` and `audio_3d` parts for the same reason.
   - Seen while testing (not caused by this; same on the step 1 build): with no pads 5-8 in the headless race,
-    racers 5-8 log "has no pad; it races as a CPU" but stay on the grid (progress 0.97 after 80 s).
+    racers 5-8 log "has no pad; it races as a CPU" but stay on the grid (progress 0.97 after 80 s). Fixed since
+    in 9b84f00.
+- **Step 6 and the rest of step 2 (Dec 3, 2026, afternoon).** Built with ninja in `native-build` (PGO), once
+  without and once with the change, and both raced headless as above; every trace line the two runs share
+  matched, in both the default run and the run without `MKW_EIGHT_VIEW_PADS_CPU`. (That second run now gets
+  the user's real pads 5-8; a controller unplugged during one run only added "pad disconnected" lines.)
+  - Step 6 (`lakitu.part.h`): `lakitu::Manager`/`Player` (holder copy, count, players, models, shadow,
+    screen); `KartFlagsAddress` is `KartStatusOf` (`KartObjectManager::Status`); the kart-local swaps in
+    `CreateSpectatorLakitus` and `WithSpectatorKartsLocal` are `ScopedGuestWrite`s. `IsRamPointer` and the
+    `kLakitu*`/`kKartLocalFlag` constants are gone.
+  - Step 2, `screens.part.h`: `Deactivate`, `AssignSpectatorScreens`, `PickSpectated`, `Activate`,
+    `CurrentScreenIndex`, `RemapModelScreen`, `LogRaceEndSettings`, `GameScreen::CalcDimensions`, the
+    `Kart::Manager::__ct` and `RaceScene::OnEnter` swaps (now `ScopedGuestWrite`s), and
+    `DriverController::Load`'s global screen count. Twelve raw constants are gone from the core
+    (`kScreenCount`, `kGameMode`, `kCupId`, `kTypeLocal`, `kRendererScreen`, the `kScreen*` fields,
+    `kGlobalScreenCount`). Still raw, because committed parts read them: `kLocalCount` (hud),
+    `kPlayerScreen`/`kPlayerType`/`kHudPlayerIds`/`kTypeNone`/`PlayerEntry` (tv_tower), `kClipStride`
+    (tv_director), `kModelScreenMask` (items).
+  - Open: `GameScreen` +0x34 is set as a u16 here (bit 0), while the header's `Flags()` is a u32 view (where
+    that bit is bit 16); which width the game uses isn't checked. Settings +0xC (`GameType` vs the culling
+    code's `kCameraMode`) is still unchecked too.
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 
