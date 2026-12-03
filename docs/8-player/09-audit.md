@@ -140,6 +140,31 @@ players 5–8 get nothing.
   the pad returns), or show the game's own disconnect popup for that racer.
 - Separately, `EightViewSpectatorsFinished` should only wait for racers that someone is actually driving.
 
+**Broken again since racers 5-8 are built as local players (found Dec 3, 2026).** A pad-less racer 5-8 still
+gets the AI holder in `+0x48` and the kart's CPU flag (log: "racer N has no pad; it races as a CPU"), but it sits on
+the grid: in a headless `--race-players=4 --race-cpu` run its progress stays at ~0.96 for the whole race while racers
+1-4 and 9-12 drive. The same build with the old switch `MKW_EXP_LOCAL_AT_BUILD=0` (build `PgoExperiment`, from before
+the switch was removed in 6705022) drives them (progress 1.11 at 5 s, 1.41 at 15 s). Cause: the AI only works out
+input for a kart that `KartAIController::IsCPU` (PAL 0x8072624C) calls a CPU, and that reads the **race scenario's
+player type**, not the kart flag. `MakeSpectatorsLocalAtBuild` sets that type to local for racers 5-8, so the AI holder
+is never filled and the kart gets no input. The kart flag only changes `Kart::Link::IsCPU`. Before local-at-build the
+type stayed CPU, which is why it worked on Nov 30. `boot_race.cpp`'s IsCPU hook doesn't help: `CpuDrivesLocal` returns
+"not CPU" for them because `EightViewPadDriven` only checks that a pad holder was built, not that the pad is there.
+After the finish the AI does drive them (as for players 1-4), but they never get there, and `CanRaceEnd` waits for them.
+
+When it happens in real play: only when a player 5-8 slot has no controller **at race start** (F10 "None", a saved
+pad unplugged between the menus and the race). Players who joined through the connect screen have pads, and a pad
+that drops out mid-race pauses the race (not affected). With fewer than 8 players only slots up to `PadSlotCount()`
+are made local, so the rest are plain CPUs and drive. Not tried in a menu race; the menu route takes the same code
+path, and nothing there makes `IsCPU` answer CPU either.
+
+**Fixed (Dec 3, 2026, not playtested with pads):** `boot_race.cpp`'s `KartAIController_IsCPU_8072624c` also answers
+CPU for a racer that `EightViewAiDriven(racer)` reports (in `eight_view/race_input.part.h`: a pads 5-8 racer on its AI
+holder because no pad has been there this race, not finished). `Kart::Link::IsCPU` is left to the kart flag. Checked
+headless (build `NoPadCpuTest`, the test above): racers 5-8 drive from the start, with the same per-second progress
+as the old CPU-built run, all 12 finish and the race goes on to stage 4 (finished). Not checked yet: a pad plugged in
+after the start taking over (the hook then answers local again, as `onPad` turns true).
+
 ### A4. The status copy hook reverses "no controller" and "other error" (verified against note 08)
 
 [eight_view_mode.cpp:4309](../../runtime/src/hle/eight_view_mode.cpp:4309), [pad.cpp:500](../../runtime/src/hle/input/pad.cpp:500)

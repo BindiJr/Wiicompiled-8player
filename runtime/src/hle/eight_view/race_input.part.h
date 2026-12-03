@@ -3,6 +3,23 @@
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
 
+// Whether a pads 5-8 racer is driven by the AI for now: no pad has been there this race, so
+// UpdateExtraPadDriver gave its kart the AI holder and the CPU flag (audit A3). For boot_race.cpp's
+// KartAIController::IsCPU hook: the AI only works out input for a kart that IsCPU calls a CPU, and IsCPU
+// reads the race scenario's type, which is local for racers 5-8 (MakeSpectatorsLocalAtBuild). Without
+// this the AI holder stays empty and the kart sits on the grid (found Dec 3, 2026).
+bool EightViewAiDriven(uint32_t racer) {
+    if (!g_state.active || !PadsForSpectators()) {
+        return false;
+    }
+    for (const ExtraPad& pad : g_extraPads) {
+        if (pad.racer == racer && IsGuestPointer(pad.info) && !pad.onPad && !pad.finished) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---- Item sounds for racers 5-8 ------------------------------------------------------------------
 // Item::Player +564 is the racer's screen, copied from the race scenario in Item::Player::Init (USA
 // 0x8078E6D4), before racers 5-8 have screens (-1). The item roulette and item-get sounds go through

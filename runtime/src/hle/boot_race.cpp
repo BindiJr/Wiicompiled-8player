@@ -126,6 +126,7 @@ int HumanPlayerLimit() {
 // Whether a racer is driven by the CPU although the game set it up as a local player.
 } // namespace
 bool EightViewPadDriven(uint32_t racer); // eight_view_mode.cpp
+bool EightViewAiDriven(uint32_t racer);  // eight_view_mode.cpp: a pads 5-8 racer with no pad
 namespace {
 
 bool CpuDrivesLocal(uint32_t link) {
@@ -374,7 +375,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x8052F4E8, RacedataScenario_InitScreens_8052f4e8, "R
 extern "C" void KartAIController_IsCPU_8072624c(CpuContext* ctx) {
     const uint32_t self = ctx->gpr[3];
     MKW_GUEST_FUNC(8072624C)(ctx);
-    if (CpuDrivesLocal(Memory::Read32(self + 4))) {
+    // A pads 5-8 racer with no pad races as a CPU (eight_view_mode.cpp, audit A3). Its kart flag says
+    // CPU already, but this reads the scenario type (local), and the AI steers only what this calls a CPU.
+    const int racer = LinkPlayerId(Memory::Read32(self + 4));
+    if (CpuDrivesLocal(Memory::Read32(self + 4)) ||
+        (racer >= 0 && EightViewAiDriven(static_cast<uint32_t>(racer)))) {
         ctx->gpr[3] = 1;
     }
 }
