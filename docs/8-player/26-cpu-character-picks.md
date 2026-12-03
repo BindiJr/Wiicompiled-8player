@@ -2,7 +2,7 @@
 
 **Question:** in a 5-8 player VS race, can a CPU get the same character as one of players 5-8? The base game never gives a CPU a character a player picked.
 
-**Answer:** yes, before this fix. The game's CPU picker only knew about players 1-4. Runtime: [`eight_view_cpu_picks.cpp`](../../runtime/src/hle/eight_view_cpu_picks.cpp), called from [`eight_view_picks.cpp`](../../runtime/src/hle/eight_view_picks.cpp). Switch: `MKW_EIGHT_VIEW_CPU_PICKS=0` turns the fix off. It is on by default.
+**Answer:** yes, before this fix. The game's CPU picker only knew about players 1-4. Runtime: [`eight_view_cpu_picks.cpp`](../../runtime/src/hle/eight_view_cpu_picks.cpp), called from [`eight_view_picks.cpp`](../../runtime/src/hle/eight_view_picks.cpp). The fix is always on. Its switch, `MKW_EIGHT_VIEW_CPU_PICKS`, was removed in switch cleanup round 2.
 
 ## How the game picks the CPUs
 
