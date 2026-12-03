@@ -2,6 +2,7 @@
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
 #include "gx_vtx_shadow.h"
+#include "gx_record.h"
 #include "isa/big_endian.h"
 
 // Opcode constants and the stream helpers this file shares with gx_dl.cpp /
@@ -930,6 +931,15 @@ static void FifoWriteBurstImpl(const uint8_t* data, uint32_t sizeBytes);
 extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes) {
     if (data == nullptr || sizeBytes == 0) {
         return;
+    }
+    if (GxRecord::Active()) {
+        bool capture = false;
+        for (uint32_t i = 0; i < sizeBytes; ++i) {
+            capture = GxRecord::Note(GxRecord::kFifo, data[i], 1);
+        }
+        if (capture) {
+            return;
+        }
     }
     if (GxWorker::ShouldDefer()) {
         EnsureAuroraFrameForFifo();

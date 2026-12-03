@@ -2,6 +2,7 @@
 #include "gx_internal.h"
 #include "gx_stream_common.h"
 #include "gx_vtx_shadow.h"
+#include "gx_record.h"
 #include "fiber_manager.h"
 #include "guest_interrupt_context.h"
 #include "runtime_log.h"
@@ -229,6 +230,10 @@ PPC_NATIVE_OVERRIDE_VOID(8016e2b8, GX__GetVtxAttrFmtv_8016e2b8, (uint32_t vf, ui
 // ============================================================================
 
 extern "C" void GX__SetArray_8016e32c(uint32_t a, uint32_t ba, uint32_t str) {
+    if (GxRecord::Active()) {
+        // Recorded with its attribute, so studies can tell matrix and light arrays from vertex data.
+        GxRecord::Note(GxRecord::kSetArray, (CanonicalVtxAttr(a) << 24) | (str & 0xFFFFFFu), ba);
+    }
     if (!GxWorker::OnWorker()) {
         const uint32_t attr = CanonicalVtxAttr(a);
         if (attr < 26) g_apiVtxArrays[attr] = {ba, str};

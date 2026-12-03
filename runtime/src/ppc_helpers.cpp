@@ -436,13 +436,26 @@ extern "C" uint32_t PPC_Eciwx(uint32_t addr)
     throw std::runtime_error("eciwx attempted external control/MMIO read");
 }
 
+void TimebaseTraceHost(void* returnAddress);  // timebase_trace.cpp (MKW_TIMEBASE_TRACE)
+bool DeterministicClockRead(uint64_t& timeBase); // hle/deterministic_clock.cpp
+
 extern "C" uint32_t PPC_Mftb()
 {
+    TimebaseTraceHost(__builtin_return_address(0));
+    uint64_t fixed = 0;
+    if (DeterministicClockRead(fixed)) {
+        return static_cast<uint32_t>(fixed);
+    }
     return static_cast<uint32_t>(GetTimeBase());
 }
 
 extern "C" uint32_t PPC_Mftbu()
 {
+    TimebaseTraceHost(__builtin_return_address(0));
+    uint64_t fixed = 0;
+    if (DeterministicClockRead(fixed)) {
+        return static_cast<uint32_t>(fixed >> 32);
+    }
     return static_cast<uint32_t>(GetTimeBase() >> 32);
 }
 

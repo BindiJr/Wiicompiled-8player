@@ -1,6 +1,7 @@
 #include "gx_internal.h"
 #include "runtime_log.h"
 #include "gx_vtx_shadow.h"
+#include "gx_record.h"
 #include <cstring>
 #include <cstdlib>
 
@@ -11,6 +12,17 @@ extern "C" void __GXSetSUTexRegs();
 // ============================================================================
 
 static void FifoWrite(u32 val, uint32_t sizeBytes) {
+    if (GxRecord::Active()) {
+        // Recorded byte by byte, so equal bytes compare equal however they were split into writes.
+        const uint32_t count = sizeBytes == 0 || sizeBytes > 4 ? 4u : sizeBytes;
+        bool capture = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            capture = GxRecord::Note(GxRecord::kFifo, (val >> (8u * (count - 1u - i))) & 0xFFu, 1);
+        }
+        if (capture) {
+            return;
+        }
+    }
     if (GxWorker::ShouldDefer()) {
         // MKW_GX_FIFO_FAST (default on; 0 = the old path): the common case inline. The frame-begin
         // call only does anything while no frame is active, the vertex-state copy's hook only while

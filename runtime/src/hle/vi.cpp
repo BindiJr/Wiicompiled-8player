@@ -494,6 +494,8 @@ uint32_t GameRetracesPerFrame(); // split_screen_experiment.cpp
 extern "C" int __llvm_profile_write_file(void);
 #endif
 void FrameRateObserveFrame(double workMs); // split_screen_experiment.cpp
+void FrameCaptureBeforeEndFrame();          // frame_capture.cpp
+void DrawReplayStudyEndFrame();             // draw_replay_study.cpp
 
 namespace {
 
@@ -649,6 +651,8 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         aurora_set_present_schedule(0, 0);
     }
 
+    FrameCaptureBeforeEndFrame();
+    DrawReplayStudyEndFrame();
     EndAuroraFrame();
     if (paceThisFrame) {
         PaceToRetraceBoundary(paceDeadline);
