@@ -52,6 +52,18 @@ went with it), `MKW_EIGHT_VIEW_AUDIO`, `_AUDIO_BUDGET`, `_AUDIO_BUDGET_SIZE`, `_
 `_KART_DETAIL`, `_KART_LAYOUT`, `_LAKITU`, `_MENU_MODELS`, `_RUMBLE`, `_SHADOWS`, `_HIDE_PAIRING`, `_SIX_EVEN`,
 `_DIVIDER_WIDTH`, and `MKW_EXP_PAD5_RECORD`/`_REPLAY` (replaced by `MKW_RACE_RECORD`/`MKW_RACE_PLAY`).
 
+## Settings (Dec 3, 2026)
+
+The 8-player options are saved in `Config.toml` under `[eight_player]` and shown in the F10 bar's **8 players** menu.
+They apply from the next race. Each one's environment variable, when set, wins over the saved value (test runs).
+
+| Setting | Default | Variable | What it does |
+| --- | --- | --- | --- |
+| `six_screen` | on | `MKW_EIGHT_VIEW_SIX` | 5-6 players race on a 3x2 grid; with 5 the spare screen is a TV view |
+| `battle` | off | `MKW_EIGHT_VIEW_BATTLE` | Balloon Battle and Coin Runners for 5-8 players (team menu still being finished) |
+| `spectator_screens` | off | `MKW_EIGHT_VIEW` | 2-4 player VS races get extra screens following CPUs (not needed for a 5-8 Players pick) |
+| `spectator_pads` | off | `MKW_EIGHT_VIEW_PADS` | pads 5-8 drive those racers (on by itself after a 5-8 Players pick) |
+
 ## Code layout (Dec 3, 2026)
 
 `eight_view_mode.cpp` and `eight_view_menu.cpp` were split by topic into parts in `runtime/src/hle/eight_view/`. Each

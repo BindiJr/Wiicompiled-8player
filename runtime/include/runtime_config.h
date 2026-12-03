@@ -55,6 +55,12 @@ struct RuntimeUserConfig {
     std::optional<bool> textureReplacements;
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
+    // 8-player mode ([eight_player]; docs/8-player/README.md). The MKW_EIGHT_VIEW* environment
+    // variables win over these when set.
+    std::optional<bool> eightPlayerSpectatorScreens; // spectator_screens: 2-4 player races get 8 screens
+    std::optional<bool> eightPlayerSpectatorPads;    // spectator_pads: pads 5-8 drive those racers
+    std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
+    std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
     std::optional<float> audioMusicVolume;
@@ -509,6 +515,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
+    config.eightPlayerSpectatorScreens = FindConfigValue<bool>(document, "eight_player", "spectator_screens");
+    config.eightPlayerSpectatorPads = FindConfigValue<bool>(document, "eight_player", "spectator_pads");
+    config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
+    config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
@@ -748,6 +758,26 @@ inline bool SetDisableCopyFilter(bool value) {
 inline bool SetShowFps(bool value) {
     Mutable().showFps = value;
     return WriteSetting("video", "show_fps", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerSpectatorScreens(bool value) {
+    Mutable().eightPlayerSpectatorScreens = value;
+    return WriteSetting("eight_player", "spectator_screens", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerSpectatorPads(bool value) {
+    Mutable().eightPlayerSpectatorPads = value;
+    return WriteSetting("eight_player", "spectator_pads", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerSixScreen(bool value) {
+    Mutable().eightPlayerSixScreen = value;
+    return WriteSetting("eight_player", "six_screen", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerBattle(bool value) {
+    Mutable().eightPlayerBattle = value;
+    return WriteSetting("eight_player", "battle", value ? "true" : "false");
 }
 
 inline bool SetDisabledPostProcessingPaths(uint32_t value) {
@@ -1096,6 +1126,21 @@ inline bool DisableCopyFilter(bool fallback = true) {
 
 inline bool ShowFps(bool fallback = true) {
     return Get().showFps.value_or(fallback);
+}
+
+// 8-player settings ([eight_player]). Defaults: spectator screens and their pads off (the main
+// menu's 5-8 Players buttons turn both on for that race anyway), six-screen layout on, battle off.
+inline bool EightPlayerSpectatorScreens(bool fallback = false) {
+    return Get().eightPlayerSpectatorScreens.value_or(fallback);
+}
+inline bool EightPlayerSpectatorPads(bool fallback = false) {
+    return Get().eightPlayerSpectatorPads.value_or(fallback);
+}
+inline bool EightPlayerSixScreen(bool fallback = true) {
+    return Get().eightPlayerSixScreen.value_or(fallback);
+}
+inline bool EightPlayerBattle(bool fallback = false) {
+    return Get().eightPlayerBattle.value_or(fallback);
 }
 
 inline bool TextureReplacements(bool fallback = false) {

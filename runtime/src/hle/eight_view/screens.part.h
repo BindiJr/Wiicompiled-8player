@@ -13,14 +13,16 @@ bool PadsForSpectators(); // with the pads 5-8 code below
 uint32_t PadSlotCount();  // with the pads 5-8 code below
 
 bool SixScreenSwitch() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_SIX");
-        const bool set = v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
-        if (set) {
-            RT_LOGF("eight-view", "six-screen layout on: 5-6 players in 3x2, spare screens get the TV camera%c", 10);
-        }
-        return set;
-    }();
+    // On by default since the user's playtest (Dec 3, 2026). Off ([eight_player] six_screen = false,
+    // or MKW_EIGHT_VIEW_SIX=0) brings back the 4x2 grid with chase cameras on every spare screen.
+    static bool s_kept = true;
+    const bool on = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW_SIX", EightPlayerSettingSixScreen()));
+    static int s_logged = -1;
+    if (s_logged != static_cast<int>(on)) {
+        s_logged = static_cast<int>(on);
+        RT_LOGF("eight-view", "six-screen layout %s%c",
+                on ? "on: 5-6 players in 3x2, spare screens get the TV camera" : "off", 10);
+    }
     return on;
 }
 

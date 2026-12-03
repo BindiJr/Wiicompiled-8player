@@ -703,8 +703,16 @@ bool ExtraStatusLive(uint32_t extra, PADStatus* status)
         std::fprintf(stderr, "[pad] player %u: %s\n", extra + 5,
                      gamepad != nullptr ? SDL_GetGamepadName(gamepad) : "no pad");
     }
-    if (gamepad == nullptr || InputBindings::InputBlocked()) {
+    if (gamepad == nullptr) {
         return false;
+    }
+    if (InputBindings::InputBlocked()) {
+        // The F10 bar has the input: like ports 1-4 (aurora clears their buttons but keeps them
+        // connected), the pad is there with nothing pressed. Reporting it missing made players 5-8
+        // drop to the reconnect screen whenever the bar was opened (user playtest Dec 3, 2026).
+        *status = {};
+        status->err = PAD_ERR_NONE;
+        return true;
     }
     BuildStatus(gamepad, *status);
     return true;
