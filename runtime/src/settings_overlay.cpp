@@ -1491,6 +1491,44 @@ void DrawAudioSettings() {
     }
 }
 
+// The F10 bar's "8 players" menu: the 8-player mode's saved settings (Config.toml [eight_player]).
+// They apply from the next race. An MKW_EIGHT_VIEW* environment variable, when set, wins over them.
+void DrawEightPlayerSettings() {
+    const auto row = [](const char* label, bool value, bool (*save)(bool), const char* help, const char* env) {
+        bool on = value;
+        if (ImGui::Checkbox(label, &on)) {
+            save(on);
+        }
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::TextDisabled("%s", help);
+        const char* set = std::getenv(env);
+        if (set != nullptr && *set != 0) {
+            ImGui::TextDisabled("Overridden this run by %s=%s.", env, set);
+        }
+        ImGui::PopTextWrapPos();
+    };
+    row("Six-screen layout for 5-6 players", RuntimeConfigFile::EightPlayerSixScreen(),
+        &RuntimeConfigFile::SetEightPlayerSixScreen,
+        "5 or 6 players race on a 3x2 grid; with 5, the spare screen is a TV view. Off: the 4x2 grid with "
+        "chase cameras on the spare screens.",
+        "MKW_EIGHT_VIEW_SIX");
+    row("Battle for 5-8 players", RuntimeConfigFile::EightPlayerBattle(), &RuntimeConfigFile::SetEightPlayerBattle,
+        "Balloon Battle and Coin Runners get the 8-player screens. The team menu for players 5-8 is still "
+        "being finished.",
+        "MKW_EIGHT_VIEW_BATTLE");
+    ImGui::Separator();
+    row("Spectator screens in 2-4 player races", RuntimeConfigFile::EightPlayerSpectatorScreens(),
+        &RuntimeConfigFile::SetEightPlayerSpectatorScreens,
+        "2-4 player VS races get extra screens that follow CPU racers. (The main menu's 5-8 Players "
+        "buttons don't need this.)",
+        "MKW_EIGHT_VIEW");
+    row("Pads 5-8 drive the spectator screens' racers", RuntimeConfigFile::EightPlayerSpectatorPads(),
+        &RuntimeConfigFile::SetEightPlayerSpectatorPads,
+        "With spectator screens on, extra controllers take over those racers. (On by itself after a 5-8 "
+        "Players pick.)",
+        "MKW_EIGHT_VIEW_PADS");
+}
+
 void DrawGraphicsSettings() {
     g_displayMode = static_cast<int>(aurora_get_display_mode());
     if (ImGui::BeginCombo("Aspect ratio (restart required)", g_widescreen ? "16:9" : "4:3")) {
@@ -1898,6 +1936,11 @@ void DrawTopBar() {
 
     if (ImGui::BeginMenu("Graphics")) {
         DrawGraphicsSettings();
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("8 players")) {
+        DrawEightPlayerSettings();
         ImGui::EndMenu();
     }
 

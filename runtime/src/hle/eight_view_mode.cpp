@@ -32,6 +32,12 @@
 #include <vector>
 
 void ClearHudControls();
+// The saved 8-player settings (Config.toml [eight_player]), from split_screen_experiment.cpp: this file
+// doesn't include runtime_config.h, which pulls in windows.h and its macros (near, far, ...).
+bool EightPlayerSettingSpectatorScreens();
+bool EightPlayerSettingSpectatorPads();
+bool EightPlayerSettingSixScreen();
+bool EightPlayerSettingBattle();
 
 namespace {
 
@@ -77,15 +83,27 @@ uint32_t g_menuPlayers = 0;
 uint32_t EightViewMenuPlayers(); // below: the menu pick, or the test pick MKW_TEST_MENU_PLAYERS
 namespace {
 
+// An 8-player switch: its MKW_EIGHT_VIEW* environment variable when set (test runs; "0" is off),
+// else the saved setting (Config.toml [eight_player], the F10 bar's "8 players" menu).
+bool EnvOrSetting(const char* name, bool setting) {
+    const char* v = std::getenv(name);
+    return v != nullptr && *v != 0 ? std::strcmp(v, "0") != 0 : setting;
+}
+
+// The settings apply from the next race: while a race runs in 8-view (g_state.active) each one keeps
+// the value it had when the race was set up. Changing pads or screens mid-race left players 5-8's pads
+// unread, so a reconnect screen opened for them could never close (user playtest Dec 3, 2026).
+bool RaceSetting(bool& kept, bool now);
+
 bool Enabled() {
-    static const bool enabled = [] {
-        const char* text = std::getenv("MKW_EIGHT_VIEW");
-        const bool on = text != nullptr && std::strcmp(text, "0") != 0;
-        if (on) {
-            RT_LOGF("eight-view", "enabled: multiplayer VS races get doubled screens\n");
-        }
-        return on;
-    }();
+    // Spectator screens for 2-4 player races: MKW_EIGHT_VIEW or [eight_player] spectator_screens.
+    static bool s_kept = false;
+    const bool enabled = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW", EightPlayerSettingSpectatorScreens()));
+    static bool s_logged = false;
+    if (enabled && !s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "enabled: multiplayer VS races get doubled screens\n");
+    }
     // The test pick (MKW_TEST_MENU_PLAYERS=5..8) turns the mode on like the menu's 5-8 Players
     // buttons; before, a test boot raced in the plain 4-player split.
     return enabled || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
@@ -125,6 +143,13 @@ struct State {
 };
 State g_state;
 
+bool RaceSetting(bool& kept, bool now) {
+    if (!g_state.active) {
+        kept = now;
+    }
+    return kept;
+}
+
 // The race scenario (mkw/guest_types.h). Scenario() is the typed view; RaceScenario() and PlayerEntry()
 // give the same addresses for the parts not moved onto the typed layer yet
 // (docs/8-player/27-typed-structs.md). RaceScenario() is 0 when the Racedata global isn't a guest pointer.
@@ -134,15 +159,13 @@ uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return mkw::RaceScenar
 
 // settings.modeFlags bit 0x2: teams (team VS, every battle). RacedataScenario::AreTeamsEnabled (USA
 // 0x8052C3C4). With teams the game colours results rows, HUD, balloons and minimap by team.
-// MKW_EIGHT_VIEW_BATTLE=1 (off by default until playtested): offline battle (gameMode 3, Balloon
-// Battle and Coin Runners) gets the 8-player screens too. docs/8-player/24-battle-mode.md.
+// Offline battle (gameMode 3, Balloon Battle and Coin Runners) gets the 8-player screens with the
+// [eight_player] battle setting or MKW_EIGHT_VIEW_BATTLE=1 (off by default until the team menu is done).
+// docs/8-player/24-battle-mode.md.
 constexpr uint32_t kGameModeBattle = 3;
 bool BattleSwitch() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_BATTLE");
-        return v != nullptr && std::strcmp(v, "0") != 0;
-    }();
-    return on;
+    static bool s_kept = false;
+    return RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW_BATTLE", EightPlayerSettingBattle()));
 }
 // The race modes the 8-player screens apply to: VS, and offline battle with the switch.
 bool ModeSupported(uint32_t gameMode) {

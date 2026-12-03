@@ -56,6 +56,12 @@
 // MKW_EXP_SLOW_MS=N busy-waits N ms per drawn frame of the race, to try auto mode on a fast machine;
 // MKW_EXP_SLOW_FROM / MKW_EXP_SLOW_TO (seconds since the game started) limit it to a stretch.
 bool EightViewMenuPicked(); // eight_view_mode.cpp
+
+// The saved 8-player settings, for eight_view_mode.cpp (which doesn't include runtime_config.h).
+bool EightPlayerSettingSpectatorScreens() { return RuntimeConfigFile::EightPlayerSpectatorScreens(); }
+bool EightPlayerSettingSpectatorPads() { return RuntimeConfigFile::EightPlayerSpectatorPads(); }
+bool EightPlayerSettingSixScreen() { return RuntimeConfigFile::EightPlayerSixScreen(); }
+bool EightPlayerSettingBattle() { return RuntimeConfigFile::EightPlayerBattle(); }
 void SetRaceInterpolationOverride(int mode); // settings_overlay.cpp: -1 the user's choice, 0 off, 60 at least 60
 namespace {
 enum class FrameRateMode { Auto, Native60, Interp60, Plain30 };
@@ -107,11 +113,12 @@ FrameRateMode GetFrameRateMode() {
             return mode;
         }
     }
-    static const bool s_eightViewEnv = [] {
-        const char* text = std::getenv("MKW_EIGHT_VIEW");
-        return text != nullptr && std::strcmp(text, "0") != 0;
-    }();
-    return s_eightViewEnv || EightViewMenuPicked() ? FrameRateMode::Auto : FrameRateMode::Plain30;
+    // 8-view races (spectator screens: MKW_EIGHT_VIEW or [eight_player] spectator_screens, or a 5-8
+    // player menu pick) default to auto.
+    const char* text = std::getenv("MKW_EIGHT_VIEW");
+    const bool spectatorScreens = text != nullptr && *text != 0 ? std::strcmp(text, "0") != 0
+                                                                : RuntimeConfigFile::EightPlayerSpectatorScreens();
+    return spectatorScreens || EightViewMenuPicked() ? FrameRateMode::Auto : FrameRateMode::Plain30;
 }
 
 // Retraces per drawn frame the game last set (EGG display +0x8, written only by

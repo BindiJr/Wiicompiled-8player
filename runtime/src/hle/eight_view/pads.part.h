@@ -53,10 +53,9 @@ uint32_t AiHolderFor(uint32_t racer) {
 }
 
 bool PadsForSpectators() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_PADS");
-        return v != nullptr && std::strcmp(v, "0") != 0;
-    }();
+    // MKW_EIGHT_VIEW_PADS or [eight_player] spectator_pads; a 5-8 player menu pick turns them on too.
+    static bool s_kept = false;
+    const bool on = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW_PADS", EightPlayerSettingSpectatorPads()));
     return on || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
 }
 
