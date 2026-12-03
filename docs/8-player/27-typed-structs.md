@@ -82,6 +82,11 @@ while the sections below are moved one at a time.
   races as a CPU" path, and matched too. Frame times: no difference above the machine's noise (two A/B orders
   gave opposite results, ±5 ms, with other sessions' tests running).
   - Step 0: the core's `IsGuestPointer` is `using mkw::IsGuestPointer` (divider.part.h's definition is gone).
+  - Step 2 (core only): `Scenario()` (typed), `RaceScenario()`, `PlayerEntry()`, `TeamsOn()`, `IsLocalRacer()`;
+    `kRacedataPtr`, `kRaceScenario`, `kPlayers`, `kPlayerSize` are gone. `Activate`, `Deactivate`,
+    `AssignSpectatorScreens`, `PickSpectated` and the race-finish/`Kart::Manager` hooks are in `screens.part.h`, which
+    another session was editing; they still use the raw constants (`kScreenCount`, `kPlayerScreen`, `kHudPlayerIds`,
+    `kCupId`, ...). `Settings::kModeFlagTeams` added to the header for `TeamsOn()`.
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 

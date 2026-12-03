@@ -34,18 +34,15 @@ void ClearHudControls();
 
 namespace {
 
-const uint32_t kRacedataPtr = MKW_GADDR(809BD728);
 // Copy of the race screen count written by ScnMgr::InitScn (USA 0x808B0540). It has no entry in
 // guest_versions.inc, so derive it from its neighbour: the GameScreen vtable (PAL 0x808B4C20,
 // USA 0x808B0570) sits 0x30 above it. ClipInfoMgr_Update checks the value before trusting it.
 const uint32_t kGlobalScreenCount = MKW_GADDR(808B4C20) - 0x30u;
 
-// Race scenario (Racedata+0x20) layout.
-constexpr uint32_t kRaceScenario = 0x20;
+// Race scenario (Racedata+0x20) fields still read raw by parts not yet on mkw/guest_types.h
+// (docs/8-player/27-typed-structs.md).
 constexpr uint32_t kScreenCount = 0x5;      // u8, also read as Racedata+0x25
 constexpr uint32_t kLocalCount = 0x6;       // u8
-constexpr uint32_t kPlayers = 0x8;
-constexpr uint32_t kPlayerSize = 0xF0;
 constexpr uint32_t kPlayerScreen = 0x5;     // s8, -1 when the racer has no screen
 constexpr uint32_t kPlayerType = 0x10;      // u32: 0 local, 1 CPU, 5 none
 constexpr uint32_t kGameMode = 0xB48 + 0x8; // settings.gameMode
@@ -133,12 +130,14 @@ struct State {
 };
 State g_state;
 
-uint32_t Racedata() { return Memory::Read32(kRacedataPtr); }
-uint32_t RaceScenario() {
-    const uint32_t racedata = Racedata();
-    return racedata == 0 ? 0 : racedata + kRaceScenario;
-}
-uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return scenario + kPlayers + index * kPlayerSize; }
+// The race scenario (mkw/guest_types.h). Scenario() is the typed view; Racedata(), RaceScenario() and
+// PlayerEntry() give the same addresses for the parts not moved onto the typed layer yet
+// (docs/8-player/27-typed-structs.md). Racedata() and RaceScenario() are 0 when the global isn't a
+// guest pointer.
+mkw::RaceScenario Scenario() { return mkw::Racedata::Get().Race(); }
+uint32_t Racedata() { return mkw::Racedata::Get().Address(); }
+uint32_t RaceScenario() { return Scenario().Address(); }
+uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return mkw::RaceScenario(scenario).Player(index).Address(); }
 
 // settings.modeFlags bit 0x2: teams (team VS, every battle). RacedataScenario::AreTeamsEnabled (USA
 // 0x8052C3C4). With teams the game colours results rows, HUD, balloons and minimap by team.
@@ -158,14 +157,13 @@ bool ModeSupported(uint32_t gameMode) {
 }
 
 bool TeamsOn() {
-    const uint32_t scenario = RaceScenario();
-    return scenario != 0 && (Memory::Read32(scenario + 0xB48 + 0x28) & 0x2u) != 0;
+    const mkw::RaceScenario scenario = Scenario();
+    return scenario.Valid() && scenario.Settings().ModeFlags().Has(mkw::Settings::kModeFlagTeams);
 }
 
 bool IsLocalRacer(uint32_t index) {
-    const uint32_t scenario = RaceScenario();
-    return scenario != 0 && index < kPlayerCount &&
-           Memory::Read32(PlayerEntry(scenario, index) + kPlayerType) == kTypeLocal;
+    const mkw::RaceScenario scenario = Scenario();
+    return scenario.Valid() && index < kPlayerCount && scenario.Player(index).IsLocal();
 }
 
 using mkw::IsGuestPointer; // MEM1 or MEM2 (mkw/guest_types.h)
