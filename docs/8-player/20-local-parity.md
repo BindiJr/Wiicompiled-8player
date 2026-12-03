@@ -54,7 +54,7 @@ through the `+0 → +4` chain); fields derived from "local" at build and read la
 `CharacterActor +1786`, `Effects::Player +297`, `Item::Player +25`); and calls through vtables. The derived fields are
 set by the game itself now, so their readers see what a human player's would. The test runs below are the backstop.
 
-## What was fixed (with the switch on)
+## What was fixed (racers 5–8 built as local)
 
 | Problem | Function | Fix | Checked |
 |---|---|---|---|
@@ -71,8 +71,7 @@ set by the game itself now, so their readers see what a human player's would. Th
 | `InputManager_Update`'s after-the-build flip: type → local, kart flags 0x1 → 0x2, the voice fix (`CharacterActor +1786/+1773/+1785`, finish lines `+320..+328`) and audio stage 2 (`EightViewAudioRacerBecameLocal`: `KartActor +179/+224/+96`) | `Kart::Status::__ct` sets the local bit. `CharacterActor::Link` (from `DriverController::Init`, after the screens are restored) sets `+1786 = 1`, `+1773` = 4–7 and `+1785 = 0`, and fills the finish lines. `KartActor::Link` sets `+179` = 4–7 and `+224 = 1` | test runs below: racers 5–8 show `+1786 1`, `+1773 4..7`, filled finish lines, and `+1785` 0 → 1 after the finish (the line started) |
 | `Audio_RaceRSARPlayer_LoadCharacterGroups_80716170` (extra character banks for racers 5–8) removed Dec 3, 2026 (it only ran with the switch off) | the race scene loads the banks again after the menu route's restart, with racers 5–8 already local | menu route with the wrapper off (`MKW_EIGHT_VIEW_PADS_VOICE=0`): all four finish lines started |
 
-`EightViewAudioRacerBecameLocal` (in `eight_view_audio.cpp`) has no caller left; delete it when that file is next
-edited. The env switches `MKW_EIGHT_VIEW_PADS_LOCAL` and `MKW_EIGHT_VIEW_PADS_KARTLOCAL` are gone with the flip.
+`EightViewAudioRacerBecameLocal` (in `eight_view_audio.cpp`), left without a caller, has since been deleted. The env switches `MKW_EIGHT_VIEW_PADS_LOCAL` and `MKW_EIGHT_VIEW_PADS_KARTLOCAL` are gone with the flip.
 
 **Kept on purpose:**
 - `AssignSpectatorScreens`: still the screen assignment (called from `Activate` now; from the camera manager in the
