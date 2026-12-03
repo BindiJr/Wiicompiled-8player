@@ -425,7 +425,9 @@ void EightViewPicksSetShared(const std::array<uint32_t, 4>& characters, const st
 // After each SectionPad::Update (boot_race.cpp): during the round, slots 0..N-5 are pads 5-8's, as
 // the reconnect code writes slot 4 for races: their holder, their id as current id, and as new id only
 // while the pad is there (a missing pad gets the game's reconnect screen).
+void EightViewMenuTitlePress(); // eight_view_menu.cpp: any controller can press A on the title screen
 void EightViewPicksAfterSectionPadUpdate(uint32_t sectionPad) {
+    EightViewMenuTitlePress();
     if (!g_round.active || sectionPad != g_round.sectionPad) {
         return;
     }
