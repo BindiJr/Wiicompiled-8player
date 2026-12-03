@@ -278,9 +278,10 @@ uint32_t g_audioSpectatorOnly = 0;
 //
 // With 8 screens the engine runs twice: once for listeners 0-3 (screens 0-3), once with the list
 // pointed at the extra listeners and RaceMgr's per-slot positions (read for the pan and Doppler)
-// swapped for the spectator cameras' (screens 4-7). The 8 results are folded into two outputs: left
-// (screens in columns 1-2: volumes summed, capped at 1, pitch and the other fields from the loudest)
-// and right (columns 3-4). The other two outputs are silenced. Every listener is heard and the
+// swapped for the spectator cameras' (screens 4-7). The 8 results are folded into two outputs, left
+// and right: each screen adds to both by its column's pan (outer columns one side only, 4x2's inner
+// columns 60% to the far side, 3x2's middle column both), volumes summed and capped at 1, pitch and
+// the other fields from the loudest. The other two outputs are silenced. Every listener is heard and the
 // engine never sees more than four.
 extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[4];
@@ -341,15 +342,20 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
         const auto& pass = screen < 4 ? passA : passB;
         const float volume = std::max(0.0f, asFloat(outWord(pass, screen & 3u, 0)));
-        // By grid column: left half left, right half right; 3x2's middle column is heard on both.
-        const int columnSide = ColumnSide(screen);
+        // By grid column, as the screen's own 2D sounds are panned (ColumnPan: 4x2 -1, -0.4, +0.4, +1;
+        // 3x2 -1, 0, +1), as a balance: the near side at full volume, the far side at 1 - |pan|. So
+        // the outer columns are heard on their side only, 4x2's inner columns mostly on theirs, and
+        // 3x2's middle column on both.
+        const float pan = ColumnPan(screen);
+        const float gain[2] = {std::min(1.0f, 1.0f - pan), std::min(1.0f, 1.0f + pan)};
         for (uint32_t side = 0; side < 2; ++side) {
-            if ((side == 0 && columnSide > 0) || (side == 1 && columnSide < 0)) {
-                continue;
+            if (gain[side] <= 0.0f) {
+                continue; // an outer column on the other side
             }
-            sum[side] += volume;
-            if (volume > loudest[side]) {
-                loudest[side] = volume;
+            const float v = volume * gain[side];
+            sum[side] += v;
+            if (v > loudest[side]) {
+                loudest[side] = v;
                 loudestScreen[side] = static_cast<int>(screen);
             }
         }
