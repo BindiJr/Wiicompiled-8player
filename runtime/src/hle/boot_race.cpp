@@ -32,6 +32,14 @@ constexpr uint32_t kGlobalContextOffset = 0x98;      // SectionMgr -> GlobalCont
 constexpr uint32_t kGlobalContextLocalPlayers = 0x124; // u32, set by the multiplayer menus
 constexpr uint32_t kFirstGcnControllerId = 0x124;
 constexpr uint32_t kSectionP1Vs = 0x20;
+// Race sections (the game's own map, Pages::Wipe::OnInit USA 0x8064E9F8 and
+// GPVSLeaderboardUpdate::GetNextPage USA 0x8085A2E4): 0x20-0x23 VS for 1-4 players, 0x24-0x27 team VS
+// for 1-4 players. After a team VS race the game shows the team totals (TeamVSLeaderboardTotal, page
+// 0x32), whose CtrlRaceResultTeam lists each team's racers in 6 slots (+0x174, 20 bytes each). A team
+// with 7 or more racers overruns them into the first row control (+0x1F0) and wipes its vtable: the
+// game then jumps to address 0 in ControlGroup::InitControls when the page activates.
+constexpr uint32_t kSectionFirstTeamVs = 0x24;
+constexpr uint32_t kSectionLastTeamVs = 0x27;
 
 enum : uint32_t { kPlayerRealLocal = 0, kPlayerCpu = 1 };
 enum : uint32_t { kGameModeVs = 1, kGameModeBattle = 3, kCc50 = 0, kCc150 = 2, kCpuHard = 2, kItemsBalanced = 0 };
@@ -63,6 +71,24 @@ bool g_cpuDriven = false;
 uint32_t g_localPlayers = 1; // --race-players=N: racers 0..N-1 are local (CPU driven)
 bool g_humanFirst = false;    // --race-human: racer 0 keeps the controller, the other locals are CPU driven
 int g_battle = -1;            // --race-battle=balloon|coin: 0 Balloon Battle, 1 Coin Runners; -1 VS
+
+// The section the boot races in: 1-player VS, or MKW_BOOT_SECTION (hex), a developer override for
+// the multiplayer sections.
+uint32_t BootSection() {
+    static const uint32_t section = [] {
+        const char* text = std::getenv("MKW_BOOT_SECTION");
+        return text != nullptr ? static_cast<uint32_t>(std::strtoul(text, nullptr, 16)) : kSectionP1Vs;
+    }();
+    return section;
+}
+
+// A team race: battle, or VS booted into a team VS section. Teams alternate blue/red (6 each), as the
+// team menu's CPU balance leaves them. With teams off and every racer on team 0, the team totals page
+// crashed after the race (see kSectionFirstTeamVs).
+bool BootTeams() {
+    const uint32_t section = BootSection();
+    return g_battle >= 0 || (section >= kSectionFirstTeamVs && section <= kSectionLastTeamVs);
+}
 
 // Guest pointers: MEM1 or MEM2 (mkw/guest_types.h; this file checked MEM1 only before Dec 3, 2026).
 bool IsRam(uint32_t p) { return mkw::IsGuestPointer(p); }
@@ -144,8 +170,9 @@ void SetUpMenuScenario(uint32_t course) {
         player.KartId().Set(kRacers[i].kart + (s_bikes ? 0x12u : 0u));
         player.CharacterId().Set(kRacers[i].character);
         player.PlayerType().Set(i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
-        // Battle is always a team battle: alternate red/blue, as the team menu's CPU balance does.
-        player.Team().Set(g_battle >= 0 ? i % 2 : 0);
+        // Battle is always a team battle (team VS too when booted into a team VS section): alternate
+        // blue/red, as the team menu's CPU balance does.
+        player.Team().Set(BootTeams() ? i % 2 : 0);
     }
     const mkw::Settings settings = scenario.Settings();
     settings.CourseId().Set(course);
@@ -159,7 +186,7 @@ void SetUpMenuScenario(uint32_t course) {
     settings.ItemMode().Set(kItemsBalanced);
     settings.RaceNumber().Set(0);
     settings.LapCount().Set(3);
-    settings.ModeFlags().Set(battle ? kModeFlagTeams : 0u);
+    settings.ModeFlags().Set(BootTeams() ? kModeFlagTeams : 0u);
 }
 
 // Input::Manager: real controller holders at +4 (236 bytes each), GameCube controllers at +0x3BA0
@@ -296,11 +323,11 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
     RT_LOGF("boot-race", "booting into %s with %u local racer(s) on course 0x%02X%s\n",
             g_battle < 0 ? "VS" : g_battle == 0 ? "Balloon Battle" : "Coin Runners", g_localPlayers, *g_course,
             !g_cpuDriven ? "" : g_humanFirst ? " (racer 1 on the controller, the rest CPU driven)" : " (CPU driven)");
-    uint32_t section = kSectionP1Vs;
-    // Developer override for finding other race sections (e.g. the multiplayer VS ones).
-    if (const char* text = std::getenv("MKW_BOOT_SECTION"); text != nullptr) {
-        section = static_cast<uint32_t>(std::strtoul(text, nullptr, 16));
-        RT_LOGF("boot-race", "boot section overridden to 0x%02X\n", section);
+    const uint32_t section = BootSection();
+    if (std::getenv("MKW_BOOT_SECTION") != nullptr) {
+        RT_LOGF("boot-race", "boot section overridden to 0x%02X%s\n", section,
+                g_battle < 0 && BootTeams() ? " (team VS: teams on, racers alternate blue/red; 0x23 is 4-player VS)"
+                                            : "");
     }
     ctx->gpr[3] = section;
 }
