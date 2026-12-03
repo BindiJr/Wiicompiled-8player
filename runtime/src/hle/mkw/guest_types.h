@@ -251,6 +251,7 @@ public:
 
     // Values (plain constants: an enum named GameMode would clash with the GameMode() accessor).
     static constexpr uint32_t kGameModeVs = 1;    // eight_view_mode.cpp / boot_race.cpp kGameModeVs
+    static constexpr uint32_t kModeFlagTeams = 0x2; // ModeFlags bit: teams (RacedataScenario::AreTeamsEnabled)
     static constexpr uint32_t kCc150 = 2;         // boot_race.cpp kCc150 (EngineClass)
     static constexpr uint32_t kCpuHard = 2;       // boot_race.cpp kCpuHard (CpuMode)
     static constexpr uint32_t kItemsBalanced = 0; // boot_race.cpp kItemsBalanced (ItemMode)
