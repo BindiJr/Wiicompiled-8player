@@ -108,17 +108,16 @@ void ShowSpectatorFinish(CpuContext* ctx) {
         g_spectatorFinishShown = {};
         return;
     }
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-    if (!IsGuestPointer(players)) {
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    if (raceinfo.PlayersArray() == 0) {
         return;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount && i < g_spectatorFinishShown.size(); ++i) {
         if (IsTvIndex(i)) {
             continue; // no HUD on a TV screen
         }
-        const uint32_t info = Memory::Read32(players + g_state.spectated[i] * 4);
-        const bool finished = IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) != 0;
+        const mkw::RaceinfoPlayer info = raceinfo.Player(g_state.spectated[i]);
+        const bool finished = info.Valid() && info.Finished();
         if (!finished) {
             g_spectatorFinishShown[i] = false;
             continue;
@@ -156,23 +155,22 @@ float EightViewColumnPan(uint32_t screen) {
     return ColumnPan(screen);
 }
 
-// Whether every spectated racer has finished (Raceinfo +0xC players, +0x38 flag 0x2), for the race
+// Whether every spectated racer has finished (RaceinfoPlayer::Finished), for the race
 // end check (GMDataVS::CanRaceEnd in boot_race.cpp). True when not in 8-view.
 bool EightViewSpectatorsFinished() {
     if (!g_state.active || !g_state.assigned || g_state.spectatedCount == 0) {
         return true;
     }
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-    if (!IsGuestPointer(players)) {
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    if (raceinfo.PlayersArray() == 0) {
         return true;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
         if (IsTvIndex(i)) {
             continue; // a TV screen's racer is a CPU: the race doesn't wait for it
         }
-        const uint32_t info = Memory::Read32(players + g_state.spectated[i] * 4);
-        if (IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) == 0) {
+        const mkw::RaceinfoPlayer info = raceinfo.Player(g_state.spectated[i]);
+        if (info.Valid() && !info.Finished()) {
             return false;
         }
     }

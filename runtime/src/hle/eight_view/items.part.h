@@ -396,20 +396,19 @@ bool EightViewEndRaceRequested() {
 // still racing and as solo otherwise. Kept at the number of local racers still racing, at most 4.
 namespace {
 void KeepAudioPlayersRacing() {
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-    if (!IsGuestPointer(g_audioRaceMgr) || !IsGuestPointer(players)) {
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    if (!IsGuestPointer(g_audioRaceMgr) || raceinfo.PlayersArray() == 0) {
         return;
     }
     uint32_t locals = 0;
     uint32_t racing = 0;
     for (uint32_t r = 0; r < kPlayerCount; ++r) {
-        const uint32_t info = Memory::Read32(players + r * 4);
-        if (!IsLocalRacer(r) || !IsGuestPointer(info)) {
+        const mkw::RaceinfoPlayer info = raceinfo.Player(r);
+        if (!IsLocalRacer(r) || !info.Valid()) {
             continue;
         }
         ++locals;
-        racing += (Memory::Read32(info + 0x38) & 0x2u) == 0 ? 1u : 0u;
+        racing += info.Finished() ? 0u : 1u;
     }
     if (locals > 4) {
         Memory::Write8(g_audioRaceMgr + 41, static_cast<uint8_t>(std::min(racing, 4u)));
