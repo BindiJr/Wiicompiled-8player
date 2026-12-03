@@ -271,6 +271,101 @@ Rewrite nw4r::g3d's drawing path natively, piece by piece. It reads the game's o
 
 **Use the decompiled source as a reference, not as code to ship.** Decompiled Nintendo code is a licensing grey area, and it can't run as-is anyway: it assumes 32-bit big-endian pointers, while here the data lives in guest memory.
 
+### Step 1 started: native material loaders (Dec 3, 2026)
+
+**Approach.** `nw4r::g3d::detail::LoadMaterial` (USA `0x80064A90`, ~1,500 lines of translated code) calls about a dozen `G3DState::LoadRes*` loaders. Rather than replace `LoadMaterial` in one piece, its loaders become native one at a time: `LoadMaterial` stays translated and calls whichever loaders are native. Each new one gets the same check mode, so the method scales to the heavy ones. Behaviour was read from the translated code; the decompilation was used only for names.
+
+**Infrastructure: a GX recorder** (`gx_record.h`, removed with the loaders, see below). The loaders reach the GX layer through gather-pipe writes (`GX_HLE_FIFO_Write8/16/32/Float`, `GX_HLE_FIFO_WriteBurst`), `GXCallDisplayList`, and a few setters. While a recording is open on the game thread, each of those appends an entry (FIFO data byte by byte, so equal bytes compare equal however they were split into writes):
+- *Record*: append and emit as usual, for what the original sends.
+- *Capture*: append and don't emit, for what a native version would send, without sending it.
+
+**Native so far** (`g3d_native_material.cpp`, `MKW_G3D_NATIVE_MATERIAL=1`, off by default and since removed, see below; USA build only, other regions keep the translated loaders):
+
+| Loader | What it does |
+| --- | --- |
+| `G3DState::LoadResMatPix` (PAL `0x80062860`) | If the cached pixel state is pending (`G3DState` +8: bit 2 set, low bits == 2): two BP writes built from `G3DState` bytes +0..+3 and a small-data table, then flag bit 0. Clears the small-data "sync" byte and calls the material's 32-byte display list, through `GXCallDisplayList` if the byte was set, else as an inline call-list command |
+| `G3DState::LoadResMatTevColor` (PAL `0x80062910`) | The same with the 128-byte TEV colour display list |
+| `G3DState::LoadResMatMisc` (PAL `0x80062050`) | Compares the material's z-compare location with a small-data cache; on a change updates it, calls `GXSetZCompLoc` and sets the sync byte |
+| `G3DState::LoadResMatChan` (PAL `0x80062C50`, added Dec 3 afternoon) | The two lighting channels as XF writes: ambient and material colours (channel 0's material colour multiplied by a per-model colour scale with the game's own single-precision rounding: int-to-double bias, `fmuls`, `fadds`, `fctiwz`, constants read from `r2`-relative data), the channel controls with the light masks inserted, zeroed channel-1 controls when there's one channel, and the pending GenMode flush (BP GenMode plus XF channel and texgen counts). One of the two heavy loaders (1,291 lines translated, ~0.22 ms per frame at 8P) |
+
+All four are in the indirect-dispatch table, so adding each needed a full LocalBuild (done Dec 3).
+
+**Still translated (fall back by construction):** `LoadResGenMode`, `LoadResTev`, `LoadResMatIndMtxAndScale` (both), `LoadResMatTexCoordGen`, `LoadResTexSrt` (927 lines, 7 calls into matrix code), `LoadResTexObj`, `LoadResTlutObj`, and `LoadMaterial`'s own orchestration.
+
+**Check mode** (`MKW_G3D_NATIVE_MATERIAL=check`): for every call, the native loader runs first with its GX output captured and its guest-memory writes collected (not applied). Then the original runs with its GX output recorded. The two streams must be equal, and guest memory after the original must equal the state before plus the native writes. That's checked over the whole `G3DState` block (0x100 bytes) and a 96-byte small-data window holding the sync byte and the misc cache. `r3` must also match. First mismatches are logged with the first differing word.
+- The first run caught a real bug: `LoadResMatPix` mismatched on 1–3% of calls (the native version skipped the two BP writes). The pending test was inverted, bit 2 clear instead of set. `LoadResMatTevColor` had the same code but matched because `LoadResMatPix` always runs before it and sets bit 0, so neither version entered that block there.
+- After the fix: **0 mismatches** in every run:
+
+| Run (check mode) | Calls per loader | Mismatches |
+| --- | --- | --- |
+| 8P Luigi Circuit | 2.6 M | 0 |
+| 8P Rainbow Road | 1.4 M | 0 |
+| 8P Grumble Volcano | 4.85 M | 0 |
+| Native 4P Luigi Circuit | 3.45 M | 0 |
+
+With `LoadResMatChan` added (all four loaders checked together, PGO build):
+
+| Run (check mode) | Calls per loader | Mismatches |
+| --- | --- | --- |
+| 8P Luigi Circuit | 2.6 M | 0 |
+| 8P Rainbow Road | 1.15 M | 0 |
+| 8P Grumble Volcano | 3.6 M | 0 |
+| Native 4P Luigi Circuit | 3.25 M | 0 |
+
+**Behaviour:** `MKW_RACE_DETERMINISTIC=1 MKW_RACE_TRACE=1`, 8P, switch off vs on: **traces identical**, all 12 racers' place and progress, over all 96 race seconds (three loaders). With `LoadResMatChan` too: identical over the 43 seconds both runs reached (another session's build slowed the native run).
+
+**Speed** (`Bench-Race.ps1`, 8P at 60 fps, PGO build, 2 interleaved undisturbed runs each, ms per frame):
+
+| | Off | Native |
+| --- | --- | --- |
+| Game thread busy | 9.79 | 10.00 (runs: 9.69, 10.30) |
+| Idle (VI wait) | 5.64 | 5.45 |
+| fps | 60.0 | 59.9 |
+
+No measurable gain: the difference is within run-to-run spread. That was expected, since these three loaders are small and their cost was mostly the call itself. The gain in step 1 has to come from `LoadResTexSrt`, `LoadResMatChan` and `LoadResTev`, now that the harness exists. One caveat for later: the native loaders are built without the PGO profile's knowledge of them (it was trained before they existed), while the translated ones they replace were profiled; retrain after the big loaders are native.
+
+**Speed with `LoadResMatChan` native too** (3 interleaved runs each, quiet, PGO build, ms per frame): off busy 9.92 / idle 5.57; native busy 10.00 / idle 5.49. Still no gain, though `LoadResMatChan` was ~0.22 ms of the profile.
+
+**What this says about phase 5:** the translated code is already compiled C++ (with PGO), so rewriting a loader's logic natively doesn't make it meaningfully faster. A loader's cost is mostly its GX output: every byte goes through `GX_HLE_FIFO_Write*` → the runtime's FIFO recording for the worker → the worker's FIFO parser → aurora. A native loader makes exactly the same calls. The gain phase 5 promised ("talks to aurora directly, skipping both the translated code and the GX command recording") comes from **skipping the GX encoding and decoding**, not from replacing the translated logic. So the next step should change what a loader emits, not only who runs it:
+- **Option A, batched writes:** a native loader builds its whole XF/BP output in one buffer and sends it as one `GX_HLE_FIFO_WriteBurst` (one call instead of ~40 for `LoadResMatChan`). Small change, same bytes; the check mode still applies because the recorder compares bytes. Saves the per-call overhead only.
+- **Option B, state, not commands:** a native material path that sets aurora's state directly (TEV, channels, texture matrices) and tells the worker's state mirror, skipping the XF/BP encoding and the worker's FIFO parsing. This is the real phase 5 and needs a different check (compare the worker/aurora state after the material, not the byte stream).
+- Before either: measure where `LoadResMatChan`'s ~0.22 ms actually goes (the guest code itself vs `GX_HLE_FIFO_Write*` and below), using the link-map sampler (17-performance.md), to size A against B.
+
+**Where the material time goes (measured Dec 3, 8P at 60 fps, quiet machine).** The sampler now has `MKW_PERF_SAMPLE_FOCUS=<name>[,...]`, which splits a function's inclusive time by its direct callee ([perf_sampler.cpp](../../runtime/src/perf_sampler.cpp)). Runtime functions are named from a link-map relink, as in 17-performance.md. `LoadMaterial` is **1.22 ms per frame**; its own code is only 0.06 ms:
+
+| `LoadMaterial` callee | ms/frame | Of which GX output | Of which game logic |
+| --- | --- | --- | --- |
+| `LoadResMatChan` | 0.26 | 69% (FIFO writes, 0.16 ms) | 31% |
+| `LoadResTexSrt` | 0.25 | ~13% (`GXLoadTexMtxImm`) | 55% own code + matrix helpers (`PSMTXConcat`, …) |
+| `LoadResTev` | 0.15 | 89% (`ResTev::CallDisplayList` 0.085 ms + FIFO 0.045 ms) | 11% |
+| `LoadResMatTevColor`, `LoadResMatPix`, `LoadResMatMisc` | 0.25 together | mostly their display-list calls | small |
+| `LoadResMatTexCoordGen` | 0.08 | | |
+| `LoadResTexObj` | 0.08 | 48% (`GXLoadTexObj`) | 52% |
+| `LoadResTlutObj`, `LoadFog`, others | ~0.07 | | |
+
+So about half of `LoadMaterial` is the GX layer (gather-pipe writes, display-list calls, GX hooks), and only ~0.35–0.4 ms is game logic that a native rewrite could speed up.
+
+**The bigger find: the gather-pipe write itself.** On the game thread, `GX_HLE_FIFO_Write32` alone is **0.72 ms per frame** of its own time at 8P (plus `Write8` 0.11, `WriteFloat` 0.05, `Write16` 0.03), across all game code: materials, particles, immediate-mode drawing. It's the most expensive runtime function on the game thread. Every 1–4 byte write goes through a thread-local recorder check, `ShouldDefer` (an atomic and two thread-locals), an out-of-line `EnsureAuroraFrameForFifo`, an out-of-line `GxVtxShadow::OnFifoWrite`, and an out-of-line `GxWorker::FifoWrite` that grows a `std::vector` by 5 bytes (zero-filling them), copies the value and checks the flush size ([gx_stubs.cpp](../../runtime/src/hle/gx/gx_stubs.cpp), [gx_worker.cpp](../../runtime/src/hle/gx/gx_worker.cpp)).
+
+**Revised plan, by expected gain:**
+- **Option C (new, first): make the gather-pipe write cheap.** One fast path: a single check for "recording for the worker, nothing special active", then append straight into a preallocated buffer (pointer bump, no `vector::resize`, no zero-fill), with the frame-begin and vertex-copy checks reduced to inline flag tests. Exact by construction: the same bytes with the same size tags reach the worker. Expected: a good part of the ~0.9 ms per frame at 8P, in every mode and every player count.
+- Option A (batched writes per loader) mostly falls out of C: a burst of 40 small writes costs little once each write is a pointer bump.
+- Option B (native material path setting aurora state directly) remains the large structural gain, but is weeks of work; a native rewrite of the remaining loaders' logic alone would win at most ~0.35 ms.
+
+**Option C tried (Dec 3): a cheap gather-pipe write.** [gx_stubs.cpp](../../runtime/src/hle/gx/gx_stubs.cpp) / [gx_worker.h](../../runtime/include/gx_worker.h), `MKW_GX_FIFO_FAST` (on; `0` = the old path):
+- The worker's pending FIFO bytes are a preallocated 64 KiB buffer with a cursor instead of a growing `std::vector` (same tag + value layout, same 8 KiB flush threshold; a burst larger than the buffer gets a record of its own after flushing what's buffered).
+- The common case is inline: append is a bounds check and a pointer bump, `EnsureAuroraFrameForFifo` is called only while no frame is active (the only time it does anything), and the vertex-state copy's FIFO hook only while the copy is valid (`GxVtxShadow::g_copyValid`, set where the copy is filled or dropped; the hook is a no-op otherwise).
+- **Exact:** the worker gets the same bytes. Checked with the vertex-copy check mode (3.2 M queries, 0 mismatches, which exercises the gated hook) and `MKW_RACE_DETERMINISTIC` traces, old vs fast: identical over 94 s.
+- **Speed** (8P at 60 fps, 3 interleaved runs each, quiet, ms per frame): old busy 10.45 / end-of-frame wait 0.87 / idle 5.24 / GX worker 6.52; fast busy 10.48 / 0.69 / **5.37** / 6.32. The game thread's own time didn't drop; idle rose ~0.13 ms, within run-to-run spread.
+- **So the 0.72 ms the sampler put in `GX_HLE_FIFO_Write32` was not the checks and the vector growth.** It's most likely the irreducible part: hundreds of thousands of calls out of translated code per second, the stores into the buffer, and sampling skid around the atomic load (a suspended thread's instruction pointer tends to land just after a costly instruction). Lesson: a sampler's "self" time in a tiny hot function overstates what a rewrite of that function can win. Confirm with an A/B before building on it.
+- Kept on: exact, slightly helpful, and the kill switch restores the old path.
+
+**Where that leaves phase 5:** the cheap levers are spent. Translated logic is already fast, and per-write overhead is already small. What remains is the volume: the game emits its GX state as hundreds of thousands of tiny writes per frame at 8P. Only option B (a native material and draw path that sets aurora's state directly, instead of emitting and then re-parsing GX commands) removes that volume. It's the weeks-long piece, best started with `LoadResTev`, where display-list calls are 89% of the time.
+
+**Removed from the tree (Dec 3, 2026).** The native loaders and the GX recorder were exact but gave no measurable gain, so they're no longer in the sources: unused off-by-default code is only upkeep. None of it was ever committed, so it's kept outside the repository in the shared session notes (`archived-g3d-native-material/`: `g3d_native_material.cpp`, `gx_record.h`, and a patch with the recorder's hooks in `gx_stubs.cpp`, `gx_fifo.cpp`, `gx_dl.cpp` and `gx_pixel.cpp`). Option B would start from them. Putting the loader hooks back needs a full LocalBuild (dispatch-table functions).
+
+**If phase 5 is picked up again, next in order:** `LoadResTexSrt` (the other heavy one, ~0.25 ms at 8P; its 7 calls into matrix code need to be native or called through), `LoadResTev` (~0.16 ms), `LoadResTexObj` (~0.11 ms), then the small ones (`LoadResMatTexCoordGen`, `LoadResGenMode`: no GX output, only `G3DState` writes, so widen the compared memory to its fields). Each new setter a native version calls needs a recorder entry first (as `GXSetZCompLoc` has).
+
 ## Phase 6: build on native g3d (weeks)
 
 Two ways to stop paying for 8 screens, and they combine:

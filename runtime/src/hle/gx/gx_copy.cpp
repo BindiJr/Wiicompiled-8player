@@ -75,7 +75,7 @@ void RememberEfbCopyDestination(uint32_t addr, uint32_t size) {
 
 } // namespace
 
-// MKW_GX_COPYTEX_DEFER (perf experiment, off by default): GXCopyTex is recorded for the GX worker
+// MKW_GX_COPYTEX_DEFER (on by default since Dec 3, 2026): GXCopyTex is recorded for the GX worker
 // in queue order instead of syncing with it and running on the game thread.
 //   0        sync and copy on the game thread (the default until Dec 2, 2026)
 //   unset/1  record the copy for the worker (default; docs/8-player/25-performance-roadmap.md). The destination is registered on the game thread at
