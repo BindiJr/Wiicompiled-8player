@@ -22,6 +22,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -62,13 +63,8 @@ constexpr uint32_t kScreenX = 0x40;
 constexpr uint32_t kScreenY = 0x44;
 constexpr uint32_t kScreenFlags = 0x34;
 
-// ClipInfoMgr: +0x10 ClipInfo pool (0x24 bytes each), +0x18 used count; per-screen flags u8[4] at +0x20.
-constexpr uint32_t kClipPool = 0x10;
-constexpr uint32_t kClipUsed = 0x18;
+// ClipInfo size (mkw::ClipInfo::kSize), still read raw by tv_director.part.h.
 constexpr uint32_t kClipStride = 0x24;
-constexpr uint32_t kClipFlags = 0x20;
-constexpr uint32_t kClipMaxEntries = 512;
-constexpr uint32_t kClipFlagCulled = 0x01;
 
 // ModelDirector main screen mask: bit (16 + screen) in the u32 at +4.
 constexpr uint32_t kModelScreenMask = 0x4;
@@ -129,12 +125,10 @@ struct State {
 };
 State g_state;
 
-// The race scenario (mkw/guest_types.h). Scenario() is the typed view; Racedata(), RaceScenario() and
-// PlayerEntry() give the same addresses for the parts not moved onto the typed layer yet
-// (docs/8-player/27-typed-structs.md). Racedata() and RaceScenario() are 0 when the global isn't a
-// guest pointer.
+// The race scenario (mkw/guest_types.h). Scenario() is the typed view; RaceScenario() and PlayerEntry()
+// give the same addresses for the parts not moved onto the typed layer yet
+// (docs/8-player/27-typed-structs.md). RaceScenario() is 0 when the Racedata global isn't a guest pointer.
 mkw::RaceScenario Scenario() { return mkw::Racedata::Get().Race(); }
-uint32_t Racedata() { return mkw::Racedata::Get().Address(); }
 uint32_t RaceScenario() { return Scenario().Address(); }
 uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return mkw::RaceScenario(scenario).Player(index).Address(); }
 
