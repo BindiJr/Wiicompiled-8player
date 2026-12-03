@@ -73,6 +73,15 @@ while the sections below are moved one at a time.
 - **Step 1 (Dec 3, 2026):** `WithScreenCountCapped` and `WithRealCupId` (`eight_view/screens.part.h`) are
   `mkw::ScopedGuestWrite`s on `RaceScenario::ScreenCount()` and `Settings::CupId()`, so the old value comes back
   even when a guest call inside throws. Headless 8P race: same log as before.
+- **Typed-structs session, Dec 3, 2026 (one commit per step).** Each step was built with the PGO build and
+  checked with the headless race (`MKW_EIGHT_VIEW=1 MKW_EIGHT_VIEW_PADS=1 MKW_EIGHT_VIEW_PADS_CPU=1
+  MKW_EXTRA_PADS_FROM_PORT1=1 MKW_EXP_PAD_HOLD_A=1 --race-players=4 --race-cpu`, ~100 s), with
+  `MKW_RACE_DETERMINISTIC=1 MKW_RACE_TRACE=1` added. The per-second trace of all 12 racers' places and progress
+  matched the step 1 build line for line, as did the other `eight-view`/`boot-race` lines. Steps 5 and 9 were
+  also run without pads 5-8 (no `MKW_EIGHT_VIEW_PADS_CPU`/`MKW_EXTRA_PADS_FROM_PORT1`), the "has no pad; it
+  races as a CPU" path, and matched too. Frame times: no difference above the machine's noise (two A/B orders
+  gave opposite results, ±5 ms, with other sessions' tests running).
+  - Step 0: the core's `IsGuestPointer` is `using mkw::IsGuestPointer` (divider.part.h's definition is gone).
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 

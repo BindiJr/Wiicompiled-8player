@@ -16,10 +16,6 @@ constexpr uint32_t kPaneChildCount = 0x10;
 constexpr uint32_t kPaneChildHead = 0x14; // ut::LinkList sentinel node; a child's node is pane+4
 constexpr uint32_t kPaneName = 0xBC;
 
-bool IsGuestPointer(uint32_t p) {
-    return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
-}
-
 bool PaneTreeHasName(uint32_t pane, const char* name, int depth) {
     if (!IsGuestPointer(pane) || depth > 6) {
         return false;
