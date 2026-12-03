@@ -13,6 +13,7 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 | [7. Profiling](07-profiling.md) | Per-thread frame timing (`MKW_PERF_STATS=2`): why the prototype runs at 30 fps and how much headroom 8 views leave |
 | [8. Eight controllers](08-eight-controllers.md) | Players 5–8 on their own pads; 5–8 Players buttons on the main menu |
 | [10. Race audio inventory](10-audio-inventory.md) | Every per-screen audio structure, what 8-view covers, and a two-bank design |
+| [20. Local parity](20-local-parity.md) | Racers 5–8 built as local players (the default): every game reader of the local/screen state, its status, and what was fixed or retired |
 
 ## Conventions
 
