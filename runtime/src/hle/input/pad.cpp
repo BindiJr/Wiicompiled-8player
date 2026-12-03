@@ -119,6 +119,7 @@ PPC_NATIVE_OVERRIDE(801AF2F0, PAD__Init_HLE, uint32_t, (), ());
 // whether something follows the controller or the screen. Defined with the pads 5-8 code below.
 bool SwapPad1Pad5();
 void SwapPad1WithPad5(PADStatus& port1);
+void PadExtraControlMotor(uint32_t extra, uint32_t command); // players 5-8's motors, below
 
 // Port 1's final status of the last PADRead (after bindings and test scripts), which
 // MKW_EXTRA_PADS_FROM_PORT1 hands players 5-8.
@@ -306,6 +307,17 @@ extern "C" void PAD__ControlMotor_HLE(int32_t chan, uint32_t command)
 {
     if (command == PAD_MOTOR_RUMBLE && !g_rumbleEnabled.load(std::memory_order_relaxed)) {
         command = PAD_MOTOR_STOP;
+    }
+    // Players 5-8's controllers have channels 4-7 (eight_view_mode.cpp keeps them at GCNController
+    // +0x9C), and the game's own rumble code ends here with that channel, as for ports 1-4. aurora only
+    // knows ports 0-3, so channels 4-7 go to players 5-8's pads (docs/8-player/19-rumble.md).
+    if (chan >= 4 && chan < 8) {
+        PadExtraControlMotor(static_cast<uint32_t>(chan - 4), command);
+        return;
+    }
+    if (chan == 0 && SwapPad1Pad5()) {
+        PadExtraControlMotor(4, command); // MKW_EXP_SWAP_PAD1_PAD5: player 1's motor is on pad 5's controller
+        return;
     }
     PADControlMotor(chan, command);
 }
@@ -566,6 +578,83 @@ void SwapPad1WithPad5(PADStatus& port1) {
         return; // keep port 1's own pad while player 5 has none
     }
     BuildStatus(gamepad, port1);
+}
+
+// ---- Players 5-8's motors --------------------------------------------------------------------------
+// PAD::ControlMotor for channels 4-7 (PAD__ControlMotor_HLE): the same command goes to the controller
+// that player drives with (ExtraPadIndex), through aurora's own motor code for that controller
+// (PADControlMotorForIndex: GameCube on/off, intensity, stop handling as for ports 1-4). The
+// controller left running is remembered, so it can be stopped when the pick changes, when vibration
+// is switched off, or when the race ends (PAD_HLE_StopExtraMotors).
+// MKW_EXP_RUMBLE_LOG=1 logs every motor command for channels 4-7 (for headless tests).
+namespace {
+std::mutex g_extraMotorMutex;
+std::array<SDL_Gamepad*, 5> g_extraMotorPad{}; // players 5-8, then [4] = player 1 swapped onto pad 5
+
+// The aurora index of an open controller now (indices shift as controllers come and go), or -1.
+int32_t IndexOfGamepad(SDL_Gamepad* gamepad) {
+    for (u32 i = 0; gamepad != nullptr && i < 64; ++i) {
+        SDL_Gamepad* at = PADGetSDLGamepadForIndex(i);
+        if (at == nullptr) {
+            break;
+        }
+        if (at == gamepad) {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+void StopMotorLocked(size_t slot) {
+    const int32_t index = IndexOfGamepad(g_extraMotorPad[slot]);
+    if (index >= 0) {
+        PADControlMotorForIndex(static_cast<u32>(index), PAD_MOTOR_STOP_HARD);
+    }
+    g_extraMotorPad[slot] = nullptr;
+}
+} // namespace
+
+// extra = 0-3 for players 5-8 (motor channels 4-7); 4 = port 1's motor while MKW_EXP_SWAP_PAD1_PAD5
+// gives player 1 pad 5's controller.
+void PadExtraControlMotor(uint32_t extra, uint32_t command) {
+    if (extra > 4) {
+        return;
+    }
+    int32_t index = -1;
+    if (extra == 4) {
+        index = ExtraPadIndex(0);
+    } else if (extra == 0 && SwapPad1Pad5()) {
+        index = PADGetIndexForPort(0);
+    } else {
+        index = ExtraPadIndex(extra);
+    }
+    SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
+    {
+        std::lock_guard lock(g_extraMotorMutex);
+        if (g_extraMotorPad[extra] != nullptr && g_extraMotorPad[extra] != gamepad) {
+            StopMotorLocked(extra); // the player's controller changed while it was rumbling
+        }
+        if (gamepad != nullptr) {
+            PADControlMotorForIndex(static_cast<u32>(index), command);
+        }
+        g_extraMotorPad[extra] = command == PAD_MOTOR_RUMBLE ? gamepad : nullptr;
+    }
+    static const bool s_log = std::getenv("MKW_EXP_RUMBLE_LOG") != nullptr;
+    if (s_log) {
+        std::fprintf(stderr, "[pad] motor %s %u cmd %u -> controller %d%s\n", extra == 4 ? "port" : "player",
+                     extra == 4 ? 1u : extra + 5u, command, index, gamepad != nullptr ? "" : " (none)");
+    }
+}
+
+// Stops every player 5-8 controller left rumbling (vibration switched off, race over, shutdown).
+extern "C" void PAD_HLE_StopExtraMotors()
+{
+    std::lock_guard lock(g_extraMotorMutex);
+    for (size_t slot = 0; slot < g_extraMotorPad.size(); ++slot) {
+        if (g_extraMotorPad[slot] != nullptr) {
+            StopMotorLocked(slot);
+        }
+    }
 }
 
 // Fills a GameCube status for player 5-8 (extra = 0-3). False (status err set) when no pad is there.

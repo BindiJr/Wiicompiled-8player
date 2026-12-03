@@ -7852,7 +7852,11 @@ extern "C" void LayoutUIControl_SetMessage_8063ddb4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063DDB4, LayoutUIControl_SetMessage_8063ddb4, "LayoutUIControl_SetMessage_8063ddb4");
 
+extern "C" void PAD_HLE_StopExtraMotors(); // pad.cpp
+
 void ClearExtraPads() {
+    // Their holders aren't updated any more, so their rumble can't stop itself (19-rumble.md).
+    PAD_HLE_StopExtraMotors();
     ReturnBorrowedSlot();
     RestoreSwappedGlyph();
     g_extraPads = {};
