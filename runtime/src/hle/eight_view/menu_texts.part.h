@@ -150,8 +150,16 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     MKW_GUEST_NEXT(80602FE8)(ctx);
     g_buildingConnect = false;
     if (extras == 0) {
+        // A 2-4 player game: no boxes to add, but any controller can join, not just the first four
+        // (PressOrderJoin moves one off ports 1-4 onto a free port when it presses A).
+        const uint32_t count = Memory::Read32(page + 1636);
+        if (count >= 2 && count <= 4) {
+            g_connect.page = page;
+            g_connect.portPlayers = count;
+        }
         return;
     }
+    g_connect.portPlayers = 4;
     g_connect.joined = g_extrasRegistered; // still registered from before, as players 1-4 are
     if (!g_connect.loadSeen || Memory::Read32(page + 1636) != 4) {
         RT_LOGF("eight-view", "menu: connect screen for %u players not built (count %u)%c", 4 + extras,
@@ -207,6 +215,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x80602FE8, RegisteredPads_OnInit_80602fe8, "Register
 // (aurora's PADSetPortForIndex, as F10 does; the controller there loses the port), and the game
 // takes it as the next player; once 1-4 are in, the next presses become players 5, 6, ... (their
 // pad picked as in F10). Both are remembered, so F10 shows the same assignment afterwards.
+// A 2-4 player game gets the same press order for its players (g_connect.portPlayers = the count):
+// with more than four controllers connected, any of them can join, not just the first four.
 namespace {
 constexpr uint32_t kSectionPadSlotIds = 0x34 + 4; // SectionMgr: SectionPad slot i's current id at + i * 16
 
@@ -264,7 +274,7 @@ void PressOrderJoin() {
         if (isExtra || (port >= 0 && (joinedPorts & (1u << port)) != 0)) {
             continue; // already a player
         }
-        if (filled < 4) {
+        if (filled < g_connect.portPlayers) {
             if (port >= 0) {
                 continue; // on a port: the game takes it as the next player itself
             }
@@ -317,11 +327,14 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80603258)(ctx);
     TestJumpFromConfirmPads(ctx);
-    if (page != g_connect.page || g_connect.extras == 0) {
+    if (page != g_connect.page || g_connect.portPlayers == 0) {
         return;
     }
-    const CpuContext saved = *ctx;
     PressOrderJoin();
+    if (g_connect.extras == 0) {
+        return; // a 2-4 player game: nothing more
+    }
+    const CpuContext saved = *ctx;
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
         PADStatus status{};
         const bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
