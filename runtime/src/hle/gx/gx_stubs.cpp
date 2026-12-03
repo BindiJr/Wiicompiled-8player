@@ -1,6 +1,8 @@
 #include "gx_internal.h"
 #include "runtime_log.h"
 #include "gx_vtx_shadow.h"
+#include <cstring>
+#include <cstdlib>
 
 extern "C" void __GXSetSUTexRegs();
 
@@ -10,6 +12,26 @@ extern "C" void __GXSetSUTexRegs();
 
 static void FifoWrite(u32 val, uint32_t sizeBytes) {
     if (GxWorker::ShouldDefer()) {
+        // MKW_GX_FIFO_FAST (default on; 0 = the old path): the common case inline. The frame-begin
+        // call only does anything while no frame is active, the vertex-state copy's hook only while
+        // the copy is valid, and the append is a pointer bump below the flush threshold; each falls
+        // back to the full call otherwise. The worker receives the same bytes either way.
+        static const bool s_fast = [] {
+            const char* v = std::getenv("MKW_GX_FIFO_FAST");
+            return v == nullptr || std::strcmp(v, "0") != 0;
+        }();
+        if (s_fast) {
+            if (!g_auroraFrameActive.load(std::memory_order_acquire)) {
+                EnsureAuroraFrameForFifo();
+            }
+            if (GxVtxShadow::g_copyValid) {
+                GxVtxShadow::OnFifoWrite(val, sizeBytes);
+            }
+            if (!GxWorker::FifoAppend(val, sizeBytes)) {
+                GxWorker::FifoWrite(val, sizeBytes);
+            }
+            return;
+        }
         EnsureAuroraFrameForFifo();
         GxVtxShadow::OnFifoWrite(val, sizeBytes);
         GxWorker::FifoWrite(val, sizeBytes);

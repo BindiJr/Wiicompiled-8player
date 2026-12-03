@@ -24,6 +24,10 @@
 // hit/miss counts every 200000 queries.
 namespace GxVtxShadow {
 
+// Mirrors whether the copy is valid (set only where the copy itself is filled or dropped). While it's
+// false the FIFO hooks below have nothing to do, so the gather-pipe write path skips calling them.
+inline bool g_copyValid = false;
+
 // Called by the setters on whichever thread they run; they act only on the game thread.
 void OnSetVtxDesc(uint32_t attr, uint32_t type);
 void OnClearVtxDesc();

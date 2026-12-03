@@ -46,6 +46,10 @@ struct ThreadStats {
     std::unordered_map<uint64_t, uint32_t> inclusive; // function begin -> samples with it on the stack
     std::unordered_map<uint64_t, uint32_t> selfNamed; // innermost named frame -> samples
     std::unordered_map<uint64_t, uint32_t> leafUnnamed; // unnamed exe leaf function -> samples
+    // MKW_PERF_SAMPLE_FOCUS: per focus function, samples with it on the stack, split by its direct
+    // callee (key: focus index << 56 ^ callee begin; callee 0 = the focus function's own code).
+    uint32_t focusTotal[8] = {};
+    std::unordered_map<uint64_t, uint32_t> focusCallee;
     std::unordered_map<uint32_t, uint32_t> funcHist;    // MKW_PERF_SAMPLE_FUNC: leaf offset -> samples
     uint64_t funcBegin = 0;
 };
@@ -250,7 +254,70 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
     return count;
 }
 
+// MKW_PERF_SAMPLE_FOCUS=name[,name...]: functions whose registry name contains one of these (e.g.
+// "func_80064A90" for nw4r::g3d::detail::LoadMaterial, or a hook's name) get a breakdown of their
+// inclusive time by direct callee: how much is their own code and how much each function they call.
+std::vector<std::string> g_focusNames;
+std::unordered_map<uint64_t, int> g_focusOf; // function begin -> focus index, or -1
+
+void LoadFocusNames() {
+    static bool loaded = false;
+    if (loaded) {
+        return;
+    }
+    loaded = true;
+    const char* v = std::getenv("MKW_PERF_SAMPLE_FOCUS");
+    if (v == nullptr) {
+        return;
+    }
+    std::string text = v;
+    size_t at = 0;
+    while (at <= text.size() && g_focusNames.size() < 8) {
+        const size_t comma = text.find(',', at);
+        const std::string name = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        if (!name.empty()) {
+            g_focusNames.push_back(name);
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        at = comma + 1;
+    }
+}
+
+int FocusOf(uint64_t begin) {
+    const auto it = g_focusOf.find(begin);
+    if (it != g_focusOf.end()) {
+        return it->second;
+    }
+    int index = -1;
+    const std::string& name = NameOf(begin);
+    for (size_t i = 0; i < g_focusNames.size() && !name.empty(); ++i) {
+        if (name.find(g_focusNames[i]) != std::string::npos) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    g_focusOf.emplace(begin, index);
+    return index;
+}
+
 void Record(ThreadStats& stats, const uint64_t* frames, int count, uint64_t leafRip) {
+    LoadFocusNames();
+    if (!g_focusNames.empty()) {
+        bool seen[8] = {};
+        // Outermost first is not needed: the innermost occurrence of a focus gives its direct callee.
+        for (int i = 0; i < count; ++i) {
+            const int f = FocusOf(frames[i]);
+            if (f < 0 || seen[f]) {
+                continue;
+            }
+            seen[f] = true;
+            ++stats.focusTotal[f];
+            const uint64_t callee = i == 0 ? 0 : frames[i - 1];
+            ++stats.focusCallee[(static_cast<uint64_t>(f) << 56) ^ callee];
+        }
+    }
     ++stats.samples;
     const Where where = ModuleOf(leafRip);
     int named = -1;
@@ -332,6 +399,24 @@ void LogWindow(double seconds) {
         LogTop("inclusive (named)", stats.inclusive, stats.samples, top, true, msPerSample);
         LogTop("self (innermost named frame, exe code only)", stats.selfNamed, stats.samples, top, false, msPerSample);
         LogTop("unnamed runtime leaf functions", stats.leafUnnamed, stats.samples, top / 2, false, msPerSample);
+        for (size_t f = 0; f < g_focusNames.size(); ++f) {
+            if (stats.focusTotal[f] == 0) {
+                continue;
+            }
+            RT_LOGF("perf", "  focus %s: %.2f ms/s inclusive, by direct callee:\n", g_focusNames[f].c_str(),
+                    stats.focusTotal[f] * msPerSample);
+            std::vector<std::pair<uint64_t, uint32_t>> rows;
+            for (const auto& [key, n] : stats.focusCallee) {
+                if ((key >> 56) == f) {
+                    rows.emplace_back(key & 0x00FFFFFFFFFFFFFFull, n);
+                }
+            }
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+            for (size_t i = 0; i < rows.size() && i < 25; ++i) {
+                RT_LOGF("perf", "    %5.1f%%  %6.2f ms/s  %s\n", 100.0 * rows[i].second / stats.focusTotal[f],
+                        rows[i].second * msPerSample, rows[i].first == 0 ? "(own code)" : Describe(rows[i].first).c_str());
+            }
+        }
         if (!stats.funcHist.empty()) {
             std::vector<std::pair<uint32_t, uint32_t>> rows(stats.funcHist.begin(), stats.funcHist.end());
             std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second > b.second; });

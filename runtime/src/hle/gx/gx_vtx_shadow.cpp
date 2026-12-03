@@ -89,6 +89,7 @@ void Drop(int reason) {
         g_lastInlineCaller = reason == kDropInlineScope ? g_pendingInlineCaller : nullptr;
     }
     g_shadow.valid = false;
+    g_copyValid = false;
     g_shadow.inPrimitive = false;
     g_shadow.cmdLen = 0;
 }
@@ -159,6 +160,7 @@ void Refill() {
     g_shadow.inPrimitive = false;
     g_shadow.cmdLen = 0;
     g_shadow.valid = true;
+    g_copyValid = true;
 }
 
 void CountQuery(bool hit) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -19,6 +20,13 @@ extern std::atomic<bool> g_active;
 extern constinit thread_local bool t_onWorker;
 extern constinit thread_local int t_inlineDepth;
 extern bool g_fifoPending;
+
+// Gather-pipe bytes waiting to be recorded for the worker: one tag byte (the write's size, or a burst
+// tag) and the data per entry, flushed as one record when kFifoFlushBytes is reached. Game thread only.
+inline constexpr size_t kFifoFlushBytes = 8 * 1024;
+inline constexpr size_t kFifoCapacity = 64 * 1024;
+alignas(64) inline uint8_t g_fifoBuffer[kFifoCapacity];
+inline uint8_t* g_fifoCursor = g_fifoBuffer;
 
 void* Reserve(size_t payloadSize, void (*run)(void*));
 void Commit();
@@ -69,6 +77,20 @@ void Run(F&& fn) {
 // Gather-pipe writes, coalesced into one record per run of consecutive writes and replayed
 // with their original sizes.
 void FifoWrite(uint32_t value, uint32_t sizeBytes);
+
+// FifoWrite's fast path: appends when the entry fits below the flush threshold; returns false (nothing
+// written) when FifoWrite must handle it (it then flushes). Same bytes as FifoWrite.
+inline bool FifoAppend(uint32_t value, uint32_t sizeBytes) noexcept {
+    uint8_t* const at = detail::g_fifoCursor;
+    if (at + 1 + sizeof(value) >= detail::g_fifoBuffer + detail::kFifoFlushBytes) {
+        return false;
+    }
+    at[0] = static_cast<uint8_t>(sizeBytes);
+    std::memcpy(at + 1, &value, sizeof(value));
+    detail::g_fifoCursor = at + 1 + sizeof(value);
+    detail::g_fifoPending = true;
+    return true;
+}
 void FifoBurst(const uint8_t* data, uint32_t sizeBytes);
 
 // Called about every millisecond while the game thread waits in Sync.
