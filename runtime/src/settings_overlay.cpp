@@ -47,6 +47,7 @@
 #include <dolphin/pad.h>
 
 extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
+extern "C" void PAD_HLE_StopExtraMotors(); // players 5-8's pads (pad.cpp)
 #include <dolphin/vi.h>
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
@@ -60,6 +61,7 @@ void EightViewRequestEndRace(); // hle/eight_view_mode.cpp: test switch MKW_TEST
 namespace AxDspHle {
 void SetMixWorkerEnabled(bool enabled);
 }
+void PipelinePopInLogTick() noexcept; // hle/pipeline_popin_log.cpp (audit T4)
 
 const char* SplitScreenFrameRateLabel(); // split_screen_experiment.cpp
 
@@ -828,6 +830,7 @@ void DrawRumbleSettings() {
                 PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD,
             };
             PADControlAllMotors(stopAll.data());
+            PAD_HLE_StopExtraMotors();
         }
     }
     if (ImGui::IsItemHovered()) {
@@ -2095,6 +2098,7 @@ void ReleaseControllers() noexcept {
     constexpr std::array<uint32_t, PAD_MAX_CONTROLLERS> stopAll{
         PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD};
     PADControlAllMotors(stopAll.data());
+    PAD_HLE_StopExtraMotors();
     Wiimote::Shutdown();
     // SDL hands LED and rumble reports to its own HIDAPI sender thread rather
     // than writing them here, so without this the process dies before the
@@ -2265,6 +2269,7 @@ void Draw() noexcept {
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
     UpdateBootShaderState();
+    PipelinePopInLogTick();
     if (!StartupScreenVisible()) {
         DrawShaderCompilationStatus();
     }

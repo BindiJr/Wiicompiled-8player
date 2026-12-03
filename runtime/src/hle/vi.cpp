@@ -601,6 +601,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
             }
         }
 #endif
+        aurora_set_frame_interpolation_source_fps(retracesPerFrame == 2 ? 30u : 60u);
         aurora_report_producer_paced(retracesElapsed <= retracesPerFrame);
         // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
         // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
