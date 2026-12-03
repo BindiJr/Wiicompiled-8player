@@ -264,7 +264,11 @@ public:
     GuestRef<uint32_t> CourseId() const noexcept { return Field<uint32_t>(0x00); }    // boot_race.cpp
     GuestRef<uint32_t> EngineClass() const noexcept { return Field<uint32_t>(0x04); } // boot_race.cpp
     GuestRef<uint32_t> GameMode() const noexcept { return Field<uint32_t>(0x08); }    // eight_view kGameMode
-    // u32 written 0 by boot_race.cpp. community name: gameType [unverified].
+    // u32 how the race is watched: 0 a normal race; 1-4 the automatic camera (the Racedata helper PAL
+    // 0x80531FC8 / USA 0x8052D480 reads Racedata +0xB74 and answers "automatic" for 1 and 2-4,
+    // docs/8-player/21); 5 the course flyover before a race (detail_culling.part.h). Written 0 by
+    // boot_race.cpp. The repo's notes call it cameraMode; community name: gameType [unverified].
+    static constexpr uint32_t kGameTypeCourseFlyover = 5;
     GuestRef<uint32_t> GameType() const noexcept { return Field<uint32_t>(0x0C); }
     // u32 battle type: 0 Balloon Battle, 1 Coin Runners (BattleModeSelect::OnButtonClick USA
     // 0x80821758 writes the menu scenario's). docs/8-player/24-battle-mode.md.
@@ -624,7 +628,10 @@ public:
     using GuestObject::GuestObject;
     GuestRef<float> Width() const noexcept { return Field<float>(0x08); }   // kScreenWidth
     GuestRef<float> Height() const noexcept { return Field<float>(0x0C); }  // kScreenHeight
-    GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x34); } // kScreenFlags, bit 0 dirty
+    // u16 flags (docs/8-player/01 [V]; dynamic_aspect.cpp kEggScreenFlagsOffset): 0x1 dirty (recompute),
+    // 0x8 framebuffer canvas, 0x40 keep frustum scale.
+    static constexpr uint16_t kFlagDirty = 0x1;
+    GuestRef<uint16_t> Flags() const noexcept { return Field<uint16_t>(0x34); }
     GuestRef<float> X() const noexcept { return Field<float>(0x40); }       // kScreenX
     GuestRef<float> Y() const noexcept { return Field<float>(0x44); }       // kScreenY
     // s32 screen index, -1 for the full-screen UI (kScreenIndex; ScnMgrRace::Draw reads it).
