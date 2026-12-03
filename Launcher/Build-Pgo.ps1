@@ -65,7 +65,13 @@ function Invoke-PgoBuild([string]$Mode) {
         $p = ConvertTo-MkwCMakePath $profileFile
         $f = "-fprofile-instr-use=$p -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
         $link = ''
-        if (-not $NoLto) { $f += ' -flto=thin'; $link = '-flto=thin' }
+        if (-not $NoLto) {
+            $f += ' -flto=thin'
+            # The ThinLTO cache keeps each module's optimised code between links, so a rebuild after a
+            # small change redoes only the changed modules' code generation instead of the whole program.
+            $cache = ConvertTo-MkwCMakePath (Join-Path $build 'thinlto-cache')
+            $link = "-flto=thin -Wl,--thinlto-cache-dir=$cache -Wl,--thinlto-cache-policy=cache_size_bytes=8g:prune_after=168h"
+        }
         $extra += @('-DMKW_TRANSLATED_PGO_GENERATE=OFF', "-DMKW_TRANSLATED_PGO_USE=$p",
             "-DCMAKE_C_FLAGS=$f", "-DCMAKE_CXX_FLAGS=$f", "-DCMAKE_EXE_LINKER_FLAGS=$link", "-DCMAKE_SHARED_LINKER_FLAGS=$link")
     }
