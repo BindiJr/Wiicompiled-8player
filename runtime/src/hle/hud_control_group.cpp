@@ -32,11 +32,13 @@ enum class GroupMode { Game, Native, Check };
 
 GroupMode Mode() {
     static const GroupMode mode = [] {
+        // Native by default since Dec 2, 2026 (exact in check mode; docs/8-player/25-performance-roadmap.md).
+        // MKW_HUD_GROUP_NATIVE=0 runs the game's own function.
         const char* v = std::getenv("MKW_HUD_GROUP_NATIVE");
-        if (v == nullptr || std::strcmp(v, "0") == 0) {
+        if (v != nullptr && std::strcmp(v, "0") == 0) {
             return GroupMode::Game;
         }
-        if (std::strcmp(v, "check") == 0) {
+        if (v != nullptr && std::strcmp(v, "check") == 0) {
             RT_LOGF("hud-group", "ControlGroup::Draw: check mode\n");
             return GroupMode::Check;
         }
