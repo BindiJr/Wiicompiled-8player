@@ -1,0 +1,430 @@
+// Part of eight_view_mode.cpp: POW blocks and Bloopers.
+// Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_mode.cpp above the includes.
+
+// ---- POW blocks for 8 screens ------------------------------------------------------------------
+// Item::PowMgr (40 bytes: +0 timer, +4 screen count, +8 user, +9.. per-racer hit flags, +0x18 one
+// PowScreen* per screen) is made by PowMgr::CreateInstance (USA 0x807D9614), which has the
+// constructor inlined and takes the race's screen count: with 8 screens it built 8 PowScreens and
+// wrote pointers 5-8 past the end of the 40-byte object, over the next heap block's header. So
+// while CreateInstance runs, its allocation grows to hold 8 (PowMgr::__ct, capped to 4 above, is
+// not what the race calls).
+//
+// Each PowScreen (+0 ModelDirector of the falling POW block, +4 screen) is placed from its screen's
+// camera and shown with the ModelDirector screen bit 0x10000 << screen, set and cleared by
+// PowMgr::Init, PowMgr::AnimateModel and PowScreen::UpdateModel. For screens 4-7 that bit is one of
+// the default flags (0x00B00000 for screens 4, 5 and 7), so it can't be read back as a request,
+// and the hooks put it back after each call. Whether a screen's block is up is in its PowScreen
+// instead: +8 holds the racer it was shown for (AnimateModel, for each racer hit), and 12 once it
+// is hidden again (UpdateModel, Init). ModelDirector::UpdateVisibility shows a screens 4-7 block
+// on its own screen only while that holds a racer.
+namespace {
+constexpr uint32_t kPowMgrSize = 40;
+constexpr uint32_t kPowScreens = 0x18;
+constexpr uint32_t kPowMgrSize8 = kPowScreens + 8 * 4;
+bool g_growPowMgr = false;
+uint32_t g_powMgr8 = 0;                // the PowMgr with room for 8 screens
+std::array<uint32_t, 4> g_powModels{};  // screens 4-7: the POW block's ModelDirector
+constexpr uint32_t kPowNoRacer = 12;    // PowScreen +8 when its block is hidden
+std::array<bool, 4> g_powDefaultBit{};  // screens 4-7: the flag bit's value before any call
+
+uint32_t PowScreenAt(uint32_t screen) {
+    return IsGuestPointer(g_powMgr8) && screen < Memory::Read32(g_powMgr8 + 4) && screen < 8
+               ? Memory::Read32(g_powMgr8 + kPowScreens + screen * 4)
+               : 0;
+}
+
+// Puts the screens 4-7 blocks' screen bits back to their default flag values (those bits are
+// default ModelDirector flags for screens 4-7, so the game's own writes to them are undone).
+void RestorePowSpectatorBits() {
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t md = g_powModels[s - 4];
+        if (!IsGuestPointer(md)) {
+            continue;
+        }
+        const uint32_t bit = 0x10000u << s;
+        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+        Memory::Write32(md + kModelScreenMask, g_powDefaultBit[s - 4] ? (flags | bit) : (flags & ~bit));
+    }
+}
+
+} // namespace
+
+bool GrowPowMgrAllocation(CpuContext* ctx) {
+    if (g_growPowMgr && ctx->gpr[3] == kPowMgrSize) {
+        g_growPowMgr = false;
+        ctx->gpr[3] = kPowMgrSize8;
+        return true;
+    }
+    return false;
+}
+
+void PowMgrAllocated(uint32_t mgr) { g_powMgr8 = mgr; }
+
+// Item::PowMgr::CreateInstance (USA 0x807D9614).
+extern "C" void Item_PowMgr_CreateInstance_807b1bc0(CpuContext* ctx) {
+    g_powMgr8 = 0;
+    g_powModels = {};
+    const bool grow = g_state.active && g_state.screens > 4;
+    g_growPowMgr = grow;
+    MKW_GUEST_NEXT(807B1BC0)(ctx);
+    g_growPowMgr = false;
+    // The grown block must be the manager: its screen count (+4) is the race's. Anything else means
+    // the allocation that grew wasn't the manager's, and the manager overruns its 40 bytes.
+    if (grow && (g_powMgr8 == 0 || Memory::Read32(g_powMgr8 + 4) != g_state.screens)) {
+        RT_LOGF("eight-view", "POW: ERROR: the manager's allocation was not grown (block %08X); screens 5-8 get no POW%c",
+                g_powMgr8, 10);
+        g_powMgr8 = 0;
+    }
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t screen = PowScreenAt(s);
+        const uint32_t md = IsGuestPointer(screen) ? Memory::Read32(screen) : 0;
+        if (IsGuestPointer(md)) {
+            g_powModels[s - 4] = md;
+            g_powDefaultBit[s - 4] = (Memory::Read32(md + kModelScreenMask) & (0x10000u << s)) != 0;
+        }
+    }
+    if (g_powMgr8 != 0) {
+        RT_LOGF("eight-view", "POW: room for %u screens%c", Memory::Read32(g_powMgr8 + 4), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1BC0, Item_PowMgr_CreateInstance_807b1bc0, "Item_PowMgr_CreateInstance_807b1bc0");
+
+// Item::PowMgr::Init (USA 0x807D96FC), Item::PowMgr::AnimateModel (USA 0x807D9940) and
+// Item::PowScreen::UpdateModel (USA 0x807DA430) set or clear the block's screen bit.
+extern "C" void Item_PowMgr_Init_807b1ca8(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807B1CA8)(ctx);
+    RestorePowSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1CA8, Item_PowMgr_Init_807b1ca8, "Item_PowMgr_Init_807b1ca8");
+
+extern "C" void Item_PowMgr_AnimateModel_807b1eec(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807B1EEC)(ctx);
+    RestorePowSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B1EEC, Item_PowMgr_AnimateModel_807b1eec, "Item_PowMgr_AnimateModel_807b1eec");
+
+extern "C" void Item_PowScreen_UpdateModel_807b29dc(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807B29DC)(ctx);
+    RestorePowSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807B29DC, Item_PowScreen_UpdateModel_807b29dc, "Item_PowScreen_UpdateModel_807b29dc");
+
+// For ModelDirector::UpdateVisibility: whether md is a screens 4-7 POW block, and if so whether it
+// shows on this screen.
+bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
+    for (uint32_t s = 4; s < 8; ++s) {
+        if (g_powModels[s - 4] != 0 && g_powModels[s - 4] == md) {
+            const uint32_t ps = PowScreenAt(s);
+            show = screen == s && IsGuestPointer(ps) && Memory::Read32(ps + 8) < kPowNoRacer;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---- Bloopers for 8 screens --------------------------------------------------------------------
+// Item::GessoMgr (84 bytes: +0 screen count, +4 user, +8 active, +0x44 one GessoScreen* per
+// screen) is made by GessoMgr::CreateInstance (USA 0x807D5CC4), which allocates room for 4
+// screens but builds one GessoScreen per race screen: with 8 screens it wrote pointers 5-8 past
+// the end of the object. So while CreateInstance runs, its allocation grows to hold 8.
+//
+// Each GessoScreen (+0 state: 3 idle, 0 starting, 1 flying; +4 ModelDirector of the squid; +8
+// screen; +0xE racer it flies for, 12 = none) is shown on its screen with the ModelDirector bit
+// 0x10000 << screen, which UseBlooper and GessoScreen::UpdateModel set and clear. For screens 4-7
+// the visibility check is folded onto screens 0-3, and three of those bits are default flags, so
+// as with the POW block the bits are put back to their defaults after the game's calls and
+// ModelDirector::UpdateVisibility shows a screens 4-7 squid on its own screen while it flies for a
+// racer.
+namespace {
+constexpr uint32_t kGessoMgrSize = 84;
+constexpr uint32_t kGessoScreens = 0x44;
+constexpr uint32_t kGessoMgrSize8 = kGessoScreens + 8 * 4;
+constexpr uint32_t kGessoIdle = 3;
+constexpr uint16_t kGessoNoRacer = 12;
+bool g_growGessoMgr = false;
+uint32_t g_gessoMgr8 = 0;
+std::array<uint32_t, 4> g_gessoModels{};  // screens 4-7: the squid's ModelDirector
+std::array<bool, 4> g_gessoDefaultBit{};  // screens 4-7: the flag bit's value when created
+
+uint32_t GessoScreenAt(uint32_t screen) {
+    return IsGuestPointer(g_gessoMgr8) && screen < Memory::Read32(g_gessoMgr8) && screen < 8
+               ? Memory::Read32(g_gessoMgr8 + kGessoScreens + screen * 4)
+               : 0;
+}
+
+void RestoreGessoSpectatorBits() {
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t md = g_gessoModels[s - 4];
+        if (!IsGuestPointer(md)) {
+            continue;
+        }
+        const uint32_t bit = 0x10000u << s;
+        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
+        Memory::Write32(md + kModelScreenMask, g_gessoDefaultBit[s - 4] ? (flags | bit) : (flags & ~bit));
+    }
+}
+} // namespace
+
+// For ModelDirector::UpdateVisibility: whether md is a screens 4-7 squid, and if so whether it
+// shows on this screen.
+bool GessoSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
+    for (uint32_t s = 4; s < 8; ++s) {
+        if (g_gessoModels[s - 4] != 0 && g_gessoModels[s - 4] == md) {
+            const uint32_t gs = GessoScreenAt(s);
+            // Phase 0 (starting: the squid rises over the user, before it is sent at anyone; +0xE is
+            // still 12 then) shows too, as UseBlooper sets every screen's bit for it.
+            const uint32_t state = IsGuestPointer(gs) ? Memory::Read32(gs) : kGessoIdle;
+            show = screen == s && state != kGessoIdle && (state == 0 || Memory::Read16(gs + 0xE) < kGessoNoRacer);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Item::Player::UseBlooper (USA 0x807D4F74) and Item::GessoScreen::UpdateModel (USA 0x807D5510)
+// set or clear the squid's screen bit.
+extern "C" void Item_Player_UseBlooper_807a81b4(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807A81B4)(ctx);
+    RestoreGessoSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A81B4, Item_Player_UseBlooper_807a81b4, "Item_Player_UseBlooper_807a81b4");
+
+extern "C" void Item_GessoScreen_UpdateModel_807a8750(CpuContext* ctx) {
+    MKW_GUEST_NEXT(807A8750)(ctx);
+    RestoreGessoSpectatorBits();
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A8750, Item_GessoScreen_UpdateModel_807a8750, "Item_GessoScreen_UpdateModel_807a8750");
+
+bool GrowGessoMgrAllocation(CpuContext* ctx) {
+    if (g_growGessoMgr && ctx->gpr[3] == kGessoMgrSize) {
+        g_growGessoMgr = false;
+        ctx->gpr[3] = kGessoMgrSize8;
+        return true;
+    }
+    return false;
+}
+
+void GessoMgrAllocated(uint32_t mgr) { g_gessoMgr8 = mgr; }
+
+// Item::GessoMgr::CreateInstance (USA 0x807D5CC4).
+extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
+    g_gessoMgr8 = 0;
+    const bool grow = g_state.active && g_state.screens > 4;
+    g_growGessoMgr = grow;
+    g_gessoModels = {};
+    MKW_GUEST_NEXT(807A8F04)(ctx);
+    g_growGessoMgr = false;
+    // As for the POW manager: the grown block must be the manager (screen count at +0).
+    if (grow && (g_gessoMgr8 == 0 || Memory::Read32(g_gessoMgr8) != g_state.screens)) {
+        RT_LOGF("eight-view", "Blooper: ERROR: the manager's allocation was not grown (block %08X)%c", g_gessoMgr8, 10);
+        g_gessoMgr8 = 0;
+    }
+    for (uint32_t s = 4; s < 8; ++s) {
+        const uint32_t gs = GessoScreenAt(s);
+        const uint32_t md = IsGuestPointer(gs) ? Memory::Read32(gs + 4) : 0;
+        if (IsGuestPointer(md)) {
+            g_gessoModels[s - 4] = md;
+            g_gessoDefaultBit[s - 4] = (Memory::Read32(md + kModelScreenMask) & (0x10000u << s)) != 0;
+        }
+    }
+    if (g_gessoMgr8 != 0) {
+        RT_LOGF("eight-view", "Blooper: room for %u screens%c", Memory::Read32(g_gessoMgr8), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807A8F04, Item_GessoMgr_CreateInstance_807a8f04, "Item_GessoMgr_CreateInstance_807a8f04");
+
+// Test switch: MKW_EXP_POW_FRAME=<n> deploys a POW from racer 1 at PowMgr update n, then every 600
+// updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
+extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
+    static const long at = [] {
+        const char* v = std::getenv("MKW_EXP_POW_FRAME");
+        return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
+    }();
+    static long frames = 0;
+    if (at > 0 && ++frames >= at && (frames - at) % 600 == 0) {
+        const SavedRegs regs = SaveRegisters(ctx);
+        const uint32_t mgr = ctx->gpr[3];
+        ctx->gpr[4] = 0;
+        MKW_GUEST_FUNC(807B1DB4)(ctx);
+        RestoreRegisters(ctx, regs);
+        ctx->gpr[3] = mgr;
+        RT_LOGF("eight-view", "test: POW deployed by racer 1%c", 10);
+    }
+    // Test switch: MKW_EXP_THUNDER_SCREEN=<1-8> makes the racer on that screen strike lightning
+    // (Item::ObjThunder::ApplyToPlayers, USA 0x807A91C0) at update 700, then every 600 updates.
+    static const long thunderScreen = [] {
+        const char* v = std::getenv("MKW_EXP_THUNDER_SCREEN");
+        return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
+    }();
+    static long thunderFrames = 0;
+    if (thunderScreen >= 1 && thunderScreen <= 8 && ++thunderFrames >= 700 && (thunderFrames - 700) % 600 == 0) {
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+        const int8_t racer = IsGuestPointer(racedata)
+                                 ? static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(thunderScreen - 1)))
+                                 : -1;
+        if (racer >= 0) {
+            const SavedRegs regs = SaveRegisters(ctx);
+            const uint32_t self = ctx->gpr[3];
+            ctx->gpr[3] = static_cast<uint32_t>(racer);
+            MKW_GUEST_FUNC(807B7C20)(ctx);
+            RestoreRegisters(ctx, regs);
+            ctx->gpr[3] = self;
+            RT_LOGF("eight-view", "test: lightning from screen %ld (racer %d)%c", thunderScreen, racer + 1, 10);
+        }
+    }
+    // Test switch: MKW_EXP_ITEM=<bullet|blooper|mega>:<screen 1-8> makes the racer on that screen use
+    // a Bullet Bill, Blooper or Mega Mushroom (Item::Player::ActivateMega, USA 0x8078F6A8) at update 1000, then every 600 updates (Item::Player::UseBullet, USA
+    // 0x807D68BC; UseBlooper, USA 0x807D4F74; Item::Player = ItemDirector +0x14 [racer], 0x248
+    // bytes each). The item count (+0x88 +8) is set to 1 first, as the use takes one away.
+    static const std::pair<int, long> testItem = [] {
+        const char* v = std::getenv("MKW_EXP_ITEM");
+        if (v == nullptr) {
+            return std::pair<int, long>{0, 0};
+        }
+        const std::string text(v);
+        const size_t colon = text.find(':');
+        const std::string kind = text.substr(0, colon);
+        const long screen = colon != std::string::npos ? std::strtol(text.c_str() + colon + 1, nullptr, 10) : 0;
+        return std::pair<int, long>{kind == "bullet" ? 1 : kind == "blooper" ? 2 : kind == "mega" ? 3 : 0, screen};
+    }();
+    static long itemFrames = 0;
+    if (testItem.first != 0 && testItem.second >= 1 && testItem.second <= 8 && ++itemFrames >= 1000 &&
+        (itemFrames - 1000) % 600 == 0) {
+        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+        const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
+        const int8_t racer = IsGuestPointer(racedata)
+                                 ? static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(testItem.second - 1)))
+                                 : -1;
+        const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
+        if (racer >= 0 && IsGuestPointer(players)) {
+            const uint32_t player = players + static_cast<uint32_t>(racer) * 0x248u;
+            Memory::Write32(player + 0x88 + 8, 1);
+            const SavedRegs regs = SaveRegisters(ctx);
+            const uint32_t self = ctx->gpr[3];
+            ctx->gpr[3] = player;
+            if (testItem.first == 1) {
+                MKW_GUEST_FUNC(807A9AFC)(ctx);
+            } else if (testItem.first == 2) {
+                MKW_GUEST_FUNC(807A81B4)(ctx);
+            } else {
+                MKW_GUEST_FUNC(807986B4)(ctx); // Item::Player::ActivateMega
+            }
+            RestoreRegisters(ctx, regs);
+            ctx->gpr[3] = self;
+            RT_LOGF("eight-view", "test: %s used by screen %ld (racer %d)%c", testItem.first == 1 ? "bullet" : testItem.first == 2 ? "blooper" : "mega",
+                    testItem.second, racer + 1, 10);
+        }
+    }
+    // Test switch: MKW_EXP_GIVE=<item id>[,<item id>...] puts an item in every racer's empty
+    // inventory (Item::Player +0x88: +4 item, +8 count) at update 900, then every 300 updates,
+    // cycling through the list (2 banana, 3 fake item box, 12 Blooper, 17 triple red shells, 18 triple
+    // bananas); the CPUs use them themselves.
+    static const std::vector<long> giveItems = [] {
+        std::vector<long> items;
+        const char* v = std::getenv("MKW_EXP_GIVE");
+        while (v != nullptr && *v != 0) {
+            char* end = nullptr;
+            items.push_back(std::strtol(v, &end, 10));
+            v = (end != nullptr && *end == ',') ? end + 1 : nullptr;
+        }
+        return items;
+    }();
+    static long giveFrames = 0;
+    if (!giveItems.empty() && ++giveFrames >= 900 && (giveFrames - 900) % 300 == 0) {
+        const long item = giveItems[static_cast<size_t>((giveFrames - 900) / 300) % giveItems.size()];
+        const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
+        const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
+        if (IsGuestPointer(players)) {
+            // A count of 1 for every item: a triple then holds one shell or banana. Giving triples their
+            // real count (3, or through Item::PlayerInventory::SetItem, USA 0x807ADEE0) froze the game.
+            static const bool s_pad5Hold = std::getenv("MKW_EXP_PAD5_HOLD") != nullptr;
+            // Only as many as the game itself would hand out: the roulette's own check,
+            // Item::Manager::IsThereCapacityForItem(item) (USA 0x80790BDC), counts the objects out plus the
+            // items already held (so each give here is seen by the next). Past it, firing one makes
+            // Item::ObjHolder::Spawn (USA 0x8078CDF8) loop forever: blue shells (1 pooled object) froze every
+            // race with MKW_EXP_GIVE=7, 4 players too (docs/8-player/06-eight-view-mode.md, Dec 2, 2026).
+            const auto hasRoom = [ctx](long it) {
+                const SavedRegs regs = SaveRegisters(ctx);
+                ctx->gpr[3] = static_cast<uint32_t>(it);
+                MKW_GUEST_FUNC(80799BE8)(ctx); // Item::Manager::IsThereCapacityForItem
+                const bool room = (ctx->gpr[3] & 0xFFu) != 0;
+                RestoreRegisters(ctx, regs);
+                return room;
+            };
+            for (uint32_t r = 0; r < kPlayerCount; ++r) {
+                const uint32_t inv = players + r * 0x248u + 0x88u;
+                // With the pad 5 test switch, racer 5's item is replaced even when it has one.
+                if ((Memory::Read32(inv + 8) == 0 || (s_pad5Hold && r == 4)) && hasRoom(item)) {
+                    Memory::Write32(inv + 4, static_cast<uint32_t>(item));
+                    Memory::Write32(inv + 8, 1u);
+                }
+            }
+        }
+    }
+    MKW_GUEST_NEXT(807B22F8)(ctx);
+}
+
+// Test switch MKW_TEST_END_RACE, for checking what happens between races without racing to the
+// finish: F9 (settings_overlay.cpp) ends the race for everyone, as if all the players had finished
+// (GMDataVS::CanRaceEnd answers yes, boot_race.cpp); the standings are the order at that moment.
+// A number instead of 1 also ends it by itself that many seconds after GO (headless tests).
+namespace {
+std::atomic<bool> g_endRaceRequested{false};
+
+const char* TestEndRaceSetting() {
+    static const char* v = std::getenv("MKW_TEST_END_RACE");
+    return (v != nullptr && std::strcmp(v, "0") != 0) ? v : nullptr;
+}
+} // namespace
+
+void EightViewRequestEndRace() {
+    if (TestEndRaceSetting() != nullptr && !g_endRaceRequested.exchange(true)) {
+        RT_LOGF("eight-view", "test: ending the race (MKW_TEST_END_RACE)%c", 10);
+    }
+}
+
+bool EightViewEndRaceRequested() {
+    return g_endRaceRequested.load();
+}
+
+// Audio::RaceMgr +41, the number of local players still racing (u8). SetKartSound (USA 0x8070BCB0)
+// counts only the 4 karts it can list, but KartActor::UpdateLapSounds (USA 0x807048AC) takes one off
+// for every local kart (+224) that finishes. With more than 4 local racers it went 4 -> 0 -> 255.
+// Its reader, KartActor::PlayEngineSound (USA 0x80705BC0), mixes the engines for 2, 3 or 4 players
+// still racing and as solo otherwise. Kept at the number of local racers still racing, at most 4.
+namespace {
+void KeepAudioPlayersRacing() {
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    if (!IsGuestPointer(g_audioRaceMgr) || !IsGuestPointer(players)) {
+        return;
+    }
+    uint32_t locals = 0;
+    uint32_t racing = 0;
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        const uint32_t info = Memory::Read32(players + r * 4);
+        if (!IsLocalRacer(r) || !IsGuestPointer(info)) {
+            continue;
+        }
+        ++locals;
+        racing += (Memory::Read32(info + 0x38) & 0x2u) == 0 ? 1u : 0u;
+    }
+    if (locals > 4) {
+        Memory::Write8(g_audioRaceMgr + 41, static_cast<uint8_t>(std::min(racing, 4u)));
+    }
+}
+
+// The TV screen's racer, as the 3-player race's 4th screen does it. The game builds three extra TV
+// cameras for that screen, one per human (hudPlayerIds[0..2]), and every 600 frames switches the
+// screen to the next one (USA 0x8059E3F8, run from Kart::Manager::Update; set up by RaceCameraMgr::
+// __ct only when 3 local players race on 4 screens). Each runs its own automatic camera
+// (AutoCameraMoverRace), which follows the kart RaceCamera::Update reloads every frame from the
+// camera's racer index (+0x9C). So here: the TV screen's one camera gets the next player's racer
+// index every 600 race steps (10 s), starting with player 1, the same order as the game's.
+uint32_t g_tvSteps = 0;
+uint32_t g_tvPlayer = 0;
+constexpr uint32_t kTvSwitchSteps = 600;
+constexpr uint32_t kRaceCameraPlayer = 0x9C; // s8
+} // namespace

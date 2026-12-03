@@ -1,0 +1,525 @@
+// Part of eight_view_mode.cpp: six-screen layout and the TV screen.
+// Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_mode.cpp above the includes.
+
+namespace {
+// ---- Six-screen layout and the TV screen (docs/8-player/21-six-screen-layout.md) -----------------
+// MKW_EIGHT_VIEW_SIX=1 (off by default until playtested): 5 and 6 players race on 6 screens in a 3x2
+// grid, and a spare screen (5 players on 6 screens, 7 on 8) is a TV screen: its racer is the one the
+// game itself would give a spare screen (the first present racer without one, as for the 3-player
+// race's 4th screen), with the game's own automatic camera, no HUD controls and no Lakitu.
+bool PadsForSpectators(); // with the pads 5-8 code below
+uint32_t PadSlotCount();  // with the pads 5-8 code below
+
+bool SixScreenSwitch() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_SIX");
+        const bool set = v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
+        if (set) {
+            RT_LOGF("eight-view", "six-screen layout on: 5-6 players in 3x2, spare screens get the TV camera%c", 10);
+        }
+        return set;
+    }();
+    return on;
+}
+
+// The race's grid: 4x2 for 8 screens, 3x2 for 6. Screens fill row by row.
+uint32_t GridColumns() { return g_state.screens == 6 ? 3u : 4u; }
+uint32_t GridColumn(uint32_t screen) { return screen % GridColumns(); }
+uint32_t GridRow(uint32_t screen) { return screen / GridColumns(); }
+// A cell's width against a 4-player quadrant's (0.5 in 4x2, 2/3 in 3x2).
+float CellScale() { return 2.0f / static_cast<float>(GridColumns()); }
+// Where column `col` starts (col = GridColumns(): the right edge), in EFB units, across a width of
+// `total` starting at `left`. The 4x2 grid's 152-unit cells already fall on whole units; the 3x2
+// grid's do not (608 / 3), and the game's whole-unit scissors then left uncovered black strips
+// (4 and 7 px at 2560 wide, plus 4 px at the right edge) beside the divider. So 3x2 columns start
+// on whole units (203, 202 and 203 wide).
+float CellEdge(float left, float total, uint32_t col) {
+    const float exact = total * static_cast<float>(col) / static_cast<float>(GridColumns());
+    return left + std::floor(exact + 0.5f);
+}
+// Which side of the screen a column is on: -1 left, 0 middle (3x2's middle column), +1 right.
+int ColumnSide(uint32_t screen) {
+    const uint32_t cols = GridColumns();
+    const uint32_t col = GridColumn(screen);
+    if (cols % 2 == 1 && col == cols / 2) {
+        return 0;
+    }
+    return col < cols / 2 ? -1 : 1;
+}
+// Stereo pan by column, as the per-player sounds are placed: 4x2 -1, -0.4, +0.4, +1; 3x2 -1, 0, +1.
+float ColumnPan(uint32_t screen) {
+    if (GridColumns() == 3) {
+        return static_cast<float>(ColumnSide(screen));
+    }
+    static constexpr float kPan4[4] = {-1.0f, -0.4f, 0.4f, 1.0f};
+    return kPan4[GridColumn(screen) & 3u];
+}
+
+// The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
+uint32_t g_tvFirst = 0xFF;
+bool IsTvScreen(uint32_t screen) { return g_state.active && screen >= g_tvFirst && screen < g_state.screens; }
+// Whether a spectated racer (index into g_state.spectated) is on a TV screen.
+bool IsTvIndex(uint32_t i) { return IsTvScreen(g_state.nativeScreens + i); }
+bool IsTvRacer(uint32_t racer) {
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (g_state.spectated[i] == racer && IsTvIndex(i)) {
+            return true;
+        }
+    }
+    return false;
+}
+// HUD slots: one per player screen (the TV screens get none, as the 3-player race's 4th screen).
+uint32_t HudSlots() {
+    const uint32_t all = g_state.nativeScreens + g_state.spectatedCount;
+    return g_tvFirst < all ? g_tvFirst : all;
+}
+
+// Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
+// from it.
+template <typename Fn>
+void WithScreenCountCapped(Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        fn();
+        return;
+    }
+    const uint8_t saved = Memory::Read8(scenario + kScreenCount);
+    Memory::Write8(scenario + kScreenCount, 4);
+    fn();
+    Memory::Write8(scenario + kScreenCount, saved);
+}
+
+// Runs fn with the race scenario's real cupId in place of hudPlayerIds[4..7].
+template <typename Fn>
+void WithRealCupId(Fn&& fn) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        fn();
+        return;
+    }
+    const uint32_t hud = Memory::Read32(scenario + kCupId);
+    Memory::Write32(scenario + kCupId, g_state.savedCupId);
+    fn();
+    Memory::Write32(scenario + kCupId, hud);
+}
+
+} // namespace
+void ClearExtraPads();     // with the pads 5-8 code below
+void ResetPerRaceState();  // at the end of the file: per-race globals pointing into the race heap
+void RestoreRacerTypes();  // with the pads 5-8 code below
+namespace {
+
+// Called when a race is set up and when the race scene exits: everything this file attached to the
+// race scenario is put back. (Per-race globals are cleared by ResetPerRaceState at scene exit.)
+void Deactivate(const char* why) {
+    RestoreRacerTypes();
+    ClearExtraPads();
+    if (!g_state.active) {
+        return;
+    }
+    const uint32_t scenario = RaceScenario();
+    if (scenario != 0 && g_state.assigned) {
+        Memory::Write32(scenario + kCupId, g_state.savedCupId);
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, 0xFF);
+        }
+    }
+    g_state = {};
+    g_tvFirst = 0xFF;
+    ClearHudControls();
+    RT_LOGF("eight-view", "deactivated (%s)\n", why);
+}
+
+// Gives the spectated racers their screens. Deferred until the camera manager is built: archive
+// loading and kart/driver setup treat any racer with a screen (racer+0x5 or hudPlayerIds) as one
+// that has hi-detail data loaded, which these CPUs do not.
+void AssignSpectatorScreens() {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || g_state.assigned || scenario == 0) {
+        return;
+    }
+    g_state.savedCupId = Memory::Read32(scenario + kCupId);
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        const uint32_t slot = g_state.nativeScreens + i;
+        Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, static_cast<uint8_t>(slot));
+        Memory::Write8(scenario + kHudPlayerIds + slot, g_state.spectated[i]);
+    }
+    g_state.assigned = true;
+    RT_LOGF("eight-view", "assigned screens %u-%u to spectated racers\n", g_state.nativeScreens,
+            g_state.nativeScreens + g_state.spectatedCount - 1);
+}
+
+// Screens for a VS race with this many local players: the game's 2x2 layout for 2, the 4x2 grid
+// for 3 or 4; with MKW_EIGHT_VIEW_SIX, the 3x2 grid for a 5 or 6 player pick (4 local players on the
+// menus, players 5-6 on pads 5-6).
+uint32_t ScreensFor(uint32_t locals) {
+    if (locals == 2) {
+        return 4u;
+    }
+    const uint32_t players = EightViewMenuPlayers();
+    if (SixScreenSwitch() && locals == 4 && (players == 5 || players == 6)) {
+        return 6u;
+    }
+    return 8u;
+}
+
+// The racers the extra screens follow, in screen order; returns how many (at most `extra`). The one
+// rule for both Activate and the archive prediction (WillBeSpectated), which runs before the race
+// scenario has its screens. By default the first racers in racer order that are neither local nor
+// absent, which start at the back of the grid. MKW_EIGHT_VIEW_SPECTATE=front takes them from the
+// other end of the order; a comma-separated list of racer numbers (1-12, e.g. "7,9,10,12") picks
+// them (for testing mid-pack cases such as POW or Lightning).
+// `screensSet`: the scenario has its screens (Activate), so racers that already have one are passed
+// over too; the prediction runs before that and goes by type alone.
+uint32_t PickSpectated(uint32_t scenario, uint32_t extra, std::array<uint8_t, kPlayerCount>& out,
+                       bool screensSet = true) {
+    static const std::vector<uint32_t> s_order = [] {
+        std::vector<uint32_t> order;
+        if (const char* pick = std::getenv("MKW_EIGHT_VIEW_SPECTATE"); pick != nullptr && *pick != '\0') {
+            if (std::strcmp(pick, "front") == 0) {
+                for (uint32_t i = kPlayerCount; i-- > 0;) {
+                    order.push_back(i);
+                }
+            } else {
+                for (const char* p = pick; *p != '\0' && order.size() < kPlayerCount;) {
+                    char* end = nullptr;
+                    const long n = std::strtol(p, &end, 10);
+                    if (end == p) {
+                        ++p;
+                        continue;
+                    }
+                    if (n >= 1 && n <= static_cast<long>(kPlayerCount)) {
+                        order.push_back(static_cast<uint32_t>(n - 1));
+                    }
+                    p = end;
+                }
+            }
+        }
+        if (order.empty()) {
+            for (uint32_t i = 0; i < kPlayerCount; ++i) {
+                order.push_back(i);
+            }
+        }
+        return order;
+    }();
+    uint32_t count = 0;
+    for (const uint32_t i : s_order) {
+        if (count >= extra || count >= out.size()) {
+            break;
+        }
+        const uint32_t player = PlayerEntry(scenario, i);
+        const uint32_t type = Memory::Read32(player + kPlayerType);
+        if (type == kTypeNone || type == kTypeLocal ||
+            (screensSet && static_cast<int8_t>(Memory::Read8(player + kPlayerScreen)) >= 0)) {
+            continue;
+        }
+        bool taken = false;
+        for (uint32_t k = 0; k < count; ++k) {
+            taken |= out[k] == i;
+        }
+        if (!taken) {
+            out[count++] = static_cast<uint8_t>(i);
+        }
+    }
+    return count;
+}
+
+void MakeSpectatorsLocalAtBuild(); // with the pads 5-8 code
+
+void Activate() {
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0) {
+        return;
+    }
+    const uint32_t screens = Memory::Read8(scenario + kScreenCount);
+    const uint32_t locals = Memory::Read8(scenario + kLocalCount);
+    const uint32_t gameMode = Memory::Read32(scenario + kGameMode);
+    if (!ModeSupported(gameMode) || locals < 2 || screens < 2 || screens > 4) {
+        RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS, or battle with "
+                "MKW_EIGHT_VIEW_BATTLE=1, with 2-4 local players)\n",
+                gameMode, locals, screens);
+        return;
+    }
+    State state;
+    state.nativeScreens = screens;
+    state.spectatedCount = PickSpectated(scenario, ScreensFor(screens) - screens, state.spectated);
+    const uint32_t slot = screens + state.spectatedCount;
+    if (slot == screens) {
+        RT_LOGF("eight-view", "not applied: no racer without a screen to spectate\n");
+        return;
+    }
+    // CalcDimensions has layouts for 1, 2, 3-4 and (ours) 6 and 8 screens; pad 5-7 up to the 8-grid
+    // (or 5-6 up to the 6-grid when that is the rule's count).
+    const uint32_t want = ScreensFor(screens);
+    state.screens = slot <= 4 ? slot : (want == 6 && slot <= 6 ? 6u : 8u);
+    // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
+    // setting it to 8 crashed DriverController::LoadBones on a table read past its end.
+    Memory::Write8(scenario + kScreenCount, static_cast<uint8_t>(state.screens));
+    state.active = true;
+    g_state = state;
+    // The TV screens: with the six-screen switch, every screen past players 5-N's.
+    g_tvFirst = 0xFF;
+    if (SixScreenSwitch() && PadsForSpectators()) {
+        const uint32_t first = state.nativeScreens + PadSlotCount();
+        if (first < state.screens) {
+            g_tvFirst = first;
+        }
+    }
+    RT_LOGF("eight-view", "race screens %u -> %u (%u local players, %u spectated CPUs)\n", screens,
+            state.screens, locals, state.spectatedCount);
+    if (g_tvFirst != 0xFF) {
+        RT_LOGF("eight-view", "six-screen: %ux2 grid, screens %u-%u are TV screens (automatic camera, no HUD)%c",
+                GridColumns(), g_tvFirst + 1, state.screens, 10);
+    } else if (state.screens == 6) {
+        RT_LOGF("eight-view", "six-screen: 3x2 grid, no TV screen%c", 10);
+    }
+    MakeSpectatorsLocalAtBuild();
+}
+
+int32_t CurrentScreenIndex(uint32_t renderer) {
+    const uint32_t screen = Memory::Read32(renderer + kRendererScreen);
+    return screen == 0 ? -1 : static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
+}
+
+// For screens 4-7 the ModelDirector mask bits collide with unrelated flags. Map them onto screen
+// 0-3: a model visible on every human screen maps to one it is visible on, a screen-exclusive model
+// (a player's own Lakitu, ink, ...) maps to a screen it is hidden on.
+uint32_t RemapModelScreen(uint32_t modelDirector, uint32_t screen) {
+    const uint32_t bits = (Memory::Read32(modelDirector + kModelScreenMask) >> 16) & 0xFu;
+    if (bits == 0xFu) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < 4; ++i) {
+        if ((bits & (1u << i)) == 0) {
+            return i;
+        }
+    }
+    return screen & 3u;
+}
+
+} // namespace
+
+// Racedata::InitRace copies the menu scenario into the race scenario; the race is set up from
+// that copy, so this is the last point before RaceScene loads anything.
+void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata); // eight_view_picks.cpp
+extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
+    // Players 5-8's character, vehicle (eight_view_picks.cpp) into the menu scenario before it is copied.
+    EightViewPicksBeforeInitRace(ctx, ctx->gpr[3]);
+    Deactivate("new race");
+    MKW_GUEST_NEXT(805302C4)(ctx);
+    if (Enabled()) {
+        Activate();
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_InitRace_805302c4");
+
+void LogRaceEndSettings(const char* when);
+void ClearResultRows();
+extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
+    LogRaceEndSettings("race scene exit");
+    ClearResultRows();
+    Deactivate("race scene exit");
+    // The race heap is torn down by OnExit, so pointers into it are dropped first. (State that the
+    // teardown itself still needs, the spectator Lakitu holder and the 8-warning ItemWarningMgr, is
+    // released by their destructor hooks.)
+    ResetPerRaceState();
+    MKW_GUEST_NEXT(805549B0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805549B0, RaceScene_OnExit_805549b0, "RaceScene_OnExit_805549b0");
+
+// One log line with the race settings the post-race pages choose from (team mode, cup, the
+// screen/player-id table), at race finish and when the race scene exits.
+void LogRaceEndSettings(const char* when) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        return;
+    }
+    const uint32_t settings = scenario + 0xB48;
+    RT_LOGF("eight-view", "%s: gameMode %u gameType %u battleType %u modeFlags %08X cupId %08X race# %u "
+            "screens %u locals %u hudIds %02X %02X %02X %02X | %02X %02X %02X %02X%c",
+            when, Memory::Read32(settings + 0x08), Memory::Read32(settings + 0x0C), Memory::Read32(settings + 0x10),
+            Memory::Read32(settings + 0x28), Memory::Read32(settings + 0x20), Memory::Read8(settings + 0x24),
+            Memory::Read8(scenario + kScreenCount), Memory::Read8(scenario + kLocalCount),
+            Memory::Read8(scenario + kHudPlayerIds + 0), Memory::Read8(scenario + kHudPlayerIds + 1),
+            Memory::Read8(scenario + kHudPlayerIds + 2), Memory::Read8(scenario + kHudPlayerIds + 3),
+            Memory::Read8(scenario + kHudPlayerIds + 4), Memory::Read8(scenario + kHudPlayerIds + 5),
+            Memory::Read8(scenario + kHudPlayerIds + 6), Memory::Read8(scenario + kHudPlayerIds + 7), 10);
+}
+
+// Racedata::HandleRaceFinish? reads the race cupId, which hudPlayerIds[4..7] overwrite.
+extern "C" void Racedata_HandleRaceFinish_80531f80(CpuContext* ctx) {
+    LogRaceEndSettings("race finish");
+    WithRealCupId([&] { MKW_GUEST_NEXT(80531F80)(ctx); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80531F80, Racedata_HandleRaceFinish_80531f80, "Racedata_HandleRaceFinish_80531f80");
+
+// Racedata helper (MAP name "LoadNextGPTrack", PAL 0x80531FC8), called only by RaceCamera::Update
+// with the camera's screen index: it returns 1 ("automatic camera") unless hudPlayerIds[screen] is
+// a local racer. The automatic camera is the race-end TV camera that cuts between fixed track
+// cameras, so the spectated CPUs on screens 4-7 were often tiny or out of shot. Give them the
+// normal chase camera.
+extern "C" void Racedata_IsAutoCameraSlot_80531fc8(CpuContext* ctx) {
+    const uint32_t screen = ctx->gpr[4] & 0xFFu;
+    MKW_GUEST_NEXT(80531FC8)(ctx);
+    // A TV screen (MKW_EIGHT_VIEW_SIX) keeps the game's answer: its racer is a CPU, so automatic.
+    if (g_state.active && screen >= g_state.nativeScreens && screen < g_state.screens && !IsTvScreen(screen)) {
+        ctx->gpr[3] = 0;
+    }
+    static bool s_tvLogged = false;
+    if (IsTvScreen(screen) && !s_tvLogged) {
+        s_tvLogged = true;
+        RT_LOGF("eight-view", "six-screen: TV screen %u camera: %s%c", screen + 1,
+                ctx->gpr[3] != 0 ? "automatic (the game's own)" : "chase (the game said not automatic)", 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80531FC8, Racedata_IsAutoCameraSlot_80531fc8, "Racedata_IsAutoCameraSlot_80531fc8");
+
+// GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens and (MKW_EIGHT_VIEW_SIX)
+// a 3x2 grid for 6.
+constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen viewport is 608 x 456)
+extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
+    const uint32_t screen = ctx->gpr[3];
+    const uint32_t count = ctx->gpr[4];
+    const bool six = count == 6 && g_state.active && g_state.screens == 6;
+    if (count != 8 && !six) {
+        MKW_GUEST_NEXT(80566E38)(ctx);
+        return;
+    }
+    const uint32_t cols = six ? 3u : 4u;
+    ctx->gpr[4] = 1; // full-screen layout: fills in the TV-mode width and height
+    MKW_GUEST_NEXT(80566E38)(ctx);
+    const int32_t index = static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
+    if (index < 0 || index >= static_cast<int32_t>(count)) {
+        return;
+    }
+    const float total = Memory::ReadFloat32(screen + kScreenWidth);
+    const float height = Memory::ReadFloat32(screen + kScreenHeight) / 2.0f;
+    const uint32_t col = static_cast<uint32_t>(index) % cols;
+    // These fields are in the screen canvas (880 wide); the game scales them to the 608-unit EFB,
+    // keeping x's fraction but cutting the width to whole units (293.33 -> 202.44 at x, 202 wide).
+    // So columns are placed by their EFB edges (CellEdge), converted back with a small margin:
+    // x lands just past its edge and the width just over its whole-unit size.
+    const float toCanvas = total / kEfbWidth;
+    const float left = CellEdge(0.0f, kEfbWidth, col);
+    const float right = CellEdge(0.0f, kEfbWidth, col + 1);
+    const bool exact = std::floor(left) == left && std::floor(right) == right;
+    const float x = exact ? (left + 0.001f) * toCanvas : left * toCanvas;
+    Memory::WriteFloat32(screen + kScreenWidth, exact ? (right - left + 0.25f) * toCanvas : (right - left) * toCanvas);
+    Memory::WriteFloat32(screen + kScreenHeight, height);
+    Memory::WriteFloat32(screen + kScreenX, x);
+    Memory::WriteFloat32(screen + kScreenY, height * static_cast<float>(static_cast<uint32_t>(index) / cols));
+    Memory::Write16(screen + kScreenFlags, static_cast<uint16_t>(Memory::Read16(screen + kScreenFlags) | 1u));
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "GameScreen_CalcDimensions_80566e38");
+
+namespace {
+void ClearHiddenDriverModels();                 // with the full-detail code below
+void MakeSpectatorDriverSingle(uint32_t ctrl);  // with the full-detail code below
+bool SpectatorDetail();                         // with the full-detail code below
+bool HasFullArchive(uint32_t player);           // with the full-detail code below
+bool FullDetailDriver(uint32_t player);         // with the full-detail code below
+// For screens 4-7: where the screen check reads a model's camera distance, and the real one.
+bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& value);
+} // namespace
+
+// Kart::Manager::__ct builds every kart and driver. Kart, model and driver setup check "does this
+// racer have a screen" in several places (BRRESHandle, DriverController::Load/LoadModels/
+// LoadBones, Kart::Part::CreateModelDirectors) and pick hi-detail data that RaceScene::OnEnter only
+// loaded for local humans. Build the spectated CPUs as the screenless CPUs they were loaded as, and
+// give them their screens back afterwards; cameras follow hudPlayerIds, not this field.
+extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
+    ClearHiddenDriverModels();
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        MKW_GUEST_NEXT(8058FB2C)(ctx);
+        return;
+    }
+    // Normally the screens are not assigned yet (see AssignSpectatorScreens); if the camera manager
+    // was built first, hide them for the duration.
+    const bool assigned = g_state.assigned;
+    std::array<uint8_t, kPlayerCount> screens{};
+    uint32_t hud = 0;
+    if (assigned) {
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            const uint32_t player = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen;
+            screens[i] = Memory::Read8(player);
+            Memory::Write8(player, 0xFF);
+        }
+        hud = Memory::Read32(scenario + kCupId);
+        Memory::Write32(scenario + kCupId, g_state.savedCupId);
+    }
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(8058FB2C)(ctx); });
+    if (assigned) {
+        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+            Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, screens[i]);
+        }
+        Memory::Write32(scenario + kCupId, hud);
+    }
+}
+
+// RaceScene::OnEnter loads the kart archives by racer type: local racers get the hi-detail archive
+// plus the "_4" one, CPUs only "_4". Spectated CPUs get a camera, and kart/driver setup then
+// treats them like screen owners (via the camera link, not just racer+0x5), so load their
+// archives as a local racer's. Native screen count for the rest of the LOD choice.
+extern "C" void RaceScene_OnEnter_80553c50(CpuContext* ctx) {
+    const uint32_t scenario = RaceScenario();
+    if (!g_state.active || scenario == 0) {
+        MKW_GUEST_NEXT(80553C50)(ctx);
+        return;
+    }
+    std::array<uint32_t, kPlayerCount> types{};
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        const uint32_t player = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType;
+        types[i] = Memory::Read32(player);
+        Memory::Write32(player, kTypeLocal);
+    }
+    WithScreenCountCapped([&] { MKW_GUEST_NEXT(80553C50)(ctx); });
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        Memory::Write32(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType, types[i]);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80553C50, RaceScene_OnEnter_80553c50, "RaceScene_OnEnter_80553c50");
+
+// RaceCameraMgr::__ct makes one camera per screen, following hudPlayerIds[screen].
+extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
+    AssignSpectatorScreens();
+    MKW_GUEST_NEXT(805A8468)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805A8468, RaceCameraMgr_ct_805a8468, "RaceCameraMgr_ct_805a8468");
+REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_ct_8058fb2c");
+
+// DriverController::Load: driver limb setup reads the global screen count too and panicked in
+// DriverLimbs::__ct at 8. Load drivers with the global count at four.
+extern "C" void DriverController_Load_807c8758(CpuContext* ctx) {
+    const uint32_t global = g_state.active ? Memory::Read32(kGlobalScreenCount) : 0;
+    const uint32_t ctrl = ctx->gpr[3];
+    if (global != g_state.screens || global <= 4) {
+        MKW_GUEST_NEXT(807C8758)(ctx);
+        MakeSpectatorDriverSingle(ctrl);
+        return;
+    }
+    Memory::Write32(kGlobalScreenCount, 4);
+    MKW_GUEST_NEXT(807C8758)(ctx);
+    Memory::Write32(kGlobalScreenCount, global);
+    MakeSpectatorDriverSingle(ctrl);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807C8758, DriverController_Load_807c8758, "DriverController_Load_807c8758");
+
+// Kart::BRRESHandle::__ct(handle, ..., playerId in r6). A screen owner gets two kart models, one
+// shown only on its own screen and one on every other screen, toggled with ModelDirector screen
+// bits that collide with flag bits above screen 3. Other CPUs get the LOD model only (+0x11). A
+// spectated racer gets the single full-detail model drawn on every screen (neither flag, as in
+// single player); its full archive is loaded by ArchiveMgr_LoadKartArchive below.
+extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
+    const uint32_t handle = ctx->gpr[3];
+    const uint32_t player = ctx->gpr[6] & 0xFFu;
+    MKW_GUEST_NEXT(80576B3C)(ctx);
+    // Spectated racers too, as they are built as local players: their
+    // screen is hidden while Kart::Manager::__ct runs, so the game picks the LOD body for them.
+    if (g_state.active && (!IsLocalRacer(player) || IsSpectated(player))) {
+        Memory::Write8(handle + 0x12, 0); // no second (owner-screen) model
+        Memory::Write8(handle + 0x11, FullDetailDriver(player) ? 0 : 1);
+    }
+}

@@ -1,0 +1,273 @@
+// Part of eight_view_menu.cpp: cup and course selects.
+// Included once from eight_view_menu.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_menu.cpp above the includes.
+
+// ---- Part 5: the cup and course selects (CupSelect 110, CourseSelect 111): players 5-8's pictures ---
+// Pages::Menu::OnInit (USA 0x8081ECA4) gives a Menu page with models (+989, set by these pages' OnInit)
+// one NoteModelControl ("PadEasyModel", slot = player) per ModelRenderer model (+1064 of them, an array at
+// +992, the last controls of the page's group): players 1-4's karts at the screen's edges (the table's
+// k=2 places, as on the drift select: 16:9 (-+240, 95) top, (-+240, -60) bottom, x0.75). Players 5-8 get
+// one each after the game's, loaded in slots 0-3 of their model bank (the NoteModelControl hooks bank
+// them and give them their character and vehicle), and players 1-8's pictures go in the drift select's
+// rows (left 1, 3, 5, 7; right 2, 4, 6, 8), each at its own side's edge (the courses have the middle).
+namespace {
+constexpr uint32_t kMenuHasModels = 989, kMenuModels = 992, kMenuModelCount = 1064;
+
+struct CoursePage {
+    uint32_t page = 0;
+    bool building = false, grown = false;
+    uint32_t groupCount = 0;
+    std::array<uint32_t, 4> model{};
+    std::array<uint32_t, 8> pane{}; // each picture's model_null pane
+};
+std::array<CoursePage, 2> g_course; // 0 the cup select, 1 the course select
+
+void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
+    const uint32_t extras = std::min<uint32_t>(ExtraPlayers(), 4);
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = 16;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new (while the page is built)
+    const uint32_t name = ctx->gpr[3];
+    *ctx = saved;
+    if (!IsGuestPointer(name)) {
+        return;
+    }
+    PutGuestString(name, "PadEasyModel");
+    for (uint32_t i = 0; i < extras; ++i) {
+        const uint32_t model = NewObject(ctx, kNoteModelSize, MKW_GADDR(805F42B4)); // NoteModelControl::__ct
+        if (model == 0) {
+            break;
+        }
+        ctx->gpr[3] = cp.page;
+        ctx->gpr[4] = cp.groupCount + i;
+        ctx->gpr[5] = model;
+        ctx->gpr[6] = 0;
+        MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+        EightViewMenuModelsB(true);
+        ctx->gpr[3] = model;
+        ctx->gpr[4] = name;
+        ctx->gpr[5] = i;
+        MKW_GUEST_FUNC(805F4348)(ctx); // NoteModelControl::Load
+        EightViewMenuModelsB(false);
+        cp.model[i] = model;
+    }
+    *ctx = saved;
+    RT_LOGF("eight-view", "menu: page %u has pictures for players 5-%u%c", Memory::Read32(cp.page + 4), 4 + extras, 10);
+}
+
+// The drift select's rows (LayOutDriftPage: ceil(N/2) rows in the band, scale min(kart_scale, pitch /
+// 155)), each picture at its side's edge where the game shows players 1-4's. The picture shows at control
+// place + control scale * model_null's place, so the control goes to (wanted - k * pane place) at scale k.
+void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
+    const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
+    const uint32_t players = 4 + std::min<uint32_t>(ExtraPlayers(), 4);
+    const uint32_t rows = (players + 1) / 2;
+    const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
+    constexpr float kFourPlayerPitch = 155.0f; // the game's two rows (pictures at 95 and -60)
+    const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
+    const uint32_t models = Memory::Read32(cp.page + kMenuModels);
+    const uint32_t count = Memory::Read32(cp.page + kMenuModelCount);
+    for (uint32_t p = 0; p < players; ++p) {
+        const uint32_t model =
+            p < 4 ? (IsGuestPointer(models) && p < count ? models + p * kNoteModelSize : 0) : cp.model[p - 4];
+        if (!IsGuestPointer(model)) {
+            continue;
+        }
+        if (cp.pane[p] == 0) {
+            cp.pane[p] = ModelNullPane(ctx, model);
+        }
+        const uint32_t pane = cp.pane[p];
+        if (pane == 0) {
+            continue;
+        }
+        // (player 5+i's control is slot i: the same side as player 1+i, p % 2 == 0 on the left)
+        const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
+        const float y = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift;
+        SetPos(model, paneX - k * paneX, y - k * paneY, k, k);
+        // ... and its final place (+76/+80, scale +88/+92), which only UIControl::SetPositionAnim works
+        // out from the above, and only while a page slides in or out: the course select comes over the
+        // cup select with its entrance already done (CourseSelect::BeforeEntranceAnimations), so there
+        // it never would (scratchpad notes: page 111's pictures kept the 4-player places).
+        // (Only there: elsewhere it would cut the slide offset SetPositionAnim adds while sliding.)
+        if (&cp == &g_course[1]) {
+            Memory::WriteFloat32(model + 76, Memory::ReadFloat32(model + 28));
+            Memory::WriteFloat32(model + 80, Memory::ReadFloat32(model + 32));
+            Memory::WriteFloat32(model + 88, Memory::ReadFloat32(model + 40));
+            Memory::WriteFloat32(model + 92, Memory::ReadFloat32(model + 44));
+        }
+        if (PAD_HLE_TestPadsActive()) { // (test: each picture's pane and place, every 20th call)
+            static uint32_t s_calls = 0;
+            if (s_calls++ % 120 < 8) {
+                RT_LOGF("eight-view", "test: course page %u player %u pane %.1f,%.1f control %.1f,%.1f x%.2f%c",
+                        Memory::Read32(cp.page + 4), p + 1, paneX, paneY, Memory::ReadFloat32(model + 4),
+                        Memory::ReadFloat32(model + 8), k, 10);
+            }
+        }
+    }
+}
+} // namespace
+
+// Page::InitControlGroup for a cup / course select being built with models: room for players 5-8's.
+bool EightViewMenuGrowCourseGroup(CpuContext* ctx) {
+    for (CoursePage& cp : g_course) {
+        if (!cp.building || cp.grown || ctx->gpr[3] != cp.page) {
+            continue;
+        }
+        // (Menu::OnInit has the model count by now; the page's OnInit has set +989.)
+        if (Memory::Read8(cp.page + kMenuHasModels) == 0 || Memory::Read32(cp.page + kMenuModelCount) != 4) {
+            return false;
+        }
+        cp.grown = true;
+        cp.groupCount = ctx->gpr[4];
+        ctx->gpr[4] += std::min<uint32_t>(ExtraPlayers(), 4);
+        return true;
+    }
+    return false;
+}
+
+// Pages::CupSelect / CourseSelect::OnInit(page) (USA 0x8082649C / 0x80825894).
+#define EIGHT_VIEW_COURSE_INIT(pal, name, which)                                               \
+    extern "C" void name(CpuContext* ctx) {                                                    \
+        CoursePage& cp = g_course[which];                                                      \
+        cp = {};                                                                               \
+        cp.page = ctx->gpr[3];                                                                 \
+        cp.building = InFiveToEightMenus();                           \
+        MKW_GUEST_NEXT(pal)(ctx);                                                              \
+        cp.building = false;                                                                   \
+        if (cp.grown) {                                                                        \
+            BuildCourseModels(ctx, cp);                                                        \
+        } else {                                                                               \
+            cp.page = 0;                                                                       \
+        }                                                                                      \
+    }
+// OnActivate / AfterControlUpdate(page) (cup USA 0x808266B0 / 0x80826A58, course 0x80825A40 / 0x80825BAC).
+#define EIGHT_VIEW_COURSE_LAYOUT(pal, name, which)                                             \
+    extern "C" void name(CpuContext* ctx) {                                                    \
+        const uint32_t page = ctx->gpr[3];                                                     \
+        MKW_GUEST_NEXT(pal)(ctx);                                                              \
+        if (page != 0 && page == g_course[which].page) {                                       \
+            LayOutCoursePage(ctx, g_course[which]);                                            \
+        }                                                                                      \
+    }
+EIGHT_VIEW_COURSE_INIT(80840EFC, CupSelect_OnInit_80840efc, 0)
+REGISTER_NATIVE_WRAPPER_AS(0x80840EFC, CupSelect_OnInit_80840efc, "CupSelect_OnInit_80840efc");
+EIGHT_VIEW_COURSE_LAYOUT(80841110, CupSelect_OnActivate_80841110, 0)
+REGISTER_NATIVE_WRAPPER_AS(0x80841110, CupSelect_OnActivate_80841110, "CupSelect_OnActivate_80841110");
+EIGHT_VIEW_COURSE_LAYOUT(808414B8, CupSelect_AfterControlUpdate_808414b8, 0)
+REGISTER_NATIVE_WRAPPER_AS(0x808414B8, CupSelect_AfterControlUpdate_808414b8, "CupSelect_AfterControlUpdate_808414b8");
+EIGHT_VIEW_COURSE_INIT(808402F4, CourseSelect_OnInit_808402f4, 1)
+REGISTER_NATIVE_WRAPPER_AS(0x808402F4, CourseSelect_OnInit_808402f4, "CourseSelect_OnInit_808402f4");
+EIGHT_VIEW_COURSE_LAYOUT(808404A0, CourseSelect_OnActivate_808404a0, 1)
+REGISTER_NATIVE_WRAPPER_AS(0x808404A0, CourseSelect_OnActivate_808404a0, "CourseSelect_OnActivate_808404a0");
+EIGHT_VIEW_COURSE_LAYOUT(8084060C, CourseSelect_AfterControlUpdate_8084060c, 1)
+REGISTER_NATIVE_WRAPPER_AS(0x8084060C, CourseSelect_AfterControlUpdate_8084060c,
+                           "CourseSelect_AfterControlUpdate_8084060c");
+
+bool IsExtraNoteControl(uint32_t control) {
+    for (const DriftPlayer& dp : g_drift.player) {
+        if (dp.model != 0 && dp.model == control) {
+            return true;
+        }
+    }
+    for (const CoursePage& cp : g_course) {
+        for (uint32_t m : cp.model) {
+            if (m != 0 && m == control) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// NoteModelControl::OnUpdate / SetModelPositionOnAnim(control) (USA 0x80637714 / 0x80637F68): players
+// 5-8's with their model bank in.
+#define EIGHT_VIEW_NOTE_BANKED(pal, name)                                                       \
+    extern "C" void name(CpuContext* ctx) {                                                     \
+        const bool extra = IsExtraNoteControl(ctx->gpr[3]);                                     \
+        if (extra) {                                                                            \
+            EightViewMenuModelsB(true);                                                         \
+        }                                                                                       \
+        MKW_GUEST_NEXT(pal)(ctx);                                                               \
+        if (extra) {                                                                            \
+            EightViewMenuModelsB(false);                                                        \
+        }                                                                                       \
+    }
+// NoteModelControl::OnUpdate (USA 0x80637714) takes the slot's character and vehicle from SectionParams
+// +300 / +316 + 4 * slot (players 1-4's for slots 0-3): for players 5-8's, theirs for the call.
+extern "C" void NoteModelControl_OnUpdate_805f45f8(CpuContext* ctx) {
+    const uint32_t control = ctx->gpr[3];
+    if (!IsExtraNoteControl(control)) {
+        MKW_GUEST_NEXT(805F45F8)(ctx);
+        return;
+    }
+    const uint32_t slot = Memory::Read8(control + 372) & 3u;
+    const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
+    const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
+    std::array<uint32_t, 4> characters{}, vehicles{};
+    const bool have = IsGuestPointer(params) && EightViewMenuExtraCharacters(characters) && EightViewMenuExtraVehicles(vehicles);
+    uint32_t savedCharacter = 0, savedVehicle = 0;
+    if (have) {
+        savedCharacter = Memory::Read32(params + 300 + slot * 4);
+        savedVehicle = Memory::Read32(params + 316 + slot * 4);
+        Memory::Write32(params + 300 + slot * 4, characters[slot]);
+        Memory::Write32(params + 316 + slot * 4, vehicles[slot]);
+    }
+    EightViewMenuModelsB(true);
+    MKW_GUEST_NEXT(805F45F8)(ctx);
+    EightViewMenuModelsB(false);
+    if (have) {
+        Memory::Write32(params + 300 + slot * 4, savedCharacter);
+        Memory::Write32(params + 316 + slot * 4, savedVehicle);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805F45F8, NoteModelControl_OnUpdate_805f45f8, "NoteModelControl_OnUpdate_805f45f8");
+// SetModelPositionOnAnim moves a picture's model_null pane every frame it animates, also while its page
+// plays its way out (when the page's AfterControlUpdate, where the 8-player layout is put back, no longer
+// runs): the layout again right after it, for the cup / course and drift selects' pictures.
+extern "C" void NoteModelControl_SetModelPositionOnAnim_805f4e4c(CpuContext* ctx) {
+    const uint32_t control = ctx->gpr[3];
+    const bool extra = IsExtraNoteControl(control);
+    if (extra) {
+        EightViewMenuModelsB(true);
+    }
+    MKW_GUEST_NEXT(805F4E4C)(ctx);
+    if (extra) {
+        EightViewMenuModelsB(false);
+    }
+    const CpuContext saved = *ctx;
+    if (PAD_HLE_TestPadsActive()) { // (test: which pictures animate, and whose page they are)
+        static uint32_t s_calls = 0;
+        if (s_calls++ % 90 < 10) {
+            const uint32_t m0 = g_course[0].page ? Memory::Read32(g_course[0].page + kMenuModels) : 0;
+            const uint32_t m1 = g_course[1].page ? Memory::Read32(g_course[1].page + kMenuModels) : 0;
+            RT_LOGF("eight-view", "test: anim picture %08X (cup models %08X, course models %08X, pos %.1f,%.1f x%.2f)%c", control,
+                    m0, m1, Memory::ReadFloat32(control + 4), Memory::ReadFloat32(control + 8),
+                    Memory::ReadFloat32(control + 16), 10);
+        }
+    }
+    for (CoursePage& cp : g_course) {
+        if (cp.page == 0) {
+            continue;
+        }
+        const uint32_t models = Memory::Read32(cp.page + kMenuModels);
+        const bool mine = std::find(cp.model.begin(), cp.model.end(), control) != cp.model.end() ||
+                          (IsGuestPointer(models) && control >= models && control < models + 4 * kNoteModelSize);
+        if (mine) {
+            LayOutCoursePage(ctx, cp);
+        }
+    }
+    if (g_drift.page != 0) {
+        const uint32_t models = Memory::Read32(g_drift.page + kDriftPageModels);
+        bool mine = IsGuestPointer(models) && control >= models && control < models + 4 * kNoteModelSize;
+        for (const DriftPlayer& dp : g_drift.player) {
+            mine = mine || (dp.model != 0 && dp.model == control);
+        }
+        if (mine) {
+            LayOutDriftPage(ctx, g_drift.page);
+        }
+    }
+    *ctx = saved;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805F4E4C, NoteModelControl_SetModelPositionOnAnim_805f4e4c,
+                           "NoteModelControl_SetModelPositionOnAnim_805f4e4c");

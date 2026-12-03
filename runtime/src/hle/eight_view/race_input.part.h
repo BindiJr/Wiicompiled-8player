@@ -1,0 +1,473 @@
+// Part of eight_view_mode.cpp: item sounds, finish handover, pads 5-8 input and rumble.
+// Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_mode.cpp above the includes.
+
+// ---- Item sounds for racers 5-8 ------------------------------------------------------------------
+// Item::Player +564 is the racer's screen, copied from the race scenario in Item::Player::Init (USA
+// 0x8078E6D4), before racers 5-8 have screens (-1). The item roulette and item-get sounds go through
+// Audio::RSARPlayer (USA 0x8070DBA4 and its vtable), only when +564 < 4 (unsigned): in
+// Item::Player::Update (USA 0x8078E91C) and two helpers (USA 0x8078F1D8, 0x8078F200). Banked per
+// call: for a racer on screen 4-7, +564 holds screen - 4 (so the game's own checks pass), and while
+// one of these runs for it EightViewItemSoundBank() is true, which the RSARPlayer hooks in
+// eight_view_audio.cpp read as "screen + 4".
+namespace {
+bool g_itemSoundBank = false;
+
+// Item::Player +24: the racer. Returns whether the call is for a racer on screen 4-7, after setting
+// its +564 to its bank index.
+bool EnterItemSoundBank(uint32_t itemPlayer) {
+    if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
+        return false;
+    }
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0) {
+        return false;
+    }
+    const uint8_t screen = Memory::Read8(PlayerEntry(scenario, Memory::Read8(itemPlayer + 24)) + kPlayerScreen);
+    if (screen < 4 || screen > 7) {
+        return false;
+    }
+    Memory::Write32(itemPlayer + 564, screen - 4u);
+    g_itemSoundBank = true;
+    return true;
+}
+} // namespace
+
+bool EightViewItemSoundBank() {
+    return g_itemSoundBank;
+}
+
+extern "C" void ItemPlayer_Update_80797928(CpuContext* ctx) {
+    const bool bank = EnterItemSoundBank(ctx->gpr[3]);
+    MKW_GUEST_NEXT(80797928)(ctx);
+    if (bank) {
+        g_itemSoundBank = false;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80797928, ItemPlayer_Update_80797928, "ItemPlayer_Update_80797928");
+
+extern "C" void ItemPlayer_Sound_807981e4(CpuContext* ctx) {
+    const bool bank = EnterItemSoundBank(ctx->gpr[3]);
+    MKW_GUEST_NEXT(807981E4)(ctx);
+    if (bank) {
+        g_itemSoundBank = false;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807981E4, ItemPlayer_Sound_807981e4, "ItemPlayer_Sound_807981e4");
+
+extern "C" void ItemPlayer_Sound_8079820c(CpuContext* ctx) {
+    const bool bank = EnterItemSoundBank(ctx->gpr[3]);
+    MKW_GUEST_NEXT(8079820C)(ctx);
+    if (bank) {
+        g_itemSoundBank = false;
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8079820C, ItemPlayer_Sound_8079820c, "ItemPlayer_Sound_8079820c");
+
+// RaceinfoPlayer::EndRace (USA 0x8052FCAC): when a racer finishes, the game hands its kart to the
+// CPU by pointing +0x48 at its AI holder (Input::Manager +948 + racer * 384), but only for a racer
+// with a controller channel (scenario player +0x6 != -1). Racers 5-8 have none (they were set up as
+// CPUs), so they kept their pad and stopped after the line. Their kart gets the AI holder here, as
+// players 1-4's do.
+extern "C" void RaceinfoPlayer_EndRace_805347f4(CpuContext* ctx) {
+    const uint32_t info = ctx->gpr[3];
+    MKW_GUEST_NEXT(805347F4)(ctx);
+    if (!g_state.active || !PadsForSpectators() || !IsGuestPointer(info)) {
+        return;
+    }
+    for (ExtraPad& pad : g_extraPads) {
+        if (pad.info != info || !IsGuestPointer(pad.holder) || pad.finished) {
+            continue;
+        }
+        // Whether the pad or (with no pad there) the AI was driving, the AI drives from here on.
+        pad.finished = true;
+        if (IsGuestPointer(pad.aiHolder)) {
+            Memory::Write32(info + kRaceinfoPlayerHolder, pad.aiHolder);
+        }
+        RT_LOGF("eight-view", "pads: racer %u finished; the CPU drives it now%c", pad.racer + 1, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805347F4, RaceinfoPlayer_EndRace_805347f4, "RaceinfoPlayer_EndRace_805347f4");
+
+void EightViewPicksApplyDrift(CpuContext* ctx, uint32_t holder, uint32_t slot); // eight_view_picks.cpp
+// RaceinfoPlayer::__ct(this, racer, ...) (USA 0x8052F390).
+extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
+    MKW_GUEST_NEXT(80533ED8)(ctx);
+    const uint32_t info = ctx->gpr[3];
+    if (!PadsForSpectators() || !IsGuestPointer(info)) {
+        return;
+    }
+    const uint32_t racer = Memory::Read8(info + 8);
+    int32_t slot = -1;
+    // The course flyover (a race from the menus) is its own scene, built before 8-view is on. Its
+    // racers for pads 5-8 get their pads too, so the game's own "a player pressed A: skip the
+    // flyover" check (Raceinfo::Update, USA 0x8052E66C, over every racer's +0x48 holder) hears
+    // players 5-8 as it hears players 1-4 (audit T7b). Their karts don't move in that scene.
+    const bool flyover = !g_state.active;
+    if (flyover) {
+        slot = FlyoverPadSlot(racer);
+    }
+    for (uint32_t i = 0; !flyover && i < g_state.spectatedCount && i < 4; ++i) {
+        if (g_state.spectated[i] == racer) {
+            slot = static_cast<int32_t>(i);
+        }
+    }
+    if (slot < 0 || static_cast<uint32_t>(slot) >= PadSlotCount()) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = kGcnControllerSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t controller = ctx->gpr[3];
+    ctx->gpr[3] = kRealHolderSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx);
+    const uint32_t holder = ctx->gpr[3];
+    if (!IsGuestPointer(controller) || !IsGuestPointer(holder)) {
+        *ctx = saved;
+        RT_LOGF("eight-view", "pads: no memory for player %d's controller%c", slot + 5, 10);
+        return;
+    }
+    ctx->gpr[3] = controller;
+    MKW_GUEST_FUNC(8051FFD0)(ctx); // GCNController::__ct
+    Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
+    ctx->gpr[3] = holder;
+    MKW_GUEST_FUNC(805220BC)(ctx); // RealControllerHolder::__ct
+    ctx->gpr[3] = holder;
+    ctx->gpr[4] = controller;
+    ctx->gpr[5] = 0;
+    MKW_GUEST_FUNC(80521554)(ctx); // RealControllerHolder::SetController
+    // As Input::Manager::InitControllerHolders does for its own holders: +0xC = the controller, and
+    // the holder's controller parameters (+0xC8; stick handling for the controller type) filled in
+    // with Input::ControllerParams::Fill (USA 0x8051DEF0). Without them the stick was read with
+    // default parameters and the karts couldn't hold a straight line. Then PrepareForRace (USA
+    // 0x8051D4BC) as for a race.
+    // The parameters are looked up per controller channel in a 4-entry table, so they're filled in
+    // with the controller reporting channel 0 (channel 4-7 read past the table: the karts oversteered,
+    // stick 8/7, and pulled to one side).
+    Memory::Write32(holder + 0xC, controller);
+    Memory::Write32(controller + kGcnChannel, 0);
+    ctx->gpr[3] = holder + 200;
+    ctx->gpr[4] = controller;
+    MKW_GUEST_FUNC(80522364)(ctx); // Input::ControllerParams::Fill
+    ctx->gpr[3] = holder;
+    MKW_GUEST_FUNC(80521930)(ctx); // RealControllerHolder::PrepareForRace
+    // The rumble parts (+0x20, +0x24; ControllerHolder::CreateRumbleController, USA 0x8051CA48), which
+    // the game's own holders have: without them a Bob-omb's camera shake asking the pad to rumble
+    // jumped to address 0.
+    ctx->gpr[3] = holder;
+    MKW_GUEST_FUNC(80520EBC)(ctx); // ControllerHolder::CreateRumbleController
+    Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
+    *ctx = saved;
+    EightViewPicksApplyDrift(ctx, holder, static_cast<uint32_t>(slot)); // the drift type player 5+slot picked
+    // MKW_EIGHT_VIEW_PADS_CPU=1 (test): the kart keeps its AI holder, so the CPU drives it while the
+    // racer still becomes a local player.
+    static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
+    if (!s_cpu) {
+        Memory::Write32(info + kRaceinfoPlayerHolder, holder);
+    }
+    ExtraPad& pad = g_extraPads[static_cast<size_t>(slot)];
+    pad = {};
+    pad.controller = controller;
+    pad.holder = holder;
+    pad.info = s_cpu ? 0 : info; // the CPU test mode leaves +0x48 to the AI
+    pad.aiHolder = AiHolderFor(racer);
+    pad.racer = racer;
+    if (flyover) {
+        RT_LOGF("eight-view", "pads: racer %u has extra pad %d for the course flyover (player %d's pad in F10)%c",
+                racer + 1, slot + 1, slot + 5, 10);
+        return;
+    }
+    RT_LOGF("eight-view", "pads: racer %u (screen %u) driven by extra pad %d (player %d's pad in F10)%c", racer + 1,
+            g_state.nativeScreens + static_cast<uint32_t>(slot) + 1, slot + 1, slot + 5, 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80533ED8, RaceinfoPlayer_ct_80533ed8, "RaceinfoPlayer_ct_80533ed8");
+
+// The status copy GCNController::UpdateImpl asks for (manager, channel, destination).
+extern "C" void InputManager_CopyStatus_80524628(CpuContext* ctx) {
+    if (g_extraPadUpdating >= 0) {
+        if (ctx->gpr[5] == g_extraPadUpdatingController + kGcnStatus) {
+            // Same path as ports 1-4: Input::Manager::Update runs the game's PAD::Clamp (USA
+            // 0x801AE73C, mode 2) on its 4 statuses after PADRead. Here it runs on a 4-status scratch
+            // buffer below the guest stack holding this pad's status, then the result is copied over.
+            const uint32_t dest = ctx->gpr[5];
+            const uint32_t scratch = (ctx->gpr[1] - 0x100u) & ~0xFu;
+            const int32_t err = PAD_HLE_WriteExtraStatus(static_cast<uint32_t>(g_extraPadUpdating), scratch);
+            for (uint32_t k = 1; k < 4; ++k) {
+                for (uint32_t b = 0; b < 12; b += 4) {
+                    Memory::Write32(scratch + k * 12 + b, 0);
+                }
+                Memory::Write8(scratch + k * 12 + 10, 0xFF); // no controller
+            }
+            const CpuContext saved = *ctx;
+            ctx->gpr[1] = scratch - 0x80u;
+            ctx->gpr[3] = scratch;
+            ctx->gpr[4] = 2;
+            MKW_GUEST_FUNC(801AE7DC)(ctx); // PAD::Clamp
+            *ctx = saved;
+            for (uint32_t b = 0; b < 12; b += 4) {
+                Memory::Write32(dest + b, Memory::Read32(scratch + b));
+            }
+            // The copy's result as the game's own (Input::Manager::CopyPADStatus, USA 0x805201B4): 0 ok,
+            // 2 no controller (PAD error -1; GCNController::UpdateImpl then clears its connected byte
+            // +80), 1 any other error.
+            g_extraPadErr = err;
+            ctx->gpr[3] = err == 0 ? 0u : (err == -1 ? 2u : 1u);
+            return;
+        }
+    }
+    MKW_GUEST_NEXT(80524628)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80524628, InputManager_CopyStatus_80524628, "InputManager_CopyStatus_80524628");
+
+// Test switch MKW_TEST_PAD_DROP=N: pad 5 reads as plugged in until N seconds into the race (logic
+// steps after GO), then as unplugged for 8 s (real time), to check the reconnect screen without
+// unplugging a pad (and without one: a headless run may have none).
+bool TestPadDropped(uint32_t pad);
+bool TestPadThere(uint32_t pad, bool there) {
+    static const bool s_on = std::getenv("MKW_TEST_PAD_DROP") != nullptr;
+    return s_on && pad == 0 ? !TestPadDropped(pad) : there;
+}
+
+// Test switch MKW_TEST_PAD_START=N: pad 5 presses Start N seconds into the race (the pause menu as
+// menu player 5).
+bool TestPadStart(uint32_t pad) {
+    static const uint32_t s_after = [] {
+        const char* v = std::getenv("MKW_TEST_PAD_START");
+        return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+    }();
+    static bool s_done = false;
+    if (s_after == 0 || pad != 0 || s_done || g_countdownSteps < s_after * 60) {
+        return false;
+    }
+    s_done = true;
+    RT_LOGF("eight-view", "test: pad 5 presses Start (MKW_TEST_PAD_START)%c", 10);
+    return true;
+}
+
+bool TestPadDropped(uint32_t pad) {
+    static const uint32_t s_after = [] {
+        const char* v = std::getenv("MKW_TEST_PAD_DROP");
+        return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+    }();
+    static std::chrono::steady_clock::time_point s_since{};
+    static bool s_started = false;
+    if (s_after == 0 || pad != 0) {
+        return false;
+    }
+    if (!s_started) {
+        if (g_countdownSteps < s_after * 60) {
+            return false;
+        }
+        s_started = true;
+        s_since = std::chrono::steady_clock::now();
+        RT_LOGF("eight-view", "test: pad 5 unplugged for 8 s (MKW_TEST_PAD_DROP)%c", 10);
+    }
+    return std::chrono::steady_clock::now() - s_since < std::chrono::seconds(8);
+}
+
+
+// Updates an extra controller and its holder for pad 5-8 (padIndex 0-3) the way the race loop below
+// does, for controllers made outside races (players 5-8's select screens, eight_view_picks.cpp).
+// Returns the PAD error of the status read (-1: no pad).
+int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint32_t controller, uint32_t holder,
+                                       uint32_t manager) {
+    if (!IsGuestPointer(controller) || !IsGuestPointer(holder) || padIndex >= 4) {
+        return -1;
+    }
+    const CpuContext saved = *ctx;
+    const uint32_t channel = Memory::Read32(controller + kGcnChannel);
+    Memory::Write32(controller + kGcnChannel, 0);
+    g_extraPadUpdating = static_cast<int32_t>(padIndex);
+    g_extraPadUpdatingController = controller;
+    g_extraPadErr = -1;
+    ctx->gpr[3] = controller;
+    MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
+    g_extraPadUpdating = -1;
+    g_extraPadUpdatingController = 0;
+    Memory::Write32(controller + kGcnChannel, channel);
+    const int32_t err = g_extraPadErr;
+    const uint32_t vtable = Memory::Read32(holder);
+    const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
+    if (IsGuestPointer(update)) {
+        ctx->gpr[3] = holder;
+        ctx->gpr[4] = Memory::Read8(manager + 0x4154);
+        ctx->gpr[12] = update;
+        ctx->ctr = update;
+        InvokeIndirectCpu(update, ctx);
+    }
+    *ctx = saved;
+    return err;
+}
+
+void EightViewPicksAfterInputUpdate(CpuContext* ctx, uint32_t manager); // eight_view_picks.cpp
+// Input::Manager::Update(manager).
+namespace {
+// Extra pad i's controller update (Input::Controller::Update), as Input::Manager::Update does for its
+// own: reporting channel 0 meanwhile, with the status copy answered with pad 5+i's (see
+// InputManager_CopyStatus). Leaves g_extraPadErr = that pad's PAD error (-1: none there).
+void UpdateExtraController(CpuContext* ctx, uint32_t i) {
+    const ExtraPad& pad = g_extraPads[i];
+    const uint32_t channel = Memory::Read32(pad.controller + kGcnChannel);
+    Memory::Write32(pad.controller + kGcnChannel, 0);
+    g_extraPadUpdating = static_cast<int32_t>(i);
+    g_extraPadUpdatingController = pad.controller;
+    g_extraPadErr = -1;
+    ctx->gpr[3] = pad.controller;
+    MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
+    g_extraPadUpdating = -1;
+    g_extraPadUpdatingController = 0;
+    Memory::Write32(pad.controller + kGcnChannel, channel);
+}
+
+// Then its holder's (vtable +0xC, with the manager's flag byte +0x4154).
+void UpdateExtraHolder(CpuContext* ctx, uint32_t manager, uint32_t i) {
+    const uint32_t holder = g_extraPads[i].holder;
+    const uint32_t vtable = Memory::Read32(holder);
+    const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
+    if (IsGuestPointer(update)) {
+        ctx->gpr[3] = holder;
+        ctx->gpr[4] = Memory::Read8(manager + 0x4154);
+        ctx->gpr[12] = update;
+        ctx->ctr = update;
+        InvokeIndirectCpu(update, ctx);
+    }
+}
+
+void UpdateExtraPadInput(CpuContext* ctx, uint32_t manager, uint32_t i) {
+    UpdateExtraController(ctx, i);
+    UpdateExtraHolder(ctx, manager, i);
+}
+} // namespace
+
+namespace {
+void InputManagerUpdateBody(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    MKW_GUEST_NEXT(805238F0)(ctx);
+    EightViewPicksAfterInputUpdate(ctx, manager); // players 5-8's select screens
+    if (!PadsForSpectators()) {
+        return;
+    }
+    // Before 8-view is on, the only extra pads are the course flyover's (RaceinfoPlayer_ct): their
+    // controllers and holders are updated, so A can skip the flyover, and nothing else (no driver
+    // switching, no pause: the flyover has neither).
+    const bool flyover = !g_state.active;
+    if (flyover) {
+        const CpuContext saved = *ctx;
+        for (uint32_t i = 0; i < 4; ++i) {
+            const ExtraPad& pad = g_extraPads[i];
+            if (IsGuestPointer(pad.controller) && IsGuestPointer(pad.holder)) {
+                UpdateExtraPadInput(ctx, manager, i);
+            }
+        }
+        *ctx = saved;
+        return;
+    }
+    // Racers 5-8 are local players from the race build (MakeSpectatorsLocalAtBuild): the game itself
+    // sets their kart flags, voice (CharacterActor::Link: +1786, +1773, +1785, finish lines) and kart
+    // sounds (KartActor::Link: +179, +224). The after-the-build flip that patched those for CPU-built
+    // racers is gone (docs/8-player/20-local-parity.md).
+    if (g_extraPausePending > 0) {
+        --g_extraPausePending;
+    }
+    const CpuContext saved = *ctx;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const ExtraPad& pad = g_extraPads[i];
+        if (!IsGuestPointer(pad.controller) || !IsGuestPointer(pad.holder)) {
+            continue;
+        }
+        UpdateExtraController(ctx, i);
+        // No pad for this player from the start: the racer is a CPU, so a missing player can't leave
+        // a kart on the grid and the race waiting for it forever. A pad that drops out mid-race pauses
+        // the race instead, as in the base game (see UpdateExtraPadDriver).
+        // Only "no controller" counts: other errors (not ready, transfer) are momentary.
+        UpdateExtraPadDriver(g_extraPads[i], TestPadThere(i, g_extraPadErr != -1));
+        // Start pauses the race, as on pads 1-4 (opened in the HUD's own update, see below).
+        const bool start = (Memory::Read16(pad.controller + kGcnStatus) & kPadStart) != 0 || TestPadStart(i);
+        if (start && !g_extraStartHeld[i]) {
+            g_extraPausePending = 3;
+            g_extraPausePad = static_cast<int32_t>(i);
+        }
+        g_extraStartHeld[i] = start;
+        UpdateExtraHolder(ctx, manager, i);
+    }
+    *ctx = saved;
+}
+} // namespace
+
+void RaceInputsAfterInputUpdate(uint32_t manager); // race_determinism.cpp: record / play back racers' inputs
+extern "C" void InputManager_Update_805238f0(CpuContext* ctx) {
+    const uint32_t manager = ctx->gpr[3];
+    InputManagerUpdateBody(ctx);
+    RaceInputsAfterInputUpdate(manager); // after every holder, players 5-8's included
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManager_Update_805238f0");
+
+
+// Rumble for players 5-8 (docs/8-player/19-rumble.md). The game's own rumble code runs on their
+// holders as on players 1-4's: ControllerHolder::RequestRumble picks the pattern, the holder's
+// RumbleController (+0x20, +0x24) plays it in the holder update, and the controller's
+// GCNController::ActivateRumble ends in PAD::ControlMotor with its channel 4-7, which pad.cpp sends to
+// that player's pad. Nothing here changes a request.
+//
+// Guard: an earlier build reached address 0 from a Bob-omb's camera shake through these holders (cause
+// never caught). So a request on an extra holder's rumble part only goes ahead when the holder is
+// whole: its controller (+4) is the pad's GCNController and both rumble parts are there. Otherwise it
+// is dropped and logged once, with the caller. Both request entries are covered
+// (Input::RumbleController::Request(KRMEntry), USA 0x80521500, and Request(float), USA 0x80521600,
+// which ControllerHolder::RequestRumble and RequestRumbleByDuration call directly).
+namespace {
+// The extra pad whose holder owns this RumbleController, or null.
+const ExtraPad* ExtraRumbleOwner(uint32_t rumble) {
+    for (const ExtraPad& pad : g_extraPads) {
+        if (IsGuestPointer(pad.holder) &&
+            (Memory::Read32(pad.holder + 0x20) == rumble || Memory::Read32(pad.holder + 0x24) == rumble)) {
+            return &pad;
+        }
+    }
+    return nullptr;
+}
+
+// True when the request may go ahead.
+bool ExtraRumbleAllowed(CpuContext* ctx, const char* entry) {
+    const ExtraPad* pad = ExtraRumbleOwner(ctx->gpr[3]);
+    if (pad == nullptr) {
+        return true; // not players 5-8's
+    }
+    const uint32_t controller = Memory::Read32(pad->holder + 4);
+    const uint32_t vtable = IsGuestPointer(controller) ? Memory::Read32(controller) : 0;
+    const bool whole = controller == pad->controller && IsGuestPointer(vtable) &&
+                       IsGuestPointer(Memory::Read32(pad->holder + 0x20)) &&
+                       IsGuestPointer(Memory::Read32(pad->holder + 0x24));
+    if (!whole) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view",
+                    "rumble: dropped a %s request for racer %u (holder %08X, controller +4 %08X, expected %08X, "
+                    "vtable %08X, parts %08X/%08X, LR %08X)%c",
+                    entry, pad->racer + 1, pad->holder, controller, pad->controller, vtable,
+                    Memory::Read32(pad->holder + 0x20), Memory::Read32(pad->holder + 0x24),
+                    static_cast<uint32_t>(ctx->lr), 10);
+        }
+        return false;
+    }
+    return true;
+}
+} // namespace
+extern "C" void RumbleController_RequestEntry_80525974(CpuContext* ctx) {
+    if (!ExtraRumbleAllowed(ctx, "pattern")) {
+        ctx->gpr[3] = 0; // no rumble started (RequestRumble then leaves the holder's pattern as it was)
+        return;
+    }
+    MKW_GUEST_NEXT(80525974)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80525974, RumbleController_RequestEntry_80525974, "RumbleController_RequestEntry_80525974");
+extern "C" void RumbleController_Request_80525a74(CpuContext* ctx) {
+    if (!ExtraRumbleAllowed(ctx, "strength")) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+    MKW_GUEST_NEXT(80525A74)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80525A74, RumbleController_Request_80525a74, "RumbleController_Request_80525a74");

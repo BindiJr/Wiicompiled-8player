@@ -1,0 +1,551 @@
+// Part of eight_view_menu.cpp: custom menu texts.
+// Included once from eight_view_menu.cpp, in order, so it is compiled in that file (one translation
+// unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
+// Shared state and helpers are in eight_view_menu.cpp above the includes.
+
+namespace {
+// ---- Custom menu texts ----------------------------------------------------------------------------
+// Text the game has no message for ("the fifth player's controller"). Each gets a message id from
+// kCustomMessageBase on; the BMG lookups (hooked in eight_view_mode.cpp, which call in here first)
+// answer it with the style (font, colour tags) of a game message of the same kind and our text.
+constexpr uint32_t kCustomMessageBase = 0x00EF0000;
+constexpr uint32_t kCustomIndexTag = 0x80000000; // index: tag | style index << 8 | text number
+// Text::PaneHandler::GetBMGInfo (USA 0x805C23F0), the race HUD's text path, takes a negative index as
+// "not found" (it then tries the second BMG and hides the text pane). Texts asked for through
+// EightViewCustomMessage (the TV caption title) get message ids kPositiveIdFlag higher and a
+// positive index tag; the menus' texts keep the tag above.
+constexpr uint32_t kPositiveIdFlag = 0x8000;
+constexpr uint32_t kPositiveIndexTag = 0x20000000;
+constexpr uint32_t kCustomStyleMask = 0x0FFFFF00u; // the style index field of either tag
+constexpr uint32_t kCustomSlotBytes = 256;
+constexpr uint32_t kCustomSlots = 32;
+struct CustomText {
+    uint32_t styleMessage = 0;
+    std::array<uint16_t, 120> text{}; // UTF-16, 0-terminated
+};
+std::array<CustomText, kCustomSlots> g_customTexts{};
+uint32_t g_customCount = 0;
+uint32_t g_customBuffer = 0; // kCustomSlots x 256 bytes in the system heap, UTF-16
+
+// A message id for this text (UTF-16), styled like styleMessage (the same id for the same text).
+uint32_t CustomMessage16(uint32_t styleMessage, const std::array<uint16_t, 120>& text) {
+    for (uint32_t k = 0; k < g_customCount; ++k) {
+        if (g_customTexts[k].styleMessage == styleMessage && g_customTexts[k].text == text) {
+            return kCustomMessageBase + k;
+        }
+    }
+    if (g_customCount >= kCustomSlots) {
+        return styleMessage;
+    }
+    g_customTexts[g_customCount] = {styleMessage, text};
+    return kCustomMessageBase + g_customCount++;
+}
+
+uint32_t CustomMessage(uint32_t styleMessage, const char* text) {
+    std::array<uint16_t, 120> t{};
+    for (uint32_t i = 0; text[i] != 0 && i + 1 < t.size(); ++i) {
+        t[i] = static_cast<uint8_t>(text[i]);
+    }
+    return CustomMessage16(styleMessage, t);
+}
+
+const char* Ordinal(uint32_t player) {
+    static const char* const kNames[8] = {"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"};
+    return player >= 1 && player <= 8 ? kNames[player - 1] : "next";
+}
+} // namespace
+
+// For eight_view_mode.cpp (the TV screen's caption title): a message id for text, styled like styleMessage.
+// A message id whose text can change (the TV story card's lines): slot (0-3) claims one custom text entry
+// the first time and then has its text replaced in place; the BMG lookup reads the text at each SetMessage.
+uint32_t EightViewDynamicMessage(uint32_t slot, uint32_t styleMessage, const char* text) {
+    static std::array<int32_t, 4> s_entry{-1, -1, -1, -1};
+    if (slot >= s_entry.size()) {
+        return styleMessage;
+    }
+    std::array<uint16_t, 120> t{};
+    for (uint32_t i = 0; text[i] != 0 && i + 1 < t.size(); ++i) {
+        t[i] = static_cast<uint8_t>(text[i]);
+    }
+    if (s_entry[slot] < 0) {
+        if (g_customCount >= kCustomSlots) {
+            return styleMessage;
+        }
+        s_entry[slot] = static_cast<int32_t>(g_customCount);
+        g_customTexts[g_customCount++] = {styleMessage, t};
+    }
+    g_customTexts[static_cast<size_t>(s_entry[slot])] = {styleMessage, t};
+    return kCustomMessageBase + static_cast<uint32_t>(s_entry[slot]) + kPositiveIdFlag;
+}
+
+uint32_t EightViewCustomMessage(uint32_t styleMessage, const char* text) {
+    const uint32_t id = CustomMessage(styleMessage, text);
+    return id >= kCustomMessageBase ? id + kPositiveIdFlag : id; // (the style message itself when the slots are full)
+}
+
+// Page::InitControlGroup(page, count) (USA 0x805DDB7C): room for players 5-N's boxes on the
+// RegisteredPads page.
+bool EightViewMenuGrowCharacterGroup(CpuContext* ctx); // below: the character select's name tags
+bool EightViewMenuGrowKartGroup(CpuContext* ctx);      // below: the vehicle select's extra boxes
+bool EightViewMenuGrowDriftGroup(CpuContext* ctx);     // below: the drift select's
+bool EightViewMenuGrowCourseGroup(CpuContext* ctx);    // below: the cup / course selects' pictures
+extern "C" void Page_InitControlGroup_8060245c(CpuContext* ctx) {
+    if (EightViewMenuGrowCharacterGroup(ctx) || EightViewMenuGrowKartGroup(ctx) || EightViewMenuGrowDriftGroup(ctx) ||
+        EightViewMenuGrowCourseGroup(ctx)) {
+        MKW_GUEST_NEXT(8060245C)(ctx);
+        return;
+    }
+    if (g_buildingConnect && ctx->gpr[4] == 4) {
+        ctx->gpr[4] = 4 + ExtraPlayers();
+    }
+    MKW_GUEST_NEXT(8060245C)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8060245C, Page_InitControlGroup_8060245c, "Page_InitControlGroup_8060245c");
+
+// PadControl::Load(box, dir, control, variant, player, flag, flag, flag) (USA 0x805DCA70): the
+// arguments of the game's own boxes, to build players 5-N's the same way.
+extern "C" void PadControl_Load_80601350(CpuContext* ctx) {
+    if (g_buildingConnect) {
+        g_connect.loadSeen = true;
+        g_connect.loadDir = ctx->gpr[4];
+        g_connect.loadCtrl = ctx->gpr[5];
+        g_connect.loadFlag8 = ctx->gpr[8];
+        g_connect.loadFlag9 = ctx->gpr[9];
+        g_connect.loadFlag10 = ctx->gpr[10];
+    }
+    MKW_GUEST_NEXT(80601350)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80601350, PadControl_Load_80601350, "PadControl_Load_80601350");
+
+// Pages::RegisteredPads::OnInit(page) (USA 0x805DE708): players 5-N's boxes, then the 4x2 grid.
+extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    const uint32_t extras = ExtraPlayers();
+    g_connect = {};
+    // Test boot with MKW_TEST_MENU_PLAYERS=2..4: a plain 2-4 player game (none of the 5-8 code runs),
+    // to check those still behave as the game's own.
+    if (const char* n = std::getenv("MKW_TEST_MENU_PLAYERS"); extras == 0 && n != nullptr && std::atoi(n) >= 2 && std::atoi(n) <= 4) {
+        const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
+        const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
+        if (IsGuestPointer(params)) {
+            Memory::Write32(params + 292, static_cast<uint32_t>(std::atoi(n)));
+        }
+    }
+    if (extras > 0 && std::getenv("MKW_TEST_MENU_PLAYERS") != nullptr) {
+        // Test boot straight into the section (MKW_BOOT_SECTION): the main menu's 4P count.
+        const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
+        const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
+        if (IsGuestPointer(params)) {
+            Memory::Write32(params + 292, 4);
+        }
+        // ... and fresh from the title screen, every pad cleared (so the press-A page opens).
+        if (IsGuestPointer(sectionMgr)) {
+            const CpuContext saved = *ctx;
+            ctx->gpr[3] = sectionMgr + 0x34;
+            MKW_GUEST_FUNC(8061BCC8)(ctx); // SectionPad::ResetAllPads
+            *ctx = saved;
+        }
+    }
+    g_buildingConnect = extras > 0;
+    MKW_GUEST_NEXT(80602FE8)(ctx);
+    g_buildingConnect = false;
+    if (extras == 0) {
+        return;
+    }
+    g_connect.joined = g_extrasRegistered; // still registered from before, as players 1-4 are
+    if (!g_connect.loadSeen || Memory::Read32(page + 1636) != 4) {
+        RT_LOGF("eight-view", "menu: connect screen for %u players not built (count %u)%c", 4 + extras,
+                Memory::Read32(page + 1636), 10);
+        return;
+    }
+    const CpuContext saved = *ctx;
+    const uint32_t scratch = (ctx->gpr[1] - 0x200u) & ~0xFu; // the variant name, below the stack
+    ctx->gpr[1] = scratch - 0x100u;
+    for (uint32_t i = 0; i < extras; ++i) {
+        ctx->gpr[3] = kPadControlSize;
+        MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+        const uint32_t box = ctx->gpr[3];
+        if (!IsGuestPointer(box)) {
+            break;
+        }
+        ctx->gpr[3] = box;
+        MKW_GUEST_FUNC(806012BC)(ctx); // PadControl::__ct
+        ctx->gpr[3] = page;
+        ctx->gpr[4] = 4 + i;
+        ctx->gpr[5] = box;
+        ctx->gpr[6] = 0;
+        MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+        char variant[16];
+        std::snprintf(variant, sizeof(variant), "Pad%uP_Div4", i + 1);
+        for (uint32_t c = 0; c < sizeof(variant); ++c) {
+            Memory::Write8(scratch + c, static_cast<uint8_t>(variant[c]));
+        }
+        ctx->gpr[3] = box;
+        ctx->gpr[4] = g_connect.loadDir;
+        ctx->gpr[5] = g_connect.loadCtrl;
+        ctx->gpr[6] = scratch;
+        ctx->gpr[7] = i; // the box colour of player 1+i (5-8 have none of their own yet)
+        ctx->gpr[8] = g_connect.loadFlag8;
+        ctx->gpr[9] = g_connect.loadFlag9;
+        ctx->gpr[10] = g_connect.loadFlag10;
+        MKW_GUEST_FUNC(80601350)(ctx); // PadControl::Load
+        g_connect.box[i] = box;
+        g_connect.extras = i + 1;
+        g_padControlVtable = Memory::Read32(box);
+    }
+    *ctx = saved;
+    g_connect.page = page;
+    PlaceGrid(page);
+    RT_LOGF("eight-view", "menu: connect screen with %u boxes%c", 4 + g_connect.extras, 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80602FE8, RegisteredPads_OnInit_80602fe8, "RegisteredPads_OnInit_80602fe8");
+
+// Press order, as in the game: whichever controller presses A next is the next player, 1 to N.
+// The game's own joining (Pages::RegisterPad) gives players 1-4 the first presses on its 4 controller
+// ports (SectionPad slots 0-3 take the channel that pressed). So a controller off those ports that
+// presses A while players 1-4 aren't all in is moved onto a port whose controller hasn't joined
+// (aurora's PADSetPortForIndex, as F10 does; the controller there loses the port), and the game
+// takes it as the next player; once 1-4 are in, the next presses become players 5, 6, ... (their
+// pad picked as in F10). Both are remembered, so F10 shows the same assignment afterwards.
+namespace {
+constexpr uint32_t kSectionPadSlotIds = 0x34 + 4; // SectionMgr: SectionPad slot i's current id at + i * 16
+
+// Which of ports 1-4 have joined (a SectionPad slot 0-3 holds their channel), and how many slots.
+uint32_t JoinedPorts(uint32_t& slotsFilled) {
+    uint32_t ports = 0;
+    slotsFilled = 0;
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
+    if (!IsGuestPointer(mgr)) {
+        return 0;
+    }
+    for (uint32_t slot = 0; slot < 4; ++slot) {
+        const uint32_t id = Memory::Read32(mgr + kSectionPadSlotIds + slot * 16);
+        if (id == 0) {
+            continue;
+        }
+        ++slotsFilled;
+        const uint32_t channel = ((id >> 8) & 0xFu) - 1u;
+        if (channel < 4) {
+            ports |= 1u << channel;
+        }
+    }
+    return ports;
+}
+
+void PressOrderJoin() {
+    uint32_t filled = 0;
+    const uint32_t joinedPorts = JoinedPorts(filled);
+    for (uint32_t p = 0; p < 4; ++p) {
+        if ((joinedPorts & (1u << p)) != 0) {
+            g_connect.portHeld[p] = 0;
+        } else if (g_connect.portHeld[p] > 0) {
+            --g_connect.portHeld[p];
+        }
+    }
+    const uint32_t count = std::min<uint32_t>(PAD_HLE_TestPadsActive() ? 8u : PADCount(),
+                                              static_cast<uint32_t>(g_connect.controllerA.size()));
+    for (uint32_t c = 0; c < count; ++c) {
+        const bool a = PAD_HLE_ControllerAHeld(c);
+        const bool pressed = a && !g_connect.controllerA[c];
+        g_connect.controllerA[c] = a;
+        if (!pressed) {
+            continue;
+        }
+        int32_t port = -1;
+        for (uint32_t p = 0; p < 4; ++p) {
+            if (PortPadIndex(p) == static_cast<int32_t>(c)) {
+                port = static_cast<int32_t>(p);
+            }
+        }
+        bool isExtra = false;
+        for (uint32_t i = 0; i < g_connect.extras; ++i) {
+            isExtra |= (g_connect.joined[i] || g_connect.claimed[i]) && PAD_HLE_GetExtraPadIndex(i) == static_cast<int32_t>(c);
+        }
+        if (isExtra || (port >= 0 && (joinedPorts & (1u << port)) != 0)) {
+            continue; // already a player
+        }
+        if (filled < 4) {
+            if (port >= 0) {
+                continue; // on a port: the game takes it as the next player itself
+            }
+            // Off the ports: onto one whose controller hasn't joined (an empty one first), and not one
+            // another controller was just moved to and is still being taken by the game (portHeld).
+            int32_t free = -1;
+            for (uint32_t p = 0; p < 4 && free < 0; ++p) {
+                if ((joinedPorts & (1u << p)) == 0 && g_connect.portHeld[p] == 0 && PortPadIndex(p) < 0) {
+                    free = static_cast<int32_t>(p);
+                }
+            }
+            for (uint32_t p = 0; p < 4 && free < 0; ++p) {
+                if ((joinedPorts & (1u << p)) == 0 && g_connect.portHeld[p] == 0) {
+                    free = static_cast<int32_t>(p);
+                }
+            }
+            if (free >= 0) {
+                g_connect.portHeld[static_cast<uint32_t>(free)] = 30; // half a second
+                PADSetPortForIndex(c, static_cast<uint32_t>(free));
+                // Its press came before it was on the port: on the new port A reads up once, then down
+                // for four reads, so the game (which takes a new press) sees this one, even a tap.
+                PAD_HLE_MaskAButton(static_cast<uint32_t>(free), 5);
+                RT_LOGF("eight-view", "menu: controller %u pressed A; on port %d to join as player %u%c", c + 1, free + 1,
+                        filled + 1, 10);
+            }
+            continue;
+        }
+        // Players 1-4 are in: the next player 5-8.
+        for (uint32_t i = 0; i < g_connect.extras; ++i) {
+            if (g_connect.joined[i] || g_connect.claimed[i]) {
+                continue;
+            }
+            if (port >= 0) {
+                PADClearPort(static_cast<uint32_t>(port)); // not one of players 1-4 (it hasn't joined)
+            }
+            PAD_HLE_SetExtraPadChoice(i, static_cast<int32_t>(c));
+            g_connect.claimed[i] = true;
+            RT_LOGF("eight-view", "menu: controller %u pressed A; it is player %u%c", c + 1, 5 + i, 10);
+            break;
+        }
+    }
+}
+} // namespace
+
+// Pages::RegisteredPads::AfterControlUpdate(page) (USA 0x805DE978): players 5-N's boxes show their
+// pad (a GameCube controller while one is there) and light up when it presses A.
+void TestJumpFromConfirmPads(CpuContext* ctx); // below
+void TestJumpFromCharacterSelect(CpuContext* ctx, uint32_t page); // below
+extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(80603258)(ctx);
+    TestJumpFromConfirmPads(ctx);
+    if (page != g_connect.page || g_connect.extras == 0) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    PressOrderJoin();
+    for (uint32_t i = 0; i < g_connect.extras; ++i) {
+        PADStatus status{};
+        const bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
+        const bool a = there && (status.button & PAD_BUTTON_A) != 0;
+        const uint32_t box = g_connect.box[i];
+        if (!there && g_connect.joined[i]) {
+            g_connect.joined[i] = false; // unplugged: has to join again
+            g_extrasRegistered[i] = false;
+            RT_LOGF("eight-view", "menu: player %u's pad went away%c", 5 + i, 10);
+        }
+        const bool joining = g_connect.claimed[i] && !g_connect.joined[i];
+        if (joining) {
+            g_connect.joined[i] = true;
+            g_extrasRegistered[i] = true;
+            g_connect.claimed[i] = false;
+        }
+        // As for players 1-4, a box stays empty until its player has pressed A: only then does it
+        // show the controller (and its grid icon).
+        const uint32_t shown = g_connect.joined[i] ? ExtraPadControllerId(i) : 0u;
+        if (there != g_connect.there[i] || Memory::Read32(box + 376) != shown) {
+            g_connect.there[i] = there;
+            ctx->gpr[3] = box;
+            ctx->gpr[4] = shown;
+            MKW_GUEST_FUNC(80601564)(ctx); // PadControl::SetPadID
+        }
+        if (joining) {
+            ctx->gpr[3] = box;
+            MKW_GUEST_FUNC(8060156C)(ctx); // PadControl::RegisterPad
+            // The join sound (SE_UI_CTRL_ON, a sequence transposed by its variable 0: players 1-4 are
+            // 0-3, a semitone each). Player -1 (no Wii Remote speaker; the game's table has 4), then
+            // variable 0 = 4 + i, so players 5-8 keep rising, as Audio::Manager::WriteSeqVariable does
+            // it for players 1-4 right after the start (scratchpad study_join_sound.md).
+            ctx->gpr[3] = page;
+            ctx->gpr[4] = 32;
+            ctx->gpr[5] = 0xFFFFFFFFu;
+            MKW_GUEST_FUNC(80602CF8)(ctx); // Page::PlaySound
+            if (ctx->gpr[3] == 1) {
+                ctx->gpr[3] = MKW_GADDR(809C282C); // the menu sound player's SoundHandle
+                ctx->gpr[4] = 4 + i;               // value
+                ctx->gpr[5] = 0;                   // variable 0
+                MKW_GUEST_FUNC(80717C48)(ctx);     // Audio::Manager::WriteSeqVariable
+            }
+            RT_LOGF("eight-view", "menu: player %u joined (pad %u)%c", 5 + i, 5 + i, 10);
+        }
+        g_connect.aHeld[i] = a;
+    }
+    *ctx = saved;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80603258, RegisteredPads_AfterControlUpdate_80603258,
+                           "RegisteredPads_AfterControlUpdate_80603258");
+
+// Pages::RegisterPad::OnActivate(page) (USA 0x805DF2B0): players 5-N's joining starts over. (The game
+// keeps players 1-4's controller ids here; only the title screen and ConfirmPads' Reset clear them.)
+namespace {
+bool g_testJumped = false; // MKW_TEST_JUMP_PAGE went on without players 5-8 joining
+uint32_t g_testJumpPage = 0; // ... to this page, once the connect page is up
+bool g_testJumpFromRegister = false;
+} // namespace
+// The test jump from ConfirmPads (page 100) too: with controllers plugged in, the game fills players
+// 1-4's slots itself and goes on to ConfirmPads, past RegisterPad.
+void TestJumpFromConfirmPads(CpuContext* ctx) {
+    // ConfirmPads (page 100) up: "press OK" the way its OK button does (Page::EndState: next state 0,
+    // no delay), and the game goes on to the character select by itself; MKW_TEST_JUMP_PAGE=129 then
+    // goes on from there (CharacterSelect_AfterControlUpdate).
+    (void)ctx;
+    if (g_testJumpPage == 0 || PAD_HLE_TestPadsActive()) { // (MKW_TEST_PADS presses OK itself)
+        return;
+    }
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
+    const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
+    const uint32_t confirm = IsGuestPointer(section) ? Memory::Read32(section + 8 + 100 * 4) : 0;
+    if (!IsGuestPointer(confirm) || Memory::Read32(confirm + kPageState) != 4 || Memory::Read8(confirm + 12) != 0) {
+        return;
+    }
+    Memory::Write32(confirm + 16, 0);
+    Memory::WriteFloat32(confirm + 24, 0.0f);
+    Memory::Write8(confirm + 12, 1);
+    RT_LOGF("eight-view", "test: OK on the confirm page%c", 10);
+    if (g_testJumpPage == 107) {
+        g_testJumpPage = 0;
+    }
+}
+
+// MKW_TEST_JUMP_PAGE past the character select (e.g. 129): from it, once it's up.
+void TestJumpFromCharacterSelect(CpuContext* ctx, uint32_t page) {
+    static uint32_t s_frames = 0;
+    if (g_testJumpPage == 0 || g_testJumpPage == 107 || ++s_frames < 30) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = page;
+    ctx->gpr[4] = g_testJumpPage;
+    ctx->fpr[1].d = 0.0;
+    MKW_GUEST_NEXT(8083761C)(ctx); // Menu::LoadNextPageWithDelayById
+    *ctx = saved;
+    RT_LOGF("eight-view", "test: on from the character select to page %u%c", g_testJumpPage, 10);
+    g_testJumpPage = 0;
+}
+extern "C" void RegisterPad_OnActivate_80603b90(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    g_connect.prompted = 0xFFFFFFFFu;
+    MKW_GUEST_NEXT(80603B90)(ctx);
+    // Test switch MKW_TEST_JUMP_PAGE=<page id> (with MKW_TEST_MENU_PLAYERS and MKW_BOOT_SECTION):
+    // straight on to that page of the section, to look at it without controllers.
+    static const uint32_t s_jump = [] {
+        const char* v = std::getenv("MKW_TEST_JUMP_PAGE");
+        return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+    }();
+    static bool s_jumped = false;
+    if (s_jump != 0 && !s_jumped) {
+        s_jumped = true;
+        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
+        const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
+        const uint32_t target = IsGuestPointer(section) ? Memory::Read32(section + 8 + s_jump * 4) : 0;
+        if (IsGuestPointer(target)) {
+            g_testJumpPage = s_jump; // once the page is up (RegisterPad_AfterControlUpdate)
+            g_testJumped = true;     // (the wait for players 5-8 to press A would hold it)
+        } else {
+            RT_LOGF("eight-view", "test: page %u is not in this section%c", s_jump, 10);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80603B90, RegisterPad_OnActivate_80603b90, "RegisterPad_OnActivate_80603b90");
+
+// SectionPad::ResetAllPads(sectionPad) (USA 0x805EBC8C): every controller id cleared (the title screen,
+// ConfirmPads' Reset): players 5-8 have to join again too.
+extern "C" void SectionPad_ResetAllPads_8061bcc8(CpuContext* ctx) {
+    g_extrasRegistered = {};
+    g_connect.joined = {};
+    g_connect.claimed = {};
+    MKW_GUEST_NEXT(8061BCC8)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8061BCC8, SectionPad_ResetAllPads_8061bcc8, "SectionPad_ResetAllPads_8061bcc8");
+
+// Pages::RegisterPad::OnInit(page) (USA 0x805DF0C4): remembers the connect page of a 5-8 player game.
+// (The Wii Remote pairing panel stays: the 8 boxes fit on the left.)
+namespace {
+constexpr uint32_t kPaneFlags = 0xBB; // nw4r::lyt::Pane: bit 0 visible
+uint32_t g_registerPadPage = 0;
+} // namespace
+
+extern "C" void RegisterPad_OnInit_806039a4(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(806039A4)(ctx);
+    g_registerPadPage = ExtraPlayers() > 0 ? page : 0;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806039A4, RegisterPad_OnInit_806039a4, "RegisterPad_OnInit_806039a4");
+
+// Pages::ConfirmPads' OK button handler (USA 0x805E0980; names.tsv has OK and Reset swapped, checked
+// against the page's handler table: 0x805E0924 is Reset, which clears every pad and asks again). The
+// game goes straight to OK / Reset when players 1-4's controllers are still registered from before
+// (vanilla keeps them until the title screen). Players 5-N join there too, by pressing A, and OK waits.
+extern "C" void ConfirmPads_OnOkButtonClick_80605260(CpuContext* ctx) {
+    bool all = true;
+    for (uint32_t i = 0; i < g_connect.extras; ++i) {
+        all &= g_connect.joined[i];
+    }
+    if (!all && IsGuestPointer(g_connect.page)) {
+        RT_LOGF("eight-view", "menu: OK waits for players 5-%u to press A%c", 4 + g_connect.extras, 10);
+        return;
+    }
+    MKW_GUEST_NEXT(80605260)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80605260, ConfirmPads_OnOkButtonClick_80605260, "ConfirmPads_OnOkButtonClick_80605260");
+
+// Pages::RegisterPad::AfterControlUpdate(page) (USA 0x805DF2C4): it moves on (Page::EndState with
+// next state 0) once players 1-4's slots are filled; with players 5-N not all in yet, that is held
+// back until they are.
+extern "C" void RegisterPad_AfterControlUpdate_80603ba4(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    const uint8_t requested = Memory::Read8(page + kPageEndRequested);
+    const uint32_t next = Memory::Read32(page + kPageNextState);
+    const uint32_t delay = Memory::Read32(page + kPageEndDelay);
+    MKW_GUEST_NEXT(80603BA4)(ctx);
+    if (g_testJumpPage == 107 && !PAD_HLE_TestPadsActive() && !g_testJumpFromRegister &&
+        Memory::Read32(page + kPageState) == 4) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = page;
+        ctx->gpr[4] = g_testJumpPage;
+        ctx->fpr[1].d = 0.0;
+        MKW_GUEST_NEXT(8083761C)(ctx); // Menu::LoadNextPageWithDelayById
+        *ctx = saved;
+        RT_LOGF("eight-view", "test: jumped to page %u%c", g_testJumpPage, 10);
+        g_testJumpFromRegister = true; // (once; ConfirmPads may still come, see TestJumpFromConfirmPads)
+        return;
+    }
+    if (g_testJumped || g_connect.extras == 0 || !IsGuestPointer(g_connect.page) || Memory::Read32(page + kPageState) != 4) {
+        return;
+    }
+    bool all = true;
+    for (uint32_t i = 0; i < g_connect.extras; ++i) {
+        all &= g_connect.joined[i];
+    }
+    if (!all && requested == 0 && Memory::Read8(page + kPageEndRequested) != 0 &&
+        Memory::Read32(page + kPageNextState) == 0) {
+        Memory::Write8(page + kPageEndRequested, requested);
+        Memory::Write32(page + kPageNextState, next);
+        Memory::Write32(page + kPageEndDelay, delay);
+        // The instruction line, as the game's for players 2-4 (message 2502 + player): "Press the A
+        // Button on the fifth player's controller."
+        uint32_t waiting = 0;
+        while (waiting < g_connect.extras && g_connect.joined[waiting]) {
+            ++waiting;
+        }
+        // Set when it changes (the game clears the line when player 4 joins, before this runs).
+        if (waiting != g_connect.prompted) {
+            g_connect.prompted = waiting;
+            char line[96];
+            std::snprintf(line, sizeof(line), "Press the A Button on the %s player's controller.", Ordinal(5 + waiting));
+            const CpuContext saved = *ctx;
+            const uint32_t control = page + kRegisterPadInstruction;
+            const uint32_t message = CustomMessage(kInstructionStyleMessage, line);
+            ctx->gpr[3] = control;
+            ctx->gpr[4] = message;
+            ctx->gpr[5] = 0;
+            MKW_GUEST_FUNC(807E9A38)(ctx); // CtrlMenuInstructionText::SetMessage, as the game's own
+            *ctx = saved;
+            RT_LOGF("eight-view", "menu: instruction line for player %u (message %08X)%c", 5 + waiting, message, 10);
+        }
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view", "menu: players 1-4 are in; waiting for players 5-%u%c", 4 + g_connect.extras, 10);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80603BA4, RegisterPad_AfterControlUpdate_80603ba4, "RegisterPad_AfterControlUpdate_80603ba4");
