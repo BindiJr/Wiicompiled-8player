@@ -13,7 +13,7 @@
 // The fix gives the game's own pickers the real player count: once players 5-N's picks are in the menu
 // scenario, if a CPU has a player's character, both pickers run again with SectionParams' count at N
 // (racers N..11, avoiding every player's character and with the weight classes even over all 12), and
-// the count goes back to 4. MKW_EIGHT_VIEW_CPU_PICKS=0 turns it off.
+// the count goes back to 4.
 //
 // Addresses: USA in comments, PAL in calls (MKW_GUEST_FUNC takes PAL).
 
@@ -84,10 +84,6 @@ void LogRacers(uint32_t racedata, const char* when) {
 }
 
 void AfterExtraPicks(uint32_t racedata) {
-    static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_CPU_PICKS");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
     const uint32_t players = EightViewMenuPlayers();
     const uint32_t mgr = Memory::Read32(kSectionMgrPtr);
     if (players < 5 || players > 8 || !IsGuestPointer(racedata) || !IsGuestPointer(mgr) ||
@@ -102,10 +98,7 @@ void AfterExtraPicks(uint32_t racedata) {
     if (clash == kRacers) {
         return;
     }
-    LogRacers(racedata, s_off ? "CPU has a player's character (MKW_EIGHT_VIEW_CPU_PICKS=0: kept)" : "CPU has a player's character");
-    if (s_off) {
-        return;
-    }
+    LogRacers(racedata, "CPU has a player's character");
     CpuContext* ctx = TryGetCpuContext();
     if (ctx == nullptr) {
         return;

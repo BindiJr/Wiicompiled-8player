@@ -42,13 +42,6 @@ namespace {
 // MEM1 or MEM2 (the race data and parts of the race heap live in MEM2).
 bool IsRam(uint32_t p) { return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0xA0000000u); }
 
-bool Disabled() {
-    static const bool off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_GROW");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
-    return off;
-}
 
 constexpr uint32_t kGuardBytes = 8;
 constexpr uint32_t kGuardPattern = 0xA0D10A8Bu;
@@ -89,7 +82,7 @@ void WriteGuard(Guarded& g, const char* name, uint32_t object, uint32_t end) {
 // Arms g_grow, runs the creation, and returns the new object if its allocation was the grown one.
 template <typename Fn>
 uint32_t CreateGrown(CpuContext* ctx, uint32_t from, uint32_t to, Fn&& create) {
-    const bool grow = !Disabled() && EightViewScreenCount() > 4;
+    const bool grow = EightViewScreenCount() > 4;
     g_grow = {grow ? from : 0u, to + kGuardBytes, false};
     create();
     const bool grown = grow && g_grow.done;
@@ -168,8 +161,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x80717F60, EchoMgr_CreateInstance_80717f60, "EchoMgr
 // values - left-hand ones) / their sum, written to the sound at +168. Its pan has cases for 2, 3 and
 // 4 screens only, so in an 8-screen race it runs here instead, over all 8 faders, with the pan by
 // grid column (-1, -0.4, +0.4, +1, as the per-player sounds on screens 4-7).
-// MKW_EIGHT_VIEW_AUDIO_AMBIENCE=0 drops screens 4-7's ambience changes instead (ambiences follow
-// screens 0-3).
 namespace {
 constexpr uint32_t kAmbiences = 28;
 constexpr uint32_t kAmbienceSize = 116;
@@ -182,13 +173,6 @@ const uint32_t kRaceRsarPlayer = MKW_GADDR(809C2850); // its +20 (u8) set: pause
 uint32_t g_ambienceMgr = 0;
 uint32_t g_ambienceShadow = 0;
 
-bool AmbienceBankOff() {
-    static const bool off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_AMBIENCE");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
-    return off;
-}
 
 uint32_t Fader(uint32_t mgr, uint32_t ambience, uint32_t slot) {
     return mgr + kAmbiences + ambience * kAmbienceSize + 4 + slot * kFaderSize;
@@ -202,7 +186,7 @@ void SyncShadowSounds() {
     }
 }
 
-bool ShadowReady() { return g_ambienceMgr != 0 && g_ambienceShadow != 0 && !AmbienceBankOff(); }
+bool ShadowReady() { return g_ambienceMgr != 0 && g_ambienceShadow != 0; }
 
 void ResetAmbienceBank() {
     g_ambienceMgr = 0;
@@ -228,9 +212,6 @@ extern "C" void RaceAmbienceMgr_CreateInstance_806fb8b8(CpuContext* ctx) {
         return;
     }
     WriteGuard(g_guarded[2], "RaceAmbienceMgr", mgr, mgr + kAmbienceMgrSize);
-    if (AmbienceBankOff()) {
-        return;
-    }
     const CpuContext saved = *ctx;
     ctx->gpr[3] = kAmbienceMgrSize;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new, from the same heap as the manager
@@ -383,53 +364,6 @@ extern "C" void Ambience_Update_806fd818(CpuContext* ctx) {
     *ctx = saved;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806FD818, Ambience_Update_806fd818, "Ambience_Update_806fd818");
-
-// ---- Stage 2: racers 5-8's kart sounds as players' ----------------------------------------------
-// Audio::KartActor::Link (USA 0x80700B90) runs while the race is built. For a local player's kart
-// it sets +179 = the racer's screen (racedata + racer * 240 + 45), +224 = 1 (the kart is a local
-// player's: engine, road, ramp, lap, collision sounds take the player paths), +96 |= 0x300, and puts
-// the actor in RaceMgr's 4-slot local kart list (SetKartSound). Racers 5-8 were CPUs then (screen
-// -1, +224 = 0). When they become local players, the first three are set as Link would have.
-//
-// The screen (4-7) reaches the sound-trigger and echo managers (grown above) and the ambience
-// setters (screens 4-7 dropped above), so this only happens when both managers were grown this
-// race. The local kart list has no room for a fifth kart: racers 5-8 stay out of it (it drives
-// RaceMgr::Calc's per-player work; the star/mega checks already look at racers 5-8 separately).
-// MKW_EIGHT_VIEW_AUDIO_KART=0 leaves the actors as CPUs'.
-void EightViewAudioRacerBecameLocal(uint32_t racer, uint32_t kart) {
-    static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_KART");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
-    if (s_off) {
-        return;
-    }
-    const bool ready = g_guarded[0].object != 0 && g_guarded[1].object != 0; // triggers and echo grown
-    const uint32_t actor = IsRam(kart) ? Memory::Read32(kart + 56) : 0;
-    // The actor's kart link (+220) leads to the racer index, as Link reads it.
-    const uint32_t link = IsRam(actor) ? Memory::Read32(actor + 220) : 0;
-    const uint32_t accessor = IsRam(link) ? Memory::Read32(link) : 0;
-    const uint32_t params = IsRam(accessor) ? Memory::Read32(accessor) : 0;
-    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-    if (!ready || !IsRam(params) || Memory::Read8(params + 16) != racer || !IsRam(racedata)) {
-        RT_LOGF("eight-view",
-                "audio: racer %u kart sounds left as a CPU's (%s; kart %08X actor %08X link %08X accessor %08X "
-                "params %08X racer %d)%c",
-                racer + 1, ready ? "actor not found" : "sound managers not grown", kart, actor, link, accessor, params,
-                IsRam(params) ? static_cast<int>(Memory::Read8(params + 16)) : -1, 10);
-        return;
-    }
-    const uint8_t screen = Memory::Read8(racedata + racer * 240 + 45);
-    if (screen < 4 || screen >= 8) {
-        RT_LOGF("eight-view", "audio: racer %u kart sounds left as a CPU's (screen %d)%c", racer + 1,
-                static_cast<int8_t>(screen), 10);
-        return;
-    }
-    Memory::Write8(actor + 179, screen);
-    Memory::Write8(actor + 224, 1);
-    Memory::Write32(actor + 96, Memory::Read32(actor + 96) | 0x300u);
-    RT_LOGF("eight-view", "audio: racer %u kart sounds set up as a player's (screen %u)%c", racer + 1, screen, 10);
-}
 
 // ---- Stage 3: the leading local player ----------------------------------------------------------
 // Audio::RaceMgr::UpdateLocalPlayerParams (USA 0x80709A70), every frame: finds the local player

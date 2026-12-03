@@ -22,7 +22,7 @@ With a 5–8 Players pick on the main menu, in VS without teams:
    menu-scenario racers 4..N−1, which the 8-view mode puts on screens 5–8 and drives with pads 5–8.
    Drift is set on each pad's race holder when it is built (`RaceinfoPlayer_ct`).
 
-Switch: `MKW_EIGHT_VIEW_PICKS=0` turns the round off (players 5–8 get CPU picks again).
+(The `MKW_EIGHT_VIEW_PICKS=0` switch that turned the round off was removed on Dec 3, 2026.)
 
 ## Answers to 14's open questions (verified in the translated code)
 

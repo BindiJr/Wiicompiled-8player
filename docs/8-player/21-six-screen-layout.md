@@ -111,7 +111,7 @@ Everything is placed from one grid description (`Grid`: columns, rows; cell rect
   (`CellEdge` in eight_view_mode.cpp, also used for the per-cell HUD and wipe scissors and the divider positions).
   The cells now meet exactly, and each border is just the divider. Because the 3×2 edges fall between
   pixels, the 6-screen bars have slightly softer edges than the 4- and 8-screen ones (3 solid pixels and two
-  partial ones instead of 4 solid). `MKW_EIGHT_VIEW_SIX_EVEN=1` restores the old equal columns.
+  partial ones instead of 4 solid).
 - **TV screen.** No per-player controls are built for it (the HUD's local count is raised to the player count,
   not the screen count), no borrowed countdown, no name balloons layer of its own, and no Lakitu.
 - **Black-screen wipe** (fall-off / respawn), already redrawn per cell for players 5–8: cell size from the grid.

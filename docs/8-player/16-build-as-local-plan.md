@@ -1,7 +1,7 @@
 # 16. Building racers 5–8 as local players from the start: plan (Nov 30, 2026)
 
 Part of the [8-player research notes](README.md). Draft by the audit session, for comment by the
-rendering session. **Status (Dec 1, 2026): done and on by default** (`MKW_EXP_LOCAL_AT_BUILD=0` turns it off). The
+rendering session. **Status: done; since Dec 3, 2026 the only path** (the `MKW_EXP_LOCAL_AT_BUILD` switch is gone). The
 parity check, the fixes and the retired patches are in [20](20-local-parity.md). User playtest of that build
 (Dec 1, 21:11): finish lines, Ghost Valley 2 Boos and laughter, kart detail, driving, tricks, items and Next Race
 all work for players 5–8; the item-warning sound is not confirmed yet.

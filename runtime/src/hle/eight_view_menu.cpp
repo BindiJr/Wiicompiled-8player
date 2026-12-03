@@ -609,23 +609,10 @@ extern "C" void SectionPad_ResetAllPads_8061bcc8(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8061BCC8, SectionPad_ResetAllPads_8061bcc8, "SectionPad_ResetAllPads_8061bcc8");
 
-// Pages::RegisterPad::OnInit(page) (USA 0x805DF0C4): in a 5-8 player game the Wii Remote pairing
-// panel on the right ("Add a Wii Remote", +804, and the 4 remotes, +1176: 4 x 376) is hidden, so
-// the 8 boxes can use the whole width. (Pairing a Wii Remote still works with the S button.)
+// Pages::RegisterPad::OnInit(page) (USA 0x805DF0C4): remembers the connect page of a 5-8 player game.
+// (The Wii Remote pairing panel stays: the 8 boxes fit on the left.)
 namespace {
-constexpr uint32_t kRegisterPadPairTitle = 804;
-constexpr uint32_t kRegisterPadRemotes = 1176;
-constexpr uint32_t kConnectControllerSize = 376;
 constexpr uint32_t kPaneFlags = 0xBB; // nw4r::lyt::Pane: bit 0 visible
-void HidePairingPanel(uint32_t page) {
-    for (uint32_t k = 0; k < 5; ++k) {
-        const uint32_t control = k == 0 ? page + kRegisterPadPairTitle : page + kRegisterPadRemotes + (k - 1) * kConnectControllerSize;
-        const uint32_t root = Memory::Read32(control + kCtrlRoot);
-        if (IsGuestPointer(root)) {
-            Memory::Write8(root + kPaneFlags, static_cast<uint8_t>(Memory::Read8(root + kPaneFlags) & ~1u));
-        }
-    }
-}
 uint32_t g_registerPadPage = 0;
 } // namespace
 
@@ -633,9 +620,6 @@ extern "C" void RegisterPad_OnInit_806039a4(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(806039A4)(ctx);
     g_registerPadPage = ExtraPlayers() > 0 ? page : 0;
-    if (g_registerPadPage != 0 && std::getenv("MKW_EIGHT_VIEW_HIDE_PAIRING") != nullptr) {
-        HidePairingPanel(page);
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806039A4, RegisterPad_OnInit_806039a4, "RegisterPad_OnInit_806039a4");
 
@@ -676,9 +660,6 @@ extern "C" void RegisterPad_AfterControlUpdate_80603ba4(CpuContext* ctx) {
         RT_LOGF("eight-view", "test: jumped to page %u%c", g_testJumpPage, 10);
         g_testJumpFromRegister = true; // (once; ConfirmPads may still come, see TestJumpFromConfirmPads)
         return;
-    }
-    if (page == g_registerPadPage && std::getenv("MKW_EIGHT_VIEW_HIDE_PAIRING") != nullptr) {
-        HidePairingPanel(page); // (the Wii Remote panel is back by default: the 8 boxes fit on the left)
     }
     if (g_testJumped || g_connect.extras == 0 || !IsGuestPointer(g_connect.page) || Memory::Read32(page + kPageState) != 4) {
         return;
@@ -1118,17 +1099,8 @@ void SetNameTag(CpuContext* ctx, uint32_t i, uint32_t character) {
 constexpr uint32_t kDriverModelSize = 392;
 constexpr uint32_t kDriverModelSlot = 372;
 constexpr uint32_t kCharSelectModels = 2324;
-bool MenuModelsForExtras() {
-    // On unless MKW_EIGHT_VIEW_MENU_MODELS=0 (players 5-8's second bank of model slots, below).
-    static const bool s_on = std::getenv("MKW_EIGHT_VIEW_MENU_MODELS") == nullptr ||
-                             std::strcmp(std::getenv("MKW_EIGHT_VIEW_MENU_MODELS"), "0") != 0;
-    return s_on;
-}
 
 void BuildExtraModels(CpuContext* ctx, uint32_t page) {
-    if (!MenuModelsForExtras()) {
-        return;
-    }
     const uint32_t extras = ExtraPlayers();
     const uint32_t models = Memory::Read32(page + kCharSelectModels);
     if (extras == 0 || g_names.modelName == 0 || !IsGuestPointer(models)) {
@@ -1378,7 +1350,7 @@ bool EightViewMenuGrowCharacterGroup(CpuContext* ctx) {
     }
     g_names.groupGrown = true;
     g_names.groupCount = ctx->gpr[4];
-    ctx->gpr[4] += (MenuModelsForExtras() ? 2u : 1u) * ExtraPlayers(); // a name tag (and a model) each
+    ctx->gpr[4] += 2u * ExtraPlayers(); // a name tag (and a model) each
     return true;
 }
 
@@ -2150,7 +2122,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F32DC, DriverModelControl_Load_805f32dc, "Driver
 // follow them), so players 5-8 get a second "bank" of those slots and blocks, kept here and swapped in
 // while their model controls (slots 0-3 in bank 1) request and update, and while their models are
 // drawn (indexes 4-7, with 4 more textures). Players 5-8 can't be Miis, so Mii state isn't banked.
-// MKW_EIGHT_VIEW_MENU_MODELS=0 leaves players 5-8 without models.
 namespace {
 const uint32_t kMenuModelMgrPtr = MKW_GADDR(809C1988);
 constexpr uint32_t kDriverSlots = 16;    // MenuDriverModelMgr: 4 slots x 12
@@ -2481,7 +2452,7 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     MKW_GUEST_NEXT(8059E250)(ctx);
     g_bank = {};
     const uint32_t extras = ExtraPlayers();
-    if (extras == 0 || !InFiveToEightMenus() || !MenuModelsForExtras() || mgr != Memory::Read32(kMenuModelMgrPtr) ||
+    if (extras == 0 || !InFiveToEightMenus() || mgr != Memory::Read32(kMenuModelMgrPtr) ||
         Memory::Read8(mgr + 33) != 4) {
         return;
     }
@@ -2834,7 +2805,7 @@ void BuildKartControls(CpuContext* ctx, uint32_t page) {
         ctx->gpr[8] = s + kStrText;
         MKW_GUEST_FUNC(806406B0)(ctx); // TextUpDownValueControl::Load
         // The driver picture: a VehicleModelControl in slot i of players 5-8's model bank.
-        if (MenuModelsForExtras()) {
+        {
             kp.model = NewObject(ctx, kVehicleModelSize, MKW_GADDR(805F39BC)); // VehicleModelControl::__ct
             if (kp.model != 0) {
                 ctx->gpr[3] = page;
@@ -3113,11 +3084,6 @@ void PlaceChildren(uint32_t control, uint32_t depth = 0) {
 // so the picture keeps its place against the box. Players 5-8's were loaded as players 1-4's.
 void LayOutKartPage(CpuContext* ctx, uint32_t page) {
     (void)ctx;
-    static const bool s_off = std::getenv("MKW_EIGHT_VIEW_KART_LAYOUT") != nullptr &&
-                              std::strcmp(std::getenv("MKW_EIGHT_VIEW_KART_LAYOUT"), "0") == 0;
-    if (s_off) {
-        return; // (to look at the game's own 4-player places)
-    }
     // For now (MVP) the drift select's two columns (left 1, 3, 5, 7; right 2, 4, 6, 8), each player's box
     // and picture together as in the game's own cells; the middle-of-the-screen grid is for later.
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
@@ -3347,7 +3313,7 @@ bool EightViewMenuGrowKartGroup(CpuContext* ctx) {
     }
     g_kart.grown = true;
     g_kart.groupCount = ctx->gpr[4];
-    ctx->gpr[4] += (MenuModelsForExtras() ? 2u : 1u) * ExtraPlayers();
+    ctx->gpr[4] += 2u * ExtraPlayers();
     return true;
 }
 
@@ -3635,7 +3601,7 @@ void BuildDriftControls(CpuContext* ctx, uint32_t page) {
             Memory::Write32(button + 576, 4 * 2 + i * 2 + sub); // (its index, past players 1-4's)
             dp.button[sub] = button;
         }
-        if (MenuModelsForExtras()) {
+        {
             dp.model = NewObject(ctx, kNoteModelSize, MKW_GADDR(805F42B4)); // NoteModelControl::__ct
             if (dp.model != 0) {
                 ctx->gpr[3] = page;
@@ -3818,7 +3784,7 @@ bool EightViewMenuGrowDriftGroup(CpuContext* ctx) {
     }
     g_drift.grown = true;
     g_drift.groupCount = ctx->gpr[4];
-    ctx->gpr[4] += (MenuModelsForExtras() ? 2u : 1u) * ExtraPlayers();
+    ctx->gpr[4] += 2u * ExtraPlayers();
     return true;
 }
 
@@ -4033,7 +3999,7 @@ bool EightViewMenuGrowCourseGroup(CpuContext* ctx) {
         CoursePage& cp = g_course[which];                                                      \
         cp = {};                                                                               \
         cp.page = ctx->gpr[3];                                                                 \
-        cp.building = InFiveToEightMenus() && MenuModelsForExtras();                           \
+        cp.building = InFiveToEightMenus();                           \
         MKW_GUEST_NEXT(pal)(ctx);                                                              \
         cp.building = false;                                                                   \
         if (cp.grown) {                                                                        \

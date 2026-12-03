@@ -21,7 +21,7 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 | [28. Wild performance ideas](28-wild-performance-ideas.md) | Brainstorm, ranked: 30 → 60 frame interpolation (prototyped and optimized), auto frame rate (built), PGO, culling, native g3d, threads |
 | [24. Battle mode](24-battle-mode.md) | Design note: what Balloon Battle and Coin Runners need for 5–8 players (coin manager overrun, battle HUD, teams, menus), hook points and order of work |
 | [25. Performance roadmap](25-performance-roadmap.md) | The order to try performance work in: measure, free speed, fallback quality, less repeated work, translator, native g3d, then draw-once or a core per screen |
-| [26. CPU character picks](26-cpu-character-picks.md) | How the game picks CPU characters and vehicles, why CPUs could get players 5-8's characters, and the fix: the game's own pickers run again with the real player count (`MKW_EIGHT_VIEW_CPU_PICKS=0` turns it off) |
+| [26. CPU character picks](26-cpu-character-picks.md) | How the game picks CPU characters and vehicles, why CPUs could get players 5-8's characters, and the fix: the game's own pickers run again with the real player count |
 | [27. Typed game structures](27-typed-structs.md) | Plan for reading game structures through typed accessors instead of raw offsets (`runtime/src/hle/mkw/guest_types.h`; not used by the 8-player code yet) |
 
 ## Conventions
@@ -44,3 +44,10 @@ Notes for reading the current code before attempting an 8-local-player split-scr
 ## Removed switches (Dec 3, 2026)
 
 Older notes still mention these as history. Finished investigations: `MKW_EXP_FLYOVER_LOG`, `MKW_EXP_TRICK_LOG`, `MKW_EXP_TRICK_MASH`, `MKW_PIN_THREADS`. Replaced experiments and old spellings: `MKW_EXP_SCREENS`, `MKW_EXP_DOUBLE_DRAW`, `MKW_FORCE_60FPS` (use `MKW_FRAMERATE=60`). Options not chosen: `MKW_EIGHT_VIEW_MAP_IN_TV`, `MKW_EIGHT_VIEW_MENU_GRID`, `MKW_EIGHT_VIEW_GRID_COLOUR`. Tuning knobs now fixed values: `MKW_EIGHT_VIEW_MAP_SCALE`, `MKW_EIGHT_VIEW_AUDIO_SPLIT`, `MKW_EIGHT_VIEW_INNER_PAN`, `MKW_EIGHT_VIEW_CONNECT_GRID`, `MKW_EIGHT_VIEW_MODEL_PAIR`, `MKW_EIGHT_VIEW_NAME_DY`.
+
+**Second round (Dec 3, 2026)**, off switches for fixes confirmed in playtests, and leftovers from the first round:
+`MKW_EXP_LOCAL_AT_BUILD` (racers 5–8 are always built as local players; its CPU fallback and `MKW_EIGHT_VIEW_PADS_VOICE`
+went with it), `MKW_EIGHT_VIEW_AUDIO`, `_AUDIO_BUDGET`, `_AUDIO_BUDGET_SIZE`, `_AUDIO_GROW`, `_AUDIO_AMBIENCE`,
+`_AUDIO_KART` (with its dead stage-2 code), `_CPU_PICKS`, `_PICKS`, `_DRIVER_NEAR`, `_FLYOVER_DETAIL`, `_FLYOVER_PADS`,
+`_KART_DETAIL`, `_KART_LAYOUT`, `_LAKITU`, `_MENU_MODELS`, `_RUMBLE`, `_SHADOWS`, `_HIDE_PAIRING`, `_SIX_EVEN`,
+`_DIVIDER_WIDTH`, and `MKW_EXP_PAD5_RECORD`/`_REPLAY` (replaced by `MKW_RACE_RECORD`/`MKW_RACE_PLAY`).
