@@ -77,7 +77,8 @@ uint32_t HudSlots() {
 }
 
 // Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
-// from it.
+// from it. The old count is put back when fn returns, and also when a guest call in it throws
+// (mkw::ScopedGuestWrite; before Dec 3, 2026 a throw left the count at 4).
 template <typename Fn>
 void WithScreenCountCapped(Fn&& fn) {
     const uint32_t scenario = RaceScenario();
@@ -85,13 +86,11 @@ void WithScreenCountCapped(Fn&& fn) {
         fn();
         return;
     }
-    const uint8_t saved = Memory::Read8(scenario + kScreenCount);
-    Memory::Write8(scenario + kScreenCount, 4);
+    const mkw::ScopedGuestWrite<uint8_t> capped(mkw::RaceScenario(scenario).ScreenCount(), 4);
     fn();
-    Memory::Write8(scenario + kScreenCount, saved);
 }
 
-// Runs fn with the race scenario's real cupId in place of hudPlayerIds[4..7].
+// Runs fn with the race scenario's real cupId in place of hudPlayerIds[4..7], put back the same way.
 template <typename Fn>
 void WithRealCupId(Fn&& fn) {
     const uint32_t scenario = RaceScenario();
@@ -99,10 +98,8 @@ void WithRealCupId(Fn&& fn) {
         fn();
         return;
     }
-    const uint32_t hud = Memory::Read32(scenario + kCupId);
-    Memory::Write32(scenario + kCupId, g_state.savedCupId);
+    const mkw::ScopedGuestWrite<uint32_t> realCup(mkw::RaceScenario(scenario).Settings().CupId(), g_state.savedCupId);
     fn();
-    Memory::Write32(scenario + kCupId, hud);
 }
 
 } // namespace
