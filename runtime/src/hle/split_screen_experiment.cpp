@@ -62,6 +62,8 @@ bool EightPlayerSettingSpectatorScreens() { return RuntimeConfigFile::EightPlaye
 bool EightPlayerSettingSpectatorPads() { return RuntimeConfigFile::EightPlayerSpectatorPads(); }
 bool EightPlayerSettingSixScreen() { return RuntimeConfigFile::EightPlayerSixScreen(); }
 bool EightPlayerSettingBattle() { return RuntimeConfigFile::EightPlayerBattle(); }
+// For hle/unlock_all.cpp, which doesn't include runtime_config.h either.
+bool GameSettingUnlockAll() { return RuntimeConfigFile::UnlockAll(); }
 void SetRaceInterpolationOverride(int mode); // settings_overlay.cpp: -1 the user's choice, 0 off, 60 at least 60
 namespace {
 enum class FrameRateMode { Auto, Native60, Interp60, Plain30 };

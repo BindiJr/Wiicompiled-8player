@@ -1563,6 +1563,11 @@ void DrawEightPlayerSettings() {
         "With spectator screens on, extra controllers take over those racers. (On by itself after a 5-8 "
         "Players pick.)",
         "MKW_EIGHT_VIEW_PADS");
+    ImGui::Separator();
+    row("Unlock everything", RuntimeConfigFile::UnlockAll(), &RuntimeConfigFile::SetUnlockAll,
+        "Every cup, course, character and vehicle can be picked. Your save isn't changed: turn this off and "
+        "only what you've earned is unlocked again.",
+        "MKW_UNLOCK_ALL");
 }
 
 void DrawGraphicsSettings() {
