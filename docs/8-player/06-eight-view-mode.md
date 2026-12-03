@@ -20,13 +20,13 @@ Code: [runtime/src/hle/eight_view_mode.cpp](../../runtime/src/hle/eight_view_mod
 $env:MKW_EIGHT_VIEW = "1"; & "$env:LOCALAPPDATA\Programs\WiiCompiled\Experiment\WiiCompiled.exe" --race-players=4
 ```
 
-It still boots through the 1-player VS section, so the HUD for players 2–4 may be missing in that mode; the menu route doesn't have that problem. `MKW_BOOT_SECTION=27` boots the 4-player VS section instead, with the full HUD.
+It still boots through the 1-player VS section, so the HUD for players 2–4 may be missing in that mode; the menu route doesn't have that problem. `MKW_BOOT_SECTION=23` boots the 4-player VS section instead, with the full HUD (`27` is 4-player team VS; see "Race sections" below).
 
 **One controller, seven CPUs:**
 - **Boot shortcut:** add `--race-human`, and racer 1 is driven by GameCube port 1 while the other local racers stay CPU driven:
 
   ```powershell
-  $env:MKW_EIGHT_VIEW = "1"; $env:MKW_BOOT_SECTION = "27"; & "$env:LOCALAPPDATA\Programs\WiiCompiled\Experiment\WiiCompiled.exe" --race-players=4 --race-human
+  $env:MKW_EIGHT_VIEW = "1"; $env:MKW_BOOT_SECTION = "23"; & "$env:LOCALAPPDATA\Programs\WiiCompiled\Experiment\WiiCompiled.exe" --race-players=4 --race-human
   ```
 
 - **From the menus:** set `MKW_HUMAN_PLAYERS=1` (1–3), join with as many controllers as you want local players, and local players above that number are driven by the CPU while keeping their screens.
@@ -90,7 +90,7 @@ The mode raises the race screen count (Racedata+0x25) when `Racedata::InitRace` 
 - **Per-player layers 2–5**, drawn by `RendererRaceUIScreen` with the player's screen as viewport. The game already sizes their projection to the screen: ±104 × ±114 units for a portrait cell. They hold only the racer name balloons (`balloon_4_N`) and chase icons.
 - The divider is a separate layout control in another page of layer 0, with panes `tate_line` (vertical) and `yoko_line` (horizontal).
 - **Which lines show** (found Dec 3, 2026): the page's init (`0x8064E9F8`, the control at page +0x624) maps the race section to a screen count and sets the panes' visible bit: 1 (sections 0x20 and others) hides both lines, 2 (0x25) shows only `yoko_line`, 3 and 4 (0x26, 0x27) show both. The control's root pane is scaled 1.5 × 2, so a line is a solid black bar about 4 px thick at 2560 × 1360 (1.5 layout units). These are the black bars between the screens in Wii footage.
-- **Test boots:** `--race-players` boots the 1-player VS section (0x20), where the game hides both lines; only a 1 px near-black seam the game leaves at each screen's left edge shows there. To see the real divider, boot the multiplayer section: `MKW_BOOT_SECTION=25` (2 players) or `27` (3–4, and 6 and 8 screens, which race in the 4-player section).
+- **Test boots:** `--race-players` boots the 1-player VS section (0x20), where the game hides both lines; only a 1 px near-black seam the game leaves at each screen's left edge shows there. To see the real divider, boot the multiplayer section: `MKW_BOOT_SECTION=21` (2 players) or `23` (3–4, and 6 and 8 screens, which race in the 4-player section). `25` and `27` are the team VS versions with the same lines.
 - **Line width (fixed Dec 3, 2026):** on Nov 29 the two added vertical lines were made 0.7 units wide to match "the game's line at the centre". That comparison was made in the 1-player section, where the centre "line" is only the 1 px seam, so in real 8-player races the added lines came out about 2 px against the game's 4 px cross (reported by the user as the 8-player lines looking different from 2, 4 and 6 players). The added lines now keep the game's width; every border, vertical and horizontal, is the same 4 px bar at 2, 4, 6 and 8 players. `MKW_EIGHT_VIEW_DIVIDER_WIDTH=<units>` still overrides the added lines' width.
 
 **What the mode does:**
@@ -113,15 +113,20 @@ The mode raises the race screen count (Racedata+0x25) when `Racedata::InitRace` 
 | ID | What it boots into |
 | --- | --- |
 | `0x20` | 1-player VS: one TIME bar, every player's HUD in the full-screen layer |
-| `0x24` | Shows a TIME bar (probably 2-player GP) |
-| `0x25`, `0x26`, `0x27` | Multiplayer VS. `0x27` draws the 4-player divider lines, so it is the 4-player VS section |
+| `0x21`, `0x22`, `0x23` | 2-, 3- and 4-player VS. **`0x23` is the 4-player VS section** |
+| `0x24` | 1-player team VS (shows a TIME bar) |
+| `0x25`, `0x26`, `0x27` | 2-, 3- and 4-player **team** VS (corrected Dec 3, 2026: earlier read as plain multiplayer VS) |
 | `0x28`–`0x2B` | Battle (team scores, balloons) |
 | `0x2C`, `0x2D` | Score-based battle (coin runners) |
+
+The map is the game's own: `Pages::Wipe::OnInit` (USA `0x8064E9F8`) gives 0x21–0x23 and 0x25–0x27 the same 2/3/4 screen counts (so the same divider lines), and `GPVSLeaderboardUpdate::GetNextPage` (USA `0x8085A2E4`) sends sections 0x24–0x27 to the team totals page (`TeamVSLeaderboardTotal`, page 0x32) after the race, the others to the VS totals.
+
+**Race-end crash in the boot route (fixed Dec 3, 2026).** `MKW_BOOT_SECTION=27` with `MKW_TEST_END_RACE` crashed right after every racer finished ("jumped to address 0" from `ControlGroup::InitControls+0x40` in `Page::Activate`), at 4 and at 8 screens. Section 0x27 is team VS, but the boot set teams off and every racer on team 0. The team totals page's `CtrlRaceResultTeam::InitSelf` (USA `0x807EC3BC`) writes one 20-byte entry per racer of its team into 6 slots at control +0x174, and the 7th entry lands on the first row control (+0x1F0), wiping its vtable; activating the page then calls through it. No 8-player hook was involved. [boot_race.cpp](../../runtime/src/hle/boot_race.cpp) now turns teams on and alternates blue/red when booted into 0x24–0x27 (`BootTeams()`), as for battle. For a plain VS boot use `MKW_BOOT_SECTION=23`. The menu route: VS uses 0x21–0x23 (no team page) and wasn't affected. **Open:** team VS from the menus with 8 players can still put 7 or more racers on one team (players 5–8 pick freely and the CPU balance only moves racers 9–12), which would hit the same overrun.
 
 To test the menu-style HUD without four controllers:
 
 ```powershell
-$env:MKW_EIGHT_VIEW = "1"; $env:MKW_BOOT_SECTION = "27"; & "$env:LOCALAPPDATA\Programs\WiiCompiled\Experiment\WiiCompiled.exe" --race-players=4
+$env:MKW_EIGHT_VIEW = "1"; $env:MKW_BOOT_SECTION = "23"; & "$env:LOCALAPPDATA\Programs\WiiCompiled\Experiment\WiiCompiled.exe" --race-players=4
 ```
 
 ## HUD: race-start slide-in (fixed Nov 29, 2026)
