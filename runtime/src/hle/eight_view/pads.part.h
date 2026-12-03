@@ -18,11 +18,6 @@
 // update the controller reports channel 0 and that copy is answered with pad 5-8's status.
 extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus); // input/pad.cpp
 namespace {
-constexpr uint32_t kGcnControllerSize = 176;
-constexpr uint32_t kRealHolderSize = 236;
-constexpr uint32_t kGcnChannel = 0x9C;
-constexpr uint32_t kGcnStatus = 0x90;
-constexpr uint32_t kRaceinfoPlayerHolder = 0x48;
 struct ExtraPad {
     uint32_t controller = 0;
     uint32_t holder = 0;    // the pad's RealControllerHolder
@@ -43,7 +38,6 @@ std::array<ExtraPad, 4> g_extraPads{};
 // local players from the race build on (docs/8-player/20-local-parity.md).
 
 namespace {
-constexpr uint16_t kPadStart = 0x1000;     // PADStatus button bit
 std::array<bool, 4> g_extraStartHeld{};    // pad 5-8's Start was down last update
 int g_extraPausePending = 0; // updates left for the HUD to pause after a pad 5-8 Start press (expires while paused)
 int32_t g_extraPausePad = -1; // the pad 5-8 whose Start press it was
@@ -55,8 +49,7 @@ std::array<std::pair<uint8_t, uint32_t>, 4> g_madeLocal{};
 uint32_t g_madeLocalCount = 0;
 
 uint32_t AiHolderFor(uint32_t racer) {
-    const uint32_t manager = Memory::Read32(MKW_GADDR(809BD70C)); // Input::Manager
-    return IsGuestPointer(manager) ? manager + 948 + racer * 384 : 0;
+    return mkw::input::Manager::Get().AiHolder(racer); // 0 when there is no Input::Manager
 }
 
 bool PadsForSpectators() {
@@ -107,13 +100,14 @@ void UpdateExtraPadDriver(ExtraPad& pad, bool padThere) {
     if (pad.finished || !IsGuestPointer(pad.info) || !IsGuestPointer(pad.aiHolder)) {
         return;
     }
-    const uint32_t flagsAddr = KartFlagsAddress(pad.racer);
+    const mkw::RaceinfoPlayer info(pad.info);
+    const mkw::KartStatus kart = mkw::KartObjectManager::Get().Status(pad.racer);
     if (padThere) {
         if (!pad.onPad) {
             pad.onPad = true;
-            Memory::Write32(pad.info + kRaceinfoPlayerHolder, pad.holder);
-            if (flagsAddr != 0 && pad.flagsBeforeCpu != 0) {
-                Memory::Write32(flagsAddr, pad.flagsBeforeCpu);
+            info.ControllerHolder().Set(pad.holder);
+            if (kart.Valid() && pad.flagsBeforeCpu != 0) {
+                kart.Flags().Set(pad.flagsBeforeCpu);
             }
             RT_LOGF("eight-view", "pads: a pad turned up for racer %u; the player drives it now%c", pad.racer + 1, 10);
         }
@@ -134,10 +128,10 @@ void UpdateExtraPadDriver(ExtraPad& pad, bool padThere) {
     }
     if (pad.onPad) {
         pad.onPad = false;
-        Memory::Write32(pad.info + kRaceinfoPlayerHolder, pad.aiHolder);
-        if (flagsAddr != 0) {
-            pad.flagsBeforeCpu = Memory::Read32(flagsAddr);
-            Memory::Write32(flagsAddr, (pad.flagsBeforeCpu & ~0x2u) | 0x1u);
+        info.ControllerHolder().Set(pad.aiHolder);
+        if (kart.Valid()) {
+            pad.flagsBeforeCpu = kart.Flags().Get();
+            kart.Flags().Set((pad.flagsBeforeCpu & ~mkw::KartStatus::kFlagLocal) | mkw::KartStatus::kFlagCpu);
         }
         RT_LOGF("eight-view", "pads: racer %u has no pad; it races as a CPU%c", pad.racer + 1, 10);
     }

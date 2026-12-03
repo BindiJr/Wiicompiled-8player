@@ -330,15 +330,15 @@ void MakeSpectatorsLocalAtBuild() {
     AssignSpectatorScreens();
     for (uint32_t i = 0; i < g_state.spectatedCount && i < PadSlotCount(); ++i) {
         const uint8_t racer = g_state.spectated[i];
-        const uint32_t typeAddr = PlayerEntry(scenario, racer) + kPlayerType;
+        const mkw::GuestRef<uint32_t> type = mkw::RaceScenario(scenario).Player(racer).PlayerType();
         if (g_madeLocalCount < g_madeLocal.size()) {
-            g_madeLocal[g_madeLocalCount++] = {racer, Memory::Read32(typeAddr)};
+            g_madeLocal[g_madeLocalCount++] = {racer, type.Get()};
         }
-        Memory::Write32(typeAddr, kTypeLocal);
+        type.Set(mkw::ScenarioPlayer::kTypeLocal);
     }
     RT_LOGF("eight-view", "local at build: racers on screens %u-%u are local players from the start (local count %u)%c",
             g_state.nativeScreens, g_state.nativeScreens + g_state.spectatedCount - 1,
-            Memory::Read8(scenario + kLocalCount), 10);
+            mkw::RaceScenario(scenario).LocalCount().Get(), 10);
 }
 } // namespace
 
@@ -359,14 +359,13 @@ bool AiSeesAsCpu(uint32_t controller) {
     if (!IsGuestPointer(controller)) {
         return false;
     }
-    const uint32_t link = Memory::Read32(controller);
-    const uint32_t pointers = IsGuestPointer(link) ? Memory::Read32(link) : 0;
+    const mkw::KartParams params = mkw::KartProxy(controller).Pointers().Params();
     const uint32_t scenario = RaceScenario();
-    if (!IsGuestPointer(pointers) || scenario == 0) {
+    if (!params.Valid() || scenario == 0) {
         return false;
     }
-    const uint8_t racer = Memory::Read8(pointers + 16);
-    if (racer >= kPlayerCount || Memory::Read32(PlayerEntry(scenario, racer) + kPlayerType) != kTypeLocal) {
+    const uint8_t racer = params.PlayerIndex().Get();
+    if (racer >= kPlayerCount || !mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
         return false;
     }
     for (uint32_t i = 0; i < g_madeLocalCount; ++i) {
@@ -405,13 +404,14 @@ extern "C" void AI_RaceTables_Add_807414B8(CpuContext* ctx) {
     // IsCPU (USA 0x80721E1C) reads the race scenario's type live (racedata +0x38 + racer * 0xF0),
     // not the kart status, so the swap is what it sees.
     const uint32_t tables = ctx->gpr[3];
-    const uint32_t pointers = Memory::Read32(Memory::Read32(controller));
-    const uint8_t racer = Memory::Read8(pointers + 16);
-    const uint32_t typeAddr = PlayerEntry(RaceScenario(), racer) + kPlayerType;
+    // AiSeesAsCpu checked the chain and that the type is local, so the restore puts local back.
+    const uint8_t racer = mkw::KartProxy(controller).Pointers().Params().PlayerIndex().Get();
     const uint32_t cpuBefore = Memory::Read32(tables + 376);
-    Memory::Write32(typeAddr, kTypeCpu);
-    MKW_GUEST_NEXT(807414B8)(ctx);
-    Memory::Write32(typeAddr, kTypeLocal);
+    {
+        const mkw::ScopedGuestWrite<uint32_t> cpu(Scenario().Player(racer).PlayerType(),
+                                                  mkw::ScenarioPlayer::kTypeCpu);
+        MKW_GUEST_NEXT(807414B8)(ctx);
+    }
     RT_LOGF("eight-view", "AI tables: racer %u filed in the %s table (cpu %u, local %u)%c", racer + 1u,
             Memory::Read32(tables + 376) > cpuBefore ? "CPU" : "LOCAL", Memory::Read32(tables + 376),
             Memory::Read32(tables + 380), 10);
@@ -445,7 +445,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80739328, AI_Manager_Init_80739328, "AI_Manager_Ini
 void RestoreRacerTypes() {
     const uint32_t scenario = RaceScenario();
     for (uint32_t i = 0; scenario != 0 && i < g_madeLocalCount; ++i) {
-        Memory::Write32(PlayerEntry(scenario, g_madeLocal[i].first) + kPlayerType, g_madeLocal[i].second);
+        mkw::RaceScenario(scenario).Player(g_madeLocal[i].first).PlayerType().Set(g_madeLocal[i].second);
     }
     g_madeLocalCount = 0;
 }
@@ -493,16 +493,16 @@ REGISTER_NATIVE_WRAPPER_AS(0x80856CEC, RaceHUD_BeforeControlUpdate_80856cec, "Ra
 // (LocalBuild.ps1): the function is reached through indirect dispatch.
 extern "C" void RaceMenu_OnActivate_80859a2c(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+    // Racedata +38 is the race scenario's local count (Racedata +0x20, +0x6).
+    const mkw::RaceScenario scenario = Scenario();
     const bool player5 = g_state.active && g_pauseSlotPad >= 0 && IsGuestPointer(page) &&
-        Memory::Read32(page + 68) == kBorrowedSlot && IsGuestPointer(racedata);
-    const uint8_t count = player5 ? Memory::Read8(racedata + 38) : 0;
+        Memory::Read32(page + 68) == kBorrowedSlot && scenario.Valid();
+    const uint8_t count = player5 ? scenario.LocalCount().Get() : 0;
     if (player5 && count < 5) {
-        Memory::Write8(racedata + 38, 5);
-    }
-    MKW_GUEST_NEXT(80859A2C)(ctx);
-    if (player5 && count < 5) {
-        Memory::Write8(racedata + 38, count);
+        const mkw::ScopedGuestWrite<uint8_t> five(scenario.LocalCount(), 5);
+        MKW_GUEST_NEXT(80859A2C)(ctx);
+    } else {
+        MKW_GUEST_NEXT(80859A2C)(ctx);
     }
     if (player5) {
         const uint32_t manager = page + 284; // ControlsManipulatorManager: +4 / +8 the players
