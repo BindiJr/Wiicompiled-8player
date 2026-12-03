@@ -51,7 +51,6 @@ constexpr uint32_t kCupId = 0xB68;          // u32
 constexpr uint32_t kPlayerCount = 12;
 constexpr uint32_t kGameModeVs = 1;
 constexpr uint32_t kTypeLocal = 0;
-constexpr uint32_t kTypeCpu = 1;
 constexpr uint32_t kTypeNone = 5;
 
 // Renderer node and GameScreen fields (docs/8-player/01-split-screen.md).

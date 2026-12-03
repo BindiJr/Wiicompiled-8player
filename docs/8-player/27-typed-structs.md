@@ -92,6 +92,11 @@ while the sections below are moved one at a time.
     The kart sound actor's `+0xE0` swap is left (no `KartActor` view yet).
   - Step 4 (`name_balloons`, `items`): `ShowSpectatorFinish`, `EightViewSpectatorsFinished` and
     `KeepAudioPlayersRacing` use `Raceinfo`/`RaceinfoPlayer::Finished()`.
+  - Step 5 (`pads`, `race_input`, `reconnect`): `input::Manager::AiHolder`, `RaceinfoPlayer::ControllerHolder`,
+    `GcnController` (channel 0 during updates is a `ScopedGuestWrite`), `KartObjectManager::Status(racer)` with the
+    named CPU/local bits, `KartProxy` for the AI hooks; the pause menu's local count is a `ScopedGuestWrite`.
+    `kGcnControllerSize`, `kRealHolderSize`, `kGcnChannel`, `kGcnStatus`, `kRaceinfoPlayerHolder`, `kPadStart`,
+    `kTypeCpu` are gone. `KartFlagsAddress` stays (lakitu.part.h, step 6).
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 

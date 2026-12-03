@@ -24,7 +24,8 @@ bool EnterItemSoundBank(uint32_t itemPlayer) {
     if (scenario == 0) {
         return false;
     }
-    const uint8_t screen = Memory::Read8(PlayerEntry(scenario, Memory::Read8(itemPlayer + 24)) + kPlayerScreen);
+    const uint8_t screen =
+        static_cast<uint8_t>(mkw::RaceScenario(scenario).Player(Memory::Read8(itemPlayer + 24)).Screen().Get());
     if (screen < 4 || screen > 7) {
         return false;
     }
@@ -83,7 +84,7 @@ extern "C" void RaceinfoPlayer_EndRace_805347f4(CpuContext* ctx) {
         // Whether the pad or (with no pad there) the AI was driving, the AI drives from here on.
         pad.finished = true;
         if (IsGuestPointer(pad.aiHolder)) {
-            Memory::Write32(info + kRaceinfoPlayerHolder, pad.aiHolder);
+            mkw::RaceinfoPlayer(info).ControllerHolder().Set(pad.aiHolder);
         }
         RT_LOGF("eight-view", "pads: racer %u finished; the CPU drives it now%c", pad.racer + 1, 10);
     }
@@ -117,10 +118,10 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
         return;
     }
     const CpuContext saved = *ctx;
-    ctx->gpr[3] = kGcnControllerSize;
+    ctx->gpr[3] = mkw::input::GcnController::kSize;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
     const uint32_t controller = ctx->gpr[3];
-    ctx->gpr[3] = kRealHolderSize;
+    ctx->gpr[3] = mkw::input::RealControllerHolder::kSize;
     MKW_GUEST_FUNC(80229DCC)(ctx);
     const uint32_t holder = ctx->gpr[3];
     if (!IsGuestPointer(controller) || !IsGuestPointer(holder)) {
@@ -128,9 +129,10 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
         RT_LOGF("eight-view", "pads: no memory for player %d's controller%c", slot + 5, 10);
         return;
     }
+    const mkw::input::GcnController gcn(controller);
     ctx->gpr[3] = controller;
     MKW_GUEST_FUNC(8051FFD0)(ctx); // GCNController::__ct
-    Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
+    gcn.Channel().Set(4u + static_cast<uint32_t>(slot));
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(805220BC)(ctx); // RealControllerHolder::__ct
     ctx->gpr[3] = holder;
@@ -146,7 +148,7 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     // with the controller reporting channel 0 (channel 4-7 read past the table: the karts oversteered,
     // stick 8/7, and pulled to one side).
     Memory::Write32(holder + 0xC, controller);
-    Memory::Write32(controller + kGcnChannel, 0);
+    gcn.Channel().Set(0);
     ctx->gpr[3] = holder + 200;
     ctx->gpr[4] = controller;
     MKW_GUEST_FUNC(80522364)(ctx); // Input::ControllerParams::Fill
@@ -157,14 +159,14 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     // jumped to address 0.
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(80520EBC)(ctx); // ControllerHolder::CreateRumbleController
-    Memory::Write32(controller + kGcnChannel, 4u + static_cast<uint32_t>(slot));
+    gcn.Channel().Set(4u + static_cast<uint32_t>(slot));
     *ctx = saved;
     EightViewPicksApplyDrift(ctx, holder, static_cast<uint32_t>(slot)); // the drift type player 5+slot picked
     // MKW_EIGHT_VIEW_PADS_CPU=1 (test): the kart keeps its AI holder, so the CPU drives it while the
     // racer still becomes a local player.
     static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
     if (!s_cpu) {
-        Memory::Write32(info + kRaceinfoPlayerHolder, holder);
+        mkw::RaceinfoPlayer(info).ControllerHolder().Set(holder);
     }
     ExtraPad& pad = g_extraPads[static_cast<size_t>(slot)];
     pad = {};
@@ -186,7 +188,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80533ED8, RaceinfoPlayer_ct_80533ed8, "RaceinfoPlay
 // The status copy GCNController::UpdateImpl asks for (manager, channel, destination).
 extern "C" void InputManager_CopyStatus_80524628(CpuContext* ctx) {
     if (g_extraPadUpdating >= 0) {
-        if (ctx->gpr[5] == g_extraPadUpdatingController + kGcnStatus) {
+        if (ctx->gpr[5] == mkw::input::GcnController(g_extraPadUpdatingController).Status().Address()) {
             // Same path as ports 1-4: Input::Manager::Update runs the game's PAD::Clamp (USA
             // 0x801AE73C, mode 2) on its 4 statuses after PADRead. Here it runs on a 4-status scratch
             // buffer below the guest stack holding this pad's status, then the result is copied over.
@@ -276,22 +278,23 @@ int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint3
         return -1;
     }
     const CpuContext saved = *ctx;
-    const uint32_t channel = Memory::Read32(controller + kGcnChannel);
-    Memory::Write32(controller + kGcnChannel, 0);
-    g_extraPadUpdating = static_cast<int32_t>(padIndex);
-    g_extraPadUpdatingController = controller;
-    g_extraPadErr = -1;
-    ctx->gpr[3] = controller;
-    MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
-    g_extraPadUpdating = -1;
-    g_extraPadUpdatingController = 0;
-    Memory::Write32(controller + kGcnChannel, channel);
+    {
+        // Reports channel 0 during the update; the real channel is back at the end of the block.
+        const mkw::ScopedGuestWrite<uint32_t> channel0(mkw::input::GcnController(controller).Channel(), 0);
+        g_extraPadUpdating = static_cast<int32_t>(padIndex);
+        g_extraPadUpdatingController = controller;
+        g_extraPadErr = -1;
+        ctx->gpr[3] = controller;
+        MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
+        g_extraPadUpdating = -1;
+        g_extraPadUpdatingController = 0;
+    }
     const int32_t err = g_extraPadErr;
     const uint32_t vtable = Memory::Read32(holder);
     const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
     if (IsGuestPointer(update)) {
         ctx->gpr[3] = holder;
-        ctx->gpr[4] = Memory::Read8(manager + 0x4154);
+        ctx->gpr[4] = mkw::input::Manager(manager).UpdateFlag().Get();
         ctx->gpr[12] = update;
         ctx->ctr = update;
         InvokeIndirectCpu(update, ctx);
@@ -308,8 +311,7 @@ namespace {
 // InputManager_CopyStatus). Leaves g_extraPadErr = that pad's PAD error (-1: none there).
 void UpdateExtraController(CpuContext* ctx, uint32_t i) {
     const ExtraPad& pad = g_extraPads[i];
-    const uint32_t channel = Memory::Read32(pad.controller + kGcnChannel);
-    Memory::Write32(pad.controller + kGcnChannel, 0);
+    const mkw::ScopedGuestWrite<uint32_t> channel0(mkw::input::GcnController(pad.controller).Channel(), 0);
     g_extraPadUpdating = static_cast<int32_t>(i);
     g_extraPadUpdatingController = pad.controller;
     g_extraPadErr = -1;
@@ -317,7 +319,6 @@ void UpdateExtraController(CpuContext* ctx, uint32_t i) {
     MKW_GUEST_FUNC(8051ED14)(ctx); // Input::Controller::Update
     g_extraPadUpdating = -1;
     g_extraPadUpdatingController = 0;
-    Memory::Write32(pad.controller + kGcnChannel, channel);
 }
 
 // Then its holder's (vtable +0xC, with the manager's flag byte +0x4154).
@@ -327,7 +328,7 @@ void UpdateExtraHolder(CpuContext* ctx, uint32_t manager, uint32_t i) {
     const uint32_t update = IsGuestPointer(vtable) ? Memory::Read32(vtable + 0xC) : 0;
     if (IsGuestPointer(update)) {
         ctx->gpr[3] = holder;
-        ctx->gpr[4] = Memory::Read8(manager + 0x4154);
+        ctx->gpr[4] = mkw::input::Manager(manager).UpdateFlag().Get();
         ctx->gpr[12] = update;
         ctx->ctr = update;
         InvokeIndirectCpu(update, ctx);
@@ -383,7 +384,9 @@ void InputManagerUpdateBody(CpuContext* ctx) {
         // Only "no controller" counts: other errors (not ready, transfer) are momentary.
         UpdateExtraPadDriver(g_extraPads[i], TestPadThere(i, g_extraPadErr != -1));
         // Start pauses the race, as on pads 1-4 (opened in the HUD's own update, see below).
-        const bool start = (Memory::Read16(pad.controller + kGcnStatus) & kPadStart) != 0 || TestPadStart(i);
+        const bool start = mkw::input::GcnController(pad.controller).Status().Buttons().Has(
+                               mkw::input::PadStatus::kButtonStart) ||
+                           TestPadStart(i);
         if (start && !g_extraStartHeld[i]) {
             g_extraPausePending = 3;
             g_extraPausePad = static_cast<int32_t>(i);
