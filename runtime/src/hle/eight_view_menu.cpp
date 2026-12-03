@@ -80,6 +80,7 @@ constexpr uint32_t kInstructionStyleMessage = 2503;
 struct ConnectScreen {
     uint32_t page = 0;   // RegisteredPads
     uint32_t extras = 0; // boxes for players 5-N
+    uint32_t portPlayers = 0; // players 1-4 who join on ports 1-4 here (2-4; 0 = no press-order join)
     std::array<uint32_t, 4> box{};
     std::array<bool, 4> joined{};
     std::array<bool, 4> aHeld{};
