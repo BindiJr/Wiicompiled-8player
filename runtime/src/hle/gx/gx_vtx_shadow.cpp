@@ -387,12 +387,13 @@ void Invalidate(int reason) {
     Drop(reason);
 }
 
-// Following display lists is opt-in (MKW_GX_VTX_SHADOW_DL=1) until it has been checked; check mode
-// always follows them, to test it.
+// Following display lists is on by default (Dec 2, 2026: exact in check mode, ~0.5 ms more idle per
+// frame at 8P together with the HUD and copy switches, docs/8-player/25-performance-roadmap.md);
+// MKW_GX_VTX_SHADOW_DL=0 turns it off. Check mode always follows them, to test it.
 bool CanFollowDisplayList() {
     static const bool enabled = [] {
         const char* v = std::getenv("MKW_GX_VTX_SHADOW_DL");
-        return GetMode() == Mode::Check || (v != nullptr && std::strcmp(v, "1") == 0);
+        return GetMode() == Mode::Check || v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return enabled && !GxWorker::OnWorker() && Recording() && UsableHere();
 }

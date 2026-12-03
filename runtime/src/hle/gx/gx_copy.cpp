@@ -77,8 +77,8 @@ void RememberEfbCopyDestination(uint32_t addr, uint32_t size) {
 
 // MKW_GX_COPYTEX_DEFER (perf experiment, off by default): GXCopyTex is recorded for the GX worker
 // in queue order instead of syncing with it and running on the game thread.
-//   unset/0  sync and copy on the game thread (default)
-//   1        record the copy for the worker. The destination is registered on the game thread at
+//   0        sync and copy on the game thread (the default until Dec 2, 2026)
+//   unset/1  record the copy for the worker (default; docs/8-player/25-performance-roadmap.md). The destination is registered on the game thread at
 //            the same point as before. The one ordering that could differ, game code writing a
 //            copy's destination memory while that copy is still queued, is made exact by syncing
 //            with the worker first (see InvalidateEfbCopyDestinationsForRange).
@@ -87,10 +87,10 @@ namespace {
 int CopyTexDeferMode() {
     static const int mode = [] {
         const char* v = std::getenv("MKW_GX_COPYTEX_DEFER");
-        if (v == nullptr || std::strcmp(v, "0") == 0) {
+        if (v != nullptr && std::strcmp(v, "0") == 0) {
             return 0;
         }
-        const int m = std::strcmp(v, "check") == 0 ? 2 : 1;
+        const int m = v != nullptr && std::strcmp(v, "check") == 0 ? 2 : 1;
         RT_LOGF(RT_TAG_GX, "GXCopyTex: recorded for the worker%s\n", m == 2 ? " (check mode)" : "");
         return m;
     }();
