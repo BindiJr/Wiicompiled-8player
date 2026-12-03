@@ -234,13 +234,9 @@ bool WantsRound(uint32_t page) {
     if (players < 5 || players > 8 || PageId(page) != kPageMultiDriftSelect || EightViewMenuDriftShared(page)) {
         return false; // (players 5-8 picked on this drift select with 1-4: no round)
     }
-    static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_PICKS");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
     const uint32_t mgr = SectionMgr();
     const uint32_t racedata = Memory::Read32(kRacedataPtr);
-    if (s_off || !IsGuestPointer(mgr) || !IsGuestPointer(racedata)) {
+    if (!IsGuestPointer(mgr) || !IsGuestPointer(racedata)) {
         return false;
     }
     const uint32_t gameMode = Memory::Read32(racedata + kMenuGameMode);

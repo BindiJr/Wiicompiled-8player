@@ -136,12 +136,10 @@ Code: [`eight_view_audio.cpp`](../../runtime/src/hle/eight_view_audio.cpp).
   8 blocks (blocks 4–7 copied from block 0; its update still walks 4); ambience volume changes for
   screens 4–7 dropped (`SetAllAmbiencesVolume`, `SetAmbienceVolume`); each of the three objects
   allocated 8 bytes longer with a pattern checked every frame in `RaceMgr::Calc`.
-  `MKW_EIGHT_VIEW_AUDIO_GROW=0` turns it off.
 - **Stage 2 (done):** when racers 5–8 become local, their `KartActor` gets screen 4–7 (`+179`),
   `+224 = 1` and `+96 |= 0x300`, as `Link` sets for a local player, only if stage 1 grew both
   managers. Checked headless (Coconut Mall, 150 s, CPUs driving racers 5–8 as local players): all
-  four set up, no runtime error, no guard report, one screen-6 ambience change dropped.
-  `MKW_EIGHT_VIEW_AUDIO_KART=0` turns it off. Not yet checked by ear.
+  four set up, no runtime error, no guard report, one screen-6 ambience change dropped. Retired Dec 1-3, 2026: racers 5–8 are local players from the build, so `KartActor::Link` sets this up itself (note 20).
 - **Stage 3, ambience (done):** a second `RaceAmbienceMgr` ("shadow"), copied from the real one when
   it's built, whose faders 0–3 stand for screens 4–7. `PlayAmbience`, `SetAmbienceVolume` and
   `SetAllAmbiencesVolume` for screen 4–7 run the game's own code on the shadow with the screen
@@ -149,7 +147,6 @@ Code: [`eight_view_audio.cpp`](../../runtime/src/hle/eight_view_audio.cpp).
   on the real manager so the sound starts there, and the fader value it wrote is moved to the shadow).
   In an 8-screen race `Ambience::Update` runs natively over all 8 faders: each fader's own `Calc`,
   clamp to 0..1, volume = average of 8 (0 stops the sound), pan = column-weighted (−1, −0.4, +0.4, +1).
-  `MKW_EIGHT_VIEW_AUDIO_AMBIENCE=0` goes back to dropping screens 4–7.
 - **Stage 3, leading local player (done):** `UpdateLocalPlayerParams` also weighs screens 4–7's
   owners for the leader the race music follows (RaceMgr `+60..+63`).
   Both checked headless (Moo Moo Meadows, 180 s): no runtime error, no guard report. Not yet heard.

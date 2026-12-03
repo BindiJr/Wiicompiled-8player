@@ -1,8 +1,8 @@
 # 20. Racers 5–8 as local players: parity check of every reader (Dec 1, 2026)
 
 Part of the [8-player research notes](README.md). Follows [16](16-build-as-local-plan.md): racers 5–8 (pads mode) are now
-built as local players from `Racedata::InitRace` on. **This is the default.** `MKW_EXP_LOCAL_AT_BUILD=0` builds them as
-CPUs again (still driven by their pads, without the old after-the-build patches).
+built as local players from `Racedata::InitRace` on. **This is the only path** since Dec 3, 2026 (the `MKW_EXP_LOCAL_AT_BUILD=0` fallback, which built them as
+CPUs, was removed).
 
 This note lists every game function that reads one of the "local / screen" facts, says what it does with racers 5–8
 local, and what was fixed. Addresses are USA unless marked PAL. "(inferred)" marks a reading that was not confirmed.
@@ -69,7 +69,7 @@ set by the game itself now, so their readers see what a human player's would. Th
 | Removed | What the game does instead | Evidence |
 |---|---|---|
 | `InputManager_Update`'s after-the-build flip: type → local, kart flags 0x1 → 0x2, the voice fix (`CharacterActor +1786/+1773/+1785`, finish lines `+320..+328`) and audio stage 2 (`EightViewAudioRacerBecameLocal`: `KartActor +179/+224/+96`) | `Kart::Status::__ct` sets the local bit. `CharacterActor::Link` (from `DriverController::Init`, after the screens are restored) sets `+1786 = 1`, `+1773` = 4–7 and `+1785 = 0`, and fills the finish lines. `KartActor::Link` sets `+179` = 4–7 and `+224 = 1` | test runs below: racers 5–8 show `+1786 1`, `+1773 4..7`, filled finish lines, and `+1785` 0 → 1 after the finish (the line started) |
-| `Audio_RaceRSARPlayer_LoadCharacterGroups_80716170` (extra character banks for racers 5–8) now runs only with the switch off | the race scene loads the banks again after the menu route's restart, with racers 5–8 already local | menu route with the wrapper off (`MKW_EIGHT_VIEW_PADS_VOICE=0`): all four finish lines started |
+| `Audio_RaceRSARPlayer_LoadCharacterGroups_80716170` (extra character banks for racers 5–8) removed Dec 3, 2026 (it only ran with the switch off) | the race scene loads the banks again after the menu route's restart, with racers 5–8 already local | menu route with the wrapper off (`MKW_EIGHT_VIEW_PADS_VOICE=0`): all four finish lines started |
 
 `EightViewAudioRacerBecameLocal` (in `eight_view_audio.cpp`) has no caller left; delete it when that file is next
 edited. The env switches `MKW_EIGHT_VIEW_PADS_LOCAL` and `MKW_EIGHT_VIEW_PADS_KARTLOCAL` are gone with the flip.

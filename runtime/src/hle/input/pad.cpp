@@ -711,60 +711,6 @@ bool ExtraStatusLive(uint32_t extra, PADStatus* status)
 }
 } // namespace
 
-// Test switches for repeatable runs with a human driving player 5 (docs/8-player/16):
-//   MKW_EXP_PAD5_RECORD=<file>  writes player 5's status at every read (12 bytes each, the PADStatus
-//                               fields in order) to <file>;
-//   MKW_EXP_PAD5_REPLAY=<file>  plays such a file back as player 5's pad, read by read, then reports
-//                               no controller once it runs out.
-// Reads only happen once the race has pads 5-8, so a recording made in a quick-start race (--race)
-// replays in the same race from the same point.
-namespace {
-struct PadTape {
-    std::FILE* file = nullptr;
-    bool replay = false;
-    bool ended = false;
-};
-PadTape& Pad5Tape() {
-    static PadTape tape = [] {
-        PadTape t;
-        if (const char* path = std::getenv("MKW_EXP_PAD5_REPLAY"); path != nullptr && *path) {
-            t.file = std::fopen(path, "rb");
-            t.replay = true;
-            std::fprintf(stderr, "[pad] player 5 replays %s%s\n", path, t.file ? "" : " (cannot open)");
-        } else if (const char* rec = std::getenv("MKW_EXP_PAD5_RECORD"); rec != nullptr && *rec) {
-            t.file = std::fopen(rec, "wb");
-            std::fprintf(stderr, "[pad] player 5 records to %s%s\n", rec, t.file ? "" : " (cannot open)");
-        }
-        return t;
-    }();
-    return tape;
-}
-void WriteTapeStatus(std::FILE* f, const PADStatus& s) {
-    const uint8_t b[12] = {static_cast<uint8_t>(s.button >> 8), static_cast<uint8_t>(s.button),
-                           static_cast<uint8_t>(s.stickX), static_cast<uint8_t>(s.stickY),
-                           static_cast<uint8_t>(s.substickX), static_cast<uint8_t>(s.substickY),
-                           s.triggerL, s.triggerR, s.analogA, s.analogB, static_cast<uint8_t>(s.err), 0};
-    std::fwrite(b, 1, sizeof(b), f);
-}
-bool ReadTapeStatus(std::FILE* f, PADStatus& s) {
-    uint8_t b[12];
-    if (std::fread(b, 1, sizeof(b), f) != sizeof(b)) {
-        return false;
-    }
-    s.button = static_cast<u16>(b[0] << 8 | b[1]);
-    s.stickX = static_cast<s8>(b[2]);
-    s.stickY = static_cast<s8>(b[3]);
-    s.substickX = static_cast<s8>(b[4]);
-    s.substickY = static_cast<s8>(b[5]);
-    s.triggerL = b[6];
-    s.triggerR = b[7];
-    s.analogA = b[8];
-    s.analogB = b[9];
-    s.err = static_cast<s8>(b[10]);
-    return true;
-}
-} // namespace
-
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
 {
     if (PAD_HLE_TestPadsActive()) {
@@ -772,26 +718,6 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
         status->err = PAD_ERR_NONE;
         status->button = extra < 4 ? TestPadButtons(4 + extra) : 0;
         return true;
-    }
-    if (extra == 0) {
-        PadTape& tape = Pad5Tape();
-        if (tape.file != nullptr && tape.replay) {
-            *status = {};
-            status->err = PAD_ERR_NO_CONTROLLER;
-            if (!tape.ended && !ReadTapeStatus(tape.file, *status)) {
-                tape.ended = true;
-                *status = {};
-                status->err = PAD_ERR_NO_CONTROLLER;
-                std::fprintf(stderr, "[pad] player 5 replay ended\n");
-            }
-            return status->err == PAD_ERR_NONE;
-        }
-        const bool ok = ExtraStatusLive(extra, status);
-        if (tape.file != nullptr) {
-            WriteTapeStatus(tape.file, *status);
-            std::fflush(tape.file);
-        }
-        return ok;
     }
     return ExtraStatusLive(extra, status);
 }

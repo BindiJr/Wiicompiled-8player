@@ -210,14 +210,10 @@ float CellScale() { return 2.0f / static_cast<float>(GridColumns()); }
 // `total` starting at `left`. The 4x2 grid's 152-unit cells already fall on whole units; the 3x2
 // grid's do not (608 / 3), and the game's whole-unit scissors then left uncovered black strips
 // (4 and 7 px at 2560 wide, plus 4 px at the right edge) beside the divider. So 3x2 columns start
-// on whole units (203, 202 and 203 wide); MKW_EIGHT_VIEW_SIX_EVEN=1 keeps the old equal cells.
+// on whole units (203, 202 and 203 wide).
 float CellEdge(float left, float total, uint32_t col) {
-    static const bool s_even = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_SIX_EVEN");
-        return v != nullptr && std::strcmp(v, "0") != 0;
-    }();
     const float exact = total * static_cast<float>(col) / static_cast<float>(GridColumns());
-    return left + (s_even ? exact : std::floor(exact + 0.5f));
+    return left + std::floor(exact + 0.5f);
 }
 // Which side of the screen a column is on: -1 left, 0 middle (3x2's middle column), +1 right.
 int ColumnSide(uint32_t screen) {
@@ -696,7 +692,7 @@ extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
     const uint32_t handle = ctx->gpr[3];
     const uint32_t player = ctx->gpr[6] & 0xFFu;
     MKW_GUEST_NEXT(80576B3C)(ctx);
-    // Spectated racers too when they are built as local players (MKW_EXP_LOCAL_AT_BUILD): their
+    // Spectated racers too, as they are built as local players: their
     // screen is hidden while Kart::Manager::__ct runs, so the game picks the LOD body for them.
     if (g_state.active && (!IsLocalRacer(player) || IsSpectated(player))) {
         Memory::Write8(handle + 0x12, 0); // no second (owner-screen) model
@@ -711,17 +707,8 @@ extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
 //   - their kart is the single full-detail model (BRRESHandle above);
 //   - DriverMgr::IsPlayerComputer answers "full detail" for them;
 //   - the full-detail driver's model pair is made into one model drawn everywhere.
-// MKW_EIGHT_VIEW_KART_DETAIL=0 keeps the low-detail setup.
 namespace {
-bool KartDetailWanted() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_KART_DETAIL");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    return on;
-}
-
-bool SpectatorDetail() { return KartDetailWanted() && g_state.active; }
+bool SpectatorDetail() { return g_state.active; }
 
 // Low-detail driver models of spectated racers, kept hidden on every screen.
 std::vector<uint32_t> g_hiddenDriverModels;
@@ -752,7 +739,7 @@ void ClearHiddenDriverModels() { g_hiddenDriverModels.clear(); }
 // are predicted here with Activate's rule: the first racers in order with no screen, one per extra
 // screen (8 screens for 3-4 local players, 4 for 2).
 bool WillBeSpectated(uint32_t player) {
-    if (g_state.active || !Enabled() || !KartDetailWanted()) {
+    if (g_state.active || !Enabled()) {
         return false;
     }
     const uint32_t scenario = RaceScenario();
@@ -777,12 +764,7 @@ bool WillBeSpectated(uint32_t player) {
 // WillBeSpectated), the racer pad 5+i will drive is predicted[i]. Returns that i, or -1.
 constexpr uint32_t kCameraMode = 0xB48 + 0xC; // settings.cameraMode: 5 = the course flyover
 int32_t FlyoverPadSlot(uint32_t player) {
-    // MKW_EIGHT_VIEW_FLYOVER_PADS=0 leaves the flyover's racers 5-8 without pads (no A skip from them).
-    static const bool s_on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_FLYOVER_PADS");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    if (!s_on || g_state.active || !Enabled()) {
+    if (g_state.active || !Enabled()) {
         return -1;
     }
     const uint32_t scenario = RaceScenario();
@@ -835,12 +817,8 @@ extern "C" void DriverMgr_IsPlayerComputer_807bd5bc(CpuContext* ctx) {
     // built before Activate (screen count 1), with the racers it will spectate already given their
     // full archives (ArchiveMgr_LoadKartArchive, WillBeSpectated). Set up as low-detail there, their
     // full models were drawn unanimated, arms straight out, through the whole flyover (audit T7a,
-    // user playtest Dec 1, 2026). MKW_EIGHT_VIEW_FLYOVER_DETAIL=0 leaves that scene's answer.
-    static const bool s_flyover = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_FLYOVER_DETAIL");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    const bool flyover = s_flyover && !g_state.active && WillBeSpectated(player) && HasFullArchive(player);
+    // user playtest Dec 1, 2026).
+    const bool flyover = !g_state.active && WillBeSpectated(player) && HasFullArchive(player);
     if (FullDetailDriver(player) || flyover) {
         static std::array<bool, kPlayerCount> s_logged{};
         if (flyover && ctx->gpr[3] == 0 && player < kPlayerCount && !s_logged[player]) {
@@ -1172,7 +1150,7 @@ bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& v
 // driver counted as far away: DriverController's trick call (vtable +28, USA 0x807C2E8C, from
 // Kart::Trick::Start) does nothing while +180 is set, so its tricks had no trick animation (user
 // playtest Nov 30, 2026, with MKW_EXP_LOCAL_AT_BUILD=1). Here screens 4-7's distances from the
-// spectator culling pass count too. MKW_EIGHT_VIEW_DRIVER_NEAR=0 leaves the game's answer.
+// spectator culling pass count too.
 //
 // A far driver also skips its animation (+180 is read in several DriverController updates, e.g.
 // USA 0x807C3D38), as the game then draws its low-detail stand-in. A spectated racer's driver set
@@ -1183,11 +1161,7 @@ extern "C" void Driver_NearestCameraDistance_80787d18(CpuContext* ctx) {
     const uint32_t clip = ctx->gpr[3];
     const uint32_t driver = ctx->gpr[31];
     MKW_GUEST_NEXT(80787D18)(ctx);
-    static const bool s_on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_NEAR");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    if (!s_on || !g_state.active) {
+    if (!g_state.active) {
         return;
     }
     const mkw::DriverController drv(driver);
@@ -1540,13 +1514,8 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
     // screen 1's shadows: shadows with no kart, sliding with the other camera. So for each shadow
     // drawn here its view is computed first for this screen's camera, the way ScnRoot::CalcView
     // does: Camera::GetCameraMtx (USA 0x8006A6C0) for the root's current camera, then the model's
-    // G3dProc(G3DPROC_CALC_VIEW = 4, 0, &cameraMtx) (vtable +0xC). MKW_EIGHT_VIEW_SHADOWS=0 leaves
-    // the shadows out on screens 4-7 instead.
-    static const bool s_shadowsOff = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_SHADOWS");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
-    if (s_shadowsOff || !IsGuestPointer(g_viewRoot)) {
+    // G3dProc(G3DPROC_CALC_VIEW = 4, 0, &cameraMtx) (vtable +0xC).
+    if (!IsGuestPointer(g_viewRoot)) {
         return;
     }
     const uint32_t mgr = ctx->gpr[3];
@@ -2987,16 +2956,7 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
     // The added lines keep the game's own width (1 unit, 1.5 after the control's scale: about 4 px
     // at 2560 wide), so every border looks like the 4-player cross. They were drawn 0.7 wide
     // before, tuned against the 1-player race section, where the game hides its lines and only a
-    // 1 px seam shows. MKW_EIGHT_VIEW_DIVIDER_WIDTH overrides the width (0 or unset: the game's).
-    static const float s_width = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_DIVIDER_WIDTH");
-        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.0f;
-    }();
-    const uint32_t tate = FindChildPane(pane, "tate_line");
-    const float tateWidth = tate != 0 ? Memory::ReadFloat32(tate + 0x4C) : 0.0f;
-    if (tate != 0 && s_width > 0.0f) {
-        Memory::WriteFloat32(tate + 0x4C, s_width);
-    }
+    // 1 px seam shows.
     const float x = Memory::ReadFloat32(pane + kPaneTrans);
     // Column borders: a quarter of the screen either side of the centre in 4x2; in 3x2 the column
     // edges (CellEdge, in EFB units across the layer's 2 * halfW), whose centre has no border (the
@@ -3010,9 +2970,6 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
         MKW_GUEST_FUNC(8063DB84)(ctx); // LayoutUIControl::Draw
     }
     Memory::WriteFloat32(pane + kPaneTrans, x);
-    if (tate != 0) {
-        Memory::WriteFloat32(tate + 0x4C, tateWidth);
-    }
 }
 } // namespace
 
@@ -3587,11 +3544,7 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     g_lakituHolder = 0;
     g_spectatorLakituModels.clear();
     g_spectatorLakituShadows.clear();
-    static const bool disabled = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_LAKITU");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
-    if (!g_state.active || disabled) {
+    if (!g_state.active) {
         return;
     }
     CreateSpectatorLakitus(ctx, manager);
@@ -3738,7 +3691,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x8071E390, LakituManager_Destroy_8071e390, "LakituMa
 // and restored around it). The extra listeners are then heard through the mixing hook below
 // (Audio_Engine3D_UpdateAmbientParam), which runs the engine once per group of four listeners and
 // folds the eight results into left and right.
-// MKW_EIGHT_VIEW_AUDIO=0 turns it off (audio follows screens 0-3 only).
 namespace {
 const uint32_t kSoundMgrPtr = MKW_GADDR(809C2898);
 const uint32_t kRaceCameraMgrPtr = MKW_GADDR(809C19B8); // +0x18: camera array, one per screen
@@ -3759,13 +3711,6 @@ bool g_extraListenersReady = false;
 uint32_t g_extraListeners = 0; // how many of the shadow listeners follow a camera (0 = none)
 std::array<uint32_t, 12> g_extraPositions{};  // the same for screens 4-7
 
-bool ExtraAudioDisabled() {
-    static const bool off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO");
-        return v != nullptr && std::strcmp(v, "0") == 0;
-    }();
-    return off;
-}
 
 uint32_t ExtraListener(uint32_t i) { return g_shadowSoundMgr + kSoundListeners + i * kListenerSize; }
 
@@ -3775,7 +3720,7 @@ void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr) {
     g_audioRaceMgr = 0;
     g_shadowSoundMgr = 0;
     g_extraListenersReady = false;
-    if (!g_state.active || g_state.screens <= 4 || ExtraAudioDisabled()) {
+    if (!g_state.active || g_state.screens <= 4) {
         return;
     }
     const SavedRegs regs = SaveRegisters(ctx);
@@ -3865,7 +3810,7 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
         LogFinishVoices();
     }
     g_extraListeners = 0;
-    if (!g_state.active || g_state.screens <= 4 || ExtraAudioDisabled()) {
+    if (!g_state.active || g_state.screens <= 4) {
         return;
     }
     const uint32_t soundMgr = Memory::Read32(kSoundMgrPtr);
@@ -3981,7 +3926,7 @@ void RestoreListeners(const ListSnapshot& snap) {
 // fold works by screen, not by who is human.
 bool FullListenerSet(uint32_t manager, uint32_t soundMgr) {
     return g_state.active && g_state.screens > 4 && g_extraListeners == g_state.screens - 4 &&
-           !ExtraAudioDisabled() && IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
+           IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
            IsGuestPointer(g_audioRaceMgr) && Memory::Read32(manager + 0xC) == 4;
 }
 
@@ -4168,19 +4113,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x8009DA00, Sound3DManager_GetAmbientPriority_8009da0
 // While it runs, each position getter's caller gets the true shortest distance: the getter hook
 // finds the nearest of all the listeners (screens 4-7's from g_extraPositions) and writes it into
 // every slot the sort reads, so the sort's own "least of the slots" is that distance. The slots are
-// put back when the sort returns. MKW_EIGHT_VIEW_AUDIO_BUDGET=0 turns it off.
+// put back when the sort returns.
 namespace {
 uint32_t g_budgetRaceMgr = 0; // set while SortAndToggleActors runs
 std::array<uint32_t, 12> g_budgetSlots{};
 uint32_t g_budgetCount = 0;
 
-bool AudioBudgetOn() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_BUDGET");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    return on;
-}
 
 float SlotFloat(const std::array<uint32_t, 12>& slots, uint32_t i) {
     float f;
@@ -4233,19 +4171,11 @@ void AfterActorPosition(CpuContext* ctx) {
 // and went (trick log, Dec 1, 2026 playtest: racer 6's voice muted at each of its 3 tricks,
 // racers 1-8's voices muted and back 11-35 times each). While the sort runs on 8 screens, the
 // 4-screen bytes of the two per-player rows hold the same rule for 8 players (+4 each: 9 and 10).
-// MKW_EIGHT_VIEW_AUDIO_BUDGET_SIZE=0 turns it off.
 constexpr uint8_t kBudgetKart4 = 5;  // the game's byte for 4 screens
 constexpr uint8_t kBudgetVoice4 = 6; // the game's byte for 4 screens
 constexpr uint8_t kBudgetExtraPlayers = 4;
 constexpr uint32_t kBudgetListSlots = 12; // each kind's ranking list on the sort's stack
 
-bool AudioBudgetSizeOn() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_AUDIO_BUDGET_SIZE");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    return on;
-}
 
 // The table's address, decoded once from the sort's own instructions; 0 if they don't match.
 uint32_t BudgetTable() {
@@ -4279,7 +4209,7 @@ uint32_t BudgetTable() {
 
 extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
     const uint32_t raceMgr = ctx->gpr[3];
-    if (!AudioBudgetOn() || !g_state.active || g_extraListeners == 0 || raceMgr != g_audioRaceMgr) {
+    if (!g_state.active || g_extraListeners == 0 || raceMgr != g_audioRaceMgr) {
         MKW_GUEST_NEXT(80712B58)(ctx);
         return;
     }
@@ -4290,7 +4220,7 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
     }
     g_budgetRaceMgr = g_budgetCount > 0 ? raceMgr : 0;
     // The two per-player sizes for this screen count, one more place for each screen 5-8 player.
-    const uint32_t table = AudioBudgetSizeOn() && g_budgetCount == 4 ? BudgetTable() : 0;
+    const uint32_t table = g_budgetCount == 4 ? BudgetTable() : 0;
     const mkw::audio::BudgetTable sizes(table);
     const auto kartByte = sizes.KartSize(g_budgetCount);
     const auto voiceByte = sizes.VoiceSize(g_budgetCount);
@@ -7254,51 +7184,8 @@ struct ExtraPad {
 std::array<ExtraPad, 4> g_extraPads{};
 } // namespace
 
-// Audio::RaceRSARPlayer::LoadCharacterGroups (USA 0x8070E6CC): for each kart it loads the character's
-// voice bank, and for a local kart (status +0x14 bit 0x2) three more (USA 0x80862094(character, 0..2)):
-// the finish lines among them. Racers 5-8 are still CPU-built here, so their finish line had no sound
-// data and failed to start every frame (Dec 1, 2026 log: racers 5-6 +1785 stayed 0 with valid line
-// ids). The pad-driven racers' karts count as local just for this call. MKW_EIGHT_VIEW_PADS_VOICE=0
-// leaves it. Only with MKW_EXP_LOCAL_AT_BUILD=0: built as local players, racers 5-8 get the banks
-// from the game itself when the race scene loads them again after the menu route's restart
-// (checked Dec 1, 2026: their finish lines start with this off; docs/8-player/20-local-parity.md).
-namespace {
-bool LocalAtBuild(); // with the pads 5-8 code below
-}
-extern "C" void Audio_RaceRSARPlayer_LoadCharacterGroups_80716170(CpuContext* ctx) {
-    static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_PADS_VOICE");
-        return LocalAtBuild() || (v != nullptr && std::strcmp(v, "0") == 0);
-    }();
-    std::array<std::pair<uint32_t, uint32_t>, 4> changed{};
-    uint32_t count = 0;
-    const uint32_t kartMgr = Memory::Read32(MKW_GADDR(809C18F8));
-    const uint32_t karts = IsGuestPointer(kartMgr) ? Memory::Read32(kartMgr + 0x20) : 0;
-    // Which racers: players 5-N of the menus' 5-8 player pick are racers 4..N-1 (the pads come later,
-    // in the race scene: this runs first, in the course flyover's scene).
-    const uint32_t players = EightViewMenuPlayers();
-    for (uint32_t racer = 4; !s_off && IsGuestPointer(karts) && players > 4 && racer < players && racer < 8; ++racer) {
-        const uint32_t kart = Memory::Read32(karts + racer * 4);
-        const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
-        const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
-        if (!IsGuestPointer(status)) {
-            continue;
-        }
-        const uint32_t flags = Memory::Read32(status + 0x14);
-        if ((flags & 0x2u) == 0) {
-            changed[count++] = {status, flags};
-            Memory::Write32(status + 0x14, flags | 0x2u);
-        }
-    }
-    MKW_GUEST_NEXT(80716170)(ctx);
-    for (uint32_t k = 0; k < count; ++k) {
-        Memory::Write32(changed[k].first + 0x14, changed[k].second);
-    }
-    RT_LOGF("eight-view", "audio: character sound banks loaded; %u pad-driven racers 5-8 got their player banks%c",
-            count, 10);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x80716170, Audio_RaceRSARPlayer_LoadCharacterGroups_80716170,
-                           "Audio_RaceRSARPlayer_LoadCharacterGroups_80716170");
+// Players 5-8's extra character voice banks (finish lines) are loaded by the game itself: they are
+// local players from the race build on (docs/8-player/20-local-parity.md).
 
 namespace {
 constexpr uint16_t kPadStart = 0x1000;     // PADStatus button bit
@@ -7868,19 +7755,11 @@ void ClearExtraPads() {
 // and hudPlayerIds[4..7] set right after Racedata::InitRace (docs/8-player/16-build-as-local-plan.md).
 // The local count (+38) stays as InitRace computed it (4). Everything the game decides at build from
 // "local" and "screen" is then its own decision; what that overran or got wrong for racers 5-8 is listed
-// in docs/8-player/20-local-parity.md. On by default; MKW_EXP_LOCAL_AT_BUILD=0 builds them as CPUs
-// (still driven by their pads), the way it was before.
+// in docs/8-player/20-local-parity.md. (Until Dec 3, 2026 MKW_EXP_LOCAL_AT_BUILD=0 built them as CPUs
+// instead; that path is gone.)
 namespace {
-bool LocalAtBuild() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EXP_LOCAL_AT_BUILD");
-        return v == nullptr || std::strcmp(v, "0") != 0; // on by default
-    }();
-    return on;
-}
-
 void MakeSpectatorsLocalAtBuild() {
-    if (!LocalAtBuild() || !g_state.active || !PadsForSpectators()) {
+    if (!g_state.active || !PadsForSpectators()) {
         return;
     }
     const uint32_t scenario = RaceScenario();
@@ -7902,7 +7781,7 @@ void MakeSpectatorsLocalAtBuild() {
 }
 } // namespace
 
-// The AI's view of racers 5-8 under MKW_EXP_LOCAL_AT_BUILD. The AI keeps state for at most 4 local
+// The AI's view of racers 5-8, local players from the build. The AI keeps state for at most 4 local
 // players (racedata +38, which stays 4): its race sub-object [AI::Manager +132] has a 12-slot CPU
 // table at +232 (count +376) and a 4-slot local table at +328 (count +380), 8-byte entries, filled by
 // USA 0x807315EC (from AI::Manager::AddKartAIController) according to KartAIController::IsCPU. As
@@ -7916,7 +7795,7 @@ void MakeSpectatorsLocalAtBuild() {
 // screen field (+0x5) can't be used: it reads -1 again by the time the AI tables are filled.
 namespace {
 bool AiSeesAsCpu(uint32_t controller) {
-    if (!LocalAtBuild() || !IsGuestPointer(controller)) {
+    if (!IsGuestPointer(controller)) {
         return false;
     }
     const uint32_t link = Memory::Read32(controller);
@@ -8434,8 +8313,7 @@ void InputManagerUpdateBody(CpuContext* ctx) {
     // Racers 5-8 are local players from the race build (MakeSpectatorsLocalAtBuild): the game itself
     // sets their kart flags, voice (CharacterActor::Link: +1786, +1773, +1785, finish lines) and kart
     // sounds (KartActor::Link: +179, +224). The after-the-build flip that patched those for CPU-built
-    // racers is gone (docs/8-player/20-local-parity.md). With MKW_EXP_LOCAL_AT_BUILD=0 they stay
-    // CPU-type racers driven by their pads.
+    // racers is gone (docs/8-player/20-local-parity.md).
     if (g_extraPausePending > 0) {
         --g_extraPausePending;
     }
@@ -8485,7 +8363,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x805238F0, InputManager_Update_805238f0, "InputManag
 // is dropped and logged once, with the caller. Both request entries are covered
 // (Input::RumbleController::Request(KRMEntry), USA 0x80521500, and Request(float), USA 0x80521600,
 // which ControllerHolder::RequestRumble and RequestRumbleByDuration call directly).
-// MKW_EIGHT_VIEW_RUMBLE=0 drops every players 5-8 rumble request, as before.
 namespace {
 // The extra pad whose holder owns this RumbleController, or null.
 const ExtraPad* ExtraRumbleOwner(uint32_t rumble) {
@@ -8503,13 +8380,6 @@ bool ExtraRumbleAllowed(CpuContext* ctx, const char* entry) {
     const ExtraPad* pad = ExtraRumbleOwner(ctx->gpr[3]);
     if (pad == nullptr) {
         return true; // not players 5-8's
-    }
-    static const bool s_on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_RUMBLE");
-        return v == nullptr || std::strcmp(v, "0") != 0;
-    }();
-    if (!s_on) {
-        return false;
     }
     const uint32_t controller = Memory::Read32(pad->holder + 4);
     const uint32_t vtable = IsGuestPointer(controller) ? Memory::Read32(controller) : 0;
