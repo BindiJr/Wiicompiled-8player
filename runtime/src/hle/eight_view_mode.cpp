@@ -168,7 +168,7 @@ bool IsLocalRacer(uint32_t index) {
            Memory::Read32(PlayerEntry(scenario, index) + kPlayerType) == kTypeLocal;
 }
 
-bool IsGuestPointer(uint32_t p); // with the HUD code below
+using mkw::IsGuestPointer; // MEM1 or MEM2 (mkw/guest_types.h)
 
 // Whether a racer is one of the CPUs followed by screens 4-7.
 bool IsSpectated(uint32_t player) {
