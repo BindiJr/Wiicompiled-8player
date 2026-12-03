@@ -120,9 +120,10 @@ void Deactivate(const char* why) {
     }
     const uint32_t scenario = RaceScenario();
     if (scenario != 0 && g_state.assigned) {
-        Memory::Write32(scenario + kCupId, g_state.savedCupId);
+        const mkw::RaceScenario race(scenario);
+        race.Settings().CupId().Set(g_state.savedCupId);
         for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-            Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, 0xFF);
+            race.Player(g_state.spectated[i]).Screen().Set(-1);
         }
     }
     g_state = {};
@@ -139,11 +140,13 @@ void AssignSpectatorScreens() {
     if (!g_state.active || g_state.assigned || scenario == 0) {
         return;
     }
-    g_state.savedCupId = Memory::Read32(scenario + kCupId);
+    const mkw::RaceScenario race(scenario);
+    g_state.savedCupId = race.Settings().CupId().Get();
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
         const uint32_t slot = g_state.nativeScreens + i;
-        Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, static_cast<uint8_t>(slot));
-        Memory::Write8(scenario + kHudPlayerIds + slot, g_state.spectated[i]);
+        race.Player(g_state.spectated[i]).Screen().Set(static_cast<int8_t>(slot));
+        // Screens 4-7 write past hudPlayerIds[4], over the cup id (09-audit A5; saved above).
+        race.Settings().HudPlayerId(slot).Set(static_cast<int8_t>(g_state.spectated[i]));
     }
     g_state.assigned = true;
     RT_LOGF("eight-view", "assigned screens %u-%u to spectated racers\n", g_state.nativeScreens,
@@ -208,10 +211,10 @@ uint32_t PickSpectated(uint32_t scenario, uint32_t extra, std::array<uint8_t, kP
         if (count >= extra || count >= out.size()) {
             break;
         }
-        const uint32_t player = PlayerEntry(scenario, i);
-        const uint32_t type = Memory::Read32(player + kPlayerType);
-        if (type == kTypeNone || type == kTypeLocal ||
-            (screensSet && static_cast<int8_t>(Memory::Read8(player + kPlayerScreen)) >= 0)) {
+        const mkw::ScenarioPlayer player = mkw::RaceScenario(scenario).Player(i);
+        const uint32_t type = player.PlayerType().Get();
+        if (type == mkw::ScenarioPlayer::kTypeNone || type == mkw::ScenarioPlayer::kTypeLocal ||
+            (screensSet && player.Screen().Get() >= 0)) {
             continue;
         }
         bool taken = false;
@@ -232,9 +235,10 @@ void Activate() {
     if (scenario == 0) {
         return;
     }
-    const uint32_t screens = Memory::Read8(scenario + kScreenCount);
-    const uint32_t locals = Memory::Read8(scenario + kLocalCount);
-    const uint32_t gameMode = Memory::Read32(scenario + kGameMode);
+    const mkw::RaceScenario raceScenario(scenario);
+    const uint32_t screens = raceScenario.ScreenCount().Get();
+    const uint32_t locals = raceScenario.LocalCount().Get();
+    const uint32_t gameMode = raceScenario.Settings().GameMode().Get();
     if (!ModeSupported(gameMode) || locals < 2 || screens < 2 || screens > 4) {
         RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS, or battle with "
                 "MKW_EIGHT_VIEW_BATTLE=1, with 2-4 local players)\n",
@@ -255,7 +259,7 @@ void Activate() {
     state.screens = slot <= 4 ? slot : (want == 6 && slot <= 6 ? 6u : 8u);
     // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
     // setting it to 8 crashed DriverController::LoadBones on a table read past its end.
-    Memory::Write8(scenario + kScreenCount, static_cast<uint8_t>(state.screens));
+    raceScenario.ScreenCount().Set(static_cast<uint8_t>(state.screens));
     state.active = true;
     g_state = state;
     // The TV screens: with the six-screen switch, every screen past players 5-N's.
@@ -278,15 +282,16 @@ void Activate() {
 }
 
 int32_t CurrentScreenIndex(uint32_t renderer) {
-    const uint32_t screen = Memory::Read32(renderer + kRendererScreen);
-    return screen == 0 ? -1 : static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
+    const mkw::GameScreen screen = mkw::RendererNode(renderer).Screen();
+    return screen.Valid() ? screen.Index().Get() : -1;
 }
 
 // For screens 4-7 the ModelDirector mask bits collide with unrelated flags. Map them onto screen
 // 0-3: a model visible on every human screen maps to one it is visible on, a screen-exclusive model
 // (a player's own Lakitu, ink, ...) maps to a screen it is hidden on.
 uint32_t RemapModelScreen(uint32_t modelDirector, uint32_t screen) {
-    const uint32_t bits = (Memory::Read32(modelDirector + kModelScreenMask) >> 16) & 0xFu;
+    const uint32_t bits =
+        (mkw::ModelDirector(modelDirector).Flags().Get() >> mkw::ModelDirector::kScreenBitShift) & 0xFu;
     if (bits == 0xFu) {
         return 0;
     }
@@ -335,16 +340,16 @@ void LogRaceEndSettings(const char* when) {
     if (!g_state.active || scenario == 0) {
         return;
     }
-    const uint32_t settings = scenario + 0xB48;
+    const mkw::RaceScenario race(scenario);
+    const mkw::Settings settings = race.Settings();
+    // All 8 entries: [4..7] are the cup id's bytes while screens 4-7 are assigned (09-audit A5).
+    const auto hud = [&](uint32_t i) { return static_cast<uint8_t>(settings.HudPlayerId(i).Get()); };
     RT_LOGF("eight-view", "%s: gameMode %u gameType %u battleType %u modeFlags %08X cupId %08X race# %u "
             "screens %u locals %u hudIds %02X %02X %02X %02X | %02X %02X %02X %02X%c",
-            when, Memory::Read32(settings + 0x08), Memory::Read32(settings + 0x0C), Memory::Read32(settings + 0x10),
-            Memory::Read32(settings + 0x28), Memory::Read32(settings + 0x20), Memory::Read8(settings + 0x24),
-            Memory::Read8(scenario + kScreenCount), Memory::Read8(scenario + kLocalCount),
-            Memory::Read8(scenario + kHudPlayerIds + 0), Memory::Read8(scenario + kHudPlayerIds + 1),
-            Memory::Read8(scenario + kHudPlayerIds + 2), Memory::Read8(scenario + kHudPlayerIds + 3),
-            Memory::Read8(scenario + kHudPlayerIds + 4), Memory::Read8(scenario + kHudPlayerIds + 5),
-            Memory::Read8(scenario + kHudPlayerIds + 6), Memory::Read8(scenario + kHudPlayerIds + 7), 10);
+            when, settings.GameMode().Get(), settings.GameType().Get(), settings.BattleType().Get(),
+            settings.ModeFlags().Get(), settings.CupId().Get(), settings.RaceNumber().Get(),
+            race.ScreenCount().Get(), race.LocalCount().Get(), hud(0), hud(1), hud(2), hud(3), hud(4), hud(5),
+            hud(6), hud(7), 10);
 }
 
 // Racedata::HandleRaceFinish? reads the race cupId, which hudPlayerIds[4..7] overwrite.
@@ -389,12 +394,13 @@ extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     const uint32_t cols = six ? 3u : 4u;
     ctx->gpr[4] = 1; // full-screen layout: fills in the TV-mode width and height
     MKW_GUEST_NEXT(80566E38)(ctx);
-    const int32_t index = static_cast<int32_t>(Memory::Read32(screen + kScreenIndex));
+    const mkw::GameScreen gameScreen(screen);
+    const int32_t index = gameScreen.Index().Get();
     if (index < 0 || index >= static_cast<int32_t>(count)) {
         return;
     }
-    const float total = Memory::ReadFloat32(screen + kScreenWidth);
-    const float height = Memory::ReadFloat32(screen + kScreenHeight) / 2.0f;
+    const float total = gameScreen.Width().Get();
+    const float height = gameScreen.Height().Get() / 2.0f;
     const uint32_t col = static_cast<uint32_t>(index) % cols;
     // These fields are in the screen canvas (880 wide); the game scales them to the 608-unit EFB,
     // keeping x's fraction but cutting the width to whole units (293.33 -> 202.44 at x, 202 wide).
@@ -405,11 +411,13 @@ extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     const float right = CellEdge(0.0f, kEfbWidth, col + 1);
     const bool exact = std::floor(left) == left && std::floor(right) == right;
     const float x = exact ? (left + 0.001f) * toCanvas : left * toCanvas;
-    Memory::WriteFloat32(screen + kScreenWidth, exact ? (right - left + 0.25f) * toCanvas : (right - left) * toCanvas);
-    Memory::WriteFloat32(screen + kScreenHeight, height);
-    Memory::WriteFloat32(screen + kScreenX, x);
-    Memory::WriteFloat32(screen + kScreenY, height * static_cast<float>(static_cast<uint32_t>(index) / cols));
-    Memory::Write16(screen + kScreenFlags, static_cast<uint16_t>(Memory::Read16(screen + kScreenFlags) | 1u));
+    gameScreen.Width().Set(exact ? (right - left + 0.25f) * toCanvas : (right - left) * toCanvas);
+    gameScreen.Height().Set(height);
+    gameScreen.X().Set(x);
+    gameScreen.Y().Set(height * static_cast<float>(static_cast<uint32_t>(index) / cols));
+    // The dirty bit, set through a u16 at +0x34 as this code always has (the header's Flags() is a u32
+    // view of the same field, where this is bit 16; which width the game uses isn't checked yet).
+    mkw::GuestRef<uint16_t>(gameScreen.Flags().Address()).SetBits(1u);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "GameScreen_CalcDimensions_80566e38");
 
@@ -437,25 +445,17 @@ extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
     }
     // Normally the screens are not assigned yet (see AssignSpectatorScreens); if the camera manager
     // was built first, hide them for the duration.
-    const bool assigned = g_state.assigned;
-    std::array<uint8_t, kPlayerCount> screens{};
-    uint32_t hud = 0;
-    if (assigned) {
+    // The screens and hudPlayerIds[4..7] come back when this returns, also if the call throws.
+    const mkw::RaceScenario race(scenario);
+    std::array<std::optional<mkw::ScopedGuestWrite<int8_t>>, kPlayerCount> screenless;
+    std::optional<mkw::ScopedGuestWrite<uint32_t>> realCup;
+    if (g_state.assigned) {
         for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-            const uint32_t player = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen;
-            screens[i] = Memory::Read8(player);
-            Memory::Write8(player, 0xFF);
+            screenless[i].emplace(race.Player(g_state.spectated[i]).Screen(), -1);
         }
-        hud = Memory::Read32(scenario + kCupId);
-        Memory::Write32(scenario + kCupId, g_state.savedCupId);
+        realCup.emplace(race.Settings().CupId(), g_state.savedCupId);
     }
     WithScreenCountCapped([&] { MKW_GUEST_NEXT(8058FB2C)(ctx); });
-    if (assigned) {
-        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-            Memory::Write8(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerScreen, screens[i]);
-        }
-        Memory::Write32(scenario + kCupId, hud);
-    }
 }
 
 // RaceScene::OnEnter loads the kart archives by racer type: local racers get the hi-detail archive
@@ -468,16 +468,12 @@ extern "C" void RaceScene_OnEnter_80553c50(CpuContext* ctx) {
         MKW_GUEST_NEXT(80553C50)(ctx);
         return;
     }
-    std::array<uint32_t, kPlayerCount> types{};
+    std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kPlayerCount> local;
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        const uint32_t player = PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType;
-        types[i] = Memory::Read32(player);
-        Memory::Write32(player, kTypeLocal);
+        local[i].emplace(mkw::RaceScenario(scenario).Player(g_state.spectated[i]).PlayerType(),
+                         mkw::ScenarioPlayer::kTypeLocal);
     }
     WithScreenCountCapped([&] { MKW_GUEST_NEXT(80553C50)(ctx); });
-    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        Memory::Write32(PlayerEntry(scenario, g_state.spectated[i]) + kPlayerType, types[i]);
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80553C50, RaceScene_OnEnter_80553c50, "RaceScene_OnEnter_80553c50");
 
@@ -492,16 +488,17 @@ REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_c
 // DriverController::Load: driver limb setup reads the global screen count too and panicked in
 // DriverLimbs::__ct at 8. Load drivers with the global count at four.
 extern "C" void DriverController_Load_807c8758(CpuContext* ctx) {
-    const uint32_t global = g_state.active ? Memory::Read32(kGlobalScreenCount) : 0;
+    const uint32_t global = g_state.active ? mkw::GlobalScreenCount().Get() : 0;
     const uint32_t ctrl = ctx->gpr[3];
     if (global != g_state.screens || global <= 4) {
         MKW_GUEST_NEXT(807C8758)(ctx);
         MakeSpectatorDriverSingle(ctrl);
         return;
     }
-    Memory::Write32(kGlobalScreenCount, 4);
-    MKW_GUEST_NEXT(807C8758)(ctx);
-    Memory::Write32(kGlobalScreenCount, global);
+    {
+        const mkw::ScopedGuestWrite<uint32_t> fourScreens(mkw::GlobalScreenCount(), 4);
+        MKW_GUEST_NEXT(807C8758)(ctx);
+    }
     MakeSpectatorDriverSingle(ctrl);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807C8758, DriverController_Load_807c8758, "DriverController_Load_807c8758");

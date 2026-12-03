@@ -41,33 +41,15 @@ bool EightPlayerSettingBattle();
 
 namespace {
 
-// Copy of the race screen count written by ScnMgr::InitScn (USA 0x808B0540). It has no entry in
-// guest_versions.inc, so derive it from its neighbour: the GameScreen vtable (PAL 0x808B4C20,
-// USA 0x808B0570) sits 0x30 above it. ClipInfoMgr_Update checks the value before trusting it.
-const uint32_t kGlobalScreenCount = MKW_GADDR(808B4C20) - 0x30u;
-
-// Race scenario (Racedata+0x20) fields still read raw by parts not yet on mkw/guest_types.h
-// (docs/8-player/27-typed-structs.md).
-constexpr uint32_t kScreenCount = 0x5;      // u8, also read as Racedata+0x25
+// Race scenario fields still read raw by parts not yet on mkw/guest_types.h (hud: kLocalCount;
+// tv_tower: kPlayerScreen, kPlayerType, kHudPlayerIds, kTypeNone). docs/8-player/27-typed-structs.md.
 constexpr uint32_t kLocalCount = 0x6;       // u8
 constexpr uint32_t kPlayerScreen = 0x5;     // s8, -1 when the racer has no screen
 constexpr uint32_t kPlayerType = 0x10;      // u32: 0 local, 1 CPU, 5 none
-constexpr uint32_t kGameMode = 0xB48 + 0x8; // settings.gameMode
 constexpr uint32_t kHudPlayerIds = 0xB64;   // u8[4]; [4..7] overlap settings.cupId
-constexpr uint32_t kCupId = 0xB68;          // u32
 constexpr uint32_t kPlayerCount = 12;
 constexpr uint32_t kGameModeVs = 1;
-constexpr uint32_t kTypeLocal = 0;
 constexpr uint32_t kTypeNone = 5;
-
-// Renderer node and GameScreen fields (docs/8-player/01-split-screen.md).
-constexpr uint32_t kRendererScreen = 0x10;
-constexpr uint32_t kScreenIndex = 0x68;
-constexpr uint32_t kScreenWidth = 0x08;
-constexpr uint32_t kScreenHeight = 0x0C;
-constexpr uint32_t kScreenX = 0x40;
-constexpr uint32_t kScreenY = 0x44;
-constexpr uint32_t kScreenFlags = 0x34;
 
 // ClipInfo size (mkw::ClipInfo::kSize), still read raw by tv_director.part.h.
 constexpr uint32_t kClipStride = 0x24;
