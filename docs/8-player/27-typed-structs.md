@@ -90,6 +90,8 @@ while the sections below are moved one at a time.
   - Step 3 (`name_balloons`, `results_music`): the type-local swaps (name balloons, minimap, results rows) and the
     TV racer's screenless swap are `ScopedGuestWrite`s; the results rows read the screen through `ScenarioPlayer`.
     The kart sound actor's `+0xE0` swap is left (no `KartActor` view yet).
+  - Step 4 (`name_balloons`, `items`): `ShowSpectatorFinish`, `EightViewSpectatorsFinished` and
+    `KeepAudioPlayersRacing` use `Raceinfo`/`RaceinfoPlayer::Finished()`.
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 
