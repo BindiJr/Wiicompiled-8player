@@ -150,6 +150,36 @@ void ConfigureWindowsFatalDialogBehavior() {
     _CrtSetReportHook(WindowsCrtReportHook);
 }
 
+// Raises the process priority class at start-up to above normal, the usual setting for a game.
+// Changes scheduling only, never what is drawn. It is not a cure for a busy PC: with six busy
+// background threads, runs dipped below 60 fps at every priority class (docs/8-player/33).
+// MKW_PROCESS_PRIORITY=normal|above|high picks the class. A class that the launcher already
+// set (anything other than normal) is left alone.
+void RaiseWindowsProcessPriority() {
+    DWORD wanted = ABOVE_NORMAL_PRIORITY_CLASS;
+    const char* name = "above normal";
+    if (const char* s = std::getenv("MKW_PROCESS_PRIORITY"); s != nullptr && *s != 0) {
+        const std::string value(s);
+        if (value == "normal" || value == "0") {
+            return;
+        }
+        if (value == "high") {
+            wanted = HIGH_PRIORITY_CLASS;
+            name = "high";
+        }
+    }
+    const HANDLE process = ::GetCurrentProcess();
+    if (::GetPriorityClass(process) != NORMAL_PRIORITY_CLASS) {
+        return;
+    }
+    if (::SetPriorityClass(process, wanted)) {
+        RT_LOG(RT_TAG_RUNTIME) << "process priority: " << name << std::endl;
+    } else {
+        RT_LOG(RT_TAG_RUNTIME) << "process priority: could not set " << name << ", error "
+                               << ::GetLastError() << std::endl;
+    }
+}
+
 class WindowsTimerResolutionGuard {
 public:
     WindowsTimerResolutionGuard() {
@@ -1399,6 +1429,9 @@ int RuntimeMain(int argc, char** argv) {
     InstallPosixMemoryFaultHandler();
 #endif
     InitializeProcessTranscript(argc, argv);
+#if defined(_WIN32)
+    RaiseWindowsProcessPriority(); // after the transcript so its line is in the log
+#endif
     std::signal(SIGABRT, AbortSignalHandler);
     // Install exit/terminate handlers to ensure we get crash info
     std::atexit(AtExitHandler);
