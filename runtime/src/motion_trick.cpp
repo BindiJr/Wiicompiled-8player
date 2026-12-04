@@ -81,8 +81,8 @@ bool HeldByOtherPort(uint32_t port, SDL_JoystickID id) {
 }
 
 void SetSensors(SDL_Gamepad* gamepad, const PortState& state, bool enabled) {
-    if (state.gyro) SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, enabled);
-    if (state.accel) SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, enabled);
+    if (state.gyro) aurora_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, enabled);
+    if (state.accel) aurora_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, enabled);
 }
 
 void Attach(uint32_t port, SDL_Gamepad* gamepad) {
@@ -102,9 +102,9 @@ void Attach(uint32_t port, SDL_Gamepad* gamepad) {
     }
     state.id = id;
     state.gyro = aurora_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) &&
-                 SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true);
+                 aurora_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true);
     state.accel = aurora_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL) &&
-                  SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, true);
+                  aurora_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, true);
     state.warmup = kWarmupFrames;
 }
 

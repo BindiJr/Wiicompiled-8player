@@ -13,6 +13,7 @@
 #include "wiimote_host.h"
 #include "hle/eight_view_tv_board.h"
 
+#include <future>
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
 #include <aurora/pad_cache.h>
@@ -326,9 +327,9 @@ bool KeepsAuroraLayout(SDL_Gamepad* gamepad) {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
         return true;
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
-        return SDL_GetGamepadProduct(gamepad) == 0x2073; // NSO GameCube controller
+        return aurora_GetGamepadProduct(gamepad) == 0x2073; // NSO GameCube controller
     default:
-        return SDL_GetGamepadVendor(gamepad) == 0x057e && SDL_GetGamepadProduct(gamepad) == 0x0337; // GC adapter
+        return aurora_GetGamepadVendor(gamepad) == 0x057e && aurora_GetGamepadProduct(gamepad) == 0x0337; // GC adapter
     }
 }
 
@@ -360,7 +361,7 @@ void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
         }
         PADSetAltButtonMapping(port, PADButtonMapping{alt, padButton});
     }
-    const char* name = SDL_GetGamepadName(gamepad);
+    const char* name = aurora_GetGamepadName(gamepad);
     const auto position = [&](uint16_t padButton) {
         switch (PAD_HLE_LabelFaceButton(gamepad, padButton)) {
         case SDL_GAMEPAD_BUTTON_SOUTH: return "bottom";
@@ -371,7 +372,7 @@ void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
         }
     };
     RT_LOG(RT_TAG_CONFIG) << "port " << (port + 1) << ": " << (name != nullptr ? name : "controller") << " (vid "
-                          << std::hex << SDL_GetGamepadVendor(gamepad) << ", pid " << SDL_GetGamepadProduct(gamepad)
+                          << std::hex << aurora_GetGamepadVendor(gamepad) << ", pid " << aurora_GetGamepadProduct(gamepad)
                           << std::dec << ", type " << static_cast<int>(aurora_GetGamepadType(gamepad))
                           << "), label-matched race layout: A " << position(PAD_BUTTON_A) << ", B "
                           << position(PAD_BUTTON_B) << " (B brake/drift, X look behind, RB trick)" << std::endl;
@@ -993,8 +994,23 @@ void UpdateUnopenedControllers() {
     if (g_unopenedCheckedAt != Clock::time_point{} && now - g_unopenedCheckedAt < kUnopenedCheckInterval) {
         return;
     }
-    g_unopenedCheckedAt = now;
-    std::vector<UnopenedController> found = FindUnopenedControllers();
+    // The scan runs on a worker: its SDL joystick queries take SDL's controller lock, which the device
+    // rescan after a plug or unplug holds for 100 ms or more, and this is called on the game thread
+    // every frame. Its result is taken on a later frame.
+    static std::future<std::vector<UnopenedController>> s_scan;
+    if (s_scan.valid()) {
+        if (s_scan.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return;
+        }
+    } else {
+        g_unopenedCheckedAt = now;
+        try {
+            s_scan = std::async(std::launch::async, [] { return FindUnopenedControllers(); });
+        } catch (const std::system_error&) {
+        }
+        return;
+    }
+    std::vector<UnopenedController> found = s_scan.get();
     for (const UnopenedController& c : found) {
         const bool known = std::any_of(g_unopenedControllers.begin(), g_unopenedControllers.end(),
                                        [&](const UnopenedController& o) { return o.vendor == c.vendor && o.product == c.product; });

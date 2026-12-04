@@ -433,7 +433,7 @@ std::string PadIdentity(u32 index) {
             return {};
         }
         char text[64]{};
-        SDL_GUIDToString(SDL_GetGamepadGUIDForID(aurora_GetGamepadID(gamepad)), text, sizeof(text));
+        SDL_GUIDToString(aurora_GetGamepadGUID(gamepad), text, sizeof(text));
         return text;
     };
     const std::string guid = guidOf(index);
@@ -716,7 +716,8 @@ bool ExtraStatusLive(uint32_t extra, PADStatus* status)
     if (s_logged[extra] != index) {
         s_logged[extra] = index;
         std::fprintf(stderr, "[pad] player %u: %s\n", extra + 5,
-                     gamepad != nullptr ? SDL_GetGamepadName(gamepad) : "no pad");
+                     gamepad != nullptr && aurora_GetGamepadName(gamepad) != nullptr ? aurora_GetGamepadName(gamepad)
+                                                                       : (gamepad != nullptr ? "pad" : "no pad"));
     }
     if (gamepad == nullptr) {
         return false;
