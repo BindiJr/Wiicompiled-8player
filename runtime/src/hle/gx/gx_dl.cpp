@@ -494,25 +494,98 @@ struct DlScanCacheRecord {
 
 using DlScanCacheState = GxDisplayListScanCache::BoundedCache<DlScanCacheRecord>;
 
-static uint64_t HashScanLayoutState() {
-    if (!g_hleGxState.vtxLayoutHashDirty) {
-        return g_hleGxState.vtxLayoutHash;
+// The layout hash is the scan cache's key, so it is asked for on every display-list call, and a
+// model's lists change the layout (descriptor and one format row) before nearly every draw. Hashing
+// all 26 + 8 x 26 entries each time was ~0.8 ms per frame on the GX worker at 8 screens
+// (docs/8-player/33-draw-replay.md). So the hash is kept per part (the descriptor, each format row)
+// next to a copy of what that part held; when the state is dirty only parts whose content differs
+// from the copy are hashed again, and the parts are folded into one value. The result depends only
+// on the current content, as before. MKW_GX_LAYOUT_HASH=full hashes everything (the old way);
+// =check does both ways' bookkeeping and counts any part the comparison missed.
+struct ScanLayoutHashParts {
+    GXAttrType desc[26];
+    VtxAttrFmt fmt[8][26];
+    uint64_t descHash = 0;
+    uint64_t fmtHash[8] = {};
+    bool valid = false;
+};
+
+static uint64_t HashLayoutDesc(const GXAttrType* desc) {
+    uint64_t hash = 1469598103934665603ull;
+    for (int attr = 0; attr < 26; ++attr) {
+        hash ^= static_cast<uint64_t>(static_cast<uint32_t>(desc[attr]));
+        hash *= 1099511628211ull;
     }
+    return hash;
+}
+
+static uint64_t HashLayoutFmtRow(const VtxAttrFmt* row) {
     uint64_t hash = 1469598103934665603ull;
     auto mix = [&hash](uint32_t value) {
         hash ^= static_cast<uint64_t>(value);
         hash *= 1099511628211ull;
     };
     for (int attr = 0; attr < 26; ++attr) {
-        mix(static_cast<uint32_t>(g_hleGxState.vtxDesc[attr]));
+        mix(static_cast<uint32_t>(row[attr].cnt));
+        mix(static_cast<uint32_t>(row[attr].type));
+        mix(static_cast<uint32_t>(row[attr].frac));
+    }
+    return hash;
+}
+
+static bool SameFmtRow(const VtxAttrFmt* a, const VtxAttrFmt* b) {
+    for (int attr = 0; attr < 26; ++attr) {
+        if (a[attr].cnt != b[attr].cnt || a[attr].type != b[attr].type || a[attr].frac != b[attr].frac) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint64_t HashScanLayoutState() {
+    if (!g_hleGxState.vtxLayoutHashDirty) {
+        return g_hleGxState.vtxLayoutHash;
+    }
+    // 0 by parts, 1 full, 2 check
+    static const int s_mode = [] {
+        const char* v = std::getenv("MKW_GX_LAYOUT_HASH");
+        return v == nullptr ? 0 : std::strcmp(v, "full") == 0 ? 1 : std::strcmp(v, "check") == 0 ? 2 : 0;
+    }();
+    static ScanLayoutHashParts s_parts;
+    ScanLayoutHashParts& parts = s_parts;
+    const bool all = !parts.valid || s_mode == 1;
+    if (all || std::memcmp(parts.desc, g_hleGxState.vtxDesc, sizeof(parts.desc)) != 0) {
+        std::memcpy(parts.desc, g_hleGxState.vtxDesc, sizeof(parts.desc));
+        parts.descHash = HashLayoutDesc(parts.desc);
     }
     for (int fmt = 0; fmt < 8; ++fmt) {
-        for (int attr = 0; attr < 26; ++attr) {
-            const auto& f = g_hleGxState.vtxAttrFmt[fmt][attr];
-            mix(static_cast<uint32_t>(f.cnt));
-            mix(static_cast<uint32_t>(f.type));
-            mix(static_cast<uint32_t>(f.frac));
+        if (all || !SameFmtRow(parts.fmt[fmt], g_hleGxState.vtxAttrFmt[fmt])) {
+            std::memcpy(parts.fmt[fmt], g_hleGxState.vtxAttrFmt[fmt], sizeof(parts.fmt[fmt]));
+            parts.fmtHash[fmt] = HashLayoutFmtRow(parts.fmt[fmt]);
         }
+    }
+    parts.valid = true;
+    if (s_mode == 2) {
+        static uint64_t s_checks = 0, s_bad = 0;
+        bool bad = parts.descHash != HashLayoutDesc(g_hleGxState.vtxDesc);
+        for (int fmt = 0; fmt < 8; ++fmt) {
+            bad = bad || parts.fmtHash[fmt] != HashLayoutFmtRow(g_hleGxState.vtxAttrFmt[fmt]);
+        }
+        s_bad += bad ? 1 : 0;
+        if ((++s_checks % 500000) == 0 || (bad && s_bad < 20)) {
+            RT_LOGF(RT_TAG_GX, "layout hash check: %llu hashes, %llu where a part was stale\n",
+                    static_cast<unsigned long long>(s_checks), static_cast<unsigned long long>(s_bad));
+        }
+    }
+    uint64_t hash = 1469598103934665603ull;
+    auto fold = [&hash](uint64_t value) {
+        hash ^= value;
+        hash *= 1099511628211ull;
+        hash ^= hash >> 29;
+    };
+    fold(parts.descHash);
+    for (int fmt = 0; fmt < 8; ++fmt) {
+        fold(parts.fmtHash[fmt]);
     }
     g_hleGxState.vtxLayoutHash = hash;
     g_hleGxState.vtxLayoutHashDirty = false;
@@ -1383,10 +1456,29 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         const uint64_t writeGeneration = allowScanCache
                                              ? GxGuestWrite::GenerationForRange(listAddr, nbytes)
                                              : GxGuestWrite::kUntracked;
+        // MKW_GX_DL_DIGEST=generation: a cached list whose memory write generation is unchanged is
+        // accepted without hashing its bytes again (off by default; =check also hashes and counts
+        // any call where that would have accepted changed bytes; docs/8-player/33-draw-replay.md).
+        static const GxDisplayListScanCache::SourceDigestMode s_digestMode = [] {
+            const char* v = std::getenv("MKW_GX_DL_DIGEST");
+            return v == nullptr                         ? GxDisplayListScanCache::kDigestAlways
+                   : std::strcmp(v, "generation") == 0 ? GxDisplayListScanCache::kDigestGeneration
+                   : std::strcmp(v, "check") == 0      ? GxDisplayListScanCache::kDigestCheck
+                                                       : GxDisplayListScanCache::kDigestAlways;
+        }();
+        static uint64_t s_staleSkips = 0;
         const DlScanCacheRecord* cached =
             allowScanCache ? GxDisplayListScanCache::Probe(DlScanCache(), bytes, listAddr, nbytes,
-                                                          scanLayoutHash, writeGeneration)
+                                                          scanLayoutHash, writeGeneration, s_digestMode,
+                                                          &s_staleSkips)
                            : nullptr;
+        if (s_digestMode == GxDisplayListScanCache::kDigestCheck) {
+            static uint64_t s_probes = 0;
+            if ((++s_probes % 1000000) == 0) {
+                RT_LOGF(RT_TAG_GX, "display-list digest check: %llu lookups, %llu stale skips\n",
+                        static_cast<unsigned long long>(s_probes), static_cast<unsigned long long>(s_staleSkips));
+            }
+        }
 
         // The scan a cached record came from already walked the list for this,
         // so only a miss pays for DisplayListMayContainDraw.

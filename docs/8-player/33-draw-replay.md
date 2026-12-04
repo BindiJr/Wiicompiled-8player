@@ -131,6 +131,95 @@ Option A works and is exact: zero mismatches in check mode on two courses, pictu
 
 The lasting result is the measurement: **model drawing at 8 screens is bound by the volume of GX commands, not by the game's draw logic.** Skipping the logic (this option) recovers little; only sending less (fewer draws: LODs, culling) or sending it more cheaply (option B: set the renderer's state directly instead of emitting and re-parsing GX commands) can recover the 2 ms.
 
+## Sizing option B before building it (Dec 3, 2026, late)
+
+The question after the result above: if drawing is bound by the volume of GX commands, how much would option B ([25](25-performance-roadmap.md) phase 5: a native material path that sets the renderer's state directly) remove, and is anything cheaper in the way first? Measured on the same build, 8 screens at 60 fps, Luigi Circuit.
+
+**Method.** A relink of the build's objects with a link map (as in [17](17-performance.md)), sampled with `MKW_PERF_SAMPLE=1` on the game thread and the GX worker, runtime functions named from the map. The worker's two largest entries were single optimised functions the sampler can't see into, so they were split with temporary time-stamp timers in `gx_worker.cpp` and `gx_dl.cpp` (not kept).
+
+**GX worker (about 6–7.5 ms busy per frame; the timers add a little):**
+
+| What the worker does | ms per frame |
+| --- | --- |
+| Display-list calls (4,300–6,300 per frame, most of them call-list commands inside the gather pipe) | **4.7** |
+| ‣ looking the list up and scanning it (host pointer, layout hash, write generation, scan-cache probe, replaying its vertex register writes) | **2.4** |
+| ‣ publishing vertex descriptor, formats and arrays to aurora for the list | 1.0 |
+| ‣ aurora's own `GXCallDisplayList` (the draw itself) | **0.6** |
+| ‣ the rest (lists without draws, state sync after the call) | 0.7 |
+| Gather-pipe parsing other than display lists (BP/XF/CP state: materials, matrices) | ~1.5–2 |
+| Other recorded GX calls (texture loads 0.3, matrix loads, setters) | ~1 |
+
+**Game thread, GX layer only (all sources: models, particles, HUD):**
+
+| Runtime function | ms per frame |
+| --- | --- |
+| `GxVtxShadow::OnFifoWrite` (the vertex-state copy parsing every gather-pipe write, byte by byte) | **1.1** |
+| `GX_HLE_FIFO_Write32/8`, `OnFifoBurst` | 0.35 |
+| GX entry points' own code (display lists, matrix and texture loads, arrays) | ~0.5 |
+| Call trampolines, worker queue | ~0.25 |
+
+Model drawing as a whole is 3.6 ms on the game thread in this profile (`DrawResMdlDirectly`, inclusive; the sampler inflates it), 1.7 ms of it `LoadMaterial`.
+
+**What that says about option B:**
+- B replaces material loading: the game-thread material emission and its share of the copy's parsing, and the worker's parsing of that state. Ceiling: about **1.2–1.5 ms on the game thread** (most of `LoadMaterial`; the camera-dependent matrices and lights still have to be computed) and about **1 ms on the worker**. For weeks of work.
+- B does not touch the largest item on either thread. On the worker that is display lists, and there **the bookkeeping around the draw (3.4 ms) is five times the draw itself (0.6 ms)**. On the game thread it is the vertex-state copy's parse (1.1 ms), which exists only so particle code can ask for the vertex layout without waiting for the worker.
+
+**Cheaper exact targets this turned up (days each, runtime code only, existing check modes apply):**
+1. **Display-list lookup and scan on the worker (2.4 ms):** the same few hundred lists are called every frame on every screen. A direct hit path keyed by list address and size that skips the per-call layout hash, generation lookup and state capture when nothing they cover has changed would remove most of it. Then the 1.0 ms of publishing vertex state, most of which repeats the state already published for the previous list.
+2. **The vertex-state copy's gather-pipe parse on the game thread (1.1 ms by the sampler; confirm with an A/B, as [25](25-performance-roadmap.md) warns for small hot functions):** it walks every byte through a command state machine. Handling whole writes (a 4-byte write inside an XF payload is skipped in one step) and whole register commands at once is the same result; `MKW_GX_VTX_SHADOW=check` already proves that copy exact.
+
+Worker time only shows up as idle while the game thread waits for it (0.7–1.0 ms at the end of each frame today), so target 1 is worth up to that on this machine and more on CPUs where the worker is the slower thread. Target 2 is game-thread time directly.
+
+**Recommendation:** do targets 1 and 2 before B, then measure again. If B is still wanted after that, its ceiling is the ~1.2–1.5 ms of material loading on the game thread, and `LoadResTev` and `LoadResMatChan` are still the places to start.
+
+## Acting on the sizing (Dec 4, 2026, night)
+
+A finer set of temporary timers split the two targets further (8 screens, ms per frame; ~6,850 display-list calls per frame, about half of them lists that draw):
+
+| GX worker, per display-list call | ms | ns per call |
+| --- | --- | --- |
+| before the cache lookup (host pointer, **layout hash**, write generation) | 0.85 | 124 |
+| the lookup (`Probe`: map find, **hash of the list's bytes**, recency update) | 0.68 | 99 |
+| applying a cached result (copies, state capture, replaying its register writes) | 0.96 | 260 (drawing lists only) |
+| publishing vertex descriptor, formats and arrays to aurora | 0.93 | 252 (drawing lists only) |
+| aurora's `GXCallDisplayList` | 0.45 | 122 |
+
+| Game thread | ms |
+| --- | --- |
+| `GxVtxShadow::OnFifoWrite`/`OnFifoBurst`, all of it (40,700 calls) | ~1.2 with the timer's own cost, which is about half of it |
+| ‣ of which following display lists (`FollowDisplayListInVtxShadow`, 6,850 calls, 88 ns each) | 0.6 |
+
+So on the game thread the byte-by-byte parse is small after all; the cost is following display lists, spread over a cache lookup, a vertex-size computation and replaying register writes. The sampler's 1.1 ms for `OnFifoWrite` was mostly that, plus skid.
+
+**Built:**
+
+1. **Layout hash by parts** (`gx_dl.cpp`, on by default; `MKW_GX_LAYOUT_HASH=full` is the old way, `=check` verifies). The scan cache's key includes a hash of the whole vertex layout (26 descriptor entries and 8 × 26 format entries), recomputed in full whenever the layout was dirty, which a model's lists make it before nearly every draw. Now each part (the descriptor, each format row) keeps its own hash next to a copy of what it held; only parts whose content changed are hashed again, and the parts are folded together. The value still depends only on the current content.
+   - Check: 5.5 million hashes on Luigi Circuit and 3 million on course `0x0D`, **0 with a stale part**.
+   - Speed (3 interleaved clean runs each): **GX worker busy 6.27 → 5.85 ms (−0.42 ms)**. Game thread busy 10.09 vs 10.16 and idle 5.71 vs 5.65: unchanged within noise.
+2. **List digest by write generation** (`gx_dl_cache.h`, `MKW_GX_DL_DIGEST=generation`, **off by default**; `=check` verifies). A cached record whose stream is the list itself was validated by hashing the list's bytes on every call. Records with a flattened stream already skip that while the list's memory write generation is unchanged; the switch gives source-stream records the same rule.
+   - Check: 34 million lookups on Luigi Circuit and 21 million on course `0x0D`, **0 stale skips**.
+   - Off by default because it trusts a different signal than before (cache-flush and DMA notifications rather than the bytes), which is a decision for the user rather than a pure refactoring.
+   - Speed (3 interleaved clean runs each, three configurations in one benchmark): GX worker busy 6.22 ms with the old layout hash, 5.76 with the new one, **5.56 with this switch too (−0.20 ms)**. Game thread busy 10.04 / 10.06 / 10.18 and idle 5.83 / 5.85 / 5.79: unchanged.
+
+**Proof (Dec 4, morning, on the benchmarked build):** `Visual-Check.ps1`, 8 screens, 7 frames per run, baseline `MKW_GX_LAYOUT_HASH=full`:
+
+| Run | Luigi Circuit | Course `0x0D` |
+| --- | --- | --- |
+| default (hash by parts) | all identical | all identical |
+| `MKW_GX_DL_DIGEST=generation` | all identical | all identical |
+| digest switch and `MKW_DRAW_REPLAY=1` | all identical | not run |
+
+Deterministic race traces (`MKW_RACE_TRACE=1`, Luigi Circuit) with the old hash, the default and the digest switch are identical line for line over the seconds each run covered (84, 80 and 78 race seconds; the runs stop on wall-clock time). A first attempt at these runs during the night failed on a mis-quoted baseline path and proved nothing; these are the rerun.
+
+The proven build is in `%LOCALAPPDATA%\Programs\WiiCompiled\Morning` with a `WHATS-NEW.txt`.
+
+**What the benchmark taught about the worker:** saving worker time does not raise idle on this machine. The end-of-frame wait (0.7 ms) is not the worker catching up on a backlog; it is the worker's own frame-end work (`GxWorkerEndFrame`), which the game thread waits out in `EndAuroraFrame` so the next frame's game code can't overwrite memory the worker still reads. Worker savings are real headroom for CPUs where the worker is the slower thread, and they are what would let the frame end sooner if that join moved.
+
+**Ideas not built:**
+- **Join the worker after the VI wait instead of before it.** `EndAuroraFrame` submits the frame end and waits for it; the pacing sleep to the retrace boundary follows. If the wait for the worker came after the pacing sleep, the 0.7 ms would overlap with idle instead of adding to the frame: about 0.7 ms more headroom in every mode, same pictures. It needs care (whatever runs during the pacing wait must not touch memory the worker reads) and lives in `vi.cpp`, which the rendering session has open. Not built.
+- **Cheaper display-list following on the game thread (0.6 ms):** memoise each format's vertex size until the descriptor or that format really changes (the decoders already report changes), and store a list's net effect (the decoded descriptor and format rows) instead of replaying its register writes. Perhaps 0.2–0.3 ms; below what Bench-Race resolves, so it needs the timers to prove. Not built.
+- **Applying a cached scan result (0.96 ms) and publishing vertex state (0.93 ms) on the worker:** both repeat work for consecutive lists with the same layout. Worker time only, see above.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.

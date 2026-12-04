@@ -368,6 +368,8 @@ So about half of `LoadMaterial` is the GX layer (gather-pipe writes, display-lis
 - [31-visual-check.md](31-visual-check.md): `Launcher/Visual-Check.ps1` captures frames of a deterministic race and compares two builds pixel by pixel. Same build twice: identical, after making the crowd Miis deterministic too.
 - [32-draw-replay-study.md](32-draw-replay-study.md): at 8 screens, model drawing is 2.8 ms per frame, 2.0 ms of it repeats of a model already drawn for another screen. About 62 of those 72 points differ only in camera data (matrices, lights, fog) or state caching. That makes "per-model command replay" (~1–1.5 ms at 8P, ~1 week) an alternative or a first step to this phase's option B. The trade-off is written up there; the choice is open.
 
+**Sized before building (Dec 3, 2026, late):** [33-draw-replay.md](33-draw-replay.md) built option A (exact, no net gain) and then measured what option B could remove: about 1.2–1.5 ms on the game thread and ~1 ms on the GX worker. It also found two cheaper exact targets that B doesn't touch: the worker's display-list lookup and scan (2.4 ms, against 0.6 ms for the draw itself) and the vertex-state copy's gather-pipe parse on the game thread (~1.1 ms). Those come first.
+
 **If phase 5 is picked up again, next in order:** `LoadResTexSrt` (the other heavy one, ~0.25 ms at 8P; its 7 calls into matrix code need to be native or called through), `LoadResTev` (~0.16 ms), `LoadResTexObj` (~0.11 ms), then the small ones (`LoadResMatTexCoordGen`, `LoadResGenMode`: no GX output, only `G3DState` writes, so widen the compared memory to its fields). Each new setter a native version calls needs a recorder entry first (as `GXSetZCompLoc` has).
 
 ## Phase 6: build on native g3d (weeks)
