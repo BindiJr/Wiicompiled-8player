@@ -937,6 +937,7 @@ extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes) 
         for (uint32_t i = 0; i < sizeBytes; ++i) {
             capture = GxRecord::Note(GxRecord::kFifo, data[i], 1);
         }
+        GxRecord::TapeBurst(data, sizeBytes);
         if (capture) {
             return;
         }

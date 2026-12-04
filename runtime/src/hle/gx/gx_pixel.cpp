@@ -67,6 +67,7 @@ PPC_NATIVE_OVERRIDE_VOID(8017295c, GX__SetDstAlpha_8017295c, (uint32_t en, uint3
 // ============================================================================
 
 extern "C" void GX__SetFog_801722cc(uint32_t t, float sz, float ez, float nz, float fz, uint32_t cp) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeSetFog, t, cp);
     const GXColor color = DecodeGxColor(Memory::Read32(cp));
     GxWorker::Run([=] { GXSetFog((GXFogType)t, sz, ez, nz, fz, color); });
 }
