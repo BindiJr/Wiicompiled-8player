@@ -201,9 +201,18 @@ private:
     std::optional<uint64_t> m_digest;
 };
 
+// sourceDigest: how a record whose stream is the list itself is validated.
+//   kDigestAlways      hash the list's bytes on every call (the default)
+//   kDigestGeneration  skip the hash while the list's memory write generation is unchanged, as
+//                      records with a flattened stream already do
+//   kDigestCheck       as kDigestGeneration, but hash anyway and count in *staleSkips every call
+//                      where the skip would have accepted bytes that differ
+enum SourceDigestMode : int { kDigestAlways = 0, kDigestGeneration = 1, kDigestCheck = 2 };
+
 template <typename Record>
 const Record* Probe(BoundedCache<Record>& cache, DisplayListBytes& list, uint32_t listAddr,
-                    uint32_t nbytes, uint64_t layoutHash, uint64_t writeGeneration) {
+                    uint32_t nbytes, uint64_t layoutHash, uint64_t writeGeneration,
+                    SourceDigestMode sourceDigest = kDigestAlways, uint64_t* staleSkips = nullptr) {
     const uint64_t key = MakeIdentityKey(listAddr, nbytes, layoutHash);
     auto* record = cache.Find(key);
     if (!record) return nullptr;
@@ -214,7 +223,14 @@ const Record* Probe(BoundedCache<Record>& cache, DisplayListBytes& list, uint32_
     }
     if (record->streamIsSource) {
         // Submit the owned copy after comparison, even if the guest rewrites the list again.
-        if (list.SourceDigest() != record->contentDigest) return nullptr;
+        const bool skip = sourceDigest != kDigestAlways &&
+                          GxGuestWrite::CanSkipDigest(record->writeGeneration, writeGeneration);
+        if (skip && sourceDigest == kDigestCheck && staleSkips != nullptr &&
+            list.SourceDigest() != record->contentDigest) {
+            ++*staleSkips;
+            return nullptr;
+        }
+        if (!skip && list.SourceDigest() != record->contentDigest) return nullptr;
     } else if (!GxGuestWrite::CanSkipDigest(record->writeGeneration, writeGeneration) &&
                list.Digest() != record->contentDigest) {
         return nullptr;
