@@ -217,8 +217,31 @@ The proven build is in `%LOCALAPPDATA%\Programs\WiiCompiled\Morning` with a `WHA
 
 **Ideas not built:**
 - **Join the worker after the VI wait instead of before it.** `EndAuroraFrame` submits the frame end and waits for it; the pacing sleep to the retrace boundary follows. If the wait for the worker came after the pacing sleep, the 0.7 ms would overlap with idle instead of adding to the frame: about 0.7 ms more headroom in every mode, same pictures. It needs care (whatever runs during the pacing wait must not touch memory the worker reads) and lives in `vi.cpp`, which the rendering session has open. Not built.
+  - **Measured and dropped (Dec 4, 2026, rendering session).** Moving the join after the pacing sleep alone gains nothing: the next frame's `BeginAuroraFrame` syncs with the worker anyway, so the next frame starts at the same moment and only the "idle" figure would grow. The real version would let the next frame's game logic overlap the worker's frame end, but temporary timers in aurora's `end_frame_gx` (8 screens, 60 fps) showed the 0.72 ms end-of-frame wait is 0.55 ms of `gx::fifo::drain()`. That drain still reads guest memory (textures, and vertex data the game rewrites every frame), so it must finish before the next frame's logic runs. Everything after it (fifo/texture end, `gfx::finish`, handing the frame to aurora's render worker, which presents on its own thread) is ~0.01 ms. At most ~0.15 ms could overlap; not worth the risk.
 - **Cheaper display-list following on the game thread (0.6 ms):** memoise each format's vertex size until the descriptor or that format really changes (the decoders already report changes), and store a list's net effect (the decoded descriptor and format rows) instead of replaying its register writes. Perhaps 0.2–0.3 ms; below what Bench-Race resolves, so it needs the timers to prove. Not built.
 - **Applying a cached scan result (0.96 ms) and publishing vertex state (0.93 ms) on the worker:** both repeat work for consecutive lists with the same layout. Worker time only, see above.
+
+## Cheaper display-list following on the game thread (Dec 4, 2026)
+
+The game thread keeps its own copy of the vertex descriptor and formats (`gx_vtx_shadow.cpp`) and follows every display list in it: about 6,850 lists per frame at 8 screens, 0.6 ms. Two pieces of that were repeated work, now remembered (`MKW_GX_VTX_SHADOW_MEMO=0` turns the memo off, `=check` verifies every use):
+
+- **Vertex size per format.** Sizing a format walks all 26 attributes. It was done for every immediate-mode `GXBegin`, every draw command in the gather pipe and every format a cached list uses. The size is now kept until the descriptor or that format's row really changes (the decoders report changes; the setters clear it).
+- **Repeated register loads.** Each vertex register (descriptor low/high, format A/B/C per format) overwrites a fixed set of fields that no other register touches. The copy remembers the last value decoded from each one; loading the same value again, with no setter having touched those fields in between, is skipped.
+- A list's remembered writes now hold only the registers that touch the copy (array bases and strides were stored and stepped over on every reuse).
+
+Check: 14 million memo uses on Luigi Circuit and 8 million on course `0x0D`, **0 wrong**; the copy's own check (`MKW_GX_VTX_SHADOW=check`, against the worker's state) shows 0 mismatches on both with the memo on.
+
+Speed: **no gain that can be measured.** Temporary timers (removed again), three interleaved pairs of 85-second runs, memo off against on:
+
+| | memo off | memo on |
+| --- | --- | --- |
+| following one display list | 82–99 ns, typically 87 | 77–119 ns, typically 85 |
+| the copy's gather-pipe and `GXBegin` hooks, per call (about 15 ns of it is the timer) | 26–37 ns | 23–40 ns |
+| those hooks per display list followed | 159–220 ns | 154–207 ns |
+
+Run-to-run spread (the third "off" run is as fast as the "on" runs) is as large as the difference. At best the memo saves about 20 ns per list, 0.1 ms per frame; it may save nothing. So the vertex sizing and the repeated decodes were not where the 88 ns per list goes: what is left is the write-generation lookup for the list's memory and the hash-map lookup of its record, which both run on every call. `Bench-Race.ps1` could not be used: the machine measured about 2.4 ms slower per frame on Dec 4 than the night before for the same exe, cause unknown.
+
+The memo was exact but unproven as a speed-up, so it was **removed again** (there is no `MKW_GX_VTX_SHADOW_MEMO` switch in the code); pictures and traces were not run for it. This section is the record of what was tried.
 
 ## Tools left in place
 
