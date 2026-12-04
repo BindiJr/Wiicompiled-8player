@@ -1357,6 +1357,7 @@ extern "C" void GxNotifyDisplayListMemoryWrite(uint32_t addr, uint32_t size) {
 }
 
 extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeCallDisplayList, listAddr, nbytes);
     if (GxRecord::Active() && GxRecord::Note(GxRecord::kCallDisplayList, listAddr, nbytes)) {
         return;
     }

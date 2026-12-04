@@ -19,6 +19,7 @@ static void FifoWrite(u32 val, uint32_t sizeBytes) {
         for (uint32_t i = 0; i < count; ++i) {
             capture = GxRecord::Note(GxRecord::kFifo, (val >> (8u * (count - 1u - i))) & 0xFFu, 1);
         }
+        GxRecord::TapeFifo(val, count);
         if (capture) {
             return;
         }

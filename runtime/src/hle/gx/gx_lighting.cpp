@@ -63,6 +63,7 @@ void InitializeHostLightFromGuest(GXLightObj& host, uint32_t guestAddr) {
 // ============================================================================
 
 extern "C" void GX__LoadLightObjImm_80170320(uint32_t la, uint32_t lid) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadLightObjImm, la, lid);
     if (!ValidateGuestLightObj(la, "GXLoadLightObjImm")) return;
     GXLightObj host{};
     InitializeHostLightFromGuest(host, la);

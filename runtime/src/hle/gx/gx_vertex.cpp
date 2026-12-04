@@ -234,6 +234,7 @@ extern "C" void GX__SetArray_8016e32c(uint32_t a, uint32_t ba, uint32_t str) {
         // Recorded with its attribute, so studies can tell matrix and light arrays from vertex data.
         GxRecord::Note(GxRecord::kSetArray, (CanonicalVtxAttr(a) << 24) | (str & 0xFFFFFFu), ba);
     }
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeSetArray, a, ba, str);
     if (!GxWorker::OnWorker()) {
         const uint32_t attr = CanonicalVtxAttr(a);
         if (attr < 26) g_apiVtxArrays[attr] = {ba, str};

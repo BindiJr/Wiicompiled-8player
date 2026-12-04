@@ -704,7 +704,14 @@ static void LoadTexObjImpl(uint32_t oa, uint32_t tid) {
     }
 }
 
+// What GXLoadTexObj leaves in the guest's GX data besides the load itself (for a load that draw
+// replay sends again as recorded, without the call).
+void GxMarkGuestTexObjLoaded() {
+    try { uint32_t gd = Memory::Read32(kGXDataPtrAddr); if (gd) { Memory::Write32(gd + 0x5FCu, Memory::Read32(gd + 0x5FCu) | 1u); Memory::Write16(gd + 2, 0); } } catch (...) {}
+}
+
 extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadTexObj, oa, tid);
     // Inline and deferred loads use the same complete call-time snapshot.
     std::optional<TexObjBytes> bytes;
     if (tid < g_boundTexMaps.size()) {

@@ -72,7 +72,9 @@ All drawing is ~6.7 ms per frame at 8 screens and grows +3.7 ms from 4 to 8 ([17
 | Risk | Medium: anything a model's draw reads that differs per screen and isn't in the patched set would draw wrong. The study shows what that set is (matrices, lights, fog), and the check mode catches the rest | High: a large rewrite, but contained by the piece-by-piece order |
 | Combines with | B later (replay what B draws) | A |
 
-**Recommendation (not decided):** A first. It targets exactly the part that grows with the screen count, the study already shows what has to be patched, and the tools to prove it exact now exist ([31](31-visual-check.md), the GX recorder, check modes). B is the longer road for 4P and for first draws; it remains possible afterwards. Not yet measured for A: the replay's own cost, and how the GX worker's load changes (it receives the same commands either way, so it should stay about the same).
+**Outcome (Dec 3, 2026):** A was chosen and built: [33](33-draw-replay.md). It is exact, but gives no net gain (about −0.2 ms of idle per frame at 8P), because a replay still has to send the draw's GX output, which is most of the draw's cost. The expected gain in the table below did not hold.
+
+**Recommendation at the time:** A first. It targets exactly the part that grows with the screen count, the study already shows what has to be patched, and the tools to prove it exact now exist ([31](31-visual-check.md), the GX recorder, check modes). B is the longer road for 4P and for first draws; it remains possible afterwards. Not yet measured for A: the replay's own cost, and how the GX worker's load changes (it receives the same commands either way, so it should stay about the same).
 
 ## Light maps: identical per screen, and no longer expensive
 

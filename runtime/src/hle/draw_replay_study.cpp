@@ -366,8 +366,11 @@ void Analyze(Study& st, const Key& key, double ms) {
 
 } // namespace
 
+void DrawReplayEndFrame(); // draw_replay.cpp
+
 // vi.cpp, before each frame ends.
 void DrawReplayStudyEndFrame() {
+    DrawReplayEndFrame();
     if (!Enabled()) {
         return;
     }
@@ -429,16 +432,17 @@ void Studied(Study& st, const Key& key, CpuContext* ctx, Original original) {
 }
 } // namespace
 
-extern "C" void DrawResMdlDirectly_80069000(CpuContext* ctx) {
+// Called by the DrawResMdlDirectly wrapper (PAL 0x80069000), which draw_replay.cpp owns: returns
+// false when the study is off (the caller then goes on), true when the study ran the draw.
+bool DrawReplayStudyModel(CpuContext* ctx, void (*original)(CpuContext*)) {
     Study& st = g_studies[0];
     if (!Enabled() || GxWorker::OnWorker() || st.depth != 0) {
-        MKW_GUEST_NEXT(80069000)(ctx);
-        return;
+        return false;
     }
     const Key key{ctx->gpr[3], ctx->gpr[7], ctx->gpr[8], ctx->gpr[9], ctx->gpr[10]};
-    Studied(st, key, ctx, [](CpuContext* c) { MKW_GUEST_NEXT(80069000)(c); });
+    Studied(st, key, ctx, original);
+    return true;
 }
-REGISTER_NATIVE_WRAPPER_AS(0x80069000, DrawResMdlDirectly_80069000, "DrawResMdlDirectly_80069000");
 
 // EGG::LightTexture::Draw (PAL 0x8022DCE8, USA 0x8022D964): draws one light texture into the EFB,
 // apparently once per screen. Keyed by the LightTexture (r3) and its argument (r4).

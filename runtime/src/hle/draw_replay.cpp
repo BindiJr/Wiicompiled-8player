@@ -1,0 +1,1312 @@
+// Draw replay (docs/8-player/33-draw-replay.md): at 8 screens the game draws every model once per
+// screen. The first draw of a model in a frame runs as usual and everything it sends to the GX layer
+// is put on a tape (gx_record.h). Later draws of the same model for other screens skip the game's
+// draw code and send the tape again with that screen's camera data.
+//
+// MKW_DRAW_REPLAY:
+//   unset/0  off (default): the wrapper only forwards
+//   check    draw everything as usual; for every repeat, first do a dry run of the replay (nothing
+//            is sent) and compare what it would have sent with what the real draw sends
+//   survey   check, plus which GX calls the draws make and which guest memory a draw changes
+//   1        replay: a repeat is replayed once its model has passed enough checks; every so often
+//            a repeat is checked again instead
+// MKW_DRAW_REPLAY_PROFILE=1 adds where a replay's time goes, by kind of op, to the log.
+// USA build only (G3DState's small-data offsets are read from its code).
+//
+// One wrapper on nw4r::g3d::DrawResMdlDirectly (PAL 0x80069000; one call draws one model's opaque
+// or translucent shapes) and one on G3DState::LoadFog (PAL 0x80063EE0).
+//
+// What makes a replay exact:
+// - The key: r3 model, r7/r8 opaque and translucent byte code, r9 replacement, r10 draw mode. r4-r6
+//   are the screen's view matrix arrays (position, normal, texture).
+// - g3d skips state the model drawn before already set (G3DState's caches). A tape must hold the
+//   model's whole state, so G3DState::Invalidate(all) runs before every recorded draw, and after
+//   every replay (the game's caches don't know what a replay sent).
+// - Camera data: GXSetArray of a matrix array is sent with this screen's array; matrix loads from
+//   those arrays, indexed matrix loads and light loads are made again by calling the GX entry point
+//   (it reads this screen's data); fog is loaded again by calling the game's own LoadFog. A matrix
+//   loaded from the game's stack was computed by the draw code: its recorded value is sent again,
+//   which is only right when it doesn't depend on the camera, and that is what the checks decide.
+// - Draws sorted by depth (draw mode bits 0/1) depend on the camera in their order: never replayed.
+// - Everything else on the tape (gather-pipe writes, display-list calls, GX calls) is sent again
+//   as recorded.
+
+#include "abi_bridge.h"
+#include "guest_function_imports.h"
+#include "gx_record.h"
+#include "gx_worker.h"
+#include "memory.h"
+#include "runtime_log.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+extern "C" void GX_HLE_FIFO_Write8(uint8_t val);
+extern "C" void GX_HLE_FIFO_Write16(uint16_t val);
+extern "C" void GX_HLE_FIFO_Write32(uint32_t val);
+extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes);
+extern "C" void GX__SetArray_8016e32c(uint32_t a, uint32_t ba, uint32_t str);
+extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes);
+extern "C" void GX__LoadPosMtxImm_8017310c(uint32_t ma, uint32_t id);
+extern "C" void GX__LoadPosMtxIndx_8017315c(uint32_t mi, uint32_t id);
+extern "C" void GX__LoadNrmMtxImm_80173188(uint32_t ma, uint32_t id);
+extern "C" void GX__LoadNrmMtxIndx3x3_801731e0(uint32_t mi, uint32_t id);
+extern "C" void GX__LoadTexMtxImm_80173234(uint32_t ma, uint32_t id, uint32_t t);
+extern "C" void GX__LoadLightObjImm_80170320(uint32_t la, uint32_t lid);
+extern "C" void GX__LoadTexObj_80170f2c(uint32_t oa, uint32_t tid);
+extern "C" void G3DState_LoadFog_80063ee0(CpuContext* ctx);
+extern "C" void G3DState_LoadResTexSrt_80063410(CpuContext* ctx);
+extern "C" void G3DState_LoadTexSrtB_800636c0(CpuContext* ctx);
+extern "C" void G3DState_LoadTexSrtC_80063870(CpuContext* ctx);
+void GxMarkGuestTexObjLoaded(); // gx_texture.cpp
+
+bool DrawReplayStudyModel(CpuContext* ctx, void (*original)(CpuContext*)); // draw_replay_study.cpp
+
+namespace {
+
+using GxRecord::kTapeBurst;
+using GxRecord::kTapeClosure;
+using GxRecord::kTapeClosureHeaderWords;
+using GxRecord::kTapeFifo;
+using GxRecord::kTapeGuest;
+using GxRecord::kTapeNative;
+using GxRecord::kTapeNativeHeaderWords;
+using GxRecord::Tape;
+
+enum class Mode { Off, Check, Survey, Replay };
+using Clock = std::chrono::steady_clock;
+
+Mode GetMode() {
+    static const Mode mode = [] {
+        const char* v = std::getenv("MKW_DRAW_REPLAY");
+        if (v == nullptr || *v == 0 || std::strcmp(v, "0") == 0) {
+            return Mode::Off;
+        }
+        if (GuestRegion::Current() != GuestRegion::Id::NtscU) {
+            RT_LOGF("draw-replay", "draw replay: USA build only (G3DState's small-data layout); off\n");
+            return Mode::Off;
+        }
+        const Mode m = std::strcmp(v, "check") == 0    ? Mode::Check
+                       : std::strcmp(v, "survey") == 0 ? Mode::Survey
+                                                       : Mode::Replay;
+        RT_LOGF("draw-replay", "draw replay: %s\n",
+                m == Mode::Check ? "check mode (everything drawn as usual)"
+                : m == Mode::Survey ? "survey mode (everything drawn as usual)"
+                                    : "on");
+        return m;
+    }();
+    return mode;
+}
+
+// Replay mode: a model's repeats are replayed after this many checks in a row passed, and after
+// that every kVerifyEvery-th repeat is checked instead of replayed.
+constexpr uint32_t kTrustChecks = 16;
+constexpr uint32_t kVerifyEvery = 64;
+// A model's first draw is only recorded while it has had a repeat within this many frames.
+constexpr uint32_t kRepeatMemoryFrames = 4;
+
+constexpr uint32_t kGuestLoadFog = 1;
+constexpr uint32_t kGuestLoadResTexSrt = 2;
+constexpr uint32_t kGuestLoadTexSrtB = 3;
+constexpr uint32_t kGuestLoadTexSrtC = 4;
+// G3DState as a game load sees it: its first block (GenMode and the texture, TEV and shape caches)
+// up to the view-array pointers, and its small-data words (the "call the next display list through
+// GX" byte, the current-matrix, texture-matrix, TEV and misc caches). A load a replay calls again
+// must find them as they were when it was recorded: the draw code a replay skips would have set them.
+constexpr uint32_t kStateBlockBytes = 0x230;
+constexpr uint32_t kViewArraysOffset = 0x230; // position, normal, texture array pointers
+constexpr int32_t kSmallDataStart = -27328;   // r13-relative (USA build)
+constexpr uint32_t kSmallDataBytes = 32;
+constexpr uint32_t kStateWords = (kStateBlockBytes + kSmallDataBytes) / 4;
+constexpr uint32_t kGuestHeaderWords = 5; // op, argument, words of the ops it covers, r4, r5
+// Bit in a game-load mark's first word: the state follows the header. A texture-matrix load known
+// not to depend on the camera is recorded without it (it won't be called again).
+constexpr uint32_t kGuestHasState = 0x10000;
+constexpr uint32_t GuestId(uint32_t word0) { return (word0 >> 8) & 0xFF; }
+constexpr uint32_t GuestWords(uint32_t word0) {
+    return kGuestHeaderWords + ((word0 & kGuestHasState) != 0 ? kStateWords : 0);
+}
+
+uint32_t StateBlockAddress() { return MKW_GADDR(802B8040); }
+
+void SaveState(const CpuContext* ctx, uint32_t* out) {
+    std::memcpy(out, Memory::GetPointer(StateBlockAddress(), kStateBlockBytes), kStateBlockBytes);
+    std::memcpy(out + kStateBlockBytes / 4, Memory::GetPointer(ctx->gpr[13] + kSmallDataStart, kSmallDataBytes),
+                kSmallDataBytes);
+}
+
+void RestoreState(const CpuContext* ctx, const uint32_t* in) {
+    std::memcpy(Memory::GetPointer(StateBlockAddress(), kStateBlockBytes), in, kStateBlockBytes);
+    std::memcpy(Memory::GetPointer(ctx->gpr[13] + kSmallDataStart, kSmallDataBytes), in + kStateBlockBytes / 4,
+                kSmallDataBytes);
+}
+
+constexpr uint32_t kInvalidateAll = 0x7FF;
+
+// G3DState's fog cache (flags, loaded index); LoadFog skips the load while bits 0-1 are set and the
+// index matches.
+uint32_t FogCacheAddress() { return MKW_GADDR(802B8A80); }
+
+void InvalidateG3dState(CpuContext* ctx) {
+    ctx->gpr[3] = kInvalidateAll;
+    MKW_GUEST_FUNC(80064450)(ctx); // G3DState::Invalidate (a leaf: writes its caches only)
+}
+
+struct Key {
+    uint32_t mdl, opa, xlu, repl, mode;
+    bool operator==(const Key& o) const {
+        return mdl == o.mdl && opa == o.opa && xlu == o.xlu && repl == o.repl && mode == o.mode;
+    }
+};
+struct KeyHash {
+    size_t operator()(const Key& k) const {
+        uint64_t h = k.mdl;
+        for (uint32_t v : {k.opa, k.xlu, k.repl, k.mode}) {
+            h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+            h *= 0xff51afd7ed558ccdull;
+        }
+        return static_cast<size_t>(h ^ (h >> 29));
+    }
+};
+
+// A draw's camera arguments, and its stack pointer (to tell stack temporaries).
+struct Args {
+    uint32_t sp, pos, nrm, tex;
+};
+
+struct Recording {
+    Tape tape;
+    // The tape as a replay sends it (made at the first repeat): runs of gather-pipe writes joined
+    // into one burst each, and the ops a game load covers left out (the load sends its own).
+    std::vector<uint32_t> program;
+    Args args{};
+    bool recorded = false;
+    bool compiled = false;
+    bool unusable = false; // set by Compile: can't be replayed after all
+};
+
+// What the checks have seen of one texture-matrix load (a game loader called for one material with
+// the same arguments): how often what it sent was the same for another screen as in the recording,
+// and whether it ever differed (then it depends on the camera and a replay calls it again).
+struct LoadInfo {
+    uint32_t same = 0;
+    bool dependent = false;
+};
+// A load is sent as recorded once it was the same this many times and never differed.
+constexpr uint32_t kTrustLoad = 8;
+
+struct KeyState {
+    uint32_t okChecks = 0;
+    uint32_t sinceVerify = 0;
+    uint32_t lastRepeatFrame = 0;
+    uint32_t failures = 0;
+    bool hadRepeat = false;
+    bool banned = false;
+};
+
+enum Counter {
+    kDraws,
+    kFirstRecorded,
+    kFirstPlain,
+    kReplayed,
+    kCheckedOk,
+    kCheckedBad,
+    kPlainZSort,
+    kPlainBanned,
+    kPlainUnsupported,
+    kPlainNoRecording,
+    kCounterCount
+};
+const char* const kCounterNames[kCounterCount] = {"draws",        "first recorded", "first plain",    "replayed",
+                                                  "check ok",     "check MISMATCH", "plain: z-sort",  "plain: banned",
+                                                  "plain: tape unsupported", "plain: no recording"};
+
+struct State {
+    std::unordered_map<Key, uint32_t, KeyHash> frame; // key -> index in pool, this frame
+    std::vector<Recording> pool;
+    uint32_t poolUsed = 0;
+    std::unordered_map<Key, KeyState, KeyHash> keys;
+    std::unordered_map<uint64_t, LoadInfo> loads;
+    uint64_t loadsAsRecorded = 0, loadsCalled = 0;
+    uint64_t marksWithState = 0, marksWithout = 0;
+    Tape predicted, real;
+    bool inDraw = false;
+    uint32_t frameNo = 1;
+    bool drewThisFrame = false;
+    uint32_t framesWithDraws = 0;
+    uint64_t counts[kCounterCount] = {};
+    double ms[kCounterCount] = {};
+    uint64_t tapeWords = 0;
+    std::map<std::string, uint64_t> causes;
+    uint32_t causeLogs = 0;
+    // Survey.
+    std::map<std::string, uint64_t> opCounts;
+    std::map<uint32_t, uint64_t> memWrites; // guest address (word) -> draws that changed it
+    uint64_t memSamples = 0;
+    uint64_t drawSeq = 0;
+    std::vector<uint8_t> ram1, ram2;
+    std::vector<uint8_t> scratchBytes, runA, runB;
+};
+State g;
+
+// MKW_DRAW_REPLAY_PROFILE=1: where a replay's time goes, by kind of op (time-stamp counter).
+enum ProfileSlot { kProfFifo, kProfClosure, kProfSetArray, kProfDisplayList, kProfMtxIndx, kProfMtxImm, kProfTexObj,
+                   kProfLight, kProfVerbatim, kProfRestore, kProfFog, kProfTexSrt, kProfSlotCount };
+const char* const kProfNames[kProfSlotCount] = {"gather pipe", "GX calls", "GXSetArray", "display lists", "indexed matrices",
+                                                "immediate matrices", "texture objects", "lights", "as recorded",
+                                                "state restore", "fog load", "texture-matrix loads"};
+uint64_t g_profTicks[kProfSlotCount];
+uint64_t g_profCount[kProfSlotCount];
+uint64_t g_profStartTsc = 0;
+Clock::time_point g_profStartTime;
+bool Profiling() {
+    static const bool on = [] {
+        const char* v = std::getenv("MKW_DRAW_REPLAY_PROFILE");
+        return v != nullptr && *v != 0 && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+struct Prof {
+    explicit Prof(ProfileSlot slot) : m_slot(slot), m_start(Profiling() ? __builtin_ia32_rdtsc() : 0) {}
+    ~Prof() {
+        if (m_start != 0) {
+            g_profTicks[m_slot] += __builtin_ia32_rdtsc() - m_start;
+            ++g_profCount[m_slot];
+        }
+    }
+    ProfileSlot m_slot;
+    uint64_t m_start;
+};
+uint32_t ClosureWords(const uint32_t* c) { return kTapeClosureHeaderWords + (c[1] + 3) / 4; }
+
+// Words of the op at w (0: not an op).
+uint32_t OpWords(const uint32_t* w) {
+    switch (w[0] & 0xFF) {
+    case kTapeFifo: return 2;
+    case kTapeBurst: return 2 + (w[1] + 3) / 4;
+    case kTapeClosure: return 1 + ClosureWords(w + 1);
+    case kTapeNative: return kTapeNativeHeaderWords + ClosureWords(w + kTapeNativeHeaderWords);
+    case kTapeGuest: return GuestWords(w[0]);
+    default: return 0;
+    }
+}
+
+const char* NativeName(uint32_t id) {
+    switch (id) {
+    case GxRecord::kNativeSetArray: return "GXSetArray";
+    case GxRecord::kNativeCallDisplayList: return "GXCallDisplayList";
+    case GxRecord::kNativeLoadPosMtxImm: return "GXLoadPosMtxImm";
+    case GxRecord::kNativeLoadNrmMtxImm: return "GXLoadNrmMtxImm";
+    case GxRecord::kNativeLoadTexMtxImm: return "GXLoadTexMtxImm";
+    case GxRecord::kNativeLoadPosMtxIndx: return "GXLoadPosMtxIndx";
+    case GxRecord::kNativeLoadNrmMtxIndx3x3: return "GXLoadNrmMtxIndx3x3";
+    case GxRecord::kNativeLoadLightObjImm: return "GXLoadLightObjImm";
+    case GxRecord::kNativeSetFog: return "GXSetFog";
+    case GxRecord::kNativeLoadTexObj: return "GXLoadTexObj";
+    default: return "?";
+    }
+}
+
+// "file.cpp:line" of a recorded GX call type.
+std::string ClosureName(uint32_t typeIndex) {
+    const auto& names = GxRecord::SubmitNames();
+    const char* name = typeIndex < names.size() ? names[typeIndex] : "?";
+    const char* at = std::strstr(name, "lambda at ");
+    std::string where = at != nullptr ? std::string(at + 10) : std::string(name);
+    const size_t slash = where.find_last_of("/\\");
+    if (slash != std::string::npos) where = where.substr(slash + 1);
+    while (!where.empty() && (where.back() == ']' || where.back() == ')')) where.pop_back();
+    const size_t colon = where.find_last_of(':'); // drop the column
+    if (colon != std::string::npos && where.find(':') != colon) where = where.substr(0, colon);
+    return where;
+}
+
+// Where a pointer argument of a recorded draw points.
+enum class Where { PosArray, NrmArray, TexArray, Stack, Other };
+
+// The arrays' sizes aren't known here, so a pointer belongs to the nearest array base at or below
+// it, within this many bytes. A wrong guess sends a wrong address, which the checks catch.
+constexpr uint32_t kArraySpan = 0x4000;
+constexpr uint32_t kStackSpan = 0x10000;
+
+Where Classify(uint32_t p, const Args& a) {
+    if (p < a.sp && a.sp - p <= kStackSpan) {
+        return Where::Stack;
+    }
+    Where best = Where::Other;
+    uint32_t bestOffset = kArraySpan;
+    const auto consider = [&](uint32_t base, Where w) {
+        if (base != 0 && p >= base && p - base < bestOffset) {
+            bestOffset = p - base;
+            best = w;
+        }
+    };
+    consider(a.pos, Where::PosArray);
+    consider(a.nrm, Where::NrmArray);
+    consider(a.tex, Where::TexArray);
+    return best;
+}
+
+uint32_t ArrayBase(const Args& a, Where w) {
+    return w == Where::PosArray ? a.pos : w == Where::NrmArray ? a.nrm : a.tex;
+}
+
+const char* WhereName(Where w) {
+    switch (w) {
+    case Where::PosArray: return "position array";
+    case Where::NrmArray: return "normal array";
+    case Where::TexArray: return "texture-matrix array";
+    case Where::Stack: return "stack";
+    default: return "other memory";
+    }
+}
+
+// Sends the closure stored at c (type index, size, run, hash, bytes) again as recorded.
+void SendClosure(const uint32_t* c, bool dry) {
+    if (c[0] == 0xFFFFFFFFu) {
+        return; // the entry recorded no call
+    }
+    const auto run = reinterpret_cast<void (*)(void*)>(
+        static_cast<uintptr_t>(static_cast<uint64_t>(c[2]) | (static_cast<uint64_t>(c[3]) << 32)));
+    if (dry) {
+        GxRecord::TapeClosure(c[0], run, c + kTapeClosureHeaderWords, c[1], true);
+    } else {
+        GxWorker::SubmitRecorded(run, c + kTapeClosureHeaderWords, c[1]);
+    }
+}
+
+// A native entry whose recorded call is sent again as it is (its pointer argument was a stack
+// temporary). In a dry run the entry goes on the tape in the same shape a real call would have.
+void SendNativeVerbatim(const uint32_t* w, bool dry) {
+    const uint32_t* c = w + kTapeNativeHeaderWords;
+    if (dry) {
+        Tape* t = GxRecord::t_tape;
+        t->words.insert(t->words.end(), w, w + kTapeNativeHeaderWords + ClosureWords(c));
+    } else {
+        SendClosure(c, false);
+    }
+}
+
+void SendNative(const uint32_t* w, const Args& first, const Args& now, bool dry) {
+    const uint32_t id = w[0] >> 8;
+    const uint32_t a0 = w[1], a1 = w[2], a2 = w[3];
+    switch (id) {
+    case GxRecord::kNativeSetArray: {
+        Prof prof(kProfSetArray);
+        uint32_t base = a1;
+        if (base != 0) {
+            if (base == first.pos) base = now.pos;
+            else if (base == first.nrm) base = now.nrm;
+            else if (base == first.tex) base = now.tex;
+        }
+        GX__SetArray_8016e32c(a0, base, a2);
+        break;
+    }
+    case GxRecord::kNativeCallDisplayList: {
+        Prof prof(kProfDisplayList);
+        GX__CallDisplayList_80172f64(a0, a1);
+        break;
+    }
+    case GxRecord::kNativeLoadPosMtxIndx: {
+        Prof prof(kProfMtxIndx);
+        GX__LoadPosMtxIndx_8017315c(a0, a1);
+        break;
+    }
+    case GxRecord::kNativeLoadNrmMtxIndx3x3: {
+        Prof prof(kProfMtxIndx);
+        GX__LoadNrmMtxIndx3x3_801731e0(a0, a1);
+        break;
+    }
+    case GxRecord::kNativeLoadPosMtxImm:
+    case GxRecord::kNativeLoadNrmMtxImm:
+    case GxRecord::kNativeLoadTexMtxImm:
+    case GxRecord::kNativeLoadTexObj:
+    case GxRecord::kNativeLoadLightObjImm: {
+        Where where = Classify(a0, first);
+        if (where != Where::Stack && (id == GxRecord::kNativeLoadTexObj || id == GxRecord::kNativeLoadLightObjImm)) {
+            where = Where::Other; // only matrices come from the view matrix arrays
+        }
+        if (where == Where::Stack) {
+            Prof prof(kProfVerbatim);
+            SendNativeVerbatim(w, dry);
+            if (id == GxRecord::kNativeLoadTexObj && !dry) {
+                GxMarkGuestTexObjLoaded();
+            }
+            break;
+        }
+        // From a view matrix array: this screen's array. Anywhere else: the same address, read now.
+        const uint32_t p = where == Where::Other ? a0 : ArrayBase(now, where) + (a0 - ArrayBase(first, where));
+        Prof prof(id == GxRecord::kNativeLoadTexObj ? kProfTexObj : id == GxRecord::kNativeLoadLightObjImm ? kProfLight
+                                                                                                         : kProfMtxImm);
+        if (id == GxRecord::kNativeLoadPosMtxImm) GX__LoadPosMtxImm_8017310c(p, a1);
+        else if (id == GxRecord::kNativeLoadNrmMtxImm) GX__LoadNrmMtxImm_80173188(p, a1);
+        else if (id == GxRecord::kNativeLoadTexMtxImm) GX__LoadTexMtxImm_80173234(p, a1, a2);
+        else if (id == GxRecord::kNativeLoadTexObj) GX__LoadTexObj_80170f2c(p, a1);
+        else GX__LoadLightObjImm_80170320(p, a1);
+        break;
+    }
+    default: SendNativeVerbatim(w, dry); break; // GXSetFog outside LoadFog: as recorded
+    }
+}
+
+uint64_t LoadSignature(uint32_t id, uint32_t argument, uint32_t r4, uint32_t r5) {
+    uint64_t h = id;
+    for (uint32_t v : {argument, r4, r5}) {
+        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        h *= 0xff51afd7ed558ccdull;
+    }
+    return h ^ (h >> 31);
+}
+uint64_t LoadSignature(const uint32_t* w) { return LoadSignature(GuestId(w[0]), w[1], w[3], w[4]); }
+bool LoadTrusted(uint64_t signature) {
+    const auto known = g.loads.find(signature);
+    return known != g.loads.end() && !known->second.dependent && known->second.same >= kTrustLoad;
+}
+
+// Makes rec.program from rec.tape.
+void Compile(Recording& rec) {
+    rec.compiled = true;
+    rec.unusable = false;
+    std::vector<uint32_t>& out = rec.program;
+    out.clear();
+    const uint32_t* words = rec.tape.words.data();
+    const size_t n = rec.tape.words.size();
+    size_t burstAt = SIZE_MAX; // index of the open burst op in out
+    std::vector<uint8_t>& bytes = g.scratchBytes;
+    const auto closeBurst = [&] {
+        if (burstAt == SIZE_MAX) {
+            return;
+        }
+        out[burstAt + 1] = static_cast<uint32_t>(bytes.size());
+        const size_t at = out.size();
+        out.resize(at + (bytes.size() + 3) / 4, 0);
+        std::memcpy(&out[at], bytes.data(), bytes.size());
+        burstAt = SIZE_MAX;
+    };
+    for (size_t i = 0; i < n;) {
+        const uint32_t* w = words + i;
+        const uint32_t op = w[0] & 0xFF;
+        if (op == kTapeFifo || op == kTapeBurst) {
+            if (burstAt == SIZE_MAX) {
+                burstAt = out.size();
+                out.push_back(kTapeBurst);
+                out.push_back(0);
+                bytes.clear();
+            }
+            if (op == kTapeFifo) {
+                const uint32_t size = w[0] >> 8;
+                for (uint32_t k = 0; k < size; ++k) {
+                    bytes.push_back(static_cast<uint8_t>(w[1] >> (8u * (size - 1u - k))));
+                }
+                i += 2;
+            } else {
+                const auto* p = reinterpret_cast<const uint8_t*>(w + 2);
+                bytes.insert(bytes.end(), p, p + w[1]);
+                i += 2 + (w[1] + 3) / 4;
+            }
+            continue;
+        }
+        if (op == kTapeGuest && GuestId(w[0]) != kGuestLoadFog) {
+            if (LoadTrusted(LoadSignature(w))) {
+                // Doesn't depend on the camera: what it sent goes out as recorded (the ops follow).
+                ++g.loadsAsRecorded;
+                i += GuestWords(w[0]);
+                continue;
+            }
+            ++g.loadsCalled;
+            if ((w[0] & kGuestHasState) == 0) {
+                rec.unusable = true; // recorded as trusted, since found to depend on the camera
+                return;
+            }
+        }
+        closeBurst();
+        const uint32_t len = OpWords(w);
+        const size_t at = out.size();
+        out.insert(out.end(), w, w + len);
+        i += len;
+        if (op == kTapeGuest) {
+            out[at + 2] = 0;
+            i += w[2]; // what the load sent: it sends its own in a replay
+        }
+    }
+    closeBurst();
+}
+
+// Sends a recording again for a draw with the camera arguments `now`. dry: into the open capture
+// tape instead of to the GX layer.
+void Send(const Recording& rec, const Args& now, CpuContext* ctx, bool dry) {
+    const uint32_t* words = rec.program.data();
+    const size_t n = rec.program.size();
+    for (size_t i = 0; i < n;) {
+        const uint32_t* w = words + i;
+        switch (w[0] & 0xFF) {
+        case kTapeFifo: {
+            Prof prof(kProfFifo);
+            const uint32_t size = w[0] >> 8;
+            if (size == 1) GX_HLE_FIFO_Write8(static_cast<uint8_t>(w[1]));
+            else if (size == 2) GX_HLE_FIFO_Write16(static_cast<uint16_t>(w[1]));
+            else GX_HLE_FIFO_Write32(w[1]);
+            i += 2;
+            break;
+        }
+        case kTapeBurst: {
+            Prof prof(kProfFifo);
+            GX_HLE_FIFO_WriteBurst(reinterpret_cast<const uint8_t*>(w + 2), w[1]);
+            i += 2 + (w[1] + 3) / 4;
+            break;
+        }
+        case kTapeClosure: {
+            Prof prof(kProfClosure);
+            SendClosure(w + 1, dry);
+            i += 1 + ClosureWords(w + 1);
+            break;
+        }
+        case kTapeNative:
+            SendNative(w, rec.args, now, dry);
+            i += kTapeNativeHeaderWords + ClosureWords(w + kTapeNativeHeaderWords);
+            break;
+        case kTapeGuest: {
+            {
+                Prof prof(kProfRestore);
+                RestoreState(ctx, w + kGuestHeaderWords);
+            }
+            Prof prof(GuestId(w[0]) == kGuestLoadFog ? kProfFog : kProfTexSrt);
+            // The draw code sets the view arrays at its start; the loads read them from here.
+            const uint32_t arrays = StateBlockAddress() + kViewArraysOffset;
+            Memory::Write32(arrays, now.pos);
+            Memory::Write32(arrays + 4, now.nrm);
+            Memory::Write32(arrays + 8, now.tex);
+            if (GuestId(w[0]) == kGuestLoadFog) {
+                // The game's own fog load, made again for this screen: clear its cache so it loads.
+                const uint32_t cache = FogCacheAddress();
+                Memory::Write32(cache, Memory::Read32(cache) & ~3u);
+                ctx->gpr[3] = w[1];
+                G3DState_LoadFog_80063ee0(ctx);
+            } else {
+                // The game's own texture-matrix load: its argument points at the material's data
+                // pointer, which goes in a frame of its own below the stack pointer.
+                const uint32_t sp = ctx->gpr[1];
+                const uint32_t frame = sp - 32;
+                Memory::Write32(frame, sp);
+                Memory::Write32(frame + 8, w[1]);
+                ctx->gpr[1] = frame;
+                ctx->gpr[3] = frame + 8;
+                ctx->gpr[4] = w[3];
+                ctx->gpr[5] = w[4];
+                const uint32_t id = GuestId(w[0]);
+                if (id == kGuestLoadResTexSrt) G3DState_LoadResTexSrt_80063410(ctx);
+                else if (id == kGuestLoadTexSrtB) G3DState_LoadTexSrtB_800636c0(ctx);
+                else G3DState_LoadTexSrtC_80063870(ctx);
+                ctx->gpr[1] = sp;
+            }
+            i += GuestWords(w[0]) + w[2];
+            break;
+        }
+        default: return; // not reached: tapes are written by the recorder
+        }
+    }
+}
+
+// --- Comparing a dry run with the real draw ------------------------------------------------------
+
+// Names the gather-pipe command that holds byte `at` of `bytes` (a run of consecutive writes).
+std::string FifoCommandAt(const std::vector<uint8_t>& b, size_t at) {
+    size_t i = 0;
+    char buf[96];
+    const auto u32 = [&b](size_t k) {
+        return (static_cast<uint32_t>(b[k]) << 24) | (static_cast<uint32_t>(b[k + 1]) << 16) |
+               (static_cast<uint32_t>(b[k + 2]) << 8) | b[k + 3];
+    };
+    while (i < b.size()) {
+        const uint8_t op = b[i];
+        size_t len = 1;
+        buf[0] = 0;
+        if (op == 0x00 || op == 0x48) {
+            std::snprintf(buf, sizeof(buf), "NOP");
+        } else if (op == 0x08 && i + 6 <= b.size()) {
+            std::snprintf(buf, sizeof(buf), "CP reg 0x%02X", b[i + 1]);
+            len = 6;
+        } else if (op == 0x61 && i + 5 <= b.size()) {
+            std::snprintf(buf, sizeof(buf), "BP reg 0x%02X", b[i + 1]);
+            len = 5;
+        } else if (op == 0x10 && i + 5 <= b.size()) {
+            const uint32_t h = u32(i + 1);
+            const uint32_t count = ((h >> 16) & 0xFFFFu) + 1u;
+            std::snprintf(buf, sizeof(buf), "XF 0x%04X x%u", h & 0xFFFFu, count);
+            len = 5 + 4ull * count;
+        } else if ((op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38) && i + 5 <= b.size()) {
+            std::snprintf(buf, sizeof(buf), "indexed load 0x%02X", op);
+            len = 5;
+        } else if (op == 0x40 && i + 9 <= b.size()) {
+            std::snprintf(buf, sizeof(buf), "call-list command");
+            len = 9;
+        } else {
+            return "draw or vertex data";
+        }
+        if (at < i + len) {
+            return buf;
+        }
+        i += len;
+    }
+    return "gather-pipe data";
+}
+
+// The gather-pipe bytes of the run of FIFO ops starting at word offset `start` of a tape; returns the
+// word offset after the run.
+// Marks of game loads inside the run are passed over (what a load sent is data like any other).
+size_t FifoRun(const uint32_t* words, size_t count, size_t start, std::vector<uint8_t>& bytes) {
+    bytes.clear();
+    size_t i = start;
+    while (i < count) {
+        const uint32_t* w = words + i;
+        const uint32_t op = w[0] & 0xFF;
+        if (op == kTapeGuest) {
+            i += GuestWords(w[0]);
+            continue;
+        }
+        if (op == kTapeFifo) {
+            const uint32_t size = w[0] >> 8;
+            for (uint32_t k = 0; k < size; ++k) {
+                bytes.push_back(static_cast<uint8_t>(w[1] >> (8u * (size - 1u - k))));
+            }
+            i += 2;
+        } else if (op == kTapeBurst) {
+            const auto* p = reinterpret_cast<const uint8_t*>(w + 2);
+            bytes.insert(bytes.end(), p, p + w[1]);
+            i += 2 + (w[1] + 3) / 4;
+        } else {
+            break;
+        }
+    }
+    return i;
+}
+
+std::string OpLabel(const uint32_t* w, const Args& args) {
+    char buf[160];
+    switch (w[0] & 0xFF) {
+    case kTapeFifo: return "gather-pipe write";
+    case kTapeBurst: return "gather-pipe burst";
+    case kTapeClosure: return "GX call " + ClosureName(w[1]);
+    case kTapeNative: {
+        const uint32_t id = w[0] >> 8;
+        if (id >= GxRecord::kNativeLoadPosMtxImm && id <= GxRecord::kNativeLoadTexMtxImm) {
+            std::snprintf(buf, sizeof(buf), "%s from %s", NativeName(id), WhereName(Classify(w[1], args)));
+        } else if (id == GxRecord::kNativeLoadLightObjImm || id == GxRecord::kNativeLoadTexObj) {
+            const Where where = Classify(w[1], args);
+            std::snprintf(buf, sizeof(buf), "%s from %s", NativeName(id),
+                          WhereName(where == Where::Stack ? where : Where::Other));
+        } else if (id == GxRecord::kNativeSetArray) {
+            std::snprintf(buf, sizeof(buf), "GXSetArray attr %u", w[1]);
+        } else {
+            std::snprintf(buf, sizeof(buf), "%s", NativeName(id));
+        }
+        return buf;
+    }
+    case kTapeGuest: {
+        const uint32_t id = GuestId(w[0]);
+        return id == kGuestLoadFog ? "LoadFog" : id == kGuestLoadResTexSrt ? "LoadResTexSrt"
+               : id == kGuestLoadTexSrtB ? "texture-matrix load B" : "texture-matrix load C";
+    }
+    default: return "?";
+    }
+}
+
+// The words that differ between two ops of the same kind (for the log).
+std::string DiffWords(const uint32_t* a, uint32_t la, const uint32_t* b, uint32_t lb) {
+    std::string out = " [words " + std::to_string(la) + "/" + std::to_string(lb) + ":";
+    char buf[64];
+    int shown = 0;
+    for (uint32_t k = 0; k < la && k < lb && shown < 10; ++k) {
+        if (a[k] != b[k]) {
+            std::snprintf(buf, sizeof(buf), " %u:%08X/%08X", k, a[k], b[k]);
+            out += buf;
+            ++shown;
+        }
+    }
+    return out + "]";
+}
+
+// True when the two tapes would have the GX layer do the same. Otherwise `cause` names the first
+// difference. p: the dry run (pointer arguments as the replay would pass them), r: the real draw.
+// The mark of a game load (kTapeGuest) is passed over on either side: what counts is what was sent,
+// whether a load sent it again or the replay sent it as recorded.
+bool Compare(const uint32_t* pw, size_t pn, const uint32_t* rw, size_t rn, const Args& now, std::string& cause,
+             std::string& detail) {
+    size_t i = 0, j = 0;
+    const auto isFifo = [](uint32_t op) { return op == kTapeFifo || op == kTapeBurst; };
+    for (;;) {
+        while (i < pn && (pw[i] & 0xFF) == kTapeGuest) i += GuestWords(pw[i]);
+        while (j < rn && (rw[j] & 0xFF) == kTapeGuest) j += GuestWords(rw[j]);
+        if (i >= pn || j >= rn) {
+            break;
+        }
+        const uint32_t* a = pw + i;
+        const uint32_t* b = rw + j;
+        const uint32_t op = a[0] & 0xFF;
+        if (isFifo(op) && isFifo(b[0] & 0xFF)) {
+            // Gather-pipe data is compared as bytes, however it was split into writes.
+            i = FifoRun(pw, pn, i, g.runA);
+            j = FifoRun(rw, rn, j, g.runB);
+            if (g.runA != g.runB) {
+                size_t at = 0;
+                while (at < g.runA.size() && at < g.runB.size() && g.runA[at] == g.runB[at]) {
+                    ++at;
+                }
+                cause = "gather pipe: " + FifoCommandAt(g.runB, std::min(at, g.runB.empty() ? 0 : g.runB.size() - 1));
+                return false;
+            }
+            continue;
+        }
+        if (op != (b[0] & 0xFF)) {
+            cause = "order: " + OpLabel(a, now) + " vs " + OpLabel(b, now);
+            return false;
+        }
+        const uint32_t la = OpWords(a), lb = OpWords(b);
+        bool same = true;
+        switch (op) {
+        case kTapeClosure:
+            same = la == lb && std::memcmp(a, b, la * 4ull) == 0;
+            break;
+        case kTapeNative: {
+            const uint32_t id = a[0] >> 8;
+            if (a[0] != b[0]) {
+                same = false;
+            } else if (id == GxRecord::kNativeSetArray || id == GxRecord::kNativeCallDisplayList) {
+                // Their recorded call only repeats the arguments.
+                same = a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+            } else if (id == GxRecord::kNativeLoadPosMtxIndx || id == GxRecord::kNativeLoadNrmMtxIndx3x3) {
+                same = la == lb && std::memcmp(a, b, la * 4ull) == 0;
+            } else if (id == GxRecord::kNativeLoadTexObj) {
+                // Its recorded call: the object's address, the texture map, the object's 32 bytes and
+                // a "has bytes" flag followed by three padding bytes (which hold whatever was there).
+                constexpr uint32_t c = kTapeNativeHeaderWords + kTapeClosureHeaderWords;
+                same = la == lb && la == c + 11 && a[2] == b[2] && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] &&
+                       a[7] == b[7] && std::memcmp(a + c, b + c, 10 * 4) == 0 && (a[c + 10] & 0xFF) == (b[c + 10] & 0xFF);
+            } else {
+                // The recorded call holds the values read through the pointer; the pointer itself
+                // (argument 0; GXSetFog: argument 1) needn't be equal.
+                const uint32_t ptrArg = id == GxRecord::kNativeSetFog ? 2 : 1;
+                same = la == lb;
+                for (uint32_t k = 1; same && k < la; ++k) {
+                    same = k == ptrArg || a[k] == b[k];
+                }
+            }
+            break;
+        }
+        default: same = false; break;
+        }
+        if (!same) {
+            cause = OpLabel(b, now);
+            detail = DiffWords(a, la, b, lb);
+            return false;
+        }
+        i += la;
+        j += lb;
+    }
+    if (i < pn || j < rn) {
+        const uint32_t* extra = i < pn ? pw + i : rw + j;
+        cause = std::string(i != pn ? "replay has more: " : "real draw has more: ") + OpLabel(extra, now);
+        return false;
+    }
+    return true;
+}
+
+// --- Survey ---------------------------------------------------------------------------------------
+
+void SurveyTape(const Tape& t, const Args& args) {
+    const uint32_t* words = t.words.data();
+    for (size_t i = 0; i < t.words.size();) {
+        const uint32_t* w = words + i;
+        const uint32_t len = OpWords(w);
+        if (len == 0) {
+            break;
+        }
+        ++g.opCounts[OpLabel(w, args)];
+        i += len;
+    }
+}
+
+constexpr uint32_t kMem1 = 0x80000000u, kMem1Size = 0x01800000u;
+constexpr uint32_t kMem2 = 0x90000000u, kMem2Size = 0x04000000u;
+constexpr uint64_t kSurveyEvery = 1009; // draws between memory samples
+
+bool SnapshotRam() {
+    try {
+        const uint8_t* m1 = Memory::GetPointer(kMem1, kMem1Size);
+        const uint8_t* m2 = Memory::GetPointer(kMem2, kMem2Size);
+        if (m1 == nullptr || m2 == nullptr) {
+            return false;
+        }
+        g.ram1.assign(m1, m1 + kMem1Size);
+        g.ram2.assign(m2, m2 + kMem2Size);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void DiffRam(uint32_t base, const std::vector<uint8_t>& before, uint32_t sp) {
+    const uint8_t* now = Memory::GetPointer(base, before.size());
+    const size_t words = before.size() / 8;
+    for (size_t k = 0; k < words; ++k) {
+        uint64_t x, y;
+        std::memcpy(&x, before.data() + k * 8, 8);
+        std::memcpy(&y, now + k * 8, 8);
+        if (x == y) {
+            continue;
+        }
+        for (uint32_t half = 0; half < 2; ++half) {
+            const uint32_t addr = base + static_cast<uint32_t>(k * 8) + half * 4;
+            if (std::memcmp(before.data() + k * 8 + half * 4, now + k * 8 + half * 4, 4) == 0) {
+                continue;
+            }
+            if (addr < sp && sp - addr <= kStackSpan) {
+                continue; // the draw's own stack frames
+            }
+            ++g.memWrites[addr];
+        }
+    }
+}
+
+// --- The draw wrapper -----------------------------------------------------------------------------
+
+double Ms(Clock::time_point since) { return std::chrono::duration<double, std::milli>(Clock::now() - since).count(); }
+
+void Original(CpuContext* ctx) { MKW_GUEST_NEXT(80069000)(ctx); }
+
+void Count(Counter c, Clock::time_point since) {
+    ++g.counts[c];
+    g.ms[c] += Ms(since);
+}
+
+void Plain(CpuContext* ctx, Counter c) {
+    const auto start = Clock::now();
+    g.inDraw = true;
+    Original(ctx);
+    g.inDraw = false;
+    Count(c, start);
+}
+
+Recording& NewRecording(const Key& key) {
+    if (g.poolUsed == g.pool.size()) {
+        g.pool.emplace_back();
+    }
+    Recording& rec = g.pool[g.poolUsed];
+    g.frame[key] = g.poolUsed++;
+    rec.tape.Clear();
+    rec.recorded = false;
+    rec.compiled = false;
+    return rec;
+}
+
+// After a checked repeat: for each texture-matrix load, was what it sent for this screen (real) the
+// same as in the recording (first)? failed: the check didn't pass, so nothing here is trusted.
+void ObserveLoads(const Tape& first, const Tape& real, const Args& now, bool failed) {
+    const auto next = [](const Tape& t, size_t& i) -> const uint32_t* {
+        while (i < t.words.size()) {
+            const uint32_t* w = t.words.data() + i;
+            const uint32_t len = OpWords(w);
+            if (len == 0) {
+                break;
+            }
+            i += len;
+            if ((w[0] & 0xFF) == kTapeGuest) {
+                return w;
+            }
+        }
+        return nullptr;
+    };
+    size_t i = 0, j = 0;
+    std::string cause, detail;
+    for (;;) {
+        const uint32_t* a = next(first, i);
+        const uint32_t* b = next(real, j);
+        if (a == nullptr) {
+            break;
+        }
+        if (GuestId(a[0]) == kGuestLoadFog && (b == nullptr || GuestId(b[0]) == kGuestLoadFog)) {
+            continue;
+        }
+        LoadInfo& info = g.loads[LoadSignature(a)];
+        if (failed || b == nullptr || GuestId(a[0]) != GuestId(b[0]) || a[1] != b[1] || a[3] != b[3] || a[4] != b[4]) {
+            info.dependent = true; // the loads don't line up: don't trust any of them
+            if (b == nullptr) {
+                continue;
+            }
+            g.loads[LoadSignature(b)].dependent = true;
+            continue;
+        }
+        if (Compare(a + GuestWords(a[0]), a[2], b + GuestWords(b[0]), b[2], now, cause, detail)) {
+            ++info.same;
+        } else {
+            info.dependent = true;
+        }
+    }
+}
+
+// A repeat drawn as usual and compared with a dry run of the replay. Returns whether they matched.
+bool CheckedRepeat(CpuContext* ctx, Recording& rec, const Args& now, const Key& key) {
+    const auto start = Clock::now();
+    const CpuContext saved = *ctx;
+    g.predicted.Clear();
+    g.inDraw = true;
+    InvalidateG3dState(ctx);
+    if (!rec.compiled) {
+        Compile(rec);
+    }
+    {
+        GxRecord::TapeScope scope(g.predicted, GxRecord::Mode::Capture);
+        Send(rec, now, ctx, true);
+    }
+    *ctx = saved;
+    InvalidateG3dState(ctx);
+    *ctx = saved;
+    g.real.Clear();
+    {
+        GxRecord::TapeScope scope(g.real);
+        Original(ctx);
+    }
+    g.inDraw = false;
+    std::string cause, detail;
+    const bool ok = !g.predicted.unsupported && !g.real.unsupported &&
+                    Compare(g.predicted.words.data(), g.predicted.words.size(), g.real.words.data(),
+                            g.real.words.size(), now, cause, detail);
+    ObserveLoads(rec.tape, g.real, now, !ok);
+    if (!ok) {
+        if (cause.empty()) {
+            cause = "a GX call that can't be sent again";
+        }
+        ++g.causes[cause];
+        if (g.causeLogs < 40) {
+            ++g.causeLogs;
+            RT_LOGF("draw-replay", "mismatch: model 0x%08X mode 0x%X (opa 0x%08X xlu 0x%08X repl 0x%08X): %s%s\n",
+                    key.mdl, key.mode, key.opa, key.xlu, key.repl, cause.c_str(), detail.c_str());
+        }
+    }
+    Count(ok ? kCheckedOk : kCheckedBad, start);
+    return ok;
+}
+
+void Replay(CpuContext* ctx, Recording& rec, const Args& now) {
+    const auto start = Clock::now();
+    if (!rec.compiled) {
+        Compile(rec);
+    }
+    // The game's own loads a replay calls run from the same cache state as when they were recorded.
+    InvalidateG3dState(ctx);
+    g.inDraw = true;
+    Send(rec, now, ctx, false);
+    g.inDraw = false;
+    InvalidateG3dState(ctx);
+    Count(kReplayed, start);
+}
+
+// The draw as usual, from a clean G3DState cache, put on rec's tape.
+void RecordedDraw(CpuContext* ctx, Recording& rec, const Args& now, bool survey) {
+    const auto start = Clock::now();
+    const CpuContext saved = *ctx;
+    InvalidateG3dState(ctx);
+    *ctx = saved;
+    const bool sample = survey && (++g.drawSeq % kSurveyEvery) == 0 && SnapshotRam();
+    g.inDraw = true;
+    {
+        GxRecord::TapeScope scope(rec.tape);
+        Original(ctx);
+    }
+    g.inDraw = false;
+    rec.args = now;
+    rec.recorded = true;
+    g.tapeWords += rec.tape.words.size();
+    if (sample) {
+        // What the draw left behind once its caches are invalid again (what a replay must match).
+        const CpuContext after = *ctx;
+        InvalidateG3dState(ctx);
+        *ctx = after;
+        DiffRam(kMem1, g.ram1, now.sp);
+        DiffRam(kMem2, g.ram2, now.sp);
+        ++g.memSamples;
+    }
+    if (survey) {
+        SurveyTape(rec.tape, now);
+    }
+    Count(kFirstRecorded, start);
+}
+
+void Report() {
+    const double f = g.framesWithDraws;
+    char line[900];
+    int len = std::snprintf(line, sizeof(line), "per frame:");
+    for (int c = 0; c < kCounterCount; ++c) {
+        if (g.counts[c] == 0) {
+            continue;
+        }
+        len += std::snprintf(line + len, sizeof(line) - len, " | %s %.1f (%.3f ms)", kCounterNames[c], g.counts[c] / f,
+                             g.ms[c] / f);
+    }
+    if (g.loadsAsRecorded + g.loadsCalled != 0) {
+        len += std::snprintf(line + len, sizeof(line) - len, " | texture-matrix loads: %.1f as recorded, %.1f called again",
+                             g.loadsAsRecorded / f, g.loadsCalled / f);
+        len += std::snprintf(line + len, sizeof(line) - len, " | loads recorded: %.1f with state, %.1f without",
+                             g.marksWithState / f, g.marksWithout / f);
+        g.marksWithState = g.marksWithout = 0;
+        g.loadsAsRecorded = g.loadsCalled = 0;
+    }
+    if (g.counts[kFirstRecorded] != 0) {
+        len += std::snprintf(line + len, sizeof(line) - len, " | tape %.0f words/recording",
+                             static_cast<double>(g.tapeWords) / g.counts[kFirstRecorded]);
+    }
+    RT_LOGF("draw-replay", "%s\n", line);
+    std::vector<std::pair<uint64_t, std::string>> causes;
+    for (const auto& [k, v] : g.causes) causes.emplace_back(v, k);
+    std::sort(causes.rbegin(), causes.rend());
+    for (size_t i = 0; i < causes.size() && i < 12; ++i) {
+        RT_LOGF("draw-replay", "  mismatch cause: %.2f per frame  %s\n", causes[i].first / f, causes[i].second.c_str());
+    }
+    if (GetMode() == Mode::Survey) {
+        std::vector<std::pair<uint64_t, std::string>> ops;
+        for (const auto& [k, v] : g.opCounts) ops.emplace_back(v, k);
+        std::sort(ops.rbegin(), ops.rend());
+        for (const auto& [count, name] : ops) {
+            RT_LOGF("draw-replay", "  survey op: %.1f per frame  %s\n", count / f, name.c_str());
+        }
+        RT_LOGF("draw-replay", "  survey memory: %llu draws sampled, %zu words changed outside the stack\n",
+                static_cast<unsigned long long>(g.memSamples), g.memWrites.size());
+        // Runs of neighbouring words, most often changed first.
+        struct Run {
+            uint32_t first, last;
+            uint64_t hits;
+        };
+        std::vector<Run> runs;
+        for (const auto& [addr, hits] : g.memWrites) {
+            if (!runs.empty() && addr - runs.back().last <= 16) {
+                runs.back().last = addr;
+                runs.back().hits = std::max(runs.back().hits, hits);
+            } else {
+                runs.push_back({addr, addr, hits});
+            }
+        }
+        std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.hits > b.hits; });
+        for (size_t i = 0; i < runs.size() && i < 40; ++i) {
+            RT_LOGF("draw-replay", "  survey memory: 0x%08X-0x%08X changed in %llu of %llu sampled draws\n", runs[i].first,
+                    runs[i].last + 3, static_cast<unsigned long long>(runs[i].hits),
+                    static_cast<unsigned long long>(g.memSamples));
+        }
+        g.opCounts.clear();
+    }
+    if (Profiling()) {
+        const uint64_t tsc = __builtin_ia32_rdtsc();
+        const double msPerTick = g_profStartTsc != 0 ? Ms(g_profStartTime) / static_cast<double>(tsc - g_profStartTsc) : 0.0;
+        for (int k = 0; k < kProfSlotCount; ++k) {
+            if (g_profCount[k] != 0 && msPerTick != 0.0) {
+                RT_LOGF("draw-replay", "  replay profile: %-20s %.1f per frame, %.3f ms per frame\n", kProfNames[k],
+                        g_profCount[k] / f, g_profTicks[k] * msPerTick / f);
+            }
+            g_profTicks[k] = 0;
+            g_profCount[k] = 0;
+        }
+        g_profStartTsc = tsc;
+        g_profStartTime = Clock::now();
+    }
+    std::fill(std::begin(g.counts), std::end(g.counts), 0);
+    std::fill(std::begin(g.ms), std::end(g.ms), 0.0);
+    g.tapeWords = 0;
+    g.causes.clear();
+    g.framesWithDraws = 0;
+}
+
+} // namespace
+
+// draw_replay_study.cpp's end-of-frame call (vi.cpp, before each frame ends).
+void DrawReplayEndFrame() {
+    if (GetMode() == Mode::Off) {
+        return;
+    }
+    g.frame.clear();
+    g.poolUsed = 0;
+    ++g.frameNo;
+    if (!g.drewThisFrame) {
+        // No models this frame (loading, a scene change): what was learned is about models that may
+        // be gone, so it starts over.
+        g.keys.clear();
+        g.loads.clear();
+        return;
+    }
+    g.drewThisFrame = false;
+    if (++g.framesWithDraws >= 240) {
+        Report();
+    }
+}
+
+extern "C" void DrawResMdlDirectly_80069000(CpuContext* ctx) {
+    if (DrawReplayStudyModel(ctx, &Original)) {
+        return;
+    }
+    const Mode mode = GetMode();
+    if (mode == Mode::Off || g.inDraw || GxRecord::Active() || !GxWorker::ShouldDefer()) {
+        Original(ctx);
+        return;
+    }
+    // r3 points at the model handle (a pointer to the model's data).
+    const Key key{Memory::Read32(ctx->gpr[3]), ctx->gpr[7], ctx->gpr[8], ctx->gpr[9], ctx->gpr[10]};
+    const Args now{ctx->gpr[1], ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]};
+    g.drewThisFrame = true;
+    ++g.counts[kDraws];
+    // Sorted by depth: the order of the shapes follows the camera.
+    if (((key.mode & 1) != 0 && key.opa != 0) || ((key.mode & 2) != 0 && key.xlu != 0)) {
+        Plain(ctx, kPlainZSort);
+        return;
+    }
+    const auto found = g.frame.find(key);
+    if (mode != Mode::Replay) {
+        if (found == g.frame.end()) {
+            RecordedDraw(ctx, NewRecording(key), now, mode == Mode::Survey);
+        } else {
+            Recording& rec = g.pool[found->second];
+            if (!rec.compiled && !rec.tape.unsupported) {
+                Compile(rec);
+            }
+            if (rec.tape.unsupported || rec.unusable) {
+                const CpuContext saved = *ctx;
+                InvalidateG3dState(ctx);
+                *ctx = saved;
+                Plain(ctx, kPlainUnsupported);
+            } else {
+                CheckedRepeat(ctx, rec, now, key);
+            }
+        }
+        return;
+    }
+    KeyState& ks = g.keys[key];
+    if (found == g.frame.end()) {
+        const bool record = !ks.banned && ks.hadRepeat && g.frameNo - ks.lastRepeatFrame <= kRepeatMemoryFrames;
+        Recording& rec = NewRecording(key);
+        if (record) {
+            RecordedDraw(ctx, rec, now, false);
+        } else {
+            Plain(ctx, kFirstPlain);
+        }
+        return;
+    }
+    ks.hadRepeat = true;
+    ks.lastRepeatFrame = g.frameNo;
+    Recording& rec = g.pool[found->second];
+    if (ks.banned) {
+        Plain(ctx, kPlainBanned);
+    } else if (!rec.recorded) {
+        Plain(ctx, kPlainNoRecording);
+    } else if (rec.tape.unsupported) {
+        ks.banned = true;
+        Plain(ctx, kPlainUnsupported);
+    } else if (!rec.compiled && (Compile(rec), rec.unusable)) {
+        Plain(ctx, kPlainUnsupported);
+    } else if (rec.unusable) {
+        Plain(ctx, kPlainUnsupported);
+    } else if (ks.okChecks < kTrustChecks || ++ks.sinceVerify >= kVerifyEvery) {
+        ks.sinceVerify = 0;
+        if (CheckedRepeat(ctx, rec, now, key)) {
+            ++ks.okChecks;
+        } else if (ks.failures++ == 0) {
+            ks.okChecks = 0; // its texture-matrix loads are now all called again: learn once more
+        } else {
+            ks.banned = true;
+        }
+    } else {
+        Replay(ctx, rec, now);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80069000, DrawResMdlDirectly_80069000, "DrawResMdlDirectly_80069000");
+
+// nw4r::g3d::G3DState::LoadFog(index) (PAL 0x80063EE0, USA 0x80063E40): sends the fog a material
+// uses, unless its cache says that fog is loaded. While a draw is put on a tape, what the load sends
+// is marked as one "load fog" entry, so a replay calls this again for its own screen instead of
+// sending the first screen's fog.
+namespace {
+// Runs a game load with what it sends marked on the open tape as one entry (id, argument).
+void MarkedGuestLoad(CpuContext* ctx, Tape* tape, uint32_t id, uint32_t argument, void (*original)(CpuContext*)) {
+    const size_t at = tape->words.size();
+    const bool more = id == kGuestLoadTexSrtC; // the only one with further arguments
+    const uint32_t r4 = more ? ctx->gpr[4] : 0, r5 = more ? ctx->gpr[5] : 0;
+    // The state is kept unless this load is known not to be called again in a replay.
+    const bool withState = id == kGuestLoadFog || !LoadTrusted(LoadSignature(id, argument, r4, r5));
+    const uint32_t word0 = kTapeGuest | (id << 8) | (withState ? kGuestHasState : 0);
+    const uint32_t header = GuestWords(word0);
+    tape->words.resize(at + header);
+    uint32_t* w = &tape->words[at];
+    w[0] = word0;
+    w[1] = argument;
+    w[2] = 0;
+    w[3] = r4;
+    w[4] = r5;
+    if (withState) {
+        SaveState(ctx, w + kGuestHeaderWords);
+    }
+    if (!GxRecord::DryRun()) {
+        ++(withState ? g.marksWithState : g.marksWithout);
+    }
+    original(ctx);
+    const size_t inner = tape->words.size() - (at + header);
+    if (inner == 0) {
+        tape->words.resize(at); // nothing was sent (its cache had everything)
+    } else {
+        tape->words[at + 2] = static_cast<uint32_t>(inner);
+    }
+}
+} // namespace
+
+extern "C" void G3DState_LoadFog_80063ee0(CpuContext* ctx) {
+    Tape* tape = GxRecord::t_tape;
+    if (tape == nullptr || !g.inDraw) {
+        MKW_GUEST_NEXT(80063EE0)(ctx);
+        return;
+    }
+    MarkedGuestLoad(ctx, tape, kGuestLoadFog, ctx->gpr[3], [](CpuContext* c) { MKW_GUEST_NEXT(80063EE0)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80063EE0, G3DState_LoadFog_80063ee0, "G3DState_LoadFog_80063ee0");
+
+// nw4r::g3d::G3DState::LoadResTexSrt(ResTexSrt&) (PAL 0x80063410, USA 0x80063370): computes and
+// loads a material's texture matrices. Environment and projection mapping use the camera, so a
+// replay calls this again instead of sending the first screen's matrices. r3 points at the handle
+// (the material's texture-SRT data pointer), which is what the tape keeps.
+extern "C" void G3DState_LoadResTexSrt_80063410(CpuContext* ctx) {
+    Tape* tape = GxRecord::t_tape;
+    if (tape == nullptr || !g.inDraw) {
+        MKW_GUEST_NEXT(80063410)(ctx);
+        return;
+    }
+    MarkedGuestLoad(ctx, tape, kGuestLoadResTexSrt, Memory::Read32(ctx->gpr[3]),
+                    [](CpuContext* c) { MKW_GUEST_NEXT(80063410)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80063410, G3DState_LoadResTexSrt_80063410, "G3DState_LoadResTexSrt_80063410");
+
+// The two texture-matrix loaders LoadMaterial's replacement variant (USA 0x80064F30) calls instead
+// (PAL 0x800636C0 and 0x80063870, USA 0x80063620 and 0x800637D0; r3 points at the material handle,
+// the second also takes r4 and r5 from LoadMaterial's own arguments). Marked the same way.
+extern "C" void G3DState_LoadTexSrtB_800636c0(CpuContext* ctx) {
+    Tape* tape = GxRecord::t_tape;
+    if (tape == nullptr || !g.inDraw) {
+        MKW_GUEST_NEXT(800636C0)(ctx);
+        return;
+    }
+    MarkedGuestLoad(ctx, tape, kGuestLoadTexSrtB, Memory::Read32(ctx->gpr[3]),
+                    [](CpuContext* c) { MKW_GUEST_NEXT(800636C0)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x800636C0, G3DState_LoadTexSrtB_800636c0, "G3DState_LoadTexSrtB_800636c0");
+
+extern "C" void G3DState_LoadTexSrtC_80063870(CpuContext* ctx) {
+    Tape* tape = GxRecord::t_tape;
+    if (tape == nullptr || !g.inDraw) {
+        MKW_GUEST_NEXT(80063870)(ctx);
+        return;
+    }
+    MarkedGuestLoad(ctx, tape, kGuestLoadTexSrtC, Memory::Read32(ctx->gpr[3]),
+                    [](CpuContext* c) { MKW_GUEST_NEXT(80063870)(c); });
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80063870, G3DState_LoadTexSrtC_80063870, "G3DState_LoadTexSrtC_80063870");

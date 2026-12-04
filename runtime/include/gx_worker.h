@@ -51,21 +51,55 @@ template <typename F>
 void Submit(F&& fn) {
     using Fn = std::decay_t<F>;
     static_assert(alignof(Fn) <= detail::kAlign, "over-aligned GX command");
-    if (detail::g_fifoPending) {
-        detail::FlushFifo();
-    }
-    void* storage = detail::Reserve(sizeof(Fn), [](void* p) {
+    void (*const run)(void*) = [](void* p) {
         struct Destroy {
             Fn* f;
             ~Destroy() { f->~Fn(); }
         } guard{static_cast<Fn*>(p)};
         (*guard.f)();
-    });
-    new (storage) Fn(std::forward<F>(fn));
+    };
     if (GxRecord::Active()) {
         static const uint32_t s_typeIndex = GxRecord::RegisterSubmitName(__PRETTY_FUNCTION__);
+        if (GxRecord::DryRun()) {
+            // A tape in capture mode: the call is put on the tape and not sent to the worker.
+            alignas(detail::kAlign) unsigned char local[sizeof(Fn)] = {};
+            Fn* f = new (local) Fn(std::forward<F>(fn));
+            GxRecord::TapeClosure(s_typeIndex, run, local, static_cast<uint32_t>(sizeof(Fn)),
+                                  std::is_trivially_copyable_v<Fn>);
+            f->~Fn();
+            return;
+        }
+        if (detail::g_fifoPending) {
+            detail::FlushFifo();
+        }
+        void* storage = detail::Reserve(sizeof(Fn), run);
+        if (GxRecord::t_tape != nullptr) {
+            std::memset(storage, 0, sizeof(Fn)); // padding bytes compare equal
+        }
+        new (storage) Fn(std::forward<F>(fn));
         GxRecord::NoteSubmit(s_typeIndex, storage, static_cast<uint32_t>(sizeof(Fn)));
+        GxRecord::TapeClosure(s_typeIndex, run, storage, static_cast<uint32_t>(sizeof(Fn)),
+                              std::is_trivially_copyable_v<Fn>);
+        detail::Commit();
+        return;
     }
+    if (detail::g_fifoPending) {
+        detail::FlushFifo();
+    }
+    void* storage = detail::Reserve(sizeof(Fn), run);
+    new (storage) Fn(std::forward<F>(fn));
+    detail::Commit();
+}
+
+// Records again a call taken from a tape (gx_record.h): the same run function and the same closure
+// bytes, so the worker does exactly what it did for the recorded call. Only for trivially copyable
+// closures.
+inline void SubmitRecorded(void (*run)(void*), const void* closure, uint32_t size) {
+    if (detail::g_fifoPending) {
+        detail::FlushFifo();
+    }
+    void* storage = detail::Reserve(size, run);
+    std::memcpy(storage, closure, size);
     detail::Commit();
 }
 

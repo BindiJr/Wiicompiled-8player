@@ -144,6 +144,7 @@ PPC_NATIVE_OVERRIDE_VOID(801730cc, GX__GetProjectionv_801730cc, (uint32_t pa), (
 // ============================================================================
 
 extern "C" void GX__LoadPosMtxImm_8017310c(uint32_t ma, uint32_t id) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadPosMtxImm, ma, id);
     const uint32_t* raw=(const uint32_t*)GuestToHostPtr(ma); float m[12];
     SwapBeF32ArrayToHost(raw, m, 12);
     GxWorker::Run([mtx = std::to_array(m), id]() mutable { GXLoadPosMtxImm((float(*)[4])mtx.data(), id); });
@@ -162,6 +163,7 @@ static bool IndexedMtxArray(uint32_t attr, uint32_t& base, uint32_t& stride) {
 }
 
 extern "C" void GX__LoadPosMtxIndx_8017315c(uint32_t mi, uint32_t id) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadPosMtxIndx, mi, id);
     uint32_t base = 0, stride = 0;
     if (!IndexedMtxArray(GX_POS_MTX_ARRAY, base, stride)) {
         GX_DEFER_CALL(GX__LoadPosMtxIndx_8017315c, mi, id);
@@ -177,6 +179,7 @@ extern "C" void GX__LoadPosMtxIndx_8017315c(uint32_t mi, uint32_t id) {
 PPC_NATIVE_OVERRIDE_VOID(8017315c, GX__LoadPosMtxIndx_8017315c, (uint32_t mi, uint32_t id), (mi, id));
 
 extern "C" void GX__LoadNrmMtxImm_80173188(uint32_t ma, uint32_t id) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadNrmMtxImm, ma, id);
     const uint32_t* raw=(const uint32_t*)GuestToHostPtr(ma, 48); float m[12];
     SwapBeF32ArrayToHost(raw, m, 12);
     GxWorker::Run([mtx = std::to_array(m), id]() mutable { GXLoadNrmMtxImm((float(*)[4])mtx.data(), id); });
@@ -184,6 +187,7 @@ extern "C" void GX__LoadNrmMtxImm_80173188(uint32_t ma, uint32_t id) {
 PPC_NATIVE_OVERRIDE_VOID(80173188, GX__LoadNrmMtxImm_80173188, (uint32_t ma, uint32_t id), (ma, id));
 
 extern "C" void GX__LoadNrmMtxIndx3x3_801731e0(uint32_t mi, uint32_t id) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadNrmMtxIndx3x3, mi, id);
     uint32_t base = 0, stride = 0;
     if (!IndexedMtxArray(GX_NRM_MTX_ARRAY, base, stride)) {
         GX_DEFER_CALL(GX__LoadNrmMtxIndx3x3_801731e0, mi, id);
@@ -206,6 +210,7 @@ extern "C" void GX__LoadNrmMtxIndx3x3_801731e0(uint32_t mi, uint32_t id) {
 PPC_NATIVE_OVERRIDE_VOID(801731e0, GX__LoadNrmMtxIndx3x3_801731e0, (uint32_t mi, uint32_t id), (mi, id));
 
 extern "C" void GX__LoadTexMtxImm_80173234(uint32_t ma, uint32_t id, uint32_t t) {
+    GxRecord::TapeNative tapeNote(GxRecord::kNativeLoadTexMtxImm, ma, id, t);
     size_t c=(t==(uint32_t)GX_MTX3x4)?12:8;
     const uint32_t* raw=(const uint32_t*)GuestToHostPtr(ma,c*4); float l[12]={};
     SwapBeF32ArrayToHost(raw,l,c);
