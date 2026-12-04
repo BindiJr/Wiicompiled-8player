@@ -4,6 +4,7 @@
 
 #include <imgui.h>
 #include <SDL3/SDL_gamepad.h>
+#include <aurora/pad_cache.h>
 #include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_platform.h>
 
@@ -117,7 +118,7 @@ void StartWizard(SDL_JoystickID instance) {
     StopWizard();
     SDL_Joystick* joystick = nullptr;
     bool owns = false;
-    if (SDL_Gamepad* gamepad = SDL_GetGamepadFromID(instance)) {
+    if (SDL_Gamepad* gamepad = aurora_GetGamepadFromID(instance)) {
         joystick = SDL_GetGamepadJoystick(gamepad);
     } else {
         joystick = SDL_OpenJoystick(instance);
@@ -220,7 +221,7 @@ std::vector<SetupCandidate> CollectCandidates() {
             candidates.push_back({id, name, false});
             continue;
         }
-        SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
+        SDL_Gamepad* gamepad = aurora_GetGamepadFromID(id);
         if (gamepad == nullptr) {
             continue;
         }
