@@ -39,7 +39,12 @@ param(
     [long]$Affinity = 0,
     # process priority class for the game (Normal, AboveNormal, High)
     [string]$Priority = 'Normal',
-    [string]$OutDir = ''
+    [string]$OutDir = '',
+    # quiet-machine limits (Bench-Guard.ps1): other programs' average CPU in % of one logical CPU, one program's,
+    # and the lowest median CPU speed in % of base clock
+    [double]$OtherCpuLimit = 50,
+    [double]$SingleCpuLimit = 25,
+    [double]$MinPerformance = 95
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +66,8 @@ function Get-Company([int]$OwnPid) {
         } | ForEach-Object { "$($_.ProcessName):$($_.Id)" })
 }
 
+Import-Module (Join-Path $PSScriptRoot 'BenchGuard.psm1') -Force
+
 function Wait-Quiet {
     $deadline = (Get-Date).AddMinutes($MaxWaitMinutes)
     $quietSince = Get-Date
@@ -70,7 +77,14 @@ function Wait-Quiet {
             $quietSince = Get-Date
             if ((Get-Date) -gt $deadline) { throw "Machine not quiet after $MaxWaitMinutes min: $($company -join ' ')" }
         } elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSeconds) {
-            return
+            # Also no other program busy (Defender, Windows Update, indexing...) and the CPU not slowed, over 5 s.
+            $g = New-BenchGuard -OtherCpuLimit $OtherCpuLimit -SingleCpuLimit $SingleCpuLimit -MinPerformance $MinPerformance
+            for ($i = 0; $i -lt 5; ++$i) { Start-Sleep -Seconds 1; Step-BenchGuard $g }
+            $v = Get-BenchGuardVerdict $g
+            if (-not $v.Disturbed) { return }
+            Write-Host "  waiting for quiet: $(Format-BenchGuardVerdict $v)"
+            $quietSince = Get-Date
+            if ((Get-Date) -gt $deadline) { throw "Machine not quiet after $MaxWaitMinutes min: $($v.Reasons)" }
         }
         Start-Sleep -Seconds 2
     }
@@ -132,11 +146,14 @@ for ($run = 1; $run -le $Runs; ++$run) {
         if ($runAffinity -ne 0) { $proc.ProcessorAffinity = [IntPtr]$runAffinity }
         if ($runPriority -ne 'Normal') { $proc.PriorityClass = $runPriority }
         $company = @{}
+        $guard = New-BenchGuard -IgnorePid $proc.Id -OtherCpuLimit $OtherCpuLimit -SingleCpuLimit $SingleCpuLimit -MinPerformance $MinPerformance
         $end = (Get-Date).AddSeconds($Seconds)
         while ((Get-Date) -lt $end -and -not $proc.HasExited) {
             foreach ($c in (Get-Company -OwnPid $proc.Id)) { $company[$c] = $true }
             Start-Sleep -Seconds 2
+            Step-BenchGuard $guard
         }
+        $verdict = Get-BenchGuardVerdict $guard
         $crashed = $proc.HasExited
         if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
         # Process ids get reused: take the folder for this id created after this run started.
@@ -152,17 +169,23 @@ for ($run = 1; $run -le $Runs; ++$run) {
         $row = [ordered]@{
             config    = $name
             run       = $run
-            disturbed = ($company.Count -gt 0)
+            disturbed = ($company.Count -gt 0 -or $verdict.Disturbed)
             crashed   = $crashed
             # e.g. "clang-22 x41, ninja x1"
             company   = (($company.Keys | ForEach-Object { ($_ -split ':')[0] } | Group-Object |
                     ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
+            # other programs' CPU (% of one logical CPU), the busiest of them, CPU speed (% of base clock)
+            other_cpu = $verdict.OtherCpu
+            other_top = $verdict.Top
+            cpu_speed = $verdict.PerfMedian
+            guard     = $verdict.Reasons
             log       = $log
             levels    = $levels
         }
         foreach ($f in @('windows') + $fields) { $row[$f] = if ($m) { $m.$f } else { $null } }
         $results += [pscustomobject]$row
-        $flag = if ($row.disturbed) { "  DISTURBED by $($row.company)" } elseif ($crashed) { '  EXITED EARLY' } else { '' }
+        $flag = if ($row.disturbed) { "  DISTURBED: $(@($row.company, $row.guard | Where-Object { $_ }) -join '; ')" } elseif ($crashed) { '  EXITED EARLY' } else { '' }
+        $flag += "  [others $($row.other_cpu)%, cpu speed $($row.cpu_speed)%]"
         if ($levels) { $flag += "  [levels: $levels]" }
         Write-Host ("{0,-12} run {1}.{2}: busy {3} gx-mid {4} gx-end {5} idle {6} fps {7} ({8} windows){9}" -f
             $name, $run, $attempt, $row.busy, $row.gxmid, $row.gxend, $row.vi, $row.fps, $row.windows, $flag)
