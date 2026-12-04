@@ -15,6 +15,7 @@
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
+#include <aurora/pad_cache.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_mouse.h>
@@ -319,7 +320,7 @@ constexpr std::array<const char*, PAD_BUTTON_COUNT> kRacePreset = {
 constexpr const char* kTrickAlt = "right_shoulder"; // second button for D-pad up
 
 bool KeepsAuroraLayout(SDL_Gamepad* gamepad) {
-    switch (SDL_GetGamepadType(gamepad)) {
+    switch (aurora_GetGamepadType(gamepad)) {
     case SDL_GAMEPAD_TYPE_GAMECUBE:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
@@ -371,7 +372,7 @@ void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
     };
     RT_LOG(RT_TAG_CONFIG) << "port " << (port + 1) << ": " << (name != nullptr ? name : "controller") << " (vid "
                           << std::hex << SDL_GetGamepadVendor(gamepad) << ", pid " << SDL_GetGamepadProduct(gamepad)
-                          << std::dec << ", type " << static_cast<int>(SDL_GetGamepadType(gamepad))
+                          << std::dec << ", type " << static_cast<int>(aurora_GetGamepadType(gamepad))
                           << "), label-matched race layout: A " << position(PAD_BUTTON_A) << ", B "
                           << position(PAD_BUTTON_B) << " (B brake/drift, X look behind, RB trick)" << std::endl;
 }
@@ -595,11 +596,11 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
     const int index = PADGetIndexForPort(g_rebind.port);
     if (kind == RebindKind::Controller && index >= 0) {
         if (auto* pad = PADGetSDLGamepadForIndex(index)) {
-            g_rebind.instance = SDL_GetGamepadID(pad);
+            g_rebind.instance = aurora_GetGamepadID(pad);
             for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-                g_rebind.buttons[i] = SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(i));
+                g_rebind.buttons[i] = aurora_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(i));
             for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i)
-                g_rebind.axesReady[i] = std::abs(static_cast<int>(SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i)))) < 8000;
+                g_rebind.axesReady[i] = std::abs(static_cast<int>(aurora_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i)))) < 8000;
         }
     }
 }
@@ -609,7 +610,7 @@ void CompleteRebind(uint32_t value) {
     if (capture.kind == RebindKind::Controller) {
         const int index = PADGetIndexForPort(capture.port);
         auto* pad = index >= 0 ? PADGetSDLGamepadForIndex(index) : nullptr;
-        if (pad == nullptr || SDL_GetGamepadID(pad) != capture.instance) {
+        if (pad == nullptr || aurora_GetGamepadID(pad) != capture.instance) {
             g_rebind.active = false;
             return;
         }
@@ -683,15 +684,15 @@ void DrawRebindPrompt() {
                     (mouse & ~g_rebind.mouse & (1u << (i - 1))) != 0) CompleteRebind(static_cast<uint32_t>(-i - 1));
             g_rebind.mouse = mouse;
         } else if (g_rebind.active && SDL_GetKeyboardFocus() != nullptr && g_rebind.kind == RebindKind::Controller) {
-            auto* pad = SDL_GetGamepadFromID(g_rebind.instance);
+            auto* pad = aurora_GetGamepadFromID(g_rebind.instance);
             if (pad != nullptr) {
                 for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT && g_rebind.active; ++i) {
-                    const bool pressed = SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(i));
+                    const bool pressed = aurora_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(i));
                     if (pressed && !g_rebind.buttons[i]) CompleteRebind(i);
                     g_rebind.buttons[i] = pressed;
                 }
                 for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT && g_rebind.active; ++i) {
-                    const int value = SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i));
+                    const int value = aurora_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i));
                     if (std::abs(value) < 8000) g_rebind.axesReady[i] = true;
                     if (g_rebind.axesReady[i] && std::abs(value) >= 16384)
                         CompleteRebind(PADEncodeAxisButton(i, value < 0));

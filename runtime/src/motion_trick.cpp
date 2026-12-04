@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include <SDL3/SDL_gamepad.h>
+#include <aurora/pad_cache.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_timer.h>
 
@@ -86,12 +87,12 @@ void SetSensors(SDL_Gamepad* gamepad, const PortState& state, bool enabled) {
 
 void Attach(uint32_t port, SDL_Gamepad* gamepad) {
     PortState& state = g_ports[port];
-    const SDL_JoystickID id = gamepad != nullptr ? SDL_GetGamepadID(gamepad) : 0;
+    const SDL_JoystickID id = gamepad != nullptr ? aurora_GetGamepadID(gamepad) : 0;
     if (id == state.id) {
         return;
     }
     if (state.id != 0 && !HeldByOtherPort(port, state.id)) {
-        if (SDL_Gamepad* previous = SDL_GetGamepadFromID(state.id)) {
+        if (SDL_Gamepad* previous = aurora_GetGamepadFromID(state.id)) {
             SetSensors(previous, state, false);
         }
     }
@@ -100,9 +101,9 @@ void Attach(uint32_t port, SDL_Gamepad* gamepad) {
         return;
     }
     state.id = id;
-    state.gyro = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) &&
+    state.gyro = aurora_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) &&
                  SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true);
-    state.accel = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL) &&
+    state.accel = aurora_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL) &&
                   SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, true);
     state.warmup = kWarmupFrames;
 }
@@ -135,8 +136,8 @@ bool ResyncIfStale(SDL_Gamepad* gamepad, PortState& state, const MotionSample& s
 
 MotionSample ReadSample(SDL_Gamepad* gamepad, const PortState& state) {
     MotionSample sample;
-    sample.hasGyro = state.gyro && SDL_GetGamepadSensorData(gamepad, SDL_SENSOR_GYRO, sample.gyro, 3);
-    sample.hasAccel = state.accel && SDL_GetGamepadSensorData(gamepad, SDL_SENSOR_ACCEL, sample.accel, 3) &&
+    sample.hasGyro = state.gyro && aurora_GetGamepadSensorData(gamepad, SDL_SENSOR_GYRO, sample.gyro, 3);
+    sample.hasAccel = state.accel && aurora_GetGamepadSensorData(gamepad, SDL_SENSOR_ACCEL, sample.accel, 3) &&
                       (sample.accel[0] != 0.0f || sample.accel[1] != 0.0f || sample.accel[2] != 0.0f);
     return sample;
 }
@@ -165,7 +166,7 @@ void SetSensitivity(int level) noexcept {
 bool PortHasMotion(uint32_t port) noexcept {
     SDL_Gamepad* gamepad = GamepadForPort(port);
     return gamepad != nullptr &&
-           (SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) || SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL));
+           (aurora_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) || aurora_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL));
 }
 
 uint64_t NowUs() noexcept {

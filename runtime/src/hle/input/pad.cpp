@@ -19,6 +19,7 @@
 #include <string>
 
 #include <SDL3/SDL_gamepad.h>
+#include <aurora/pad_cache.h>
 #include <dolphin/pad.h>
 
 namespace {
@@ -30,7 +31,7 @@ bool NativeButtonHeld(SDL_Gamepad* gamepad, uint32_t nativeButton) {
         nativeButton >= SDL_GAMEPAD_BUTTON_COUNT) {
         return false;
     }
-    return SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(nativeButton));
+    return aurora_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(nativeButton));
 }
 
 // A digital button bound to L or R has no analog travel of its own. On real
@@ -350,7 +351,7 @@ SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButt
     }
     for (const SDL_GamepadButton b : {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
                                       SDL_GAMEPAD_BUTTON_NORTH}) {
-        if (SDL_GetGamepadButtonLabel(gamepad, b) == label) {
+        if (aurora_GetGamepadButtonLabel(gamepad, b) == label) {
             return b;
         }
     }
@@ -382,7 +383,7 @@ uint8_t AxisToTrigger(int16_t value) {
 
 void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
     status = {};
-    const auto held = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(gamepad, b); };
+    const auto held = [&](SDL_GamepadButton b) { return aurora_GetGamepadButton(gamepad, b); };
     uint16_t buttons = 0;
     // Face buttons by their printed label, not position (PAD_HLE_LabelFaceButton).
     for (const uint16_t face : {PAD_BUTTON_A, PAD_BUTTON_B, PAD_BUTTON_X, PAD_BUTTON_Y}) {
@@ -394,15 +395,15 @@ void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
     if (held(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) buttons |= PAD_BUTTON_DOWN;
     if (held(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) buttons |= PAD_BUTTON_LEFT;
     if (held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) buttons |= PAD_BUTTON_RIGHT;
-    const uint8_t lt = AxisToTrigger(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
-    const uint8_t rt = AxisToTrigger(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    const uint8_t lt = AxisToTrigger(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+    const uint8_t rt = AxisToTrigger(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
     if (lt > 150) buttons |= PAD_TRIGGER_L;
     if (rt > 150) buttons |= PAD_TRIGGER_R;
     status.button = buttons;
-    status.stickX = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX), false));
-    status.stickY = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY), true));
-    status.substickX = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX), false));
-    status.substickY = static_cast<s8>(AxisToStick(SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY), true));
+    status.stickX = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX), false));
+    status.stickY = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY), true));
+    status.substickX = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX), false));
+    status.substickY = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY), true));
     status.triggerL = lt;
     status.triggerR = rt;
     status.err = PAD_ERR_NONE;
@@ -432,7 +433,7 @@ std::string PadIdentity(u32 index) {
             return {};
         }
         char text[64]{};
-        SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(gamepad)), text, sizeof(text));
+        SDL_GUIDToString(SDL_GetGamepadGUIDForID(aurora_GetGamepadID(gamepad)), text, sizeof(text));
         return text;
     };
     const std::string guid = guidOf(index);

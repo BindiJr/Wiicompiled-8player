@@ -17,9 +17,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -104,7 +106,7 @@ struct ViState {
     uint32_t xfbHeight = 480;
     bool fieldOdd = false;
     Clock::time_point lastRetrace = Clock::now();
-    std::chrono::microseconds retraceInterval{16666us}; // ~60 Hz
+    std::chrono::nanoseconds retraceInterval{16'666'667ns}; // 60 Hz (IntervalForFormat)
     bool hasValidXfb = false; // True once we've received at least one GXCopyDisp
     uint32_t readyXfb = 0;    // XFB address from the most recent GXCopyDisp
 
@@ -116,7 +118,7 @@ struct ViState {
     uint32_t pendingNextFrameBuffer = 0;
     bool pendingBlack = false;
     // Matches the active-state default (NTSC before VIInit) and the pending
-    // 16666us interval below; a flush before any VIConfigure must not commit
+    // 60 Hz interval below; a flush before any VIConfigure must not commit
     // PAL timing onto an NTSC-interval state.
     uint32_t pendingTvFormat = 0;
     uint32_t pendingRenderWidth = 640;
@@ -125,7 +127,7 @@ struct ViState {
     uint32_t pendingViYOrigin = 0;
     uint32_t pendingXfbWidth = 640;
     uint32_t pendingXfbHeight = 480;
-    std::chrono::microseconds pendingRetraceInterval{16666us};
+    std::chrono::nanoseconds pendingRetraceInterval{16'666'667ns};
     
     // Set by VIFlush(); cleared after commit in AdvanceRetrace
     bool flushArmed = false;
@@ -153,9 +155,32 @@ const uint32_t kViRetraceQueueAddr      = MKW_GADDR(80386bc0); // Thread queue f
 // EGG::BaseSystem::sSystem pointer - must be non-null before post-retrace callback is valid
 const uint32_t kEggSSystemAddr = MKW_GADDR(80386F60);
 
-std::chrono::microseconds IntervalForFormat(uint32_t tvFormat) {
-    // NTSC-ish defaults to 60 Hz; PAL uses 50 Hz.
-    return tvFormat == 1 ? 20000us : 16666us;
+// The retrace interval: 60 Hz (NTSC and the 60 Hz modes) or 50 Hz (PAL), locked to the display when
+// its refresh rate is a whole multiple of that within 0.5% (MKW_VI_DISPLAY_LOCK=0 turns that off).
+// A game clock a hair off the display's drifts against it: at 60.000 Hz on a 239.958 Hz display (4
+// refreshes per frame = 16.6696 ms) a frame lands one refresh early about every 19 s, and while the
+// presents sit near a refresh edge frames alternate between 3 and 5 refreshes (Dec 3, 2026 trace).
+// Locked, every frame is exactly N refreshes. The game runs 0.02% slower or faster with it, far below
+// anything that can be noticed; the window moving to another display is followed (RefreshDisplayLock).
+std::chrono::nanoseconds IntervalForFormat(uint32_t tvFormat) {
+    const double nominalHz = tvFormat == 1 ? 50.0 : 60.0;
+    static const bool s_lock = [] {
+        const char* v = std::getenv("MKW_VI_DISPLAY_LOCK");
+        return v == nullptr || *v == '\0' || std::strcmp(v, "0") != 0;
+    }();
+    if (s_lock) {
+        const double displayHz = aurora_get_display_refresh_rate();
+        if (displayHz > 0.0) {
+            const double perFrame = std::round(displayHz / nominalHz);
+            if (perFrame >= 1.0 && perFrame <= 8.0) {
+                const double lockedHz = displayHz / perFrame;
+                if (std::abs(lockedHz - nominalHz) / nominalHz < 0.005) {
+                    return std::chrono::nanoseconds(std::llround(1e9 / lockedHz));
+                }
+            }
+        }
+    }
+    return std::chrono::nanoseconds(std::llround(1e9 / nominalHz));
 }
 
 // Shared busy-wait budget for deadline-precise sleeps (matches Aurora's
@@ -314,6 +339,36 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         }
         
         g_vi.retraceCount++;
+        if (g_vi.retraceCount % 120 == 0) {
+            // Follow the display's rate (IntervalForFormat), checked every 120 retraces.
+            const auto interval = IntervalForFormat(g_vi.tvFormat);
+            const double change = std::abs(static_cast<double>(interval.count() - g_vi.retraceInterval.count())) /
+                                  static_cast<double>(g_vi.retraceInterval.count());
+            // The first lock from the plain 60 Hz always applies (0.017% away); after that only a real
+            // change of display or mode (over 0.05%): the compositor's rate wobbles by up to 0.01%
+            // (239.952-239.975 Hz on a 239.958 Hz display, Dec 3, 2026).
+            static bool s_logged = false;
+            static bool s_locked = false;
+            // Already locked when VI started (aurora knew the display then): only follow real changes.
+            if (!s_locked && change <= 0.0005 && aurora_get_display_refresh_rate() > 0.0) {
+                const double nominalNs = g_vi.tvFormat == 1 ? 20'000'000.0 : 16'666'667.0;
+                if (std::abs(static_cast<double>(g_vi.retraceInterval.count()) - nominalNs) > 100.0) {
+                    s_locked = true;
+                }
+            }
+            const bool apply = change > 0.0005 || (!s_locked && change > 0.0);
+            if (apply || !s_logged) {
+                if (apply) {
+                    s_locked = aurora_get_display_refresh_rate() > 0.0;
+                    g_vi.retraceInterval = interval;
+                    g_vi.pendingRetraceInterval = interval;
+                }
+                s_logged = true;
+                RT_LOGF("vi", "retrace interval %.4f ms (%.4f Hz), display %.4f Hz\n",
+                        static_cast<double>(g_vi.retraceInterval.count()) / 1e6,
+                        1e9 / static_cast<double>(g_vi.retraceInterval.count()), aurora_get_display_refresh_rate());
+            }
+        }
         g_vi.fieldOdd = !g_vi.fieldOdd;
         g_vi.currentFrameBuffer = g_vi.nextFrameBuffer;
         currentFb = g_vi.currentFrameBuffer;
@@ -945,7 +1000,7 @@ PPC_NATIVE_OVERRIDE_VOID(801BABAC, VIGetNextField_HLE_801babac, (CpuContext* ctx
 extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
 {
     uint32_t height = 480;
-    std::chrono::microseconds interval{16666us};
+    std::chrono::nanoseconds interval{16'666'667ns};
     Clock::time_point last;
     {
         std::lock_guard<std::mutex> lock(g_viMutex);
@@ -955,7 +1010,7 @@ extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
         last = g_vi.lastRetrace;
     }
     const auto now = Clock::now();
-    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - last);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last);
     uint32_t line = 0;
     if (interval.count() > 0 && height > 0) {
         const uint64_t scaled = static_cast<uint64_t>(elapsed.count()) * height;
@@ -993,7 +1048,7 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
 
         OS__RestoreInterrupts_801a65d4(irqState);
     } else {
-        std::chrono::microseconds interval{16666us};
+        std::chrono::nanoseconds interval{16'666'667ns};
         Clock::time_point target;
         {
             std::lock_guard<std::mutex> lock(g_viMutex);
