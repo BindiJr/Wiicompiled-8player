@@ -81,10 +81,18 @@ hash these paths), the game executable's name `WiiCompiled.exe`, and the Linux/m
    workflow builds `WiiCompiled8P-Setup.exe` and publishes the release (section 5).
 2. The next time a player starts the game from the shortcut, the launcher (`UpdateCheck.cs`) asks GitHub for the
    latest release (`api.github.com/repos/BindiJr/Wiicompiled-8player/releases/latest`, 4-second timeout). If it is
-   newer than the installed setup, a Yes/No box offers to open its download page. It never downloads or installs
-   anything itself. Offline, an unreadable answer or a private repository all mean no box, and the game starts as
-   usual. "No" remembers that version in `update-skipped.txt`, so each release is offered once. Setting
-   `WIICOMPILED_NO_UPDATE_CHECK=1` turns the check off.
+   newer than the installed setup, the launcher passes its version and download page to the game
+   (`WIICOMPILED_UPDATE_AVAILABLE`, `WIICOMPILED_UPDATE_URL`) and the game shows it in its own UI, the way the rest
+   of WiiCompiled's UI works (`runtime/src/update_notice.cpp`), never in a Windows dialog:
+   - a toast in the bottom-right corner, styled like the F8 problem-report notice: "Update 0.9.6-8p.2 available /
+     F10 > Update 0.9.6-8p.2". It appears once the startup screen has gone and no race is running (the title
+     screen or a menu; `RaceScene::OnCalc` marks race time), fades out by itself after about seven seconds, takes
+     no input, and is shown once per version (`update-notice-shown.txt` in the data folder);
+   - an "Update 0.9.6-8p.2" item in the F10 bar, the one way to act on it: it opens the download page.
+   Nothing blocks and nothing is downloaded or installed by itself. Offline, an unreadable answer or a private
+   repository mean no notice. A game started any other way (dev builds, test folders) never gets the variables, so
+   it never shows the notice. Setting `WIICOMPILED_NO_UPDATE_CHECK=1` turns the check off. (Until Dec 5, 2026 this
+   was a Yes/No Windows dialog before the game started.)
 3. The player runs the new setup. It sees the existing install, says it is updating, and offers the disc image it used
    last time (`setup-disc-image.txt` in the data folder): Enter to use it. The setup still checks that disc every time
    (that is how it knows which release's inputs to expect), but it reuses the game files it already extracted, and the
