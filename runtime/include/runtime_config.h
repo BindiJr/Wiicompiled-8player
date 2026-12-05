@@ -131,7 +131,9 @@ inline std::filesystem::path PathFromUtf8(std::string_view text) {
 }
 
 inline constexpr const char* kConfigFileName = "Config.toml";
-inline constexpr const char* kApplicationDirectoryName = "WiiCompiled";
+// The 8-player fork is its own product: its config, NAND, caches and logs live apart from an ordinary
+// WiiCompiled install's, so neither one changes the other (docs/8-player/35-installer.md).
+inline constexpr const char* kApplicationDirectoryName = "WiiCompiled8P";
 
 // Portable layout. A directory holding kPortableMarkerFileName is a portable root; every piece of
 // runtime user state (Config.toml, NAND, Cache, Logs) lives in <root>/UserData instead of

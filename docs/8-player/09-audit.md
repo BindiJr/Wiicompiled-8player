@@ -144,7 +144,7 @@ players 5–8 get nothing.
 gets the AI holder in `+0x48` and the kart's CPU flag (log: "racer N has no pad; it races as a CPU"), but it sits on
 the grid: in a headless `--race-players=4 --race-cpu` run its progress stays at ~0.96 for the whole race while racers
 1-4 and 9-12 drive. The same build with the old switch `MKW_EXP_LOCAL_AT_BUILD=0` (build `PgoExperiment`, from before
-the switch was removed in 6705022) drives them (progress 1.11 at 5 s, 1.41 at 15 s). Cause: the AI only works out
+the switch was removed in f06b492) drives them (progress 1.11 at 5 s, 1.41 at 15 s). Cause: the AI only works out
 input for a kart that `KartAIController::IsCPU` (PAL 0x8072624C) calls a CPU, and that reads the **race scenario's
 player type**, not the kart flag. `MakeSpectatorsLocalAtBuild` sets that type to local for racers 5-8, so the AI holder
 is never filled and the kart gets no input. The kart flag only changes `Kart::Link::IsCPU`. Before local-at-build the

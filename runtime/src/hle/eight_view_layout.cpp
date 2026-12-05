@@ -7,11 +7,12 @@
 // uses (the 4-player rows are 170 units apart, layout units with y up and the origin in the middle)
 // and shrunk with its row, so the same rules serve every page.
 //
-// Tuning without a rebuild: %LOCALAPPDATA%\WiiCompiled\eight_view_layout.txt, read again whenever it
+// Tuning without a rebuild: eight_view_layout.txt in the user data folder (%LOCALAPPDATA%\WiiCompiled8P),, read again whenever it
 // changes, lines "key value" (# comments): band_top, band_bottom (the space the rows fill), model_scale,
 // name_scale, model_gap (a model picture's middle above its name, at the game's own size), name_half.
 
 #include "eight_view_layout.h"
+#include "runtime_config.h"
 #include "runtime_log.h"
 
 #include <cstdint>
@@ -30,8 +31,7 @@ bool g_tuningRead = false;
 uint32_t g_tuningCheck = 0;
 
 std::filesystem::path TuningPath() {
-    const char* base = std::getenv("LOCALAPPDATA");
-    return base != nullptr ? std::filesystem::path(base) / "WiiCompiled" / "eight_view_layout.txt" : std::filesystem::path();
+    return RuntimeConfigFile::ApplicationDataDirectory() / "eight_view_layout.txt";
 }
 
 void ReadTuning() {

@@ -110,7 +110,7 @@ while the sections below are moved one at a time.
     header for `SetUpMenuScenario`.
   - Seen while testing (not caused by this; same on the step 1 build): with no pads 5-8 in the headless race,
     racers 5-8 log "has no pad; it races as a CPU" but stay on the grid (progress 0.97 after 80 s). Fixed since
-    in 9b84f00.
+    in 6b9ce87.
 - **Step 6 and the rest of step 2 (Dec 3, 2026, afternoon).** Built with ninja in `native-build` (PGO), once
   without and once with the change, and both raced headless as above; every trace line the two runs share
   matched, in both the default run and the run without `MKW_EIGHT_VIEW_PADS_CPU`. (That second run now gets

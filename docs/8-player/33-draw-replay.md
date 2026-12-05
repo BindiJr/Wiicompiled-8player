@@ -249,7 +249,7 @@ The memo was exact but unproven as a speed-up, so it was **removed again** (ther
 
 ## Game-thread profile on the current build (Dec 4, 2026, afternoon)
 
-`MKW_PERF_SAMPLE=1`, 8 screens at 60 fps, Luigi Circuit, two 30 s windows, build of `59f27f4` plus other sessions' uncommitted work. The sampler inflates everything (busy 10.4-12.5 ms in these runs), so read the shares, not the absolute values.
+`MKW_PERF_SAMPLE=1`, 8 screens at 60 fps, Luigi Circuit, two 30 s windows, build of `81d85a7` plus other sessions' uncommitted work. The sampler inflates everything (busy 10.4-12.5 ms in these runs), so read the shares, not the absolute values.
 
 - **Same ranking as [17](17-performance.md) and [25](25-performance-roadmap.md), and still flat.** Per frame, inclusive: all drawing ~8.4 ms (opaque models 4.1, of which `DrawResMdlDirectly` 3.5 and `LoadMaterial` 1.65; translucent 1.55, of which particles 1.0; HUD 1.05), race and scene calc 3.35, per-screen visibility and view update (`ScnMgr::UpdateScnRoot`) 1.0, sound about 1.3. No function other than the two below holds more than 0.3 ms of its own time.
 - **New lead: the two texture-matrix loaders of the replacement material variant** (USA `0x800637D0` and `0x80063620`, called from `0x80064F30`) are the two largest self-time entries on the game thread: about 0.6 and 0.4 ms per frame inclusive, 1.0 ms together. `MKW_PERF_SAMPLE_FOCUS` splits them by direct callee: one unnamed runtime helper (`exe+0x79570` in that build) takes 38% of the first and 73% of the second, **about 0.5 ms per frame**; their own code is 0.16 and 0.06 ms.

@@ -455,7 +455,9 @@ Compress-Zip $payloadRoot $payloadZip @(
     'Toolkit','BuildWorkspace','host','licenses','payload-manifest.json','payload-inventory.json')
 
 Write-Host '[6/6] Producing the single-file setup executable...'
-$outputSetup = Join-Path $outputRoot 'WiiCompiled-Setup.exe'
+# The 8-player fork's own file name, so a download can't be mistaken for (or replace) upstream's setup.
+# Inside the payload and the installation the host keeps its contract name, WiiCompiled-Setup.exe.
+$outputSetup = Join-Path $outputRoot 'WiiCompiled8P-Setup.exe'
 Copy-Item $setupHost $outputSetup -Force
 $outputStream = [IO.File]::Open($outputSetup, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::None)
 try {

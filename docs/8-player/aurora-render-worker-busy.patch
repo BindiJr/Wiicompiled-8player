@@ -1,3 +1,5 @@
+Committed to the aurora fork (wiicompiled-8player 3d732c9, Dec 4, 2026): kept for history, do not apply again.
+
 Busy-time counter for aurora's render worker, read by MKW_PERF_STATS=2 (runtime/src/perf_stats.cpp,
 docs/8-player/07-profiling.md). Apply inside aurora-main, like aurora-buffer-sizes.patch. The runtime
 links against aurora_get_render_worker_busy_ns, so the runtime does not build without this patch.

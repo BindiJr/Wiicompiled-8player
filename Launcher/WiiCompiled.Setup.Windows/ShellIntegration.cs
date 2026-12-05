@@ -1,10 +1,11 @@
 using Microsoft.Win32;
+using WiiCompiled.Setup.Common;
 
 namespace WiiCompiled.Setup.Windows;
 
 internal static class ShellIntegration
 {
-    private const string ShortcutFileName = "wiicompiled (base) (beta).lnk";
+    private const string ShortcutFileName = ProductIdentity.ShortcutFileName;
 
     public static void RegisterUninstaller(string installDirectory, bool retroInstalled)
     {
@@ -13,7 +14,8 @@ internal static class ShellIntegration
         var cli = Path.Combine(installDirectory, ProductInfo.SetupCopyName);
         key.SetValue("DisplayName", ProductInfo.Name);
         key.SetValue("DisplayVersion", ProductInfo.Version);
-        key.SetValue("Publisher", "WiiCompiled");
+        key.SetValue("Publisher", ProductInfo.Name);
+        key.SetValue("URLInfoAbout", ProductIdentity.ReleasesUrl);
         key.SetValue("InstallLocation", installDirectory);
         key.SetValue("DisplayIcon", cli);
         key.SetValue("UninstallString", $"\"{cli}\" --uninstall --install-dir \"{installDirectory}\"");
@@ -21,7 +23,7 @@ internal static class ShellIntegration
         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         key.SetValue("EstimatedSize", EstimateSizeKb(installDirectory), RegistryValueKind.DWord);
-        key.SetValue("Comments", retroInstalled ? "Includes the Retro Rewind profile" : "WiiCompiled");
+        key.SetValue("Comments", retroInstalled ? "Includes the Retro Rewind profile" : "8-player split-screen Mario Kart Wii");
     }
 
     public static void UnregisterUninstaller() =>
@@ -41,7 +43,7 @@ internal static class ShellIntegration
             shortcut.Arguments = "--launch-base";
             shortcut.WorkingDirectory = installDirectory;
             shortcut.IconLocation = cli + ",0";
-            shortcut.Description = "Play Mario Kart Wii (base game)";
+            shortcut.Description = "Play Mario Kart Wii with up to 8 players (" + ProductInfo.Name + ")";
             shortcut.Save();
         }
     }

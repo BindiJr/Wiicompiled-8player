@@ -9,7 +9,7 @@ internal static class UninstallService
     public static void StartWorker(string installDirectory, bool quiet = false)
     {
         var source = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the uninstaller.");
-        var temporary = Path.Combine(Path.GetTempPath(), $"WiiCompiled-Uninstall-{Guid.NewGuid():N}.exe");
+        var temporary = Path.Combine(Path.GetTempPath(), $"WiiCompiled8P-Uninstall-{Guid.NewGuid():N}.exe");
         File.Copy(source, temporary, overwrite: true);
         var info = new ProcessStartInfo
         {
@@ -88,7 +88,7 @@ internal static class UninstallService
         }
 
         if (!quiet)
-            Console.Out.WriteLine("WiiCompiled was removed from this computer.");
+            Console.Out.WriteLine($"{ProductInfo.Name} was removed from this computer.");
         return 0;
     }
 
