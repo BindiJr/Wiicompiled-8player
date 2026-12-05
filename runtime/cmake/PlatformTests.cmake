@@ -156,6 +156,7 @@ if(TARGET gx_fifo_tests)
     target_sources(gx_fifo_tests PRIVATE
         "${MKW_TEST_RUNTIME_DIR}/tests/gx_fifo_invalidation_tests.cpp"
         "${MKW_TEST_RUNTIME_DIR}/tests/gx_direct_draw_tests.cpp"
+        "${MKW_TEST_RUNTIME_DIR}/tests/gx_runtime_test_stubs.cpp"
         "${MKW_TEST_RUNTIME_DIR}/src/hle/gx/gx_fifo.cpp")
     target_include_directories(gx_fifo_tests PRIVATE
         "${MKW_AURORA_DIR}/tests" "${MKW_TEST_RUNTIME_DIR}/include"
@@ -181,13 +182,13 @@ if(TARGET gx_fifo_tests)
 
     add_executable(mkw_gx_texture_binding_tests
         "${MKW_TEST_RUNTIME_DIR}/tests/gx_texture_binding_tests.cpp"
-        "${MKW_TEST_RUNTIME_DIR}/tests/gx_vtx_shadow_test_stubs.cpp"
+        "${MKW_TEST_RUNTIME_DIR}/tests/gx_runtime_test_stubs.cpp"
         "${MKW_AURORA_DIR}/tests/gx_test_stubs.cpp"
         ${_mkw_gx_encoder_sources})
     add_executable(mkw_gx_sync_tests
         "${MKW_TEST_RUNTIME_DIR}/tests/gx_worker_tests.cpp"
         "${MKW_TEST_RUNTIME_DIR}/tests/gx_copy_tests.cpp"
-        "${MKW_TEST_RUNTIME_DIR}/tests/gx_vtx_shadow_test_stubs.cpp"
+        "${MKW_TEST_RUNTIME_DIR}/tests/gx_runtime_test_stubs.cpp"
         "${MKW_AURORA_DIR}/tests/gx_test_stubs.cpp"
         ${_mkw_gx_encoder_sources})
     target_compile_definitions(mkw_gx_sync_tests PRIVATE MKW_GX_COPY_TESTING=1)
