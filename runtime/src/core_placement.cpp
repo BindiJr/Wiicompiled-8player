@@ -44,6 +44,8 @@ struct Core {
     DWORD_PTR mask = 0;
     double busy = 0.0; // sum over its logical CPUs, last tick
     DWORD owner = 0;   // thread id placed here, 0 = none
+    int rank = 0;      // Windows' scheduling class: higher = a faster (preferred) core
+    int cache = 0;     // which last-level cache the core shares
 };
 
 struct ThreadInfo {
@@ -56,6 +58,7 @@ struct ThreadInfo {
 };
 
 bool g_log = false;
+bool g_ranked = true; // MKW_CORE_PLACEMENT=flat: the emptiest core, whatever its speed or cache
 DWORD_PTR g_processMask = 0;
 std::vector<Core> g_cores;
 std::unordered_map<DWORD, ThreadInfo> g_threads;
@@ -85,6 +88,31 @@ bool BuildCores() {
         // there is no neighbour to avoid.
         if ((mask & (mask - 1)) == 0 || (mask & g_processMask) != mask) continue;
         g_cores.push_back(Core{mask});
+    }
+    // Speed and cache of each core. Cores of one processor are not equal: Windows ranks them
+    // (the "preferred cores" that reach the highest clock), and on processors with more than one
+    // last-level cache, threads that pass work to each other are faster under the same one.
+    // Looked up by name: the toolchain's headers only declare it for a newer target Windows version
+    // than this build sets. Without it every core keeps rank 0 and cache 0 (the old rule).
+    using CpuSetFn = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+    const auto cpuSets = reinterpret_cast<CpuSetFn>(reinterpret_cast<void*>(
+        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetSystemCpuSetInformation")));
+    ULONG setLen = 0;
+    if (cpuSets != nullptr) cpuSets(nullptr, 0, &setLen, ::GetCurrentProcess(), 0);
+    std::vector<uint8_t> setBuf(setLen);
+    if (setLen != 0 && cpuSets(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(setBuf.data()), setLen, &setLen,
+                               ::GetCurrentProcess(), 0)) {
+        for (ULONG off = 0; off < setLen;) {
+            auto* e = reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(setBuf.data() + off);
+            off += e->Size;
+            if (e->Type != CpuSetInformation || e->CpuSet.Group != 0 || e->CpuSet.LogicalProcessorIndex >= 64) continue;
+            const DWORD_PTR bit = DWORD_PTR{1} << e->CpuSet.LogicalProcessorIndex;
+            for (Core& c : g_cores) {
+                if ((c.mask & bit) == 0) continue;
+                c.rank = (std::max)(c.rank, static_cast<int>(e->CpuSet.SchedulingClass));
+                c.cache = e->CpuSet.LastLevelCacheIndex;
+            }
+        }
     }
     return g_cores.size() >= static_cast<size_t>(kMaxHot) + 1;
 }
@@ -134,12 +162,40 @@ void Release(DWORD id, ThreadInfo& t) {
     t.core = -1;
 }
 
-// The emptiest core nobody of ours sits on, or -1 when none counts as free.
+// A core nobody of ours sits on and that counts as free, or -1 when there is none. Among those:
+// one under the same cache as the threads already placed, then the fastest, then the emptiest.
 int FindFreeCore() {
+    int cache = -1;
+    if (g_ranked) {
+        for (const Core& c : g_cores) {
+            if (c.owner != 0) {
+                cache = c.cache;
+                break;
+            }
+        }
+    }
     int best = -1;
     for (int i = 0; i < static_cast<int>(g_cores.size()); ++i) {
-        if (g_cores[i].owner != 0 || g_cores[i].busy >= kIdleCore) continue;
-        if (best < 0 || g_cores[i].busy < g_cores[best].busy) best = i;
+        const Core& c = g_cores[i];
+        if (c.owner != 0 || c.busy >= kIdleCore) continue;
+        if (best < 0) {
+            best = i;
+            continue;
+        }
+        const Core& b = g_cores[best];
+        if (g_ranked) {
+            const bool cSame = cache >= 0 && c.cache == cache;
+            const bool bSame = cache >= 0 && b.cache == cache;
+            if (cSame != bSame) {
+                if (cSame) best = i;
+                continue;
+            }
+            if (c.rank != b.rank) {
+                if (c.rank > b.rank) best = i;
+                continue;
+            }
+        }
+        if (c.busy < b.busy) best = i;
     }
     return best;
 }
@@ -244,13 +300,21 @@ void Watch() {
 void StartCorePlacement() {
     const char* s = std::getenv("MKW_CORE_PLACEMENT");
     if (s != nullptr && std::strcmp(s, "0") == 0) return;
-    g_log = s != nullptr && std::strcmp(s, "log") == 0;
+    g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0);
+    g_ranked = !(s != nullptr && (std::strcmp(s, "flat") == 0 || std::strcmp(s, "flatlog") == 0));
     if (!BuildCores()) {
         RT_LOGF(RT_TAG_RUNTIME, "core placement: off (needs %d or more hyper-threaded cores in one group)\n",
                 kMaxHot + 1);
         return;
     }
-    RT_LOGF(RT_TAG_RUNTIME, "core placement: on, %zu cores\n", g_cores.size());
+    RT_LOGF(RT_TAG_RUNTIME, "core placement: on, %zu cores%s\n", g_cores.size(),
+            g_ranked ? "" : " (flat: emptiest core first)");
+    if (g_log) {
+        for (const Core& c : g_cores) {
+            RT_LOGF(RT_TAG_RUNTIME, "core placement: core mask 0x%llx rank %d cache %d\n",
+                    static_cast<unsigned long long>(c.mask), c.rank, c.cache);
+        }
+    }
     std::thread(Watch).detach();
 }
 
