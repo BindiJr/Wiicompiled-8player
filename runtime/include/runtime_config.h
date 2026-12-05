@@ -109,7 +109,7 @@ struct RuntimeUserConfig {
     // Per-port overrides of controllerButtons ("a_1" .. "right_4", the suffix is port + 1).
     // A port falls back to the shared controllerButtons entry while its override is unset, so
     // configs written before per-port bindings keep applying to every port unchanged.
-    std::array<std::array<std::optional<std::string>, 12>, 4> controllerPortButtons;
+    std::array<std::array<std::optional<std::string>, 12>, 8> controllerPortButtons; // players 1-8 (kControllerPortCount)
     std::optional<bool> rumbleEnabled;
     // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
     std::optional<bool> motionTrick;
@@ -456,7 +456,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
             // name contains an underscore, so the last underscore always splits off the port.
             const auto split = key.find_last_of('_');
             if (split == std::string::npos || split == 0 || split + 2 != key.size() ||
-                key[split + 1] < '1' || key[split + 1] > '4' || !value.is_string()) {
+                key[split + 1] < '1' || key[split + 1] > '8' || !value.is_string()) {
                 continue;
             }
             const std::string button(key.substr(0, split));
@@ -824,9 +824,10 @@ inline bool SetControllerButton(size_t index, std::string value) {
     return WriteSetting("controller", kControllerButtonKeys[index], FormatString(value));
 }
 
-// Per-port bindings are stored as "[controller] <key>_<port + 1>" (a_1 .. right_4). The shared
-// [controller] bindings remain the fallback for ports that were never rebound individually.
-inline constexpr size_t kControllerPortCount = 4;
+// Per-player bindings are stored as "[controller] <key>_<player>" (a_1 .. right_8: ports 1-4, then
+// players 5-8, aurora's player slots 5-8). The shared [controller] bindings remain the fallback for
+// players that were never rebound individually.
+inline constexpr size_t kControllerPortCount = 8;
 
 inline std::string PortControllerButtonKey(uint32_t port, size_t index) {
     if (port >= kControllerPortCount || index >= kControllerButtonKeys.size()) {

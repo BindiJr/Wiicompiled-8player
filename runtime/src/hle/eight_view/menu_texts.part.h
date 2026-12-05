@@ -253,13 +253,10 @@ void PressOrderJoin() {
             --g_connect.portHeld[p];
         }
     }
-    const uint32_t count = std::min<uint32_t>(PAD_HLE_TestPadsActive() ? 8u : PADCount(),
-                                              static_cast<uint32_t>(g_connect.controllerA.size()));
+    // A presses as EightViewPads tracks them (by controller, so a hot-plug's reshuffle isn't a press).
+    const uint32_t count = PAD_HLE_TestPadsActive() ? 8u : PADCount();
     for (uint32_t c = 0; c < count; ++c) {
-        const bool a = PAD_HLE_ControllerAHeld(c);
-        const bool pressed = a && !g_connect.controllerA[c];
-        g_connect.controllerA[c] = a;
-        if (!pressed) {
+        if (!EightViewPads::PressedA(c)) {
             continue;
         }
         int32_t port = -1;
@@ -328,7 +325,6 @@ void PressOrderJoin() {
 // started. Called after each SectionPad::Update (boot_race.cpp, through eight_view_picks.cpp).
 void EightViewMenuTitlePress() {
     constexpr uint32_t kPageIdTitle = 0x57;
-    static std::array<bool, 32> s_a{};
     static bool s_onTitle = false;
     static uint32_t s_wait = 0; // updates left for the game to take a moved controller's press
     if (PAD_HLE_TestPadsActive()) {
@@ -348,11 +344,9 @@ void EightViewMenuTitlePress() {
     if (s_wait > 0) {
         --s_wait;
     }
-    const uint32_t count = std::min<uint32_t>(PADCount(), static_cast<uint32_t>(s_a.size()));
-    for (uint32_t c = 0; c < count; ++c) {
-        const bool a = PAD_HLE_ControllerAHeld(c);
-        const bool pressed = a && !s_a[c] && !entered; // (A already down as the title came up: not a press)
-        s_a[c] = a;
+    for (uint32_t c = 0; c < PADCount(); ++c) {
+        // (A already down as the title came up: not a press)
+        const bool pressed = EightViewPads::PressedA(c) && !entered;
         if (!pressed || s_wait > 0) {
             continue;
         }
@@ -395,7 +389,8 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
         PADStatus status{};
-        const bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
+        PAD_HLE_ExtraStatus(i, &status);
+        const bool there = EightViewPads::Present(i); // the one "pad present" rule (eight_view_pads.h)
         const bool a = there && (status.button & PAD_BUTTON_A) != 0;
         const uint32_t box = g_connect.box[i];
         // A joined player whose pad goes away keeps their place: the game's reconnect window waits for
@@ -409,7 +404,7 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
         }
         // As for players 1-4, a box stays empty until its player has pressed A: only then does it
         // show the controller (and its grid icon).
-        const uint32_t shown = g_connect.joined[i] ? ExtraPadControllerId(i) : 0u;
+        const uint32_t shown = g_connect.joined[i] ? EightViewPads::ControllerId(i) : 0u;
         if (there != g_connect.there[i] || Memory::Read32(box + 376) != shown) {
             g_connect.there[i] = there;
             ctx->gpr[3] = box;
