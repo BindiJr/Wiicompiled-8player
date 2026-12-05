@@ -25,7 +25,7 @@ struct Binding {
 };
 
 std::mutex g_mutex;
-std::array<std::array<Binding, kControls.size()>, PAD_CHANMAX> g_bindings;
+std::array<std::array<Binding, kControls.size()>, PAD_MAX_CONTROLLERS> g_bindings;
 bool g_anyBound = false;
 bool g_inputBlocked = false;
 
@@ -156,7 +156,7 @@ bool InputBlocked() noexcept {
 
 void Reload() noexcept {
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (uint32_t port = 0; port < PAD_CHANMAX; ++port) {
+    for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         for (size_t control = 0; control < kControls.size(); ++control) {
             Binding& binding = g_bindings[port][control];
             binding = Binding{};
@@ -181,7 +181,7 @@ void Apply(PADStatus* statuses) noexcept {
         return;
     }
     const bool blocked = g_inputBlocked;
-    for (uint32_t port = 0; port < PAD_CHANMAX; ++port) {
+    for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         if (statuses[port].err != PAD_ERR_NONE) {
             continue;
         }
@@ -216,7 +216,7 @@ void Apply(PADStatus* statuses) noexcept {
 }
 
 std::string GetExpression(uint32_t port, size_t control) noexcept {
-    if (port >= PAD_CHANMAX || control >= kControls.size()) {
+    if (port >= PAD_MAX_CONTROLLERS || control >= kControls.size()) {
         return {};
     }
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -224,7 +224,7 @@ std::string GetExpression(uint32_t port, size_t control) noexcept {
 }
 
 bool SetExpression(uint32_t port, size_t control, const std::string& text, std::string& error) noexcept {
-    if (port >= PAD_CHANMAX || control >= kControls.size()) {
+    if (port >= PAD_MAX_CONTROLLERS || control >= kControls.size()) {
         error = "invalid control";
         return false;
     }
@@ -245,7 +245,7 @@ bool SetExpression(uint32_t port, size_t control, const std::string& text, std::
 }
 
 bool IsActive(uint32_t port, size_t control) noexcept {
-    if (port >= PAD_CHANMAX || control >= kControls.size()) {
+    if (port >= PAD_MAX_CONTROLLERS || control >= kControls.size()) {
         return false;
     }
     std::lock_guard<std::mutex> lock(g_mutex);

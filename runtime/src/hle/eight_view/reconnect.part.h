@@ -180,7 +180,7 @@ uint32_t PatchIndicatorFont(CpuContext* ctx, uint32_t file) {
 
 // The reconnect screen of an 8-player race: the page sets its icon through PadControl::SetPadID ->
 // UpdateFromParams -> LayoutUIControl::SetMessage(window, 9502), when it opens and when the pad is
-// back. The game draws the icon itself from the slot (see ExtraPadControllerId), so all this does is
+// back. The game draws the icon itself from the slot (see EightViewPads::ControllerId), so all this does is
 // make the grids in the window's font the first time (LayoutUIControl_SetMessage below). (The window
 // keeps its message and formats it at each draw, and string arguments are drawn in the main font, so
 // the icon can't be swapped as text.) Pages::RecognizePad holds the SectionPad slot it asks for
@@ -509,7 +509,8 @@ extern "C" void RaceHUD_BeforeControlUpdate_80856cec(CpuContext* ctx) {
     if (!g_state.active || g_hudPage == 0 || page != g_hudPage) {
         return;
     }
-    const bool slotFree = g_slotPad < 0 || !g_extraPads[static_cast<size_t>(g_slotPad)].disconnected;
+    const bool slotFree = !RaceSlotPadDisconnected() &&
+                          EightViewPads::SlotOwner() != EightViewPads::SlotUser::Menu;
     const bool asPlayer5 = slotFree && g_extraPausePad >= 0;
     if (asPlayer5) { // before OnPause: the pause page may activate (RaceMenu_OnActivate) within it
         g_pauseSlotPad = g_extraPausePad;

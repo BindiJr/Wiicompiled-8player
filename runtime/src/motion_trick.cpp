@@ -49,7 +49,7 @@ std::atomic<bool> g_enabled{RuntimeConfigFile::MotionTrickEnabled(false)};
 std::atomic<int> g_sensitivity{RuntimeConfigFile::MotionTrickSensitivity(kDefaultSensitivity)};
 
 std::mutex g_mutex;
-std::array<PortState, PAD_CHANMAX> g_ports;
+std::array<PortState, PAD_MAX_CONTROLLERS> g_ports;
 
 // A keyboard player keeps their controller assigned, but aurora ignores it.
 SDL_Gamepad* GamepadForPort(uint32_t port) {
@@ -183,7 +183,7 @@ void Apply(PADStatus* statuses) noexcept {
     const uint64_t now = NowUs();
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (uint32_t port = 0; port < PAD_CHANMAX; ++port) {
+    for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         SDL_Gamepad* gamepad =
             enabled && statuses[port].err == PAD_ERR_NONE ? GamepadForPort(port) : nullptr;
         Attach(port, gamepad);
@@ -217,7 +217,7 @@ void Apply(PADStatus* statuses) noexcept {
 }
 
 PortStatus Status(uint32_t port) noexcept {
-    if (port >= PAD_CHANMAX) {
+    if (port >= PAD_MAX_CONTROLLERS) {
         return {};
     }
     std::lock_guard<std::mutex> lock(g_mutex);

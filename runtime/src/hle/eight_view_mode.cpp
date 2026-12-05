@@ -8,6 +8,7 @@
 // players; see the docs for the evidence behind each one, and 09-audit.md for what is still open.
 
 #include "abi_bridge.h"
+#include "eight_view_pads.h"
 #include "eight_view_tv_board.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
