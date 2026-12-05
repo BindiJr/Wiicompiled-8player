@@ -13,6 +13,36 @@
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
 
+// After the race scene's exit (Deactivate clears g_state), the end-of-VS standings and victory
+// screens still fill result rows: for the hooks below, the last race's state stands in for g_state.
+// Before this, players 5-8's rows were plain CPU rows on those screens (playtest, Dec 4, 2026).
+class ResultsStateScope {
+public:
+    ResultsStateScope() {
+        if (!g_state.active && g_lastRaceState.active) {
+            g_state = g_lastRaceState;
+            g_tvFirst = g_lastRaceTvFirst; // the TV camera's CPU keeps a plain row (5 and 7 players)
+            m_swapped = true;
+            static bool s_logged = false;
+            if (!s_logged) {
+                s_logged = true;
+                RT_LOGF("eight-view", "results rows after the race: players 5-8 from the last race%c", 10);
+            }
+        }
+    }
+    ~ResultsStateScope() {
+        if (m_swapped) {
+            g_state = {};
+            g_tvFirst = 0xFF;
+        }
+    }
+    ResultsStateScope(const ResultsStateScope&) = delete;
+    ResultsStateScope& operator=(const ResultsStateScope&) = delete;
+
+private:
+    bool m_swapped = false;
+};
+
 
 void NoteResultRow(uint32_t row, uint32_t racer) {
     // Team rows are the game's red/blue (animations 5/6): no player colour to repaint.
@@ -58,6 +88,7 @@ void WithTvRacerScreenless(uint32_t racer, Fn&& fn) {
 }
 
 extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
+    const ResultsStateScope resultsState;
     const uint32_t row = ctx->gpr[3];
     const uint32_t racer = ctx->gpr[5];
     if (IsTvRacer(racer)) {
@@ -88,6 +119,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, CtrlRaceResult_Fill_807f5fec, "CtrlRaceRe
 // racer's screen for the VS standings after a race (total points), so its rows get the same
 // treatment as CtrlRaceResult::Fill's.
 extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
+    const ResultsStateScope resultsState;
     const uint32_t row = ctx->gpr[3];
     const uint32_t racer = ctx->gpr[4] & 0xFFu;
     const uint32_t groups = Memory::Read32(row + 0x98);

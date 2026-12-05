@@ -44,6 +44,9 @@ void MarkFatalErrorReported();
 // snapshots a developer can walk offline.
 namespace RuntimeCrash {
 
+// This run's log folder: Logs/<product>_<epochSeconds>_pid<pid>/ (console.log, crash files).
+const std::filesystem::path& RunLogDirectory() noexcept;
+
 // Writes crash_<reason>.txt (and, once per process, the guest memory
 // snapshots) into the current run's log folder. Safe to call from any fatal
 // path; never throws.

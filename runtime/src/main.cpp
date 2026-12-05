@@ -78,6 +78,7 @@
 #include "runtime_log.h"
 #include "runtime_product.h"
 #include "recomp_mod_loader.h"
+#include "problem_report.h"
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include <dolphin/gx/GXAurora.h>
@@ -789,6 +790,17 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     out.flush();
     RT_LOG(RT_TAG_RUNTIME) << "crash artifacts written to "
                            << RuntimeConfigFile::PathToUtf8(runDirectory) << std::endl;
+
+    // A problem report on the desktop too (problem_report.h), once per process: the logs of a crash
+    // on another PC (a TV PC) are then one folder to copy.
+    static std::atomic_bool s_reportWritten{false};
+    if (!s_reportWritten.exchange(true, std::memory_order_acq_rel)) {
+        const auto report = ProblemReport::SaveNow(std::string("crash: ") + std::string(reason));
+        if (!report.empty()) {
+            RT_LOG(RT_TAG_RUNTIME) << "problem report written to " << RuntimeConfigFile::PathToUtf8(report)
+                                   << std::endl;
+        }
+    }
 }
 
 void SetRuntimeExitCodeImpl(int code) {
@@ -863,6 +875,8 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
 }
 
 namespace RuntimeCrash {
+
+const std::filesystem::path& RunLogDirectory() noexcept { return GetRunLogDirectory(); }
 
 void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
                          const uint32_t* missingGuestTarget) noexcept {
