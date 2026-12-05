@@ -37,6 +37,26 @@ void OnEnd();
 // Gather-pipe bytes recorded for the worker (a write of the low `sizeBytes` bytes of `value`,
 // big-endian, or a burst).
 void OnFifoWrite(uint32_t value, uint32_t sizeBytes);
+// The copy's gather-pipe position: whether vertex data (or an XF payload) is being skipped, and how
+// many bytes of it are still expected. Game thread only; meaningful while the copy is valid.
+inline bool g_inPrimitive = false;
+inline uint64_t g_primitiveBytesLeft = 0;
+// OnFifoWrite's commonest case, for the write path to run inline on the game thread: the write is
+// vertex data of the open primitive. Returns false (nothing changed) when OnFifoWrite must run.
+// MKW_GX_VTX_SHADOW_INLINE=0 always returns false.
+bool InlineVertexSkipEnabled();
+inline const bool g_inlineVertexSkip = InlineVertexSkipEnabled();
+inline bool TrySkipVertexWrite(uint32_t sizeBytes) noexcept {
+    const uint32_t count = sizeBytes == 0 || sizeBytes > 4 ? 4u : sizeBytes;
+    if (g_inlineVertexSkip && g_inPrimitive && count <= g_primitiveBytesLeft) {
+        g_primitiveBytesLeft -= count;
+        if (g_primitiveBytesLeft == 0) {
+            g_inPrimitive = false;
+        }
+        return true;
+    }
+    return false;
+}
 void OnFifoBurst(const uint8_t* data, uint32_t sizeBytes);
 // Why the copy was dropped (counted in check mode's log, to see what costs the remaining syncs).
 enum DropReason : int {
