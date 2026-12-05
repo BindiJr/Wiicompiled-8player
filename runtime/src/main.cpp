@@ -1508,6 +1508,8 @@ int RuntimeMain(int argc, char** argv) {
         auroraConfig.allowTextureDumps = auroraConfig.allowTextureReplacements &&
                                          RuntimeConfigFile::TextureDumps(false);
         auroraConfig.vsync = RuntimeConfigFile::Vsync();
+        auroraConfig.msaa = RuntimeConfigFile::Msaa(); // AURORA_MSAA still overrides it (testing)
+        aurora_set_force_texture_anisotropy(RuntimeConfigFile::ForceAnisotropy());
         auroraConfig.desiredBackend = BACKEND_AUTO;
         const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
         ConfigureMkwDynamicAspect(configWidescreen, forceAspect,
