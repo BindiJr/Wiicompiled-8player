@@ -1,5 +1,6 @@
 // gx_init.cpp - GX Initialization and FIFO Management
 #include "gx_internal.h"
+#include "gx_vtx_shadow.h"
 #include "runtime_log.h"
 
 #include <cstdio>

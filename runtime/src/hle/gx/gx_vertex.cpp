@@ -101,7 +101,7 @@ extern "C" void GX__GetVtxDesc_8016d9f0(uint32_t a, uint32_t tp) {
     }
     const bool canTrack = GxWorker::ShouldDefer();
     GxVtxShadow::BeforeSync();
-    GX_SYNC_INLINE();
+    GX_SYNC_INLINE(PerfStats::WaitSite::GXGetVtx);
     const uint32_t attr = CanonicalVtxAttr(a);
     if (attr < GX_VA_MAX_ATTR && attr != GX_VA_NULL) {
         type = g_hleGxState.vtxDesc[attr];
@@ -117,7 +117,7 @@ extern "C" void GX__GetVtxDescv_8016dba4(uint32_t la) {
     if (!la) {
         return;
     }
-    GX_SYNC_INLINE();
+    GX_SYNC_INLINE(PerfStats::WaitSite::GXGetVtx);
 
     uint32_t p = la;
     for (uint32_t a = GX_VA_PNMTXIDX; a <= GX_VA_TEX7; ++a) {
@@ -184,7 +184,7 @@ extern "C" void GX__GetVtxAttrFmt_8016e04c(uint32_t vf, uint32_t a, uint32_t cp,
     std::optional<GxWorker::InlineScope> inlineScope;
     if (!fromCopy) {
         GxVtxShadow::BeforeSync();
-        inlineScope.emplace();
+        inlineScope.emplace(PerfStats::WaitSite::GXGetVtx);
         const uint32_t attr = CanonicalVtxAttr(a);
         if (vf < 8 && attr < GX_VA_MAX_ATTR && attr != GX_VA_NULL) {
             fmt = g_hleGxState.vtxAttrFmt[vf][attr];
@@ -207,7 +207,7 @@ extern "C" void GX__GetVtxAttrFmtv_8016e2b8(uint32_t vf, uint32_t la) {
     if (!la) {
         return;
     }
-    GX_SYNC_INLINE();
+    GX_SYNC_INLINE(PerfStats::WaitSite::GXGetVtx);
 
     uint32_t p = la;
     for (uint32_t a = GX_VA_POS; a <= GX_VA_TEX7; ++a) {

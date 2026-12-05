@@ -255,7 +255,10 @@ void LiveBytesStillInvalidateRetainedRecords() {
     Require(!probe(untrackedAddress, bytes.size(), layout), "untracked writes bypassed digest validation");
 }
 
-void RawProbeAndScanUseTheSameCapture() {
+// The 8-player fork keeps hashing source records by default (MKW_GX_DL_DIGEST=generation opts in), so
+// this upstream test exercises the generation mode explicitly.
+void SourceRecordsSkipTheDigestUntilAWriteNotification() {
+    constexpr auto kSkipByGeneration = GxDisplayListScanCache::kDigestGeneration;
     constexpr uint32_t address = 0x80020000;
     constexpr uint64_t layout = 0x12345678;
     constexpr std::array<uint8_t, 4> original{0x90, 0, 1, 7};
@@ -266,7 +269,7 @@ void RawProbeAndScanUseTheSameCapture() {
     Cache cache{2, 32};
     {
         DisplayListBytes bytes{guest.data(), size};
-        Require(!Probe(cache, bytes, address, size, layout, generation), "empty cache hit");
+        Require(!Probe(cache, bytes, address, size, layout, generation, kSkipByGeneration), "empty cache hit");
         const auto* scanned = bytes.Data();
         guest.back() = 42;
         Record record{};
@@ -282,21 +285,45 @@ void RawProbeAndScanUseTheSameCapture() {
         Require(cache.Insert(key, std::move(record), size), "raw validation setup failed");
     }
     {
+        // No notification since the record was validated: its owned copy is submitted as is.
         DisplayListBytes bytes{guest.data(), size};
-        Require(!Probe(cache, bytes, address, size, layout, generation),
-                "unchanged generation bypassed raw-byte validation");
+        const auto* hit = Probe(cache, bytes, address, size, layout, generation, kSkipByGeneration);
+        Require(hit != nullptr && hit->stream[3] == 7, "unchanged generation re-validated a source record");
+    }
+    GxGuestWrite::NotifyWrite(address, size);
+    const auto bumped = GxGuestWrite::GenerationForRange(address, size);
+    Require(bumped != generation, "write notification did not bump the generation");
+    {
+        DisplayListBytes bytes{guest.data(), size};
+        Require(!Probe(cache, bytes, address, size, layout, bumped, kSkipByGeneration),
+                "bumped generation reused a source record over changed bytes");
         const auto* rescanned = bytes.Data();
         guest.back() = 7;
         Require(rescanned[3] == 42 && bytes.Digest() != cache.Find(key)->contentDigest,
                 "stale-hit scan did not retain the probed bytes");
+        Require(cache.Find(key)->writeGeneration == generation, "rejected probe refreshed the generation");
     }
     {
         DisplayListBytes bytes{guest.data(), size};
-        const auto* hit = Probe(cache, bytes, address, size, layout, generation);
-        Require(hit != nullptr, "unchanged raw bytes missed");
+        const auto* hit = Probe(cache, bytes, address, size, layout, bumped, kSkipByGeneration);
+        Require(hit != nullptr && hit->writeGeneration == bumped, "unchanged raw bytes missed after a write");
         guest.back() = 42;
         Require(hit->stream[3] == 7, "raw hit submitted bytes different from the probe");
     }
+    {
+        // Validated at the new generation, the record skips the digest again.
+        DisplayListBytes bytes{guest.data(), size};
+        Require(Probe(cache, bytes, address, size, layout, bumped, kSkipByGeneration) != nullptr,
+                "revalidated source record did not skip the digest");
+    }
+    Record untracked = *cache.Find(key);
+    untracked.listAddr = 0xF0000000;
+    untracked.writeGeneration = GxGuestWrite::kUntracked;
+    Require(cache.Insert(MakeIdentityKey(0xF0000000, size, layout), std::move(untracked), size),
+            "untracked source setup failed");
+    DisplayListBytes bytes{guest.data(), size};
+    Require(!Probe(cache, bytes, 0xF0000000, size, layout, GxGuestWrite::kUntracked, kSkipByGeneration),
+            "untracked source record skipped its digest");
 }
 
 struct LegacyCache {
@@ -390,7 +417,7 @@ int main(int argc, char** argv) {
             BoundedRejectionsMakeProgress();
             ClearAndPointerLifetime();
             LiveBytesStillInvalidateRetainedRecords();
-            RawProbeAndScanUseTheSameCapture();
+            SourceRecordsSkipTheDigestUntilAWriteNotification();
             std::cout << "display-list scan cache tests passed\n";
         }
         return 0;

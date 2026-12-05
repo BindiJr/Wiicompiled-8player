@@ -459,6 +459,27 @@ extern "C" uint32_t PPC_Mftbu()
     return static_cast<uint32_t>(GetTimeBase() >> 32);
 }
 
+extern "C" uint64_t PPC_ReadTimeBase()
+{
+    TimebaseTraceHost(__builtin_return_address(0));
+    uint64_t hi = 0;
+    if (DeterministicClockRead(hi)) {
+        // Inside a deterministic-clock scope, step the clock exactly as the SDK's mftbu/mftb/mftbu
+        // read did before this single-read helper existed, so seeded results stay the same.
+        for (;;) {
+            uint64_t lo = 0;
+            uint64_t hi2 = 0;
+            DeterministicClockRead(lo);
+            DeterministicClockRead(hi2);
+            if ((hi >> 32) == (hi2 >> 32)) {
+                return (hi & 0xFFFFFFFF00000000ull) | (lo & 0xFFFFFFFFull);
+            }
+            DeterministicClockRead(hi);
+        }
+    }
+    return GetTimeBase();
+}
+
 extern "C" uint32_t OSSystemCall()
 {
     return 0;
