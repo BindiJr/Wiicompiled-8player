@@ -292,7 +292,13 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
 
     if (spectatorPass) {
         {
+            // Cameras 4.. for screens 4.., and only as many as there are: with 6 screens a count of 4
+            // here read cameras 6-7, past the end of the camera list (a heap block header, 0x55440002,
+            // in a 6-screen battle; docs/8-player/38-race-screen-table.md, section 5). Slots past
+            // screens - 4 keep the first pass's values, and every reader stops at the real screens.
             const mkw::ScopedGuestWrite<uint32_t> shifted(cameraList.Array(), cameras + 4 * 4);
+            const mkw::ScopedGuestWrite<uint32_t> extraScreens(mkw::GlobalScreenCount(),
+                                                               std::min<uint32_t>(g_state.screens - 4, 4));
             MKW_GUEST_NEXT(80787774)(ctx);
         }
         const uint32_t pool = clipMgr.Pool().Get();
