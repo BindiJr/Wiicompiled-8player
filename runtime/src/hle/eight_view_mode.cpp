@@ -124,6 +124,10 @@ struct State {
     uint32_t spectatedCount = 0;
 };
 State g_state;
+// The last race's state, kept from the race scene's exit until the next race starts: the screens
+// after a race (the end-of-VS standings and victory screens) fill their rows after Deactivate, and
+// players 5-8's rows need it there (results_music.part.h, ResultsStateScope).
+State g_lastRaceState;
 
 bool RaceSetting(bool& kept, bool now) {
     if (!g_state.active) {

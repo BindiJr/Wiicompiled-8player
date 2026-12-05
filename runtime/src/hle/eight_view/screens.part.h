@@ -61,6 +61,7 @@ float ColumnPan(uint32_t screen) {
 
 // The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
 uint32_t g_tvFirst = 0xFF;
+uint32_t g_lastRaceTvFirst = 0xFF; // g_tvFirst of the race kept in g_lastRaceState
 bool IsTvScreen(uint32_t screen) { return g_state.active && screen >= g_tvFirst && screen < g_state.screens; }
 // Whether a spectated racer (index into g_state.spectated) is on a TV screen.
 bool IsTvIndex(uint32_t i) { return IsTvScreen(g_state.nativeScreens + i); }
@@ -116,6 +117,10 @@ void Deactivate(const char* why) {
     RestoreRacerTypes();
     ClearExtraPads();
     if (!g_state.active) {
+        if (std::strcmp(why, "race scene exit") != 0) {
+            g_lastRaceState = {};
+            g_lastRaceTvFirst = 0xFF;
+        }
         return;
     }
     const uint32_t scenario = RaceScenario();
@@ -126,6 +131,9 @@ void Deactivate(const char* why) {
             race.Player(g_state.spectated[i]).Screen().Set(-1);
         }
     }
+    // Kept for the screens after the race (see g_lastRaceState), dropped when the next race starts.
+    g_lastRaceState = std::strcmp(why, "race scene exit") == 0 ? g_state : State{};
+    g_lastRaceTvFirst = g_lastRaceState.active ? g_tvFirst : 0xFF; // its TV screens stay plain CPU rows
     g_state = {};
     g_tvFirst = 0xFF;
     ClearHudControls();

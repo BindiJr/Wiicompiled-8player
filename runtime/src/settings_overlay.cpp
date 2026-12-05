@@ -8,6 +8,7 @@
 #include "motion_trick.h"
 #include "game_graphics_options.h"
 #include "music_attenuation.h"
+#include "problem_report.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "runtime_product.h"
@@ -1791,6 +1792,25 @@ void DrawGraphicsSettings() {
     ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
 }
 
+// The problem report's progress and result (problem_report.h), bottom left, for 8 seconds.
+void DrawProblemReportNotice() {
+    const std::string status = ProblemReport::LastStatus();
+    if (status.empty() || ProblemReport::SecondsSinceStatus() > 8.0) {
+        return;
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(10.0f, io.DisplaySize.y - 10.0f), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.7f);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("Problem report", nullptr, kFlags)) {
+        ImGui::TextUnformatted(status.c_str());
+    }
+    ImGui::End();
+}
+
 void DrawFpsOverlay() {
     AuroraPresentTiming presentTiming{};
     aurora_get_present_timing(&presentTiming);
@@ -2052,6 +2072,9 @@ void DrawTopBar() {
         ImGui::EndMenu();
     }
 
+    if (ImGui::MenuItem("Report problem (F8)")) {
+        ProblemReport::RequestAsync("F10 menu");
+    }
     const ImGuiStyle& style = ImGui::GetStyle();
     const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
     const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
@@ -2183,6 +2206,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         }
         if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F9)) {
             EightViewRequestEndRace(); // test switch MKW_TEST_END_RACE only
+        }
+        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F8)) {
+            ProblemReport::RequestAsync("F8");
         }
         if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
             SetTopBarVisible(!g_topBarVisible);
@@ -2404,6 +2430,7 @@ void Draw() noexcept {
     }
     DrawTvBoard();
     DrawFpsOverlay();
+    DrawProblemReportNotice();
     DrawTopBar();
     DrawExitPrompt();
     DrawRestartPrompt();
