@@ -8,6 +8,7 @@
 #include "memory.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
+#include "update_notice.h"
 
 #include <algorithm>
 #include <array>
@@ -458,6 +459,7 @@ extern "C" void RaceScene_OnCalc_80554e6c(CpuContext* ctx) {
     }
     UpdateAutoFrameRate(ctx);
     FrameCaptureRaceStep();
+    UpdateNotice::NoteRaceTick(); // the update toast waits for the menus
     if (!log) {
         return;
     }

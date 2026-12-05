@@ -15,6 +15,7 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "runtime_product.h"
+#include "update_notice.h"
 #include "wiimote_host.h"
 #include "hle/eight_view_tv_board.h"
 
@@ -2406,6 +2407,7 @@ void DrawTopBar() {
         ImGui::EndMenu();
     }
 
+    UpdateNotice::DrawMenuItem();
     if (ImGui::MenuItem("Report problem (F8)")) {
         ProblemReport::RequestAsync("F10 menu");
     }
@@ -2771,6 +2773,7 @@ void Draw() noexcept {
     DrawTvBoard();
     DrawFpsOverlay();
     DrawProblemReportNotice();
+    UpdateNotice::DrawToast(!StartupScreenVisible());
     DrawTopBar();
     DrawExitPrompt();
     DrawRestartPrompt();

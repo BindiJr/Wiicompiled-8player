@@ -13,8 +13,8 @@ internal static class GameLaunchService
         PortableInstallHealing.HealMovedInstall(installation,
             new DelegatingInstallReporter(Console.Error.WriteLine));
         EnsureProductIsCurrent(installation, profile);
-        UpdateCheck.OfferIfNewer(Path.GetDirectoryName(installation.ConfigPath)!);
-        return Task.FromResult(LaunchInstalledProduct(installation, profile));
+        var newerVersion = UpdateCheck.NewerReleaseVersion();
+        return Task.FromResult(LaunchInstalledProduct(installation, profile, newerVersion));
     }
 
     private static void EnsureProductIsCurrent(Installation installation, BuildProfile profile)
@@ -42,7 +42,7 @@ internal static class GameLaunchService
         return installation.CheckRetroRewind(toolkitFingerprint, canonical, canonicalError);
     }
 
-    private static int LaunchInstalledProduct(Installation installation, BuildProfile profile)
+    private static int LaunchInstalledProduct(Installation installation, BuildProfile profile, string? newerVersion)
     {
         var runtimeRoot = profile == BuildProfile.Base ? installation.BaseDirectory : installation.RetroDirectory;
         var runtime = profile == BuildProfile.Base ? installation.BaseExecutable : installation.RetroExecutable;
@@ -57,6 +57,13 @@ internal static class GameLaunchService
             WorkingDirectory = runtimeRoot,
             UseShellExecute = false
         };
+        // The game shows the update in its own UI (runtime/src/update_notice.cpp); only a game this
+        // launcher started gets these, so a dev build sharing the data folder never shows it.
+        if (newerVersion is not null)
+        {
+            info.Environment[UpdateCheck.VersionVariable] = newerVersion;
+            info.Environment[UpdateCheck.UrlVariable] = ProductIdentity.ReleasesUrl + "/latest";
+        }
         using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start the recomp.");
         process.WaitForExit();
         return process.ExitCode;

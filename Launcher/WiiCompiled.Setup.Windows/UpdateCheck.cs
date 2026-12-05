@@ -1,52 +1,37 @@
-using System.Diagnostics;
 using System.Net.Http.Headers;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace WiiCompiled.Setup.Windows;
 
 /// <summary>
-/// Before the game starts from the shortcut, asks GitHub for the newest release of this product and, if
-/// it is newer than the installed setup, offers to open its download page. Never downloads or installs
-/// anything itself, and never delays the game by more than a few seconds: offline, a private or
-/// renamed repository, a rate limit or an unreadable answer all mean "no update".
-/// "No" remembers that version, so the same release is offered once.
+/// Before the game starts from the shortcut, asks GitHub for the newest release of this product. When it
+/// is newer than the installed setup, the launcher passes its version and download page to the game in
+/// <see cref="VersionVariable"/> and <see cref="UrlVariable"/>, and the game shows a quiet notice on its
+/// startup screen and in the F10 bar (runtime/src/update_notice.cpp). Nothing is downloaded or installed,
+/// and nothing blocks: offline, a private or renamed repository, a rate limit or an unreadable answer all
+/// mean "no update", within a few seconds.
 /// </summary>
 internal static class UpdateCheck
 {
+    public const string VersionVariable = "WIICOMPILED_UPDATE_AVAILABLE";
+    public const string UrlVariable = "WIICOMPILED_UPDATE_URL";
+
     private const string LatestReleaseApi =
         "https://api.github.com/repos/" + ProductIdentity.ReleasesRepository + "/releases/latest";
 
-    public static void OfferIfNewer(string dataDirectory)
+    /// <summary>The latest release's version when it is newer than this setup, otherwise null.</summary>
+    public static string? NewerReleaseVersion()
     {
-        if (Environment.GetEnvironmentVariable("WIICOMPILED_NO_UPDATE_CHECK") is { Length: > 0 }) return;
+        if (Environment.GetEnvironmentVariable("WIICOMPILED_NO_UPDATE_CHECK") is { Length: > 0 }) return null;
         try
         {
             var latest = FetchLatestTag();
-            if (latest is null || !IsNewer(latest, ProductInfo.Version)) return;
-
-            var skipFile = Path.Combine(dataDirectory, "update-skipped.txt");
-            if (File.Exists(skipFile) && File.ReadAllText(skipFile).Trim() == latest) return;
-
-            var answer = MessageBoxW(IntPtr.Zero,
-                $"{ProductInfo.Name} {latest} is available (you have {ProductInfo.Version}).\n\n" +
-                "Open the download page? Download the new setup and run it; your settings and saves are kept.\n\n" +
-                "Choose No to start the game now and not be asked about this version again.",
-                $"{ProductInfo.Name} update", MbYesNo | MbIconInformation | MbSetForeground);
-            if (answer == IdYes)
-            {
-                Process.Start(new ProcessStartInfo(ProductIdentity.ReleasesUrl + "/latest") { UseShellExecute = true })
-                    ?.Dispose();
-            }
-            else if (answer == IdNo)
-            {
-                Directory.CreateDirectory(dataDirectory);
-                File.WriteAllText(skipFile, latest);
-            }
+            return latest is not null && IsNewer(latest, ProductInfo.Version) ? latest : null;
         }
         catch
         {
             // An update check must never stop the game from starting.
+            return null;
         }
     }
 
@@ -92,10 +77,4 @@ internal static class UpdateCheck
         version = (baseVersion, fork);
         return true;
     }
-
-    private const uint MbYesNo = 0x4, MbIconInformation = 0x40, MbSetForeground = 0x10000;
-    private const int IdYes = 6, IdNo = 7;
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
 }
