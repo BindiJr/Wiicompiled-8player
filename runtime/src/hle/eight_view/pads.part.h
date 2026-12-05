@@ -183,8 +183,15 @@ uint32_t ExtraPadControllerId(uint32_t padIndex) {
 
 // The pad 5-8 (0-3) holding SectionPad slot 4 (reconnect screen, pause menu), or -1; for
 // eight_view_menu.cpp's reconnect window colours.
+int32_t EightViewMenuLockPad(); // eight_view_picks.cpp: the same in the menus (a pad 5-8 gone there)
 int32_t EightViewBorrowedSlotPad() {
-    return g_slotPad;
+    return g_slotPad >= 0 ? g_slotPad : EightViewMenuLockPad();
+}
+
+// Whether an 8-player race is running, for eight_view_picks.cpp (the race's reconnect code above
+// takes over from the menus').
+bool EightViewRaceActive() {
+    return g_state.active;
 }
 
 namespace {
@@ -238,6 +245,7 @@ void EightViewAfterSectionPadUpdate(CpuContext* ctx, uint32_t sectionPad) {
                     if (!pad.pauseAsked) {
                         pad.pauseAsked = true;
                         g_extraPausePending = 3;
+                        g_extraPausePad = -1; // (as player 1: not an earlier Start press's pad)
                     }
                     return;
                 }

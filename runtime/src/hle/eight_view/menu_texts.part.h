@@ -88,10 +88,11 @@ uint32_t EightViewCustomMessage(uint32_t styleMessage, const char* text) {
 bool EightViewMenuGrowCharacterGroup(CpuContext* ctx); // below: the character select's name tags
 bool EightViewMenuGrowKartGroup(CpuContext* ctx);      // below: the vehicle select's extra boxes
 bool EightViewMenuGrowDriftGroup(CpuContext* ctx);     // below: the drift select's
+bool EightViewMenuGrowTeamGroup(CpuContext* ctx);      // below: the team select's
 bool EightViewMenuGrowCourseGroup(CpuContext* ctx);    // below: the cup / course selects' pictures
 extern "C" void Page_InitControlGroup_8060245c(CpuContext* ctx) {
     if (EightViewMenuGrowCharacterGroup(ctx) || EightViewMenuGrowKartGroup(ctx) || EightViewMenuGrowDriftGroup(ctx) ||
-        EightViewMenuGrowCourseGroup(ctx)) {
+        EightViewMenuGrowCourseGroup(ctx) || EightViewMenuGrowTeamGroup(ctx)) {
         MKW_GUEST_NEXT(8060245C)(ctx);
         return;
     }
@@ -397,11 +398,9 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
         const bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
         const bool a = there && (status.button & PAD_BUTTON_A) != 0;
         const uint32_t box = g_connect.box[i];
-        if (!there && g_connect.joined[i]) {
-            g_connect.joined[i] = false; // unplugged: has to join again
-            g_extrasRegistered[i] = false;
-            RT_LOGF("eight-view", "menu: player %u's pad went away%c", 5 + i, 10);
-        }
+        // A joined player whose pad goes away keeps their place: the game's reconnect window waits for
+        // the pad, as for players 1-4 (eight_view_picks.cpp, MenuLockAfterInputUpdate). Before, they
+        // had to join again, and the next controller to press A took their place.
         const bool joining = g_connect.claimed[i] && !g_connect.joined[i];
         if (joining) {
             g_connect.joined[i] = true;
@@ -539,6 +538,12 @@ extern "C" void RegisterPad_OnInit_806039a4(CpuContext* ctx) {
     g_registerPadPage = ExtraPlayers() > 0 ? page : 0;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806039A4, RegisterPad_OnInit_806039a4, "RegisterPad_OnInit_806039a4");
+
+// For eight_view_picks.cpp's menu reconnect screen: whether player 5+i has joined (and so is waited
+// for when their pad goes away).
+bool EightViewMenuExtraJoined(uint32_t i) {
+    return i < 4 && g_extrasRegistered[i];
+}
 
 // Pages::ConfirmPads' OK button handler (USA 0x805E0980; names.tsv has OK and Reset swapped, checked
 // against the page's handler table: 0x805E0924 is Reset, which clears every pad and asks again). The
