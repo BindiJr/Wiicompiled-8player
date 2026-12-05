@@ -65,6 +65,13 @@ uint32_t g_lastRaceTvFirst = 0xFF; // g_tvFirst of the race kept in g_lastRaceSt
 bool IsTvScreen(uint32_t screen) { return g_state.active && screen >= g_tvFirst && screen < g_state.screens; }
 // Whether a spectated racer (index into g_state.spectated) is on a TV screen.
 bool IsTvIndex(uint32_t i) { return IsTvScreen(g_state.nativeScreens + i); }
+}
+// A screen that belongs to a player (not a TV screen, within this race's screen count): for the
+// files outside the unity build (eight_view_audio.cpp), which can't see g_state.
+bool EightViewIsPlayerScreen(uint32_t screen) {
+    return g_state.active && screen < g_state.screens && !IsTvScreen(screen);
+}
+namespace {
 bool IsTvRacer(uint32_t racer) {
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
         if (g_state.spectated[i] == racer && IsTvIndex(i)) {

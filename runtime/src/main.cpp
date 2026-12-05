@@ -874,9 +874,20 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
     }
 }
 
+const auto g_startupClockStart = std::chrono::steady_clock::now();
+
 namespace RuntimeCrash {
 
 const std::filesystem::path& RunLogDirectory() noexcept { return GetRunLogDirectory(); }
+
+void LogStartupStep(const char* step) noexcept {
+    // Set when this file's statics are initialised, before main: close enough to the process start.
+    static const auto s_start = g_startupClockStart;
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_start).count();
+    char text[160];
+    std::snprintf(text, sizeof(text), "startup: %s at %.2f s", step, seconds);
+    RT_LOG(RT_TAG_RUNTIME) << text << std::endl;
+}
 
 void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
                          const uint32_t* missingGuestTarget) noexcept {
@@ -1523,7 +1534,11 @@ int RuntimeMain(int argc, char** argv) {
                                          RuntimeConfigFile::TextureDumps(false);
         auroraConfig.vsync = RuntimeConfigFile::Vsync();
         auroraConfig.msaa = RuntimeConfigFile::Msaa(); // AURORA_MSAA still overrides it (testing)
-        aurora_set_force_texture_anisotropy(RuntimeConfigFile::ForceAnisotropy());
+        // AURORA_FORCE_ANISO (testing) turns it on as well, as AURORA_MSAA does for MSAA.
+        const bool forceAnisotropy = RuntimeConfigFile::ForceAnisotropy() || std::getenv("AURORA_FORCE_ANISO") != nullptr;
+        aurora_set_force_texture_anisotropy(forceAnisotropy);
+        RT_LOG(RT_TAG_RUNTIME) << "display: sharper textures (forced 16x anisotropy) "
+                               << (forceAnisotropy ? "on" : "off") << std::endl;
         auroraConfig.desiredBackend = BACKEND_AUTO;
         const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
         ConfigureMkwDynamicAspect(configWidescreen, forceAspect,
@@ -1590,7 +1605,9 @@ int RuntimeMain(int argc, char** argv) {
         // SDL_JOYSTICK_RAWINPUT=0 turns it off again.
         SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_RAWINPUT, "1", SDL_HINT_DEFAULT);
 
+        RuntimeCrash::LogStartupStep("window and graphics setup starts");
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
+        RuntimeCrash::LogStartupStep("window and graphics setup done");
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
             throw std::runtime_error(auroraInfo.initializationError != nullptr
                 ? auroraInfo.initializationError : "No supported graphics backend is available");
@@ -1653,6 +1670,7 @@ int RuntimeMain(int argc, char** argv) {
 
         {
             GuestThreadScope guestThreadScope;
+            RuntimeCrash::LogStartupStep("game code starts");
             InvokeIndirectCpu(entry->address, &cpu);
         }
         const uint32_t result = cpu.gpr[3];

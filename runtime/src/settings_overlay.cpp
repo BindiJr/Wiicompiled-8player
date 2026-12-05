@@ -9,6 +9,7 @@
 #include "game_graphics_options.h"
 #include "music_attenuation.h"
 #include "problem_report.h"
+#include "system_bridge.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "runtime_product.h"
@@ -1964,6 +1965,7 @@ void UpdateBootShaderState() {
     g_bootShaderNotice |= queued > kBootShaderNoticeThreshold;
     if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
         g_bootShadersReady.store(true, std::memory_order_release);
+        RuntimeCrash::LogStartupStep(queued == 0 ? "start-up shaders ready" : "start-up shader wait ended at its limit");
     }
 }
 
@@ -2419,6 +2421,11 @@ static void DrawTvBoard() {
 
 void Draw() noexcept {
     // ImGui is only touched on this thread; the render worker replays a frozen copy.
+    static bool s_firstFrameLogged = false;
+    if (!s_firstFrameLogged) {
+        s_firstFrameLogged = true;
+        RuntimeCrash::LogStartupStep("first frame");
+    }
     ApplyConfiguredMappings();
     UpdateUnopenedControllers();
     PersistDisplayModeIfChanged();
