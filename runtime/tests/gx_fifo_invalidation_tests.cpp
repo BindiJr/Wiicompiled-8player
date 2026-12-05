@@ -27,6 +27,11 @@ namespace detail {
 std::atomic<bool> g_active{false};
 constinit thread_local bool t_onWorker = false;
 constinit thread_local int t_inlineDepth = 0;
+// GX_HLE_FIFO_WriteBurstByRef records through GxWorker::Submit; these tests never reach it.
+bool g_fifoPending = false;
+void* Reserve(size_t, void (*)(void*)) { std::abort(); }
+void Commit() { std::abort(); }
+void FlushFifo() { std::abort(); }
 }
 void FifoBurst(const uint8_t* bytes, uint32_t size) { g_deferredBursts.emplace_back(bytes, bytes + size); }
 }

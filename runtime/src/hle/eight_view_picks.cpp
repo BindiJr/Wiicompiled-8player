@@ -545,9 +545,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x8083761C, Menu_LoadNextPageWithDelayById_8083761c,
 
 // SectionMgr::ExitSection (USA 0x80604304): every section change (main menu, disconnects, the race).
 void EightViewMenuSectionExit(); // eight_view_menu.cpp
+void ClearResultRows(); // wipe.part.h: results rows recoloured for players 5-8
 extern "C" void SectionMgr_ExitSection_8063519c(CpuContext* ctx) {
     AbortRound(ctx, "section exit");
     EightViewMenuSectionExit();
+    // The standings and victory pages live in this section's heap: forget their rows before it goes.
+    ClearResultRows();
     MKW_GUEST_NEXT(8063519C)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063519C, SectionMgr_ExitSection_8063519c, "SectionMgr_ExitSection_8063519c");

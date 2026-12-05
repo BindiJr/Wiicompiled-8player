@@ -36,6 +36,7 @@
 #include <cstring>
 
 uint32_t EightViewScreenCount(); // eight_view_mode.cpp: 6 or 8 in a 6/8-screen race, else 0
+bool EightViewIsPlayerScreen(uint32_t screen); // eight_view_mode.cpp: not a TV screen, within the count
 float EightViewColumnPan(uint32_t screen); // eight_view_mode.cpp: the screen's pan by grid column
 
 namespace {
@@ -386,6 +387,10 @@ extern "C" void RaceMgr_UpdateLocalPlayerParams_80711514(CpuContext* ctx) {
     uint8_t best = Memory::Read8(raceMgr + 62);
     int32_t leader = -1;
     for (uint32_t screen = 4; screen < 8; ++screen) {
+        // A TV screen's racer is a CPU, and in a 6-screen race hudPlayerIds[6..7] are other data.
+        if (!EightViewIsPlayerScreen(screen)) {
+            continue;
+        }
         const auto racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen));
         if (racer < 0 || racer >= 12) {
             continue;
@@ -443,6 +448,9 @@ extern "C" void RaceRsarPlayer_RequestItemSound_80715648(CpuContext* ctx) {
     if (EightViewScreenCount() <= 4 || screen < 4 || screen >= 8) {
         MKW_GUEST_NEXT(80715648)(ctx);
         return;
+    }
+    if (!EightViewIsPlayerScreen(static_cast<uint32_t>(screen))) {
+        return; // a TV screen's CPU: no roulette sound, like any CPU
     }
     // The game's own conditions, for this screen.
     const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
