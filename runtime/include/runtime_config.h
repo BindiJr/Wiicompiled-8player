@@ -50,6 +50,8 @@ struct RuntimeUserConfig {
     std::optional<bool> metalFxSpatialUpscaling;
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> vsync;
+    std::optional<uint32_t> msaa;             // [video] msaa: 1 (off), 2, 4 or 8 samples; applies at start
+    std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
     std::optional<bool> textureReplacements;
@@ -515,6 +517,11 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         FindConfigValue<bool>(document, "video", "metalfx_spatial_upscaling");
     config.skipUnreadyPipelines = FindConfigValue<bool>(document, "video", "skip_unready_pipelines");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
+    if (auto value = FindConfigUint(document, "video", "msaa");
+        value && (*value == 1u || *value == 2u || *value == 4u || *value == 8u)) {
+        config.msaa = *value;
+    }
+    config.forceAnisotropy = FindConfigValue<bool>(document, "video", "force_anisotropy");
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -752,6 +759,19 @@ inline bool SetSkipUnreadyPipelines(bool value) {
 inline bool SetVsync(bool value) {
     Mutable().vsync = value;
     return WriteSetting("video", "vsync", value ? "true" : "false");
+}
+
+inline bool SetMsaa(uint32_t value) {
+    if (value != 1u && value != 2u && value != 4u && value != 8u) {
+        return false;
+    }
+    Mutable().msaa = value;
+    return WriteSetting("video", "msaa", std::to_string(value));
+}
+
+inline bool SetForceAnisotropy(bool value) {
+    Mutable().forceAnisotropy = value;
+    return WriteSetting("video", "force_anisotropy", value ? "true" : "false");
 }
 
 inline bool SetDisableCopyFilter(bool value) {
@@ -1127,6 +1147,14 @@ inline bool SkipUnreadyPipelines(bool fallback = true) {
 
 inline bool Vsync(bool fallback = false) {
     return Get().vsync.value_or(fallback);
+}
+
+inline uint32_t Msaa(uint32_t fallback = 1) {
+    return Get().msaa.value_or(fallback);
+}
+
+inline bool ForceAnisotropy(bool fallback = false) {
+    return Get().forceAnisotropy.value_or(fallback);
 }
 
 inline bool DisableCopyFilter(bool fallback = true) {

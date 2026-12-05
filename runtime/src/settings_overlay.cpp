@@ -135,6 +135,17 @@ int g_displayMode = [] {
 }();
 bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
 bool g_vsync = RuntimeConfigFile::Vsync();
+// Anti-aliasing: MSAA samples (1 = off) take effect at the next start; forced anisotropy at once.
+int g_msaaChoice = [] {
+    switch (RuntimeConfigFile::Msaa()) {
+    case 2: return 1;
+    case 4: return 2;
+    case 8: return 3;
+    default: return 0;
+    }
+}();
+const int g_msaaAtStart = g_msaaChoice;
+bool g_forceAnisotropy = RuntimeConfigFile::ForceAnisotropy();
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 bool g_forceAspect = RuntimeConfigFile::ForceAspectEnabled();
@@ -1756,6 +1767,22 @@ void DrawGraphicsSettings() {
     if (ImGui::Checkbox("VSync", &g_vsync)) {
         aurora_enable_vsync(g_vsync);
         RuntimeConfigFile::SetVsync(g_vsync);
+    }
+    {
+        static constexpr const char* kMsaaNames[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA"};
+        static constexpr uint32_t kMsaaSamples[] = {1, 2, 4, 8};
+        ImGui::SetNextItemWidth(160.0f);
+        if (ImGui::Combo("Anti-aliasing", &g_msaaChoice, kMsaaNames, IM_ARRAYSIZE(kMsaaNames))) {
+            RuntimeConfigFile::SetMsaa(kMsaaSamples[g_msaaChoice]);
+        }
+        if (g_msaaChoice != g_msaaAtStart) {
+            ImGui::TextDisabled("Takes effect after restarting the game.");
+        }
+    }
+    if (ImGui::Checkbox("Sharper textures (16x anisotropic filtering)", &g_forceAnisotropy)) {
+        GX_SYNC_INLINE();
+        aurora_set_force_texture_anisotropy(g_forceAnisotropy);
+        RuntimeConfigFile::SetForceAnisotropy(g_forceAnisotropy);
     }
     if (ImGui::Checkbox("Show FPS", &g_showFps)) {
         RuntimeConfigFile::SetShowFps(g_showFps);
