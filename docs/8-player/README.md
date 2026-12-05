@@ -51,6 +51,9 @@ went with it), `MKW_EIGHT_VIEW_AUDIO`, `_AUDIO_BUDGET`, `_AUDIO_BUDGET_SIZE`, `_
 `_AUDIO_KART` (with its dead stage-2 code), `_CPU_PICKS`, `_PICKS`, `_DRIVER_NEAR`, `_FLYOVER_DETAIL`, `_FLYOVER_PADS`,
 `_KART_DETAIL`, `_KART_LAYOUT`, `_LAKITU`, `_MENU_MODELS`, `_RUMBLE`, `_SHADOWS`, `_HIDE_PAIRING`, `_SIX_EVEN`,
 `_DIVIDER_WIDTH`, and `MKW_EXP_PAD5_RECORD`/`_REPLAY` (replaced by `MKW_RACE_RECORD`/`MKW_RACE_PLAY`).
+TV (Dec 3): `MKW_EIGHT_VIEW_TV_REPLAY` and the video-buffer replay behind it (replays are re-simulated from recorded
+inputs, [29](29-race-replays.md)), and the tower knobs `MKW_EIGHT_VIEW_TV_TOWER_X`, `_Y`, `_H`, `_OPACITY` (now fixed
+at 0.02, 0.05, 0.64, 0.82) and `_FULL`.
 
 ## Settings (Dec 3, 2026)
 

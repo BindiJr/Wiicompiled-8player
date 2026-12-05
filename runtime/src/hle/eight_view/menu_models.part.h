@@ -328,7 +328,11 @@ void EightViewMenuModelsB(bool on) {
     g_bank.in = on;
 }
 
+bool IsTeamExtraModel(uint32_t control); // Part 4b: players 5-8's models on the team select
 bool IsExtraModelControl(uint32_t control) {
+    if (IsTeamExtraModel(control)) {
+        return true;
+    }
     for (uint32_t c : g_names.model) {
         if (c != 0 && c == control) {
             return true;

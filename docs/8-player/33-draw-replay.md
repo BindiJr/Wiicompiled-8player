@@ -394,7 +394,7 @@ Filtering repeats in the runtime is not worth doing: it would mean rewriting the
 
 ## Sound: the voice blocks bounce between two cores; fetch them back in one batch (Dec 5, 2026)
 
-**Result: about 0.35 to 0.45 ms per frame off the game thread, exact, on by default (`MKW_AX_PB_PREFETCH=0` turns it off).**
+**Result: the audio callback is about 0.37 ms per frame cheaper, exact, on by default (`MKW_AX_PB_PREFETCH=0` turns it off). Correction from the whole-frame benchmark the same night (section "Whole-frame benchmark of the Dec 5 changes"): the game thread's busy time per frame did not change measurably, so this is not frame headroom.**
 
 A fresh game-thread profile showed the earlier sound candidates are small now that `Voice::ResetDelta` is native: `SeqTrack::UpdateChannelParam` 0.03 ms per frame, `NotifyVoiceUpdate` 0.02. What is left sits in two SDK functions under `__AXOutNewFrame`: `__AXServiceVPB` 0.48 ms per frame of its own time and `__AXSyncPBs` 0.16. They copy each voice's changed settings into its 320-byte DSP parameter block, once per 3 ms audio frame.
 
@@ -411,6 +411,51 @@ The change is in `runtime/src/hle/audio/audio.cpp`: right after the game thread 
 Run 1 with it on was disturbed by something else on the PC (drawing 30% slower than every other run), so its whole-thread share is left out. Pictures identical on both courses in `Visual-Check.ps1` (7 of 7 each), race traces identical (123 of 123 lines).
 
 Not measured: whole-frame numbers from `Bench-Race.ps1`, and whether the same batch fetch would pay on the mix worker's side when it takes the blocks the other way. The game thread is not the limit on frame time today (the command processor is), so this shows as game-thread headroom, not as a shorter frame.
+
+## Game-thread hand-off paths, night of Dec 5, 2026 (uncommitted)
+
+After the sound result, the same question for the graphics hand-off: does the game thread wait on memory the GX worker's core holds? Sampler on the game thread, runtime functions named from a mapped relink, three clean off/on pairs each unless noted.
+
+**Kept (exact, small): two shortcuts in the vertex-state copy's gather-pipe parser** (`gx_vtx_shadow.cpp`, `gx_vtx_shadow.h`, `gx_stubs.cpp`; test stub in `runtime/tests/gx_runtime_test_stubs.cpp`).
+- *Whole commands in bursts* (`MKW_GX_VTX_SHADOW_FAST=0` = old path): when a burst starts at a command boundary, BP, CP, XF and indexed loads are framed in one step instead of byte by byte. `OnFifoBurst` 0.14, 0.12, 0.14 ms per frame off against 0.05, 0.04, 0.03 on.
+- *Vertex data inline* (`MKW_GX_VTX_SHADOW_INLINE=0` = old path): the "this write is vertex data of the open primitive" case runs inline in the gather-pipe write path, with no call. `OnFifoWrite` 0.80, 0.79, 0.76 off against 0.69, 0.72, 0.71 on.
+- Together about 0.17 ms per frame at the function level; too small to see in the whole thread's busy time (run-to-run spread is 0.3 ms). Exact: vertex-state copy check 0 mismatches in 2.6 and 3.4 million queries, pictures identical on both courses (7 of 7), race traces identical (124 lines), both switches off against on.
+
+**Tried and removed (no gain seen):**
+- *Fetching the GX worker's ring ahead of the write position* (prefetch with write intent 4 KB ahead in `GxWorker::detail::Reserve`). No difference in the clean runs: `Reserve` stayed at 0.02 to 0.04 ms, time in other modules (the copy) unchanged. Sequential writes are already handled by the hardware.
+- *Shortcut for the opcode byte and the 32-bit word of a register load written singly.* `OnFifoWrite` 0.62 with it against 0.67 and 0.84 without, inside the spread.
+- Patch of both: scratchpad `clean/ring_prefetch_and_write_shortcut.patch`. Half of that round's runs were spoiled by other work on the PC.
+
+**What the 0.7 ms in `OnFifoWrite` is.** The symbol covers 10 KB of host code: the parser and the display-list follower are inlined into it. Neither single register loads nor vertex data moved it by more than 0.1 ms, so most of it is the display-list following already measured above (about 6,850 lists per frame at 63 to 67 ns, at its floor). Fewer lists is the only way left there.
+
+**Texture-matrix loaders: not worth a native rewrite.** The two largest "own time" guest functions in the game-thread profile are the texture-matrix loaders (USA `0x800637D0` 0.49 ms per frame, `0x80063620` 0.30). That figure counts the runtime code they call (gather-pipe writes, the parser above). Samples that land in their own host code: 257 and 135 in 30 s, which is 0.22 and 0.11 ms per frame, spread flat over tens of kilobytes of code (the top spot holds 14 of 257 samples). No cache-miss spot like the sound functions had. A bit-exact native version of about 1,500 translated lines would win perhaps 0.15 to 0.2 ms. Not built.
+
+## Whole-frame benchmark of the Dec 5 changes (night of Dec 5, uncommitted)
+
+Six settings in one exe (`ShadowRing` test folder), five interleaved rounds, headless 8-screen race, 85 s per run, per run the median of the 11 stats windows after warm-up. Other sessions ran tests on the PC during the night, so treat 0.1 ms as the resolution. Game thread busy, ms per frame:
+
+| Setting | Median | The five runs |
+|---|---|---|
+| Everything on (default) | 8.90 | 11.31, 8.87, 8.77, 11.37, 8.90 |
+| Sound batch fetch off (`MKW_AX_PB_PREFETCH=0`) | 8.82 | 8.87, 8.82, 8.81, 8.66, 8.84 |
+| Parser shortcuts off (`MKW_GX_VTX_SHADOW_FAST=0`, `_INLINE=0`) | 8.73 | 8.68, 9.00, 8.73, 8.84, 8.68 |
+| Core placement off (`MKW_CORE_PLACEMENT=0`) | 8.55 | 8.52, 8.55, 8.59, 8.46, 8.58 |
+| Priority normal | 8.83 | 8.78, 8.88, 8.86, 8.67, 8.83 |
+| Priority high | 8.81 | 8.87, 8.81, 8.88, 8.53, 8.69 |
+
+- **The sound batch fetch does not show in the game thread's busy time** (8.82 off against 8.77 to 8.90 on). The sampler's saving in the audio callback is real (0.79 to 0.42 ms per frame, three pairs), but it does not shorten the busy part of the frame by anything this benchmark can see. Likely reason, not verified: much of the audio work runs from the scheduler's idle loop while the game thread waits for the next retrace, and that time was idle already. The earlier "0.35 to 0.45 ms off the game thread" is the callback's time, not frame headroom.
+- **The parser shortcuts do not show either**, as expected for 0.17 ms at the function level.
+- **Priority class makes no difference** on a mostly quiet PC (the busy-PC question stays "not settled").
+- **Core placement costs about 0.3 ms on a quiet PC**: off is the lowest in all five rounds (8.46 to 8.59 against 8.77 to 8.90). Cause found, see the next section.
+- Two default runs at 11.3 ms (GX worker 7.1 to 7.4 ms, end-of-frame wait 0.05) are a different state from every other run. Both were the first run of their round. Not explained; other sessions' work on the PC is the first suspect, a bad placement the second.
+
+## Core placement picked the slower half of the processor (night of Dec 5, uncommitted)
+
+With `MKW_CORE_PLACEMENT=log` on the quiet PC, the four busy threads were given cores 7, 8, 9 and 11 of the Ryzen 9 5900X: all in its second half. The rule was "the emptiest free core". On this processor the cores are not equal: Windows ranks them, the preferred cores that reach the highest clock are in the first half, and each half has its own last-level cache. Background activity sits on the preferred cores, so "emptiest" steered the game away from them.
+
+Changed in `runtime/src/core_placement.cpp`: each core now carries Windows' rank (`SchedulingClass` from `GetSystemCpuSetInformation`) and its last-level cache. A free core is chosen by: same cache as the threads already placed, then highest rank, then emptiest. `MKW_CORE_PLACEMENT=flat` gives the old rule; `=log` also lists every core's rank and cache.
+
+**Status: never built, never run.** The first version did not compile (the toolchain's headers do not declare `GetSystemCpuSetInformation` at this build's target Windows version), and the planned off / flat / ranked benchmark did not happen. The repo copy now looks the function up by name, which has not been compiled either. The non-compiling file sat in the shared build folder from 03:36 to 08:53 on Dec 5 and failed every build there in that time; the committed version is back in place. The cause (slower half chosen) rests on the log and on the 0.3 ms benchmark difference, not on a test of the fix.
 
 ## Tools left in place
 

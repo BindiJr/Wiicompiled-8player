@@ -38,7 +38,7 @@ static void FifoWrite(u32 val, uint32_t sizeBytes) {
             if (!g_auroraFrameActive.load(std::memory_order_acquire)) {
                 EnsureAuroraFrameForFifo();
             }
-            if (GxVtxShadow::g_copyValid) {
+            if (GxVtxShadow::g_copyValid && !GxVtxShadow::TrySkipVertexWrite(sizeBytes)) {
                 GxVtxShadow::OnFifoWrite(val, sizeBytes);
             }
             if (!GxWorker::FifoAppend(val, sizeBytes)) {

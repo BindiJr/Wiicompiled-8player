@@ -22,13 +22,6 @@ std::array<int32_t, kTowerRows> g_towerShown{}; // racer each row was last fille
 constexpr uint32_t kLiveSize = 408; // RaceHUD::InitCtrlRaceBase: new(408) for CtrlRaceLive
 uint32_t g_liveVtable = 0;          // CtrlRaceLive's vtable when found (LiveVtable), else 0
 uint32_t g_towerLive = 0;           // the built CtrlRaceLive control
-uint32_t g_replayScreen = 0;        // the result row used as the replay screen
-// Replay rings (see "Instant replays" with the TV director): sizes, and the block keying the copies.
-constexpr uint32_t kHotSlots = 2;            // players recorded at once
-constexpr uint32_t kRingFrames = 70;         // 2.3 s at 30 copies a second
-uint32_t g_ringBlock = 0;                    // guest memory for the ring copies, one copy's size per slot
-uint32_t g_ringStride = 0;                   // bytes per slot (a copy's GX size: RGBA8 4x4 tiles, 64 bytes each)
-uint32_t g_ringSlots = 0;                    // hot players the block holds rings for (kHotSlots, or 1)
 constexpr uint32_t kCaptionRows = 2;         // the lower third's rows: the karts in the TV shot
 std::array<uint32_t, kCaptionRows> g_captionRows{};
 std::array<int32_t, kCaptionRows> g_captionShown{-1, -1}; // racer each was last filled with
@@ -158,16 +151,6 @@ void BuildTower(CpuContext* ctx, uint32_t page) {
         g_hudControls.push_back({row, "tower", kTowerOwner});
         ++built;
     }
-    // The replay screen: one more result row, of which only the character picture is shown, stretched over
-    // the TV cell, its texture pointed at a ring slot during a replay (RunReplay).
-    g_ringBlock = 0; // the ring memory is allocated per race, once the frame size is known (AllocateRings)
-    g_ringStride = 0;
-    g_ringSlots = 0;
-    g_replayScreen = NewResultRow(ctx, page, index++, 1);
-    if (g_replayScreen != 0) {
-        g_hudControls.push_back({g_replayScreen, "replayscreen", kTowerOwner});
-        Memory::WriteFloat32(g_replayScreen + 124, 1000.0f); // draw order key (ControlGroup::Draw sorts on it)
-    }
     // The lower third: two more rows (the karts in the shot) under a title.
     for (uint32_t i = 0; i < kCaptionRows; ++i) {
         g_captionRows[i] = NewResultRow(ctx, page, index++, 1);
@@ -293,26 +276,17 @@ void FillCaption(CpuContext* ctx, int32_t racerA, uint32_t posA, int32_t racerB,
 // The tower as a broadcast shows it: compact (positions 1-3, then the karts in the TV shot) most of
 // the time; the full order on the grid, in the first 10 s, for 6 s each time the leader starts a lap, and
 // after the finish (full). At most the opacity below: a little see-through, quieter than the caption
-// (user playtest Dec 2, 2026: twelve solid rows were distracting). MKW_EIGHT_VIEW_TV_TOWER_FULL=1 keeps
-// every row.
+// (user playtest Dec 2, 2026: twelve solid rows were distracting).
 void LayoutTower(const int32_t* racerAt, uint32_t count, bool show, bool full, int32_t shotA, int32_t shotB) {
     if (g_towerBase == 0 || g_towerRows[0] == 0) {
         return;
     }
-    static const bool s_alwaysFull = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_TOWER_FULL");
-        return v != nullptr && std::strcmp(v, "0") != 0;
-    }();
-    static const float s_opacity = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_TOWER_OPACITY");
-        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : 0.82f;
-    }();
+    constexpr float s_opacity = 0.82f;
     // Rows always sit in one seamless stack: each shown row snaps to the next slot, a row that leaves
     // goes at once, and only a row that arrives fades in. (Gliding rows and a gap left them misaligned
     // and unevenly spaced mid-change, and a row fading out overlapped the one fading in; user playtest
     // Dec 2, 2026.)
     constexpr float kFadeInStep = 1.0f / 6.0f;
-    full = full || s_alwaysFull;
     float slot = 0.0f;
     for (uint32_t i = 0; i < kTowerRows; ++i) {
         const int32_t racer = i < count ? racerAt[i] : -1;
@@ -348,7 +322,6 @@ bool EightViewNativeTower() { return g_towerBase != 0 && g_towerRows[0] != 0; }
 bool EightViewNativeLive() { return g_towerBase != 0 && g_towerLive != 0; }
 namespace {
 uint32_t TowerRow(uint32_t i) { return EightViewNativeTower() && i < kTowerRows ? g_towerRows[i] : 0; }
-uint32_t TowerReplayScreen() { return g_towerBase != 0 ? g_replayScreen : 0; }
 uint32_t TowerCaptionRow(uint32_t i) { return g_towerBase != 0 && i < kCaptionRows ? g_captionRows[i] : 0; }
 } // namespace
 
@@ -363,7 +336,7 @@ extern "C" void RaceHUD_GetCtrlRaceBaseCount_80857b08(CpuContext* ctx) {
     if (TowerWanted()) {
         g_towerBase = ctx->gpr[3];
         g_liveVtable = LiveVtable();
-        ctx->gpr[3] += kTowerRows + kCaptionRows + 1 + (g_liveVtable != 0 ? 2u : 0u); // + the replay screen, LIVE, the title
+        ctx->gpr[3] += kTowerRows + kCaptionRows + (g_liveVtable != 0 ? 2u : 0u); // + LIVE, the title
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80857B08, RaceHUD_GetCtrlRaceBaseCount_80857b08, "RaceHUD_GetCtrlRaceBaseCount_80857b08");

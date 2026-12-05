@@ -6,6 +6,7 @@
 #include "../src/hle/gx/gx_vtx_shadow.h"
 
 namespace GxVtxShadow {
+bool InlineVertexSkipEnabled() { return false; }
 void OnFifoWrite(uint32_t, uint32_t) {}
 void OnFifoBurst(const uint8_t*, uint32_t) {}
 void Invalidate(int) {}

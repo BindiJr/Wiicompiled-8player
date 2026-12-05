@@ -1,8 +1,8 @@
 # 29. Race replays, bottom-up: record inputs, re-simulate (Dec 2, 2026)
 
 Part of the [8-player research notes](README.md). It replaces the video-buffer replays of
-[23](23-broadcast-philosophy.md) (step D) as the plan. Those are kept in the code, **off by default**
-(`MKW_EIGHT_VIEW_TV_REPLAY=1` turns them on).
+[23](23-broadcast-philosophy.md) (step D) as the plan. Those were removed from the code on Dec 3, 2026
+(`MKW_EIGHT_VIEW_TV_REPLAY` is gone).
 
 ## Why not video
 

@@ -144,8 +144,11 @@ extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads)
 // with several players (eight_view_menu.cpp's tests). "<read>:<pad>:<BUTTON>[+<BUTTON>],..." presses
 // pad 1-8's buttons for 6 reads from that PAD read count (about 60 a second). Pads 1-4 are ports 1-4,
 // 5-8 are players 5-8's controllers (and joining sees them as controllers 5-8). Buttons: A B START UP
-// DOWN LEFT RIGHT. Real controllers are ignored while it's set.
+// DOWN LEFT RIGHT, and OFF / ON: the pad reads as unplugged from that read on, until an ON (for
+// testing the reconnect screens). Real controllers are ignored while it's set.
 namespace {
+constexpr uint16_t kTestPadOff = 0x8000; // (not a GameCube button bit)
+constexpr uint16_t kTestPadOn = 0x4000;
 struct TestPadEvent {
     uint32_t at = 0, pad = 0;
     uint16_t buttons = 0;
@@ -172,7 +175,7 @@ const std::vector<TestPadEvent>& TestPadEvents() {
                 const auto is = [&](const char* n) { return std::strlen(n) == len && std::strncmp(p, n, len) == 0; };
                 e.buttons |= is("A") ? PAD_BUTTON_A : is("B") ? PAD_BUTTON_B : is("START") ? PAD_BUTTON_START
                            : is("UP") ? PAD_BUTTON_UP : is("DOWN") ? PAD_BUTTON_DOWN : is("LEFT") ? PAD_BUTTON_LEFT
-                           : is("RIGHT") ? PAD_BUTTON_RIGHT : 0;
+                           : is("RIGHT") ? PAD_BUTTON_RIGHT : is("OFF") ? kTestPadOff : is("ON") ? kTestPadOn : 0;
                 p += len;
                 if (*p == '+') {
                     ++p;
@@ -196,9 +199,33 @@ uint16_t TestPadButtons(uint32_t pad) { // pad 0-7
             buttons |= e.buttons;
         }
     }
-    return buttons;
+    return buttons & static_cast<uint16_t>(~(kTestPadOff | kTestPadOn));
+}
+// Whether test pad 0-7 is unplugged now (its last OFF / ON event so far was OFF).
+bool TestPadUnplugged(uint32_t pad) {
+    const uint32_t reads = g_testPadReads.load(std::memory_order_relaxed);
+    uint32_t lastAt = 0;
+    bool off = false;
+    for (const TestPadEvent& e : TestPadEvents()) {
+        if (e.pad == pad + 1 && reads >= e.at && e.at >= lastAt && (e.buttons & (kTestPadOff | kTestPadOn)) != 0) {
+            lastAt = e.at;
+            off = (e.buttons & kTestPadOff) != 0;
+        }
+    }
+    return off;
 }
 } // namespace
+
+// Whether MKW_TEST_PADS unplugs a pad at some point (boot_race.cpp then keeps the game's own
+// disconnect check, which test boots otherwise turn off).
+extern "C" bool PAD_HLE_TestPadsUnplug() {
+    for (const TestPadEvent& e : TestPadEvents()) {
+        if ((e.buttons & kTestPadOff) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 extern "C" bool PAD_HLE_TestPadsActive() { return std::getenv("MKW_TEST_PADS") != nullptr; }
 
@@ -274,8 +301,8 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
         g_testPadReads.fetch_add(1, std::memory_order_relaxed);
         for (uint32_t i = 0; i < 4; ++i) {
             statuses[i] = {};
-            statuses[i].err = PAD_ERR_NONE;
-            statuses[i].button = TestPadButtons(i);
+            statuses[i].err = TestPadUnplugged(i) ? PAD_ERR_NO_CONTROLLER : PAD_ERR_NONE;
+            statuses[i].button = TestPadUnplugged(i) ? 0 : TestPadButtons(i);
         }
     }
     g_port1Status = statuses[0]; // for MKW_EXTRA_PADS_FROM_PORT1
@@ -419,30 +446,42 @@ constexpr int32_t kExtraSaved = -3;
 std::array<std::atomic<int32_t>, 4> g_extraChoice = {kExtraAuto, kExtraAuto, kExtraAuto, kExtraAuto};
 std::array<std::string, 4> g_extraSavedId;
 std::mutex g_extraSavedMutex;
+// The controller each saved pick is on now (its SDL instance id), under g_extraSavedMutex; 0 until it
+// is picked or found again.
+std::array<SDL_JoystickID, 4> g_extraSavedInstance{};
 
 std::string ExtraConfigKey(uint32_t extra) {
     return "player" + std::to_string(extra + 5) + "_controller";
 }
 
-// A controller's identity: its SDL GUID and which of the controllers with that GUID it is
-// (two pads of one model share a GUID), e.g. "030000005e040000...#1".
+// A controller's identity for the config: its SDL GUID and which of the controllers with that GUID
+// it is in aurora's order, e.g. "030000005e040000...#1". Only the GUID is used to find it again: the
+// "#n" follows aurora's controller map (a hash map), whose order changes as controllers come and go,
+// so two pads of one model could swap (rendering session's bug hunt, Dec 5, 2026).
+std::string GuidOfIndex(u32 index) {
+    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
+    if (gamepad == nullptr) {
+        return {};
+    }
+    char text[64]{};
+    SDL_GUIDToString(aurora_GetGamepadGUID(gamepad), text, sizeof(text));
+    return text;
+}
+
+// The controller's SDL instance id: unique to one connection of one controller (0 = none).
+SDL_JoystickID InstanceOfIndex(u32 index) {
+    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
+    return gamepad != nullptr ? aurora_GetGamepadID(gamepad) : 0;
+}
+
 std::string PadIdentity(u32 index) {
-    const auto guidOf = [](u32 i) -> std::string {
-        SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(i);
-        if (gamepad == nullptr) {
-            return {};
-        }
-        char text[64]{};
-        SDL_GUIDToString(aurora_GetGamepadGUID(gamepad), text, sizeof(text));
-        return text;
-    };
-    const std::string guid = guidOf(index);
+    const std::string guid = GuidOfIndex(index);
     if (guid.empty()) {
         return {};
     }
     uint32_t ordinal = 0;
     for (u32 i = 0; i < index; ++i) {
-        ordinal += guidOf(i) == guid ? 1u : 0u;
+        ordinal += GuidOfIndex(i) == guid ? 1u : 0u;
     }
     return guid + "#" + std::to_string(ordinal);
 }
@@ -463,22 +502,6 @@ void LoadExtraChoices() {
     });
 }
 
-// The controller index of a player's picked controller (kExtraSaved), or -1 when not connected.
-int32_t ResolveSavedPad(uint32_t extra) {
-    std::string id;
-    {
-        std::lock_guard lock(g_extraSavedMutex);
-        id = g_extraSavedId[extra];
-    }
-    const u32 count = PADCount();
-    for (u32 index = 0; index < count; ++index) {
-        if (PadIdentity(index) == id) {
-            return static_cast<int32_t>(index);
-        }
-    }
-    return -1;
-}
-
 bool IndexOnPort(u32 index) {
     for (u32 port = 0; port < PAD_CHANMAX; ++port) {
         if (PADGetIndexForPort(port) == static_cast<s32>(index)) {
@@ -488,10 +511,60 @@ bool IndexOnPort(u32 index) {
     return false;
 }
 
+// The controller indexes of players 5-8's picked controllers (kExtraSaved), or -1 when not connected.
+// First the very controller picked (its SDL instance id), unless it went onto ports 1-4. Otherwise
+// (it reconnected, which gives it a new instance id, or the game just started) a controller of the
+// same model that is on no port and no other player's, the longest connected first; it then stays
+// that player's. Never a controller on ports 1-4, so player 5 can't read player 1's pad.
+void ResolveSavedPads(std::array<int32_t, 4>& out) {
+    out.fill(-1);
+    const u32 count = PADCount();
+    std::lock_guard lock(g_extraSavedMutex);
+    std::array<bool, 4> saved{};
+    for (uint32_t e = 0; e < 4; ++e) {
+        saved[e] = g_extraChoice[e].load(std::memory_order_relaxed) == kExtraSaved;
+    }
+    for (uint32_t e = 0; e < 4; ++e) {
+        if (!saved[e] || g_extraSavedInstance[e] == 0) {
+            continue;
+        }
+        for (u32 index = 0; index < count; ++index) {
+            if (InstanceOfIndex(index) == g_extraSavedInstance[e] && !IndexOnPort(index)) {
+                out[e] = static_cast<int32_t>(index);
+            }
+        }
+    }
+    const auto used = [&](u32 index) {
+        return std::find(out.begin(), out.end(), static_cast<int32_t>(index)) != out.end();
+    };
+    for (uint32_t e = 0; e < 4; ++e) {
+        if (!saved[e] || out[e] >= 0) {
+            continue;
+        }
+        const std::string guid = g_extraSavedId[e].substr(0, g_extraSavedId[e].find('#'));
+        int32_t best = -1;
+        SDL_JoystickID bestInstance = 0;
+        for (u32 index = 0; index < count; ++index) {
+            if (IndexOnPort(index) || used(index) || GuidOfIndex(index) != guid) {
+                continue;
+            }
+            const SDL_JoystickID instance = InstanceOfIndex(index);
+            if (best < 0 || instance < bestInstance) {
+                best = static_cast<int32_t>(index);
+                bestInstance = instance;
+            }
+        }
+        if (best >= 0) {
+            out[e] = best;
+            g_extraSavedInstance[e] = bestInstance;
+        }
+    }
+}
+
 // Bumped whenever a player 5-8 pick changes, so ExtraPadIndex's cache is rebuilt.
 std::atomic<uint32_t> g_extraChoiceGeneration{0};
 
-int32_t ResolveExtraPadIndex(uint32_t extra);
+int32_t ResolveExtraPadIndex(uint32_t extra, const std::array<int32_t, 4>& saved);
 
 // Aurora controller index of player 5-8's pad (extra = 0-3), or -1. Asked for every input update, so
 // the answer is cached and only worked out again when the connected controllers, ports 1-4's
@@ -521,22 +594,23 @@ int32_t ExtraPadIndex(uint32_t extra) {
     }
     std::lock_guard lock(s_mutex);
     if (!(key == s_key)) {
+        std::array<int32_t, 4> saved{};
+        ResolveSavedPads(saved);
         for (uint32_t e = 0; e < 4; ++e) {
-            s_result[e] = ResolveExtraPadIndex(e);
+            s_result[e] = g_extraChoice[e].load(std::memory_order_relaxed) == kExtraSaved ? saved[e]
+                                                                                          : ResolveExtraPadIndex(e, saved);
         }
         s_key = key;
     }
     return extra < 4 ? s_result[extra] : -1;
 }
 
-int32_t ResolveExtraPadIndex(uint32_t extra) {
+// An automatic or no-controller player's pad (the saved picks are resolved already, in saved).
+int32_t ResolveExtraPadIndex(uint32_t extra, const std::array<int32_t, 4>& saved) {
     const u32 count = PADCount();
     const int32_t choice = g_extraChoice[extra].load(std::memory_order_relaxed);
-    if (choice == kExtraNone) {
+    if (choice == kExtraNone || choice == kExtraSaved) {
         return -1;
-    }
-    if (choice == kExtraSaved) {
-        return ResolveSavedPad(extra);
     }
     // Automatic: skip controllers on ports 1-4 and those players 5-8 picked explicitly, then hand out
     // the rest in order to the automatic players before this one.
@@ -544,13 +618,7 @@ int32_t ResolveExtraPadIndex(uint32_t extra) {
         if (IndexOnPort(index)) {
             return true;
         }
-        for (uint32_t other = 0; other < 4; ++other) {
-            if (g_extraChoice[other].load(std::memory_order_relaxed) == kExtraSaved &&
-                ResolveSavedPad(other) == static_cast<int32_t>(index)) {
-                return true;
-            }
-        }
-        return false;
+        return std::find(saved.begin(), saved.end(), static_cast<int32_t>(index)) != saved.end();
     };
     uint32_t autoBefore = 0;
     for (uint32_t other = 0; other < extra; ++other) {
@@ -739,8 +807,12 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
 {
     if (PAD_HLE_TestPadsActive()) {
         *status = {};
+        if (extra >= 4 || TestPadUnplugged(4 + extra)) {
+            status->err = PAD_ERR_NO_CONTROLLER;
+            return false;
+        }
         status->err = PAD_ERR_NONE;
-        status->button = extra < 4 ? TestPadButtons(4 + extra) : 0;
+        status->button = TestPadButtons(4 + extra);
         return true;
     }
     return ExtraStatusLive(extra, status);
@@ -752,7 +824,7 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
 extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index)
 {
     if (PAD_HLE_TestPadsActive()) {
-        return index < 8 && (TestPadButtons(index) & PAD_BUTTON_A) != 0;
+        return index < 8 && !TestPadUnplugged(index) && (TestPadButtons(index) & PAD_BUTTON_A) != 0;
     }
     SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
     if (gamepad == nullptr) {
@@ -792,6 +864,7 @@ extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice)
             {
                 std::lock_guard lock(g_extraSavedMutex);
                 g_extraSavedId[extra] = id;
+                g_extraSavedInstance[extra] = InstanceOfIndex(static_cast<u32>(choice));
             }
             value = id;
             choice = kExtraSaved;
@@ -816,7 +889,7 @@ extern "C" int32_t PAD_HLE_GetExtraPadChoice(uint32_t extra)
     if (choice != kExtraSaved) {
         return choice;
     }
-    const int32_t index = ResolveSavedPad(extra);
+    const int32_t index = ExtraPadIndex(extra);
     return index >= 0 ? index : 0x7FFF;
 }
 
