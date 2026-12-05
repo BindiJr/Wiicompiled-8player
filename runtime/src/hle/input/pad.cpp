@@ -40,7 +40,7 @@ void FillTriggersHeldByButtons(PADStatus* statuses) {
     if (InputBindings::InputBlocked()) {
         return;
     }
-    for (uint32_t port = 0; port < PAD_CHANMAX; ++port) {
+    for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         if (statuses[port].err != PAD_ERR_NONE) {
             continue;
         }
@@ -119,7 +119,8 @@ PPC_NATIVE_OVERRIDE(801AF2F0, PAD__Init_HLE, uint32_t, (), ());
 // and player 5 reads port 1's (both through the pads 5-8 status builder); nothing is saved. To tell
 // whether something follows the controller or the screen. Defined with the pads 5-8 code below.
 bool SwapPad1Pad5();
-void SwapPad1WithPad5(PADStatus& port1);
+void SwapPad1WithPad5(PADStatus* statuses);
+void KeepSlotStatuses(const PADStatus* statuses); // players 5-8's statuses, below
 void PadExtraControlMotor(uint32_t extra, uint32_t command); // players 5-8's motors, below
 
 // Port 1's final status of the last PADRead (after bindings and test scripts), which
@@ -235,13 +236,15 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
         return 0;
     }
 
-    PADStatus statuses[PAD_CHANMAX]{};
+    // Ports 1-4 (the guest's), then player slots 5-8 (players 5-8, kept for PAD_HLE_ExtraStatus).
+    PADStatus statuses[PAD_MAX_CONTROLLERS]{};
     uint32_t rumbleMask = PADRead(statuses);
+    PADReadSlots(PAD_CHANMAX, PAD_MAX_CONTROLLERS - PAD_CHANMAX, statuses + PAD_CHANMAX);
 
     FillTriggersHeldByButtons(statuses);
     InputBindings::Apply(statuses);
     MotionTrick::Apply(statuses);
-    SwapPad1WithPad5(statuses[0]);
+    SwapPad1WithPad5(statuses);
     for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
         const uint32_t pulse = g_maskAReads[i].load(std::memory_order_relaxed);
         if (pulse > 0) {
@@ -299,13 +302,14 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 
     if (PAD_HLE_TestPadsActive()) {
         g_testPadReads.fetch_add(1, std::memory_order_relaxed);
-        for (uint32_t i = 0; i < 4; ++i) {
+        for (uint32_t i = 0; i < PAD_MAX_CONTROLLERS; ++i) {
             statuses[i] = {};
             statuses[i].err = TestPadUnplugged(i) ? PAD_ERR_NO_CONTROLLER : PAD_ERR_NONE;
             statuses[i].button = TestPadUnplugged(i) ? 0 : TestPadButtons(i);
         }
     }
     g_port1Status = statuses[0]; // for MKW_EXTRA_PADS_FROM_PORT1
+    KeepSlotStatuses(statuses);
     try {
         for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
             WritePadStatus(statusPtr + static_cast<uint32_t>(i * PadStatusContract::kGuestStatusSize),
@@ -351,12 +355,13 @@ extern "C" void PAD__ControlMotor_HLE(int32_t chan, uint32_t command)
 }
 PPC_NATIVE_OVERRIDE_VOID(801AF908, PAD__ControlMotor_HLE, (int32_t chan, uint32_t command), (chan, command));
 
-// ---- Pads 5-8 (8-player mode) -----------------------------------------------------------------
-// Aurora maps SDL gamepads to the 4 GameCube ports only. For players 5-8 the runtime takes the
-// connected gamepads that no port 1-4 uses, in aurora's controller order, and builds a PADStatus
-// for each itself, with the same label-matched Xbox layout ports 1-4 get by default (A accelerate,
-// B / RT brake and drift, LT item, X / View look behind, RB / D-pad up trick). The guest's PADRead
-// buffer is untouched; the 8-player code asks for these statuses (PAD_HLE_ExtraStatus).
+// ---- Players 5-8 (8-player mode) ---------------------------------------------------------------
+// Players 5-8 are aurora's player slots 5-8 (PAD_MAX_CONTROLLERS is 8; slots 1-4 are the console's
+// ports): the same controller memory (controller_ports.dat, by identity, sticky while connected), the
+// same F10 mappings, dead zones, keyboard bindings, expressions and motion tricks as players 1-4.
+// PADRead reads the 4 ports; PAD__Read_HLE reads slots 5-8 in the same pass (PADReadSlots), runs all
+// 8 through the same steps and keeps them (g_slotStatus) for the 8-player code (PAD_HLE_ExtraStatus).
+// The guest's PADRead buffer still gets ports 1-4 only.
 //
 // MKW_EXTRA_PADS_FROM_PORT1=1 feeds players 5-8 from player 1's pad, for testing with one pad.
 
@@ -365,7 +370,8 @@ PPC_NATIVE_OVERRIDE_VOID(801AF908, PAD__ControlMotor_HLE, (int32_t chan, uint32_
 // the right button and B the bottom one, on an Xbox pad A is the bottom one. A pad whose buttons
 // carry no letters (PlayStation's cross/circle/square/triangle, or unknown) uses the Xbox positions.
 // One rule for ports 1-4 (settings_overlay.cpp, ApplyLabelMatchedRaceDefaults) and pads 5-8
-// (BuildStatus), so a pad gets the same layout whichever player it lands on.
+// (the same defaults, now through aurora on slots 5-8), so a pad gets the same layout whichever
+// player it lands on.
 SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButton) {
     SDL_GamepadButtonLabel label = SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN;
     SDL_GamepadButton position = SDL_GAMEPAD_BUTTON_INVALID;
@@ -385,259 +391,34 @@ SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButt
     return position;
 }
 
+
 namespace {
+std::mutex g_slotMutex;
+std::array<PADStatus, PAD_MAX_CONTROLLERS> g_slotStatus = [] {
+    std::array<PADStatus, PAD_MAX_CONTROLLERS> s{};
+    for (PADStatus& status : s) {
+        status.err = PAD_ERR_NO_CONTROLLER;
+    }
+    return s;
+}();
 
-// Same scale and dead zone as aurora's ports 1-4 (adapter.cpp to_stick: +-127). The game's own
-// PAD::Clamp then runs on it (eight_view_mode.cpp), as Input::Manager::Update does for ports 1-4.
-// (This mirrors aurora's default mapping; F10 rebinds for ports 1-4 don't reach pads 5-8 yet.)
-int16_t AxisToStick(int16_t value, bool invert) {
-    // As aurora's input bindings (binding.cpp contribution, adapter.cpp to_stick): the axis as -1..1,
-    // a hard cut inside the dead zone (8000, aurora's default) with no rescale, then x127.
-    constexpr float kDeadzone = 8000.0f / 32767.0f;
-    float v = value >= 0 ? static_cast<float>(value) / 32767.0f : static_cast<float>(value) / 32768.0f;
-    if (invert) {
-        v = -v;
-    }
-    if (std::fabs(v) <= kDeadzone) {
-        return 0;
-    }
-    return static_cast<int16_t>(std::clamp(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f), -127l, 127l));
+PADStatus SlotStatus(uint32_t slot) {
+    std::lock_guard lock(g_slotMutex);
+    return g_slotStatus[slot];
 }
 
-uint8_t AxisToTrigger(int16_t value) {
-    return static_cast<uint8_t>(std::clamp(static_cast<int>(value) * 255 / 32767, 0, 255));
-}
-
-void BuildStatus(SDL_Gamepad* gamepad, PADStatus& status) {
-    status = {};
-    const auto held = [&](SDL_GamepadButton b) { return aurora_GetGamepadButton(gamepad, b); };
-    uint16_t buttons = 0;
-    // Face buttons by their printed label, not position (PAD_HLE_LabelFaceButton).
-    for (const uint16_t face : {PAD_BUTTON_A, PAD_BUTTON_B, PAD_BUTTON_X, PAD_BUTTON_Y}) {
-        if (held(PAD_HLE_LabelFaceButton(gamepad, face))) buttons |= face;
-    }
-    if (held(SDL_GAMEPAD_BUTTON_START)) buttons |= PAD_BUTTON_START;
-    if (held(SDL_GAMEPAD_BUTTON_BACK)) buttons |= PAD_TRIGGER_Z;
-    if (held(SDL_GAMEPAD_BUTTON_DPAD_UP) || held(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) buttons |= PAD_BUTTON_UP;
-    if (held(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) buttons |= PAD_BUTTON_DOWN;
-    if (held(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) buttons |= PAD_BUTTON_LEFT;
-    if (held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) buttons |= PAD_BUTTON_RIGHT;
-    const uint8_t lt = AxisToTrigger(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
-    const uint8_t rt = AxisToTrigger(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
-    if (lt > 150) buttons |= PAD_TRIGGER_L;
-    if (rt > 150) buttons |= PAD_TRIGGER_R;
-    status.button = buttons;
-    status.stickX = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX), false));
-    status.stickY = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY), true));
-    status.substickX = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX), false));
-    status.substickY = static_cast<s8>(AxisToStick(aurora_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY), true));
-    status.triggerL = lt;
-    status.triggerR = rt;
-    status.err = PAD_ERR_NONE;
-}
-
-// Players 5-8's pad choice from the F10 menu: kExtraAuto (the next controller no other player
-// uses, in controller order), kExtraNone, or kExtraSaved: a particular controller, kept as its
-// identity (g_extraSavedId) because aurora's controller indexes change as controllers come and go.
-// Saved in the config as [controller] player<5-8>_controller = "auto", "none" or the identity.
-constexpr int32_t kExtraAuto = -1;
-constexpr int32_t kExtraNone = -2;
-constexpr int32_t kExtraSaved = -3;
-std::array<std::atomic<int32_t>, 4> g_extraChoice = {kExtraAuto, kExtraAuto, kExtraAuto, kExtraAuto};
-std::array<std::string, 4> g_extraSavedId;
-std::mutex g_extraSavedMutex;
-// The controller each saved pick is on now (its SDL instance id), under g_extraSavedMutex; 0 until it
-// is picked or found again.
-std::array<SDL_JoystickID, 4> g_extraSavedInstance{};
-
-std::string ExtraConfigKey(uint32_t extra) {
-    return "player" + std::to_string(extra + 5) + "_controller";
-}
-
-// A controller's identity for the config: its SDL GUID and which of the controllers with that GUID
-// it is in aurora's order, e.g. "030000005e040000...#1". Only the GUID is used to find it again: the
-// "#n" follows aurora's controller map (a hash map), whose order changes as controllers come and go,
-// so two pads of one model could swap (rendering session's bug hunt, Dec 5, 2026).
-std::string GuidOfIndex(u32 index) {
-    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
-    if (gamepad == nullptr) {
-        return {};
-    }
-    char text[64]{};
-    SDL_GUIDToString(aurora_GetGamepadGUID(gamepad), text, sizeof(text));
-    return text;
-}
-
-// The controller's SDL instance id: unique to one connection of one controller (0 = none).
-SDL_JoystickID InstanceOfIndex(u32 index) {
-    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
-    return gamepad != nullptr ? aurora_GetGamepadID(gamepad) : 0;
-}
-
-std::string PadIdentity(u32 index) {
-    const std::string guid = GuidOfIndex(index);
-    if (guid.empty()) {
-        return {};
-    }
-    uint32_t ordinal = 0;
-    for (u32 i = 0; i < index; ++i) {
-        ordinal += GuidOfIndex(i) == guid ? 1u : 0u;
-    }
-    return guid + "#" + std::to_string(ordinal);
-}
-
-void LoadExtraChoices() {
-    static std::once_flag s_once;
-    std::call_once(s_once, [] {
-        for (uint32_t extra = 0; extra < 4; ++extra) {
-            const std::string value = RuntimeConfigFile::ControllerExpression(ExtraConfigKey(extra));
-            if (value == "none") {
-                g_extraChoice[extra] = kExtraNone;
-            } else if (!value.empty() && value != "auto") {
-                std::lock_guard lock(g_extraSavedMutex);
-                g_extraSavedId[extra] = value;
-                g_extraChoice[extra] = kExtraSaved;
-            }
-        }
-    });
-}
-
-bool IndexOnPort(u32 index) {
-    for (u32 port = 0; port < PAD_CHANMAX; ++port) {
-        if (PADGetIndexForPort(port) == static_cast<s32>(index)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The controller indexes of players 5-8's picked controllers (kExtraSaved), or -1 when not connected.
-// First the very controller picked (its SDL instance id), unless it went onto ports 1-4. Otherwise
-// (it reconnected, which gives it a new instance id, or the game just started) a controller of the
-// same model that is on no port and no other player's, the longest connected first; it then stays
-// that player's. Never a controller on ports 1-4, so player 5 can't read player 1's pad.
-void ResolveSavedPads(std::array<int32_t, 4>& out) {
-    out.fill(-1);
-    const u32 count = PADCount();
-    std::lock_guard lock(g_extraSavedMutex);
-    std::array<bool, 4> saved{};
-    for (uint32_t e = 0; e < 4; ++e) {
-        saved[e] = g_extraChoice[e].load(std::memory_order_relaxed) == kExtraSaved;
-    }
-    for (uint32_t e = 0; e < 4; ++e) {
-        if (!saved[e] || g_extraSavedInstance[e] == 0) {
-            continue;
-        }
-        for (u32 index = 0; index < count; ++index) {
-            if (InstanceOfIndex(index) == g_extraSavedInstance[e] && !IndexOnPort(index)) {
-                out[e] = static_cast<int32_t>(index);
-            }
-        }
-    }
-    const auto used = [&](u32 index) {
-        return std::find(out.begin(), out.end(), static_cast<int32_t>(index)) != out.end();
-    };
-    for (uint32_t e = 0; e < 4; ++e) {
-        if (!saved[e] || out[e] >= 0) {
-            continue;
-        }
-        const std::string guid = g_extraSavedId[e].substr(0, g_extraSavedId[e].find('#'));
-        int32_t best = -1;
-        SDL_JoystickID bestInstance = 0;
-        for (u32 index = 0; index < count; ++index) {
-            if (IndexOnPort(index) || used(index) || GuidOfIndex(index) != guid) {
-                continue;
-            }
-            const SDL_JoystickID instance = InstanceOfIndex(index);
-            if (best < 0 || instance < bestInstance) {
-                best = static_cast<int32_t>(index);
-                bestInstance = instance;
-            }
-        }
-        if (best >= 0) {
-            out[e] = best;
-            g_extraSavedInstance[e] = bestInstance;
-        }
-    }
-}
-
-// Bumped whenever a player 5-8 pick changes, so ExtraPadIndex's cache is rebuilt.
-std::atomic<uint32_t> g_extraChoiceGeneration{0};
-
-int32_t ResolveExtraPadIndex(uint32_t extra, const std::array<int32_t, 4>& saved);
-
-// Aurora controller index of player 5-8's pad (extra = 0-3), or -1. Asked for every input update, so
-// the answer is cached and only worked out again when the connected controllers, ports 1-4's
-// controllers or the picks change (resolving a saved pick builds GUID strings for every controller).
+// Aurora controller index of player 5-8's controller (extra = 0-3): the one on slot 5+extra, or -1.
 int32_t ExtraPadIndex(uint32_t extra) {
-    LoadExtraChoices();
-    struct Key {
-        uint32_t generation = 0xFFFFFFFFu;
-        u32 count = 0;
-        std::array<s32, PAD_CHANMAX> ports{};
-        std::array<SDL_Gamepad*, 16> pads{};
-        bool operator==(const Key& o) const {
-            return generation == o.generation && count == o.count && ports == o.ports && pads == o.pads;
-        }
-    };
-    static std::mutex s_mutex;
-    static Key s_key;
-    static std::array<int32_t, 4> s_result{};
-    Key key;
-    key.generation = g_extraChoiceGeneration.load(std::memory_order_relaxed);
-    key.count = PADCount();
-    for (u32 port = 0; port < PAD_CHANMAX; ++port) {
-        key.ports[port] = PADGetIndexForPort(port);
-    }
-    for (u32 i = 0; i < key.count && i < key.pads.size(); ++i) {
-        key.pads[i] = PADGetSDLGamepadForIndex(i);
-    }
-    std::lock_guard lock(s_mutex);
-    if (!(key == s_key)) {
-        std::array<int32_t, 4> saved{};
-        ResolveSavedPads(saved);
-        for (uint32_t e = 0; e < 4; ++e) {
-            s_result[e] = g_extraChoice[e].load(std::memory_order_relaxed) == kExtraSaved ? saved[e]
-                                                                                          : ResolveExtraPadIndex(e, saved);
-        }
-        s_key = key;
-    }
-    return extra < 4 ? s_result[extra] : -1;
+    return extra < 4 ? PADGetIndexForPort(PAD_CHANMAX + extra) : -1;
 }
-
-// An automatic or no-controller player's pad (the saved picks are resolved already, in saved).
-int32_t ResolveExtraPadIndex(uint32_t extra, const std::array<int32_t, 4>& saved) {
-    const u32 count = PADCount();
-    const int32_t choice = g_extraChoice[extra].load(std::memory_order_relaxed);
-    if (choice == kExtraNone || choice == kExtraSaved) {
-        return -1;
-    }
-    // Automatic: skip controllers on ports 1-4 and those players 5-8 picked explicitly, then hand out
-    // the rest in order to the automatic players before this one.
-    const auto taken = [&](u32 index) {
-        if (IndexOnPort(index)) {
-            return true;
-        }
-        return std::find(saved.begin(), saved.end(), static_cast<int32_t>(index)) != saved.end();
-    };
-    uint32_t autoBefore = 0;
-    for (uint32_t other = 0; other < extra; ++other) {
-        autoBefore += g_extraChoice[other].load(std::memory_order_relaxed) == kExtraAuto ? 1u : 0u;
-    }
-    uint32_t seen = 0;
-    for (u32 index = 0; index < count; ++index) {
-        if (taken(index)) {
-            continue;
-        }
-        if (seen == autoBefore) {
-            return static_cast<int32_t>(index);
-        }
-        ++seen;
-    }
-    return -1;
-}
-
 } // namespace
+
+void KeepSlotStatuses(const PADStatus* statuses) {
+    std::lock_guard lock(g_slotMutex);
+    for (uint32_t slot = 0; slot < PAD_MAX_CONTROLLERS; ++slot) {
+        g_slotStatus[slot] = statuses[slot];
+    }
+}
 
 bool SwapPad1Pad5() {
     static const bool on = [] {
@@ -651,24 +432,18 @@ bool SwapPad1Pad5() {
     return on;
 }
 
-void SwapPad1WithPad5(PADStatus& port1) {
-    if (!SwapPad1Pad5()) {
-        return;
+void SwapPad1WithPad5(PADStatus* statuses) {
+    if (SwapPad1Pad5()) {
+        std::swap(statuses[0], statuses[PAD_CHANMAX]);
     }
-    const int32_t index = ExtraPadIndex(0);
-    SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
-    if (gamepad == nullptr || InputBindings::InputBlocked()) {
-        return; // keep port 1's own pad while player 5 has none
-    }
-    BuildStatus(gamepad, port1);
 }
 
 // ---- Players 5-8's motors --------------------------------------------------------------------------
 // PAD::ControlMotor for channels 4-7 (PAD__ControlMotor_HLE): the same command goes to the controller
-// that player drives with (ExtraPadIndex), through aurora's own motor code for that controller
-// (PADControlMotorForIndex: GameCube on/off, intensity, stop handling as for ports 1-4). The
-// controller left running is remembered, so it can be stopped when the pick changes, when vibration
-// is switched off, or when the race ends (PAD_HLE_StopExtraMotors).
+// that player drives with (slot 5-8), through aurora's own motor code for that controller
+// (PADControlMotorForIndex: GameCube on/off, the controller's intensity, stop handling as for ports
+// 1-4). The controller left running is remembered, so it can be stopped when the player's controller
+// changes, when vibration is switched off, or when the race ends (PAD_HLE_StopExtraMotors).
 // MKW_EXP_RUMBLE_LOG=1 logs every motor command for channels 4-7 (for headless tests).
 namespace {
 std::mutex g_extraMotorMutex;
@@ -740,9 +515,8 @@ extern "C" void PAD_HLE_StopExtraMotors()
     }
 }
 
-// Fills a GameCube status for player 5-8 (extra = 0-3). False (status err set) when no pad is there.
-namespace {
-bool ExtraStatusLive(uint32_t extra, PADStatus* status)
+// Player 5-8's status (extra = 0-3) from the last read. False (status err set) when no pad is there.
+extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
 {
     *status = {};
     status->err = PAD_ERR_NO_CONTROLLER;
@@ -758,7 +532,6 @@ bool ExtraStatusLive(uint32_t extra, PADStatus* status)
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now().time_since_epoch()).count();
         const bool itemHeld = (ms % 4000) < 3500;
-        *status = {};
         status->button = static_cast<u16>(PAD_BUTTON_A | (itemHeld ? PAD_TRIGGER_L : 0));
         status->triggerL = itemHeld ? 255 : 0;
         status->err = PAD_ERR_NONE;
@@ -778,61 +551,38 @@ bool ExtraStatusLive(uint32_t extra, PADStatus* status)
         *status = g_port1Status;
         return status->err == PAD_ERR_NONE;
     }
-    const int32_t index = SwapPad1Pad5() && extra == 0 ? PADGetIndexForPort(0) : ExtraPadIndex(extra);
-    SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
-    static std::array<int32_t, 4> s_logged = {-2, -2, -2, -2};
-    if (s_logged[extra] != index) {
-        s_logged[extra] = index;
-        std::fprintf(stderr, "[pad] player %u: %s\n", extra + 5,
-                     gamepad != nullptr && aurora_GetGamepadName(gamepad) != nullptr ? aurora_GetGamepadName(gamepad)
-                                                                       : (gamepad != nullptr ? "pad" : "no pad"));
-    }
-    if (gamepad == nullptr) {
-        return false;
-    }
-    if (InputBindings::InputBlocked()) {
-        // The F10 bar has the input: like ports 1-4 (aurora clears their buttons but keeps them
-        // connected), the pad is there with nothing pressed. Reporting it missing made players 5-8
-        // drop to the reconnect screen whenever the bar was opened (user playtest Dec 3, 2026).
-        *status = {};
-        status->err = PAD_ERR_NONE;
-        return true;
-    }
-    BuildStatus(gamepad, *status);
-    return true;
-}
-} // namespace
-
-extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
-{
-    if (PAD_HLE_TestPadsActive()) {
-        *status = {};
-        if (extra >= 4 || TestPadUnplugged(4 + extra)) {
-            status->err = PAD_ERR_NO_CONTROLLER;
-            return false;
+    *status = SlotStatus(PAD_CHANMAX + extra);
+    if (!PAD_HLE_TestPadsActive()) {
+        const int32_t index = ExtraPadIndex(extra);
+        static std::array<int32_t, 4> s_logged = {-2, -2, -2, -2};
+        if (s_logged[extra] != index) {
+            s_logged[extra] = index;
+            const char* name = index >= 0 ? PADGetNameForControllerIndex(static_cast<u32>(index)) : nullptr;
+            std::fprintf(stderr, "[pad] player %u: %s\n", extra + 5,
+                         index < 0 ? "no pad" : (name != nullptr ? name : "pad"));
         }
-        status->err = PAD_ERR_NONE;
-        status->button = TestPadButtons(4 + extra);
-        return true;
     }
-    return ExtraStatusLive(extra, status);
+    return status->err == PAD_ERR_NONE;
 }
 
-// Whether controller <index> (aurora's controller order) has A down, by its printed label as for
-// players 5-8. For the 8-player connect screen (eight_view_menu.cpp), where whichever controller
-// presses A next becomes the next player, on or off ports 1-4.
+// Whether controller <index> (aurora's controller order) has A down. A controller on a player slot
+// reads as that player (their mapping); one on none (a ninth controller) by its printed label. For the
+// 8-player connect screen (eight_view_menu.cpp), where whichever controller presses A next becomes the
+// next player.
 extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index)
 {
     if (PAD_HLE_TestPadsActive()) {
         return index < 8 && !TestPadUnplugged(index) && (TestPadButtons(index) & PAD_BUTTON_A) != 0;
     }
-    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
-    if (gamepad == nullptr) {
-        return false;
+    for (uint32_t slot = 0; slot < PAD_MAX_CONTROLLERS; ++slot) {
+        if (PADGetIndexForPort(slot) == static_cast<s32>(index)) {
+            const PADStatus status = SlotStatus(slot);
+            return status.err == PAD_ERR_NONE && (status.button & PAD_BUTTON_A) != 0;
+        }
     }
-    PADStatus status{};
-    BuildStatus(gamepad, status);
-    return (status.button & PAD_BUTTON_A) != 0;
+    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(index);
+    return gamepad != nullptr && !InputBindings::InputBlocked() &&
+           aurora_GetGamepadButton(gamepad, PAD_HLE_LabelFaceButton(gamepad, PAD_BUTTON_A));
 }
 
 // Writes player 5-8's status (extra = 0-3) into a guest PADStatus at guestStatus, in the layout the
@@ -849,52 +599,23 @@ extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus
     return status.err;
 }
 
-// F10 menu: players 5-8's pad choice (extra = 0-3): an aurora controller index, -1 automatic, -2 none.
-// Saved to the config.
+// Puts controller <index> on player 5-8's slot (extra = 0-3), as F10's player rows and the connect
+// screen's joining do for ports 1-4 (PADSetPortForIndex: remembered by the controller's identity);
+// -2 leaves the player with none (PADClearPort).
 extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice)
 {
     if (extra >= 4) {
         return;
     }
-    LoadExtraChoices();
-    std::string value = choice == kExtraNone ? "none" : "auto";
     if (choice >= 0) {
-        const std::string id = PadIdentity(static_cast<u32>(choice));
-        if (!id.empty()) {
-            {
-                std::lock_guard lock(g_extraSavedMutex);
-                g_extraSavedId[extra] = id;
-                g_extraSavedInstance[extra] = InstanceOfIndex(static_cast<u32>(choice));
-            }
-            value = id;
-            choice = kExtraSaved;
-        } else {
-            choice = kExtraAuto;
-        }
+        PADSetPortForIndex(static_cast<u32>(choice), PAD_CHANMAX + extra);
+    } else if (choice == -2) {
+        PADClearPort(PAD_CHANMAX + extra);
     }
-    g_extraChoice[extra].store(choice, std::memory_order_relaxed);
-    g_extraChoiceGeneration.fetch_add(1, std::memory_order_relaxed);
-    RuntimeConfigFile::SetControllerExpression(ExtraConfigKey(extra), value);
-}
-
-// -1 automatic, -2 none, or the picked controller's index (a large number while it is disconnected,
-// which the menu shows as a disconnected controller).
-extern "C" int32_t PAD_HLE_GetExtraPadChoice(uint32_t extra)
-{
-    if (extra >= 4) {
-        return kExtraNone;
-    }
-    LoadExtraChoices();
-    const int32_t choice = g_extraChoice[extra].load(std::memory_order_relaxed);
-    if (choice != kExtraSaved) {
-        return choice;
-    }
-    const int32_t index = ExtraPadIndex(extra);
-    return index >= 0 ? index : 0x7FFF;
 }
 
 // The aurora controller index player 5-8 currently uses, or -1.
 extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra)
 {
-    return extra < 4 ? ExtraPadIndex(extra) : -1;
+    return ExtraPadIndex(extra);
 }

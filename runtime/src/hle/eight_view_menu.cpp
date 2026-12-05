@@ -9,6 +9,7 @@
 // Addresses: USA in comments, PAL in hooks (MKW_GADDR / REGISTER_* take PAL).
 
 #include "abi_bridge.h"
+#include "eight_view_pads.h"
 #include "eight_view_layout.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -34,7 +35,6 @@ bool InFiveToEightMenus();                 // below: a 5-8 player game's menus w
 bool IsExtraModelControl(uint32_t control); // below: one of players 5-8's model controls
 void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]); // eight_view_mode.cpp: players 5-8's colours
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
-extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index);                  // input/pad.cpp
 extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads);        // input/pad.cpp
 extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp (saved, as F10)
 extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);              // input/pad.cpp
@@ -65,7 +65,6 @@ double MenuNowMs() {
 // RegisterPad (USA 0x805DCC8C) lights the box's "entry" light.
 constexpr uint32_t kRegisteredBoxes = 68;
 constexpr uint32_t kPadControlSize = 388;
-constexpr uint32_t kGcnTypeId = 0x24;
 
 // A control's position (UIControl): +0x4 its own (x, y, z, scale x, scale y), +0x1C the same in
 // screen terms; top-level page controls have no parent, so both are written alike.
@@ -93,7 +92,6 @@ struct ConnectScreen {
     std::array<bool, 4> there{};
     uint32_t prompted = 0xFFFFFFFFu; // the player 5-8 the instruction line last asked for
     std::array<bool, 4> claimed{};   // a controller pressed A for this player 5-8 (joins this update)
-    std::array<bool, 32> controllerA{}; // each controller's A last update (press order)
     std::array<uint32_t, 4> portHeld{};  // updates a port stays reserved for a controller just moved there
     // PadControl::Load arguments of the game's own boxes (dir, control file, then 3 flags).
     bool loadSeen = false;
@@ -112,7 +110,6 @@ uint32_t ExtraPlayers() {
     return players > 4 && players <= 8 ? players - 4 : 0;
 }
 
-uint32_t ExtraPadControllerId(uint32_t padIndex) { return ((1u + padIndex) << 8) | kGcnTypeId; }
 
 void PutGuestString(uint32_t at, const char* text) {
     for (uint32_t k = 0; k <= std::strlen(text); ++k) {

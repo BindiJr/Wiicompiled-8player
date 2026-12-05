@@ -96,7 +96,23 @@ namespace {
 //  - the pad dropped out mid-race: as in the base game, the race pauses and the kart waits for its
 //    player (no CPU takeover); the pad picks up again when it reconnects.
 void UpdateExtraPadDriver(ExtraPad& pad, bool padThere) {
-    if (pad.finished || !IsGuestPointer(pad.info) || !IsGuestPointer(pad.aiHolder)) {
+    if (!IsGuestPointer(pad.info) || !IsGuestPointer(pad.aiHolder)) {
+        return;
+    }
+    if (pad.finished) {
+        // Past the line the CPU drives, but a pad that drops out still gets the reconnect screen, as
+        // for players 1-4, whose SectionPad slots stay in the mask for the whole race (user playtest
+        // Dec 5, 2026: a finished player 7's pad dropped and nothing came up).
+        if (padThere) {
+            if (pad.disconnected) {
+                RT_LOGF("eight-view", "pads: racer %u's pad is back%c", pad.racer + 1, 10);
+            }
+            pad.disconnected = false;
+            pad.pauseAsked = false;
+        } else if (pad.hadPad && !pad.disconnected) {
+            pad.disconnected = true;
+            RT_LOGF("eight-view", "pads: racer %u's pad disconnected (after the finish)%c", pad.racer + 1, 10);
+        }
         return;
     }
     const mkw::RaceinfoPlayer info(pad.info);
@@ -153,39 +169,30 @@ void UpdateExtraPadDriver(ExtraPad& pad, bool padThere) {
 // as current id, and as new id only while the pad is there) and its bit added to the mask. The game
 // then shows its own reconnect screen for it, and closes it when the pad is back. The slot keeps that
 // pad until another pad 5-8 drops out while it's there, and is put back at the end of the race.
+// Slot 4 is lent through EightViewPads (eight_view_pads.h), which the menus' reconnect screen uses
+// too: one lender, so the race and the menus can't both hold it.
 namespace {
-constexpr uint32_t kSectionPadSlots = 4;      // SectionPad +4: 5 slots of 16 bytes
-constexpr uint32_t kSectionPadMask = 0x58;    // slots in use
-constexpr uint32_t kBorrowedSlot = 4;
-constexpr uint32_t kGcnTypeId = 0x24;         // SectionPad::CalculateID's code for a GameCube controller
-int32_t g_slotPad = -1;                       // the pad 5-8 holding the borrowed slot
+constexpr uint32_t kBorrowedSlot = EightViewPads::kBorrowedSlot;
 int32_t g_pauseSlotPad = -1;                  // the pad 5-8 that opened the pause menu (menu player 5)
 bool g_pauseMenuSeen = false;                 // its pause menu has been up
 uint32_t g_pauseWait = 0;                     // updates waited for it to come up
-uint32_t g_slotSectionPad = 0;                // the SectionPad it was borrowed from
-std::array<uint32_t, 4> g_slotSaved{};        // the slot as it was
 
-uint32_t BorrowedSlotAddress(uint32_t sectionPad) {
-    return sectionPad + kSectionPadSlots + kBorrowedSlot * 16;
+// The pad 5-8 holding slot 4 for the race, or -1.
+int32_t RaceSlotPad() {
+    return EightViewPads::SlotOwner() == EightViewPads::SlotUser::Race ? EightViewPads::SlotPad() : -1;
 }
 
-// The id the borrowed slot carries for pad 5-8 (index 0-3): a GameCube controller's id
-// ((channel + 1) << 8 | 0x24, SectionPad::CalculateID) for channel 0-3. The reconnect icon is drawn
-// from it: message 9502's escape 0x14 takes the slot's colour set (slots 0-3 player colours, slot 4
-// the white set) and, from the id, the bar for that type and channel. With channel 0-3 the white
-// GameCube bars 1-4 are picked, which hold players 5-8's grids (MakeIndicatorGrids). (Channel 4-7
-// has no bar: "???".) The id is only compared with itself (current and new id of slot 4).
-uint32_t ExtraPadControllerId(uint32_t padIndex) {
-    return ((1u + padIndex) << 8) | kGcnTypeId;
+// Whether the race's slot-4 pad is one waiting to be reconnected.
+bool RaceSlotPadDisconnected() {
+    const int32_t holder = RaceSlotPad();
+    return holder >= 0 && g_extraPads[static_cast<size_t>(holder)].disconnected;
 }
-
 } // namespace
 
-// The pad 5-8 (0-3) holding SectionPad slot 4 (reconnect screen, pause menu), or -1; for
-// eight_view_menu.cpp's reconnect window colours.
-int32_t EightViewMenuLockPad(); // eight_view_picks.cpp: the same in the menus (a pad 5-8 gone there)
+// The pad 5-8 (0-3) holding SectionPad slot 4 (reconnect screen, pause menu; the race's or the
+// menus'), or -1; for the reconnect window's colours and icon.
 int32_t EightViewBorrowedSlotPad() {
-    return g_slotPad >= 0 ? g_slotPad : EightViewMenuLockPad();
+    return EightViewPads::SlotPad();
 }
 
 // Whether an 8-player race is running, for eight_view_picks.cpp (the race's reconnect code above
@@ -196,65 +203,35 @@ bool EightViewRaceActive() {
 
 namespace {
 void ReturnBorrowedSlot() {
-    if (g_slotPad >= 0 && IsGuestPointer(g_slotSectionPad)) {
-        const uint32_t slot = BorrowedSlotAddress(g_slotSectionPad);
-        for (uint32_t k = 0; k < 4; ++k) {
-            Memory::Write32(slot + k * 4, g_slotSaved[k]);
-        }
-    }
-    g_slotPad = -1;
-    g_slotSectionPad = 0;
+    EightViewPads::ReturnSlot(EightViewPads::SlotUser::Race, "race");
     g_pauseSlotPad = -1;
     g_pauseMenuSeen = false;
     g_pauseWait = 0;
-}
-
-// The section's top page (SectionMgr +0 -> Section: +852 page stack, +892 its depth).
-uint32_t TopPage() {
-    const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-    const uint32_t section = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
-    if (!IsGuestPointer(section)) {
-        return 0;
-    }
-    const uint32_t depth = Memory::Read32(section + 892);
-    return depth >= 1 && depth <= 10 ? Memory::Read32(section + 852 + (depth - 1) * 4) : 0;
 }
 } // namespace
 
 
 void EightViewAfterSectionPadUpdate(CpuContext* ctx, uint32_t sectionPad) {
+    (void)ctx;
     if (!g_state.active || !PadsForSpectators() || !IsGuestPointer(sectionPad)) {
         return;
     }
-    const uint32_t slot = BorrowedSlotAddress(sectionPad);
-    const bool holderDisconnected = g_slotPad >= 0 && g_extraPads[static_cast<size_t>(g_slotPad)].disconnected;
-    if (!holderDisconnected) {
+    if (!RaceSlotPadDisconnected()) {
+        const int32_t holder = RaceSlotPad();
         for (uint32_t i = 0; i < g_extraPads.size(); ++i) {
             ExtraPad& pad = g_extraPads[i];
-            if (!pad.disconnected || pad.finished || static_cast<int32_t>(i) == g_slotPad) {
+            if (!pad.disconnected || static_cast<int32_t>(i) == holder) {
                 continue;
             }
-            if (g_slotPad < 0) {
-                if ((Memory::Read32(sectionPad + kSectionPadMask) & (1u << kBorrowedSlot)) != 0) {
-                    // The slot is someone's: fall back to pausing the race.
-                    static bool s_logged = false;
-                    if (!s_logged) {
-                        s_logged = true;
-                        RT_LOGF("eight-view", "pads: SectionPad slot %u is in use; pausing instead%c", kBorrowedSlot, 10);
-                    }
-                    if (!pad.pauseAsked) {
-                        pad.pauseAsked = true;
-                        g_extraPausePending = 3;
-                        g_extraPausePad = -1; // (as player 1: not an earlier Start press's pad)
-                    }
-                    return;
+            if (!EightViewPads::BorrowSlot(EightViewPads::SlotUser::Race, i, sectionPad)) {
+                // The slot is someone's: fall back to pausing the race.
+                if (!pad.pauseAsked) {
+                    pad.pauseAsked = true;
+                    g_extraPausePending = 3;
+                    g_extraPausePad = -1; // (as player 1: not an earlier Start press's pad)
                 }
-                for (uint32_t k = 0; k < 4; ++k) {
-                    g_slotSaved[k] = Memory::Read32(slot + k * 4);
-                }
-                g_slotSectionPad = sectionPad;
+                return;
             }
-            g_slotPad = static_cast<int32_t>(i);
             RT_LOGF("eight-view", "pads: racer %u's pad takes SectionPad slot %u for the reconnect screen%c",
                     pad.racer + 1, kBorrowedSlot, 10);
             break;
@@ -264,36 +241,25 @@ void EightViewAfterSectionPadUpdate(CpuContext* ctx, uint32_t sectionPad) {
     // while it is up, so it works the menu as menu player 5 (ControlsManipulatorManager reads player
     // i's input from SectionPad slot i's holder). A pad waiting to be reconnected comes first.
     if (g_pauseSlotPad >= 0) {
-        const uint32_t top = TopPage();
+        const uint32_t top = EightViewPads::TopPage();
         if (top != 0 && top != g_hudPage) {
             g_pauseMenuSeen = true;
         } else if (g_pauseMenuSeen || ++g_pauseWait > 120) { // back to the race
-            const bool reconnecting = g_slotPad >= 0 && g_extraPads[static_cast<size_t>(g_slotPad)].disconnected;
-            if (!reconnecting) {
-                ReturnBorrowedSlot();
+            if (!RaceSlotPadDisconnected()) {
+                EightViewPads::ReturnSlot(EightViewPads::SlotUser::Race, "pause menu closed");
             }
             g_pauseSlotPad = -1;
             g_pauseMenuSeen = false;
             g_pauseWait = 0;
         }
     }
-    if (g_pauseSlotPad >= 0 && (g_slotPad < 0 || !g_extraPads[static_cast<size_t>(g_slotPad)].disconnected)) {
-        if (g_slotPad < 0) {
-            for (uint32_t k = 0; k < 4; ++k) {
-                g_slotSaved[k] = Memory::Read32(slot + k * 4);
-            }
-            g_slotSectionPad = sectionPad;
-        }
-        g_slotPad = g_pauseSlotPad;
+    if (g_pauseSlotPad >= 0 && !RaceSlotPadDisconnected()) {
+        EightViewPads::BorrowSlot(EightViewPads::SlotUser::Race, static_cast<uint32_t>(g_pauseSlotPad), sectionPad);
     }
-    if (g_slotPad < 0) {
+    const int32_t holder = RaceSlotPad();
+    if (holder < 0) {
         return;
     }
-    const ExtraPad& pad = g_extraPads[static_cast<size_t>(g_slotPad)];
-    const uint32_t id = ExtraPadControllerId(static_cast<uint32_t>(g_slotPad));
-    Memory::Write32(slot + 0, id);
-    Memory::Write32(slot + 4, pad.disconnected ? 0u : id);
-    Memory::Write32(slot + 8, 0);
-    Memory::Write32(slot + 12, pad.holder);
-    Memory::Write32(sectionPad + kSectionPadMask, Memory::Read32(sectionPad + kSectionPadMask) | (1u << kBorrowedSlot));
+    const ExtraPad& pad = g_extraPads[static_cast<size_t>(holder)];
+    EightViewPads::WriteSlot(sectionPad, pad.holder, !pad.disconnected);
 }
