@@ -293,6 +293,18 @@ void Activate() {
     } else if (state.screens == 6) {
         RT_LOGF("eight-view", "six-screen: 3x2 grid, no TV screen%c", 10);
     }
+    // Team races (battle, team VS): each racer's team as the race was set up, so a playtest log shows
+    // whether players 5-8's teams arrived (docs/8-player/24-battle-mode.md).
+    if (const mkw::RaceScenario race(scenario);
+        (race.Settings().ModeFlags().Get() & mkw::Settings::kModeFlagTeams) != 0) {
+        char teams[3 * mkw::kRacerCount + 1] = {};
+        for (uint32_t r = 0; r < mkw::kRacerCount; ++r) {
+            const uint32_t team = race.Player(r).Team().Get();
+            std::snprintf(teams + 3 * r, 4, "%c%c ", team == 0 ? '0' : team == 1 ? '1' : '?',
+                          r < state.screens ? '*' : ' ');
+        }
+        RT_LOGF("eight-view", "teams (racers 1-12, * = has a screen): %s%c", teams, 10);
+    }
     MakeSpectatorsLocalAtBuild();
 }
 

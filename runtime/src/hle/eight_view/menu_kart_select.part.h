@@ -272,6 +272,36 @@ void ShowExtraKart(CpuContext* ctx, uint32_t i) {
     *ctx = saved;
 }
 
+// Player 5+i's driver riding the kart: MenuDriverModelMgr::PrepareDriverOnKartAnms (USA 0x8084D93C,
+// called by MenuKartModelMgr::Load) links the driver's on-kart animations (MenuModelBRRESHandle::
+// LinkDriverAnim) from files of the kart archive into a transformator of its own (driver model +16; +12
+// its own, ModelDirector +40 the one in use); MenuDriverModel::SwitchState (USA 0x8084C850) puts it on
+// for the vehicle pages. Reloading the archive (another character, or the race karts swapped for the
+// battle karts) freed those files while the driver still used them: the next ScnRoot::CalcWorld read a
+// freed ResAnmChr ("rio_eye", user crash Dec 3 2026, race karts -> battle vehicle select). So before the
+// archive goes: the driver back on its own transformator and +16 cleared (SwitchState skips a 0), until
+// Load (bank 1's MenuKartModelMgr::Update, next frame) prepares new ones from the new archive. (Linking
+// again right here instead allocates a transformator from a heap closed by then: OS::Panic in
+// ExpHeap::Alloc.)
+void DetachExtraDriverAnims(CpuContext* ctx, uint32_t i) {
+    const uint32_t driver = GetBE32(g_bank.driver.data() + i * 12 + 8); // (bank 1's slot i, swapped out)
+    if (!IsGuestPointer(driver) || Memory::Read32(driver + 16) == 0) {
+        return; // never prepared: nothing points into the archive
+    }
+    const uint32_t director = Memory::Read32(driver + 4);
+    const uint32_t own = Memory::Read32(driver + 12);
+    if (IsGuestPointer(director) && IsGuestPointer(own) && Memory::Read32(director + 40) != own) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = director;
+        ctx->gpr[4] = own;
+        ctx->gpr[5] = 0;
+        MKW_GUEST_FUNC(8055F7D8)(ctx); // ModelDirector::ChangeTransformator
+        *ctx = saved;
+    }
+    Memory::Write32(driver + 16, 0);
+    RT_LOGF("eight-view", "menu: player %u's driver off the old karts' animations%c", 5 + i, 10);
+}
+
 // Player 5+i's kart archive (Scene/Model/Kart/<prefix>-allkart, -allkart_BT in battle: all 12 of the
 // character's vehicles) into ArchiveMgr kart holder 4+i, now and from here, as
 // ArchiveMgr::LoadKartArchiveAsync (USA 0x8053C908) does for players 1-4 on the archive thread after
@@ -300,6 +330,8 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     if (g_bank.kartCharacter[i] == static_cast<int32_t>(character) && g_bank.kartType[i] == type) {
         return true;
     }
+    const double startMs = MenuNowMs();
+    DetachExtraDriverAnims(ctx, i); // (its on-kart animations are files of the archive about to go)
     const CpuContext saved = *ctx;
     // The record first (its 12 models live in the heap about to be emptied): out of the scene, requested.
     SwapKartRecords();
@@ -337,8 +369,10 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     ctx->gpr[5] = heap;
     ctx->gpr[6] = g_bank.kartBuffer;
     ctx->gpr[7] = 0;
+    const double loadMs = MenuNowMs();
     MKW_GUEST_FUNC(8052A954)(ctx); // ArchivesHolder::LoadArchives
     *ctx = saved;
+    const double loadedMs = MenuNowMs();
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives
     const bool ok = (ctx->gpr[3] & 0xFF) != 0;
@@ -348,7 +382,8 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     PutBE32(loader + 20, type);
     g_bank.kartCharacter[i] = ok ? static_cast<int32_t>(character) : -1;
     g_bank.kartType[i] = type;
-    RT_LOGF("eight-view", "menu: player %u's karts (%s) %s%c", 5 + i, path, ok ? "loaded" : "NOT loaded", 10);
+    RT_LOGF("eight-view", "menu: player %u's karts (%s) %s in %.1f ms (archive %.1f)%c", 5 + i, path,
+            ok ? "loaded" : "NOT loaded", MenuNowMs() - startMs, loadedMs - loadMs, 10);
     return ok;
 }
 

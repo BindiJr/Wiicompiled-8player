@@ -295,6 +295,10 @@ void TrimTowerRow(uint32_t root) {
 // Draws the HUD page's shared layer with every per-player control in its own cell.
 void DrawSharedHud(CpuContext* ctx) {
     const uint32_t pass = ctx->gpr[4];
+    // The minimap's "race_null" parks 360 units from its place; from 300 on (most of the way out, the
+    // end of a slide included) the map and its icons aren't drawn.
+    constexpr float kMapParkedFrom = 300.0f;
+    bool mapParked = false;
     // Layout extent from the current orthographic projection (x_ndc = v1 * x + v2).
     const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
     const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 228.0f;
@@ -486,8 +490,15 @@ void DrawSharedHud(CpuContext* ctx) {
                 // still peeked out at the bottom before the start (user playtest Dec 1, 2026). The
                 // slide ends at 0, so only the parked spot and the slide-in path move.
                 constexpr float kMapParkExtra = 1.3f;
-                Memory::WriteFloat32(slide + kPaneTrans + 4,
-                                     Memory::ReadFloat32(slide + kPaneTrans + 4) * kMapParkExtra / mapScale);
+                const float slideY = Memory::ReadFloat32(slide + kPaneTrans + 4);
+                Memory::WriteFloat32(slide + kPaneTrans + 4, slideY * kMapParkExtra / mapScale);
+                // Parked (before the start, and slid out for the pause menu): not drawn at all. How
+                // far a parked map must go depends on how tall the map is (battle arenas' maps
+                // still showed at the bottom on pause and at the start, user playtest Dec 3,
+                // 2026), and a parked map is never meant to be seen, so no distance is needed.
+                if (std::fabs(slideY) >= kMapParkedFrom) {
+                    mapParked = true;
+                }
             }
             const uint32_t group = c.ctrl + kCtrlChildren;
             const uint32_t data = Memory::Read32(group);
@@ -569,7 +580,8 @@ void DrawSharedHud(CpuContext* ctx) {
     const auto drawWith = [&](int32_t owner) {
         for (size_t i = 0; i < g_hudControls.size(); ++i) {
             const bool mine = g_hudControls[i].owner == owner;
-            Memory::Write8(g_hudControls[i].ctrl + 0x80, mine ? hidden[i] : 1);
+            const bool parkedMap = mapParked && g_hudControls[i].name.rfind("map_", 0) == 0;
+            Memory::Write8(g_hudControls[i].ctrl + 0x80, mine && !parkedMap ? hidden[i] : 1);
         }
         ctx->gpr[3] = page;
         ctx->gpr[4] = pass;
@@ -693,6 +705,10 @@ void DumpHudControls() {
         for (const HudControl& c : g_hudControls) {
             if (c.name.rfind("CtrlRaceItemWindow", 0) == 0 && (c.owner == 1 || c.owner == 5)) {
                 RT_LOGF("eight-view", "  item window owner %d (frame %u):\n", c.owner, frames);
+                DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
+            }
+            if (c.name.rfind("map_", 0) == 0) {
+                RT_LOGF("eight-view", "  minimap (frame %u):%c", frames, 10);
                 DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
             }
         }

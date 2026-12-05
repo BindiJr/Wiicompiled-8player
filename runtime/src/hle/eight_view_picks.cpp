@@ -354,8 +354,13 @@ void RestoreBank0(CpuContext* ctx) {
 // Writes bank 1's picks into the menu scenario's racers 4..N-1 (still CPU type; the race makes them
 // local players once it is built).
 void WritePicksToMenuScenario(uint32_t racedata, const char* when) {
-    if (!g_picks.valid || g_picks.forPlayers != EightViewMenuPlayers() || !IsGuestPointer(racedata) ||
-        Memory::Read32(racedata + kMenuGameMode) != kGameModeVs) {
+    if (!g_picks.valid || g_picks.forPlayers != EightViewMenuPlayers() || !IsGuestPointer(racedata)) {
+        return;
+    }
+    // VS and offline battle (the shared pages run in both; battle was left out, so players 5-8 raced
+    // the CPUs' characters there).
+    const uint32_t gameMode = mkw::Racedata(racedata).Menu().Settings().GameMode().Get();
+    if (gameMode != mkw::Settings::kGameModeVs && gameMode != mkw::Settings::kGameModeBattle) {
         return;
     }
     for (uint32_t i = 0; i < g_picks.count; ++i) {
