@@ -155,6 +155,10 @@ void ConfigureWindowsFatalDialogBehavior() {
 // background threads, runs dipped below 60 fps at every priority class (docs/8-player/33).
 // MKW_PROCESS_PRIORITY=normal|above|high picks the class. A class that the launcher already
 // set (anything other than normal) is left alone.
+} // namespace
+void StartCorePlacement(); // core_placement.cpp
+namespace {
+
 void RaiseWindowsProcessPriority() {
     DWORD wanted = ABOVE_NORMAL_PRIORITY_CLASS;
     const char* name = "above normal";
@@ -1431,6 +1435,7 @@ int RuntimeMain(int argc, char** argv) {
     InitializeProcessTranscript(argc, argv);
 #if defined(_WIN32)
     RaiseWindowsProcessPriority(); // after the transcript so its line is in the log
+    StartCorePlacement();
 #endif
     std::signal(SIGABRT, AbortSignalHandler);
     // Install exit/terminate handlers to ensure we get crash info
