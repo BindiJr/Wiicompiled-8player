@@ -67,6 +67,8 @@ extern "C" void G3DState_LoadResTexSrt_80063410(CpuContext* ctx);
 extern "C" void G3DState_LoadTexSrtB_800636c0(CpuContext* ctx);
 extern "C" void G3DState_LoadTexSrtC_80063870(CpuContext* ctx);
 void GxMarkGuestTexObjLoaded(); // gx_texture.cpp
+void GX_HLE_FIFO_WriteBurstByRef(const uint8_t* data, uint32_t sizeBytes, const uint32_t* copySpans,
+                                 uint32_t copySpanCount); // gx_fifo.cpp
 
 bool DrawReplayStudyModel(CpuContext* ctx, void (*original)(CpuContext*)); // draw_replay_study.cpp
 
@@ -187,6 +189,8 @@ struct Recording {
     // The tape as a replay sends it (made at the first repeat): runs of gather-pipe writes joined
     // into one burst each, and the ops a game load covers left out (the load sends its own).
     std::vector<uint32_t> program;
+    // For each kBurstByRef burst of program, in order: a count, then offset/length pairs (Compile).
+    std::vector<uint32_t> copySpans;
     Args args{};
     bool recorded = false;
     bool compiled = false;
@@ -254,6 +258,7 @@ struct State {
     uint64_t drawSeq = 0;
     std::vector<uint8_t> ram1, ram2;
     std::vector<uint8_t> scratchBytes, runA, runB;
+    std::vector<uint32_t> scratchSpans;
 };
 State g;
 
@@ -471,19 +476,94 @@ bool LoadTrusted(uint64_t signature) {
     return known != g.loads.end() && !known->second.dependent && known->second.same >= kTrustLoad;
 }
 
-// Makes rec.program from rec.tape.
+// Set on a program's burst op: the worker reads the bytes from the program itself (see Compile).
+constexpr uint32_t kBurstByRef = 0x100;
+// MKW_DRAW_REPLAY_BYREF=0: every burst is copied into the gather-pipe record as before.
+bool ByRefEnabled() {
+    static const bool s_on = [] {
+        const char* v = std::getenv("MKW_DRAW_REPLAY_BYREF");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return s_on;
+}
+// True while the worker may still be reading a program's bytes: nothing may change them.
+bool g_refsOutstanding = false;
+// Per report: bursts a replay sent by reference and as a copy, bytes of each, and why bursts
+// weren't marked at Compile.
+uint64_t g_burstByRef = 0, g_burstCopied = 0, g_bytesByRef = 0, g_bytesCopied = 0;
+uint64_t g_compiled = 0, g_compiledNotClean = 0, g_burstsNeutral = 0, g_burstsOther = 0;
+
+// Reads a burst as GX commands from a command boundary. Returns whether it is whole commands of
+// the kinds a model draw sends, with no primitive. spans gets (offset, length) of the commands the
+// game thread's vertex-state copy has to see: CP register loads and display-list calls. BP, XF and
+// indexed XF loads, NOPs and cache invalidates don't touch the copy (GxVtxShadow's FeedFifo).
+bool ClassifyBurst(const uint8_t* p, size_t n, std::vector<uint32_t>& spans) {
+    for (size_t i = 0; i < n;) {
+        const uint8_t cmd = p[i];
+        size_t len = 0;
+        bool forCopy = false;
+        if (cmd == 0x00 || cmd == 0x48) {
+            len = 1;
+        } else if (cmd == 0x61 || cmd == 0x20 || cmd == 0x28 || cmd == 0x30 || cmd == 0x38) {
+            len = 5;
+        } else if (cmd == 0x10) {
+            if (i + 3 > n) {
+                return false;
+            }
+            len = 5 + ((static_cast<size_t>(p[i + 1]) << 8 | p[i + 2]) + 1) * 4;
+        } else if (cmd == 0x08) {
+            len = 6;
+            forCopy = true;
+        } else if (cmd == 0x40) {
+            len = 9;
+            forCopy = true;
+        } else {
+            return false;
+        }
+        if (i + len > n) {
+            return false;
+        }
+        if (forCopy) {
+            if (!spans.empty() && spans[spans.size() - 2] + spans.back() == i) {
+                spans.back() += static_cast<uint32_t>(len); // adjoins the span before
+            } else {
+                spans.push_back(static_cast<uint32_t>(i));
+                spans.push_back(static_cast<uint32_t>(len));
+            }
+        }
+        i += len;
+    }
+    return true;
+}
+
+// Makes rec.program from rec.tape. When every burst of the recording is whole commands (so each
+// starts at a command boundary), all are marked kBurstByRef: a replay has the worker read them
+// from the program, and feeds the vertex-state copy only the commands it has to see (rec.copySpans:
+// per burst a count, then that many offset/length pairs).
 void Compile(Recording& rec) {
     rec.compiled = true;
     rec.unusable = false;
     std::vector<uint32_t>& out = rec.program;
     out.clear();
+    rec.copySpans.clear();
     const uint32_t* words = rec.tape.words.data();
     const size_t n = rec.tape.words.size();
     size_t burstAt = SIZE_MAX; // index of the open burst op in out
     std::vector<uint8_t>& bytes = g.scratchBytes;
+    bool allClean = true;
     const auto closeBurst = [&] {
         if (burstAt == SIZE_MAX) {
             return;
+        }
+        std::vector<uint32_t>& spans = g.scratchSpans;
+        spans.clear();
+        const bool clean = ClassifyBurst(bytes.data(), bytes.size(), spans);
+        allClean = allClean && clean;
+        ++(clean ? g_burstsNeutral : g_burstsOther);
+        if (clean) {
+            out[burstAt] |= kBurstByRef;
+            rec.copySpans.push_back(static_cast<uint32_t>(spans.size() / 2));
+            rec.copySpans.insert(rec.copySpans.end(), spans.begin(), spans.end());
         }
         out[burstAt + 1] = static_cast<uint32_t>(bytes.size());
         const size_t at = out.size();
@@ -538,6 +618,20 @@ void Compile(Recording& rec) {
         }
     }
     closeBurst();
+    ++g_compiled;
+    g_compiledNotClean += allClean ? 0 : 1;
+    if (!allClean) {
+        for (size_t i = 0; i < out.size();) {
+            if ((out[i] & 0xFF) == kTapeBurst) {
+                out[i] &= ~kBurstByRef;
+            }
+            const uint32_t len = OpWords(&out[i]);
+            if (len == 0) {
+                break;
+            }
+            i += len;
+        }
+    }
 }
 
 // Sends a recording again for a draw with the camera arguments `now`. dry: into the open capture
@@ -545,6 +639,7 @@ void Compile(Recording& rec) {
 void Send(const Recording& rec, const Args& now, CpuContext* ctx, bool dry) {
     const uint32_t* words = rec.program.data();
     const size_t n = rec.program.size();
+    size_t spanAt = 0; // in rec.copySpans
     for (size_t i = 0; i < n;) {
         const uint32_t* w = words + i;
         switch (w[0] & 0xFF) {
@@ -559,7 +654,20 @@ void Send(const Recording& rec, const Args& now, CpuContext* ctx, bool dry) {
         }
         case kTapeBurst: {
             Prof prof(kProfFifo);
-            GX_HLE_FIFO_WriteBurst(reinterpret_cast<const uint8_t*>(w + 2), w[1]);
+            if (!dry && (w[0] & kBurstByRef) != 0 && ByRefEnabled()) {
+                g_refsOutstanding = true;
+                ++g_burstByRef;
+                g_bytesByRef += w[1];
+                const auto* bytes = reinterpret_cast<const uint8_t*>(w + 2);
+                GX_HLE_FIFO_WriteBurstByRef(bytes, w[1], rec.copySpans.data() + spanAt + 1, rec.copySpans[spanAt]);
+                spanAt += 1 + 2 * rec.copySpans[spanAt];
+            } else {
+                if (!dry) {
+                    ++g_burstCopied;
+                    g_bytesCopied += w[1];
+                }
+                GX_HLE_FIFO_WriteBurst(reinterpret_cast<const uint8_t*>(w + 2), w[1]);
+            }
             i += 2 + (w[1] + 3) / 4;
             break;
         }
@@ -1051,6 +1159,15 @@ void Report() {
         len += std::snprintf(line + len, sizeof(line) - len, " | %s %.1f (%.3f ms)", kCounterNames[c], g.counts[c] / f,
                              g.ms[c] / f);
     }
+    if (g_compiled != 0) {
+        RT_LOGF("draw-replay",
+                "  bursts per frame: %.1f by reference (%.0f bytes), %.1f copied (%.0f bytes) | compiled %.1f, "
+                "%.1f not whole-command | bursts marked %.1f, not marked %.1f\n",
+                g_burstByRef / f, g_bytesByRef / f, g_burstCopied / f, g_bytesCopied / f, g_compiled / f,
+                g_compiledNotClean / f, g_burstsNeutral / f, g_burstsOther / f);
+        g_burstByRef = g_burstCopied = g_bytesByRef = g_bytesCopied = 0;
+        g_compiled = g_compiledNotClean = g_burstsNeutral = g_burstsOther = 0;
+    }
     if (g.loadsAsRecorded + g.loadsCalled != 0) {
         len += std::snprintf(line + len, sizeof(line) - len, " | texture-matrix loads: %.1f as recorded, %.1f called again",
                              g.loadsAsRecorded / f, g.loadsCalled / f);
@@ -1128,6 +1245,11 @@ void Report() {
 void DrawReplayEndFrame() {
     if (GetMode() == Mode::Off) {
         return;
+    }
+    if (g_refsOutstanding) {
+        // The worker reads this frame's programs in place; the next frame compiles into them.
+        GxWorker::Sync();
+        g_refsOutstanding = false;
     }
     g.frame.clear();
     g.poolUsed = 0;

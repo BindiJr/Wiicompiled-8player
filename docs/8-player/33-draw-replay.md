@@ -269,7 +269,7 @@ The memo was exact but unproven as a speed-up, so it was **removed again** (ther
 
 With the load on other cores the game thread is steady. The 1.3 ms that remains against a quiet PC is the CPU's lower boost clock under load (108% of base against 120%), which nothing in the game can change.
 
-**The fix** ([core_placement.cpp](../../runtime/src/core_placement.cpp), on by default, `MKW_CORE_PLACEMENT=0` turns it off, `=log` logs every move). A watcher thread wakes once a second. It finds the threads of the process that used at least a quarter of a logical CPU in that second (at most three: in a race these are the game thread, the GX worker and the render worker), and gives each a physical core of its own, both hyper-threads of it. It moves a thread when other work on its core reaches 30% of a logical CPU and a core under 12% busy is free. A thread that goes quiet for three seconds gets the whole process mask back. It only acts on CPUs with at least four hyper-threaded cores in one processor group, uses only the fastest core class on hybrid CPUs, and stays inside the process's own affinity mask.
+**The fix** ([core_placement.cpp](../../runtime/src/core_placement.cpp), on by default, `MKW_CORE_PLACEMENT=0` turns it off, `=log` logs every move). A watcher thread wakes once a second. It finds the threads of the process that used at least a quarter of a logical CPU in that second (at most four: in a race these are the game thread, the GX worker, aurora's FIFO processor and aurora's render worker; three until later the same night, which left the render worker out), and gives each a physical core of its own, both hyper-threads of it. It moves a thread when other work on its core reaches 30% of a logical CPU and a core under 12% busy is free. A thread that goes quiet for three seconds gets the whole process mask back. It only acts on CPUs with at least four hyper-threaded cores in one processor group, uses only the fastest core class on hybrid CPUs, and stays inside the process's own affinity mask.
 
 **Exact:** it changes where threads run, never what they compute. Visual check 7 of 7 frames identical and race trace identical (123 lines), off against on.
 
@@ -305,6 +305,68 @@ The second of the two worker items from "Acting on the sizing": before every dra
 The game sets up the vertex layout again before practically every shape, so there is no run of lists with an untouched layout to skip. The loops also write little: 9.6 million aurora writes in those 12 million calls, under one per call. Their cost is walking 25 attributes twice, not the writes.
 
 **Removed again** (the patch is not kept in the tree). What could still be saved here is small: a publish that compares only the attributes that were touched since the last list would cut the two walks, perhaps 0.3 ms of worker time, in code where a mistake corrupts geometry. Not worth it while the worker has spare time.
+
+## Draw replay v2, step 1: the worker reads a repeat's bytes from the recording (Dec 4, 2026, night)
+
+**Idea.** A replay still pushed the recording's gather-pipe bytes through the game thread: each burst was copied into the worker's record and walked byte by byte by the vertex-state copy's parser (0.36-0.39 ms per frame, ~1,950 bursts of ~38 bytes). The bytes already lie in the recording, which lives until the frame ends.
+
+**What was built** (`draw_replay.cpp`, `GX_HLE_FIFO_WriteBurstByRef` in `gx_fifo.cpp`; inside `MKW_DRAW_REPLAY=1`, `MKW_DRAW_REPLAY_BYREF=0` gives the old path):
+- When a recording is compiled, every burst is read as GX commands. If all of a recording's bursts are whole commands of the kinds a model draw sends (so each starts at a command boundary), they are all marked "by reference", with a list of the commands in each that the vertex-state copy has to see: CP register loads and display-list calls.
+- A replay submits one small worker call per such burst that runs the worker's own burst parser on the recording's bytes, and feeds the copy only the listed commands. BP, XF and indexed XF loads never touched the copy.
+- Before the next frame can compile into the same memory, `DrawReplayEndFrame` waits for the worker if any reference is outstanding.
+
+**How much it covers:** all of them. 1,949 bursts per frame by reference, none copied, no recording with a partial command.
+
+**Exact:** vertex-state copy check (`MKW_GX_VTX_SHADOW=check`) 0 mismatches in 2.6 million queries; visual check 7 of 7 identical, replay off against on, on Luigi Circuit and course `0x0D`; race traces identical on `0x0D` (123 lines).
+
+**Speed** (8 screens, 60 fps, quiet machine, 3 interleaved runs each, last 16 windows of each run, ms per frame):
+
+| | Off | v1 (`BYREF=0`) | v2 |
+|---|---|---|---|
+| Game thread busy | 8.62 | 8.53 | **8.33** |
+| End-of-frame wait for the GX worker | 1.07 | 1.36 | 1.43 |
+| Idle (VI wait) | 6.91 | 6.72 | 6.83 |
+| GX worker busy | 5.32 | 5.71 | 5.80 |
+
+(Bench-Race printed no numbers for this run: its summary had 0 windows per run although the logs were complete. The table is computed from the nine logs directly. Not looked into.)
+
+- **Step 1 takes 0.2 ms off the game thread** (v1 to v2; v2 was the lowest in all three rounds: 8.39 / 8.29 / 8.32 against 8.49 / 8.51 / 8.59 and 8.79 / 8.62 / 8.45).
+- **Replay as a whole is still not a gain:** 0.3 ms less game-thread time, but idle is the same as off, because the end-of-frame wait grows by about the same amount. The worker does 0.4-0.5 ms more with replay on (whole state per recording, as before).
+- **The end-of-frame wait is the worker's own frame-end step, not a backlog.** The stats line splits the worker's time: "end" is 0.9-1.4 ms per frame and matches the game thread's wait almost exactly (1.24 against 1.22 in one window). So a frame is finished at busy + that step, about 9.7 ms with replay off, and what the game thread saves before it does not shorten it.
+
+**What a replay costs now** (its own timers, per frame, ~175-185 replays): texture-matrix loads called again 0.45 ms, gather pipe 0.29 ms, everything else 0.13 ms. A replayed draw is about 5 µs. A plain first draw of a model that doesn't repeat is about 5.5 µs in the same build, and a recorded first draw about 11 µs. The 10.5 µs per normal repeat that [32](32-draw-replay-study.md) measured included the study's own instrumentation; this benchmark puts the real saving per repeat far lower.
+
+**Where that leaves replay.** Native camera-dependent texture matrices would remove most of the 0.45 ms. Replay would then be about 0.7 ms ahead on the game thread and 0.4-0.5 ms behind on the worker. It only pays if the worker's extra goes too, which means recordings that don't carry the whole state. Not built. Replay stays off by default.
+
+## The chain behind the game thread, and a first profile of aurora's FIFO processor (Dec 4, 2026, night)
+
+**Four threads in a row make a frame:** game thread → GX worker (runtime; turns the recorded GX calls into aurora GX calls, which write aurora's own command stream) → **aurora's FIFO processor** (aurora's command processor; turns that stream into recorded draws) → aurora's render worker (encodes and presents). `aurora_end_frame_gx` on the GX worker blocks in `gx::fifo::drain()` until the FIFO processor has caught up (read from the code by the rendering session). That wait is the GX worker's "end" time and the game thread's end-of-frame wait.
+
+**So the frame is finished when the FIFO processor is.** Its time had never been measured: it is not in the stats line. Share of one CPU per thread at 8 screens, from thread cycle counts (`MKW_CORE_PLACEMENT=log` now lists the busy threads by name every ten seconds):
+
+| Thread | Share of a CPU | ms per 16.7 ms frame |
+|---|---|---|
+| Main thread (game) | 51% | 8.5 |
+| **Aurora FIFO processor** | **39%** | **6.5** |
+| GX worker | 35% | 5.8 |
+| Aurora render worker | 25% | 4.2 |
+
+**First profile** (`MKW_PERF_SAMPLE_THREAD=<text>` makes the sampler attach to a thread by its description; names from a link-map relink as in [17](17-performance.md); self time, ms per frame, replay off):
+
+| FIFO processor function | ms per frame |
+|---|---|
+| `aurora::gx::fifo::process` (the command loop, register handlers inlined) | 1.23 |
+| `aurora::gx::fifo::draw_prim` | 1.01 |
+| `aurora::gx::fifo::handle_draw_unmerged` | 0.86 |
+| XXH3 hashing (`hashLong_64b_withSeed` 0.47, `hashLong_128b` 0.08, `update` 0.05) | 0.60 |
+| `aurora::gx::build_uniform` | 0.21 |
+| `aurora::gx::build_shader_info` | 0.11 |
+| `texture::resolve_static_texture`, `evict_texture_object` | 0.12 |
+| Other modules (C runtime copies, Dawn) | about 1.6 |
+
+About 2,400 draws per frame, so `draw_prim` plus `handle_draw_unmerged` is about 0.8 µs per draw and hashing 0.25 µs per draw.
+
+**What this changes.** Work that only shortens the game thread does not shorten the frame while the FIFO processor finishes about 1.1 ms after it. The exact targets with the most direct effect are now in aurora's command processor: the per-draw hashing (hash only what changed since the last draw), the two draw functions, and the command loop. That is the rendering session's code; the raw and named profiles are in the shared notes (`aurora-fifo-thread-profile-dec4.txt`).
 
 ## Tools left in place
 

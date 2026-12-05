@@ -13,6 +13,7 @@
 #if defined(MKW_PERF_SAMPLER_SUPPORTED)
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -434,6 +435,8 @@ void LogWindow(double seconds) {
     }
 }
 
+void AttachNamedThread();
+
 void SamplerMain() {
     const int hz = SampleHz();
     const auto period = std::chrono::nanoseconds(1000000000LL / hz);
@@ -462,6 +465,7 @@ void SamplerMain() {
             }
             counting = true;
             windowStart = now;
+            AttachNamedThread();
         }
         const int count = g_targetCount.load(std::memory_order_acquire);
         for (int t = 0; t < count; ++t) {
@@ -479,6 +483,63 @@ void SamplerMain() {
             windowStart = now;
         }
     }
+}
+
+// MKW_PERF_SAMPLE_THREAD=<text>: also sample the first thread of the process whose description
+// contains the text (e.g. "Aurora FIFO processor"), for threads that never call NoteCurrentThread.
+void AttachNamedThread() {
+    const char* want = std::getenv("MKW_PERF_SAMPLE_THREAD");
+    if (want == nullptr || *want == 0) {
+        return;
+    }
+    static std::string s_name;
+    const DWORD pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    HANDLE found = nullptr;
+    if (Thread32First(snap, &te)) {
+        do {
+            if (te.th32OwnerProcessID != pid || te.th32ThreadID == GetCurrentThreadId()) {
+                continue;
+            }
+            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION |
+                                      THREAD_QUERY_LIMITED_INFORMATION,
+                                  FALSE, te.th32ThreadID);
+            if (h == nullptr) {
+                continue;
+            }
+            PWSTR wide = nullptr;
+            char name[96] = "";
+            if (SUCCEEDED(GetThreadDescription(h, &wide)) && wide != nullptr) {
+                WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof(name) - 1, nullptr, nullptr);
+                LocalFree(wide);
+            }
+            if (name[0] != 0 && std::strstr(name, want) != nullptr) {
+                s_name = name;
+                found = h;
+                break;
+            }
+            CloseHandle(h);
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    if (found == nullptr) {
+        RT_LOGF("perf", "sampler: no thread named like '%s'\n", want);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const int index = g_targetCount.load();
+    if (index >= kMaxThreads) {
+        CloseHandle(found);
+        return;
+    }
+    g_targets[index] = {found, s_name.c_str()};
+    g_targetCount.store(index + 1, std::memory_order_release);
+    RT_LOGF("perf", "sampler: sampling thread '%s'\n", s_name.c_str());
 }
 
 void StartOnce() {
