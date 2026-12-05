@@ -64,6 +64,10 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
     std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
+    std::optional<bool> debugOverlay;
+    // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
+    std::optional<bool> debugOptions;
+    std::optional<bool> lateTickStart;
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
     std::optional<float> audioMusicVolume;
@@ -194,10 +198,8 @@ inline bool IsSupportedDisplayMode(std::string_view value) {
     return std::find(values.begin(), values.end(), value) != values.end();
 }
 
-// 240 was offered by an early build and is no longer supported; a saved 240 is
-// migrated to 180 at the parse site.
 inline bool IsSupportedFrameInterpolationFps(uint32_t value) {
-    return value == 0 || value == 120 || value == 180;
+    return value == 0 || value == 120 || value == 180 || value == 240 || value == 300 || value == 360;
 }
 
 inline std::optional<std::filesystem::path> ExecutableDirectory() {
@@ -507,11 +509,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         value && IsSupportedSplitScreenFrameRate(*value)) {
         config.splitScreenFrameRate = *value;
     }
-    if (auto value = FindConfigUint(document, "video", "frame_interpolation_fps")) {
-        const uint32_t migrated = *value == 240u ? 180u : *value;
-        if (IsSupportedFrameInterpolationFps(migrated)) {
-            config.frameInterpolationFps = migrated;
-        }
+    if (auto value = FindConfigUint(document, "video", "frame_interpolation_fps");
+        value && IsSupportedFrameInterpolationFps(*value)) {
+        config.frameInterpolationFps = *value;
     }
     config.metalFxSpatialUpscaling =
         FindConfigValue<bool>(document, "video", "metalfx_spatial_upscaling");
@@ -530,6 +530,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
     config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
     config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
+    config.debugOverlay = FindConfigValue<bool>(document, "video", "debug_overlay");
+    config.debugOptions = FindConfigValue<bool>(document, "video", "debug_options");
+    config.lateTickStart = FindConfigValue<bool>(document, "video", "late_tick_start");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
@@ -807,6 +810,16 @@ inline bool SetEightPlayerBattle(bool value) {
 inline bool SetUnlockAll(bool value) {
     Mutable().unlockAll = value;
     return WriteSetting("game", "unlock_all", value ? "true" : "false");
+}
+
+inline bool SetDebugOverlay(bool value) {
+    Mutable().debugOverlay = value;
+    return WriteSetting("video", "debug_overlay", value ? "true" : "false");
+}
+
+inline bool SetLateTickStart(bool value) {
+    Mutable().lateTickStart = value;
+    return WriteSetting("video", "late_tick_start", value ? "true" : "false");
 }
 
 inline bool SetDisabledPostProcessingPaths(uint32_t value) {
@@ -1186,6 +1199,21 @@ inline bool UnlockAll(bool fallback = false) {
     return Get().unlockAll.value_or(fallback);
 }
 
+inline bool DebugOverlay(bool fallback = false) {
+    return Get().debugOverlay.value_or(fallback);
+}
+
+// `[video] debug_options = true` unlocks the Advanced debug options (the debug overlay). Without it
+// they stay hidden and off, even if debug_overlay is still saved as true.
+inline bool DebugOptions(bool fallback = false) {
+    return Get().debugOptions.value_or(fallback);
+}
+
+// Start each game tick shortly before the retrace it waits for, so the controller is read later.
+inline bool LateTickStart(bool fallback = false) {
+    return Get().lateTickStart.value_or(fallback);
+}
+
 inline bool TextureReplacements(bool fallback = false) {
     return Get().textureReplacements.value_or(fallback);
 }
@@ -1298,6 +1326,12 @@ inline void LogLoadedConfig() {
             }
             if (config.showFps) {
                 std::cout << " show_fps=" << (*config.showFps ? "true" : "false");
+            }
+            if (config.debugOverlay) {
+                std::cout << " debug_overlay=" << (*config.debugOverlay ? "true" : "false");
+            }
+            if (config.debugOptions) {
+                std::cout << " debug_options=" << (*config.debugOptions ? "true" : "false");
             }
             if (config.textureReplacements) {
                 std::cout << " texture_replacements=" << (*config.textureReplacements ? "true" : "false");

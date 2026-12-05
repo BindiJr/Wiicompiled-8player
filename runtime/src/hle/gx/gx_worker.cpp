@@ -119,20 +119,20 @@ void Publish() {
     }
 }
 
-void WaitForTail(uint64_t minTail, bool service) {
+void WaitForTail(uint64_t minTail, bool service, PerfStats::WaitSite site) {
     if (g_tail.load(std::memory_order_acquire) >= minTail) {
         return;
     }
     Publish();
     {
-        PerfStats::WaitScope wait;
+        PerfStats::WaitScope wait{site};
         for (int spin = 0; spin < 256 && g_tail.load(std::memory_order_acquire) < minTail; ++spin) {
             CpuRelax();
         }
     }
     while (g_tail.load(std::memory_order_acquire) < minTail) {
         {
-            PerfStats::WaitScope wait;
+            PerfStats::WaitScope wait{site};
             std::unique_lock lock{g_tailMutex};
             g_waitTarget.store(minTail, std::memory_order_seq_cst);
 #if defined(MKW_GX_WORKER_TESTING)
@@ -168,7 +168,7 @@ void WaitForSpace(size_t bytes) {
         }
         g_tailSeen = g_tail.load(std::memory_order_acquire);
         if (g_tailSeen < minTail) {
-            WaitForTail(minTail, false);
+            WaitForTail(minTail, false, PerfStats::WaitSite::GxRingBackpressure);
         }
     }
 }
@@ -378,7 +378,7 @@ void FifoBurst(const uint8_t* data, uint32_t sizeBytes) {
     }
 }
 
-void Sync() {
+void Sync(PerfStats::WaitSite site) {
     if (!Active() || detail::t_onWorker) {
         return;
     }
@@ -387,20 +387,20 @@ void Sync() {
         if (detail::g_fifoPending) {
             detail::FlushFifo();
         }
-        WaitForTail(g_write, true);
+        WaitForTail(g_write, true, site);
     } while (detail::g_fifoPending || g_tail.load(std::memory_order_acquire) != g_write);
 }
 
 void SetWaitCallback(void (*callback)()) { g_waitCallback = callback; }
 
-void BeginInline() {
+void BeginInline(PerfStats::WaitSite site) {
 #if !defined(MKW_GX_WORKER_TESTING)
     // Work done inline on the game thread may change the vertex state behind the copy's back.
     GxVtxShadow::NoteInlineCaller(__builtin_return_address(0));
     GxVtxShadow::Invalidate(1); // kDropInlineScope
 #endif
     if (detail::t_inlineDepth == 0 && Active() && !detail::t_onWorker) {
-        Sync();
+        Sync(site);
     }
     ++detail::t_inlineDepth;
 }

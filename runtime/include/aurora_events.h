@@ -67,6 +67,7 @@ inline void Flush(bool force = false) {
     settings_overlay::ReleaseControllers();
     SteamInputLayout::Release();
     WindowPlacementPersistence::Flush(true);
+    PerfStats::FlushTrace();
 #if defined(_WIN32)
     ::ExitProcess(0);
 #else
@@ -145,10 +146,10 @@ void SetAuroraFrameGxBegun(bool begun);
 inline bool BeginAuroraFrame() {
     if (GxWorker::ShouldDefer()) {
         // The window half can touch the surface and render targets the worker draws into.
-        GxWorker::Sync();
+        GxWorker::Sync(PerfStats::WaitSite::BeginFrameSync);
         bool begun = false;
         {
-            PerfStats::WaitScope wait{PerfStats::Wait::Aurora};
+            PerfStats::WaitScope wait{PerfStats::WaitSite::BeginFrameWindow};
             begun = aurora_begin_frame_window();
         }
         if (!begun) {
@@ -172,8 +173,7 @@ inline void EndAuroraFrame() {
     if (GxWorker::ShouldDefer()) {
         AuroraImguiFrame* imgui = aurora_end_frame_window();
         GxWorker::Submit([imgui] { GxWorkerEndFrame(imgui); });
-        PerfStats::GxEndScope endOfFrame;
-        GxWorker::Sync();
+        GxWorker::Sync(PerfStats::WaitSite::EndFrameSync);
         return;
     }
     aurora_end_frame();
@@ -184,6 +184,8 @@ inline void EndAuroraFrame() {
 inline void UpdateAuroraAndProcessEvents() {
     // Runs on the game thread, so a slow pump (SDL opening or dropping a controller, say) stalls the
     // game. One that takes longer than a frame is logged with the controller events it handled.
+    // Timed as a site (not a wait) so frame traces can see it.
+    PerfStats::WaitScope eventsWait{PerfStats::WaitSite::Events};
     const auto start = std::chrono::steady_clock::now();
     const AuroraEvent* events = aurora_update();
     const auto pumped = std::chrono::steady_clock::now();
