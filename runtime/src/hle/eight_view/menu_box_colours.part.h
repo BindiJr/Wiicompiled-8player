@@ -132,13 +132,19 @@ void EightViewMenuBeforeLayoutDraw(uint32_t control) {
             }
         }
     }
-    // The reconnect window of SectionPad slot 4 (a PadControl with player index 4) while a pad 5-8
-    // holds the slot.
+    // The reconnect window of SectionPad slot 4 (a PadControl with player index 4): only a pad 5-8
+    // borrowing the slot brings it up. It keeps that player's colour until it is gone: the slot goes
+    // back when the pad has been back a moment, while the window may still be up (waiting for A, or
+    // closing), and it turned player 1's yellow then (user playtest, Dec 5, 2026).
+    static int32_t s_lastPad = -1;
     if (g_padControlVtable != 0 && !g_colourMap.empty() && Memory::Read32(control) == g_padControlVtable &&
         Memory::Read32(control + kPadControlPlayer) == 4) {
-        const int32_t pad = EightViewBorrowedSlotPad();
-        if (pad >= 0 && pad < 4) {
-            RecolourBox(control, pad, false);
+        const int32_t holder = EightViewBorrowedSlotPad();
+        if (holder >= 0 && holder < 4) {
+            s_lastPad = holder;
+        }
+        if (s_lastPad >= 0) {
+            RecolourBox(control, s_lastPad, false);
         }
     }
 }
