@@ -39,8 +39,9 @@ race: every human row matches that player's HUD position. How it is built (eight
   that cell's controls visible; the TV cell had none, so at first the rows were drawn nowhere). A row's root pane is
   the whole 640×480 layout and the rows sit at y +187 … −187. They are scaled to 70% of the cell height from 5%
   below its top, left-aligned. `TrimTowerRow` keeps only position, face and name: the bar panes are shortened,
-  and time and points are hidden. Tuning: `MKW_EIGHT_VIEW_TV_TOWER_X` / `_Y` / `_H` (fractions of the cell);
-  `MKW_EIGHT_VIEW_TV_TOWER=0` falls back to the ImGui tower.
+  and time and points are hidden. The position is fixed: X 0.02, Y 0.05, H 0.64 of the cell (the
+  `MKW_EIGHT_VIEW_TV_TOWER_X/_Y/_H` tuning switches were removed on Dec 3); `MKW_EIGHT_VIEW_TV_TOWER=0` falls
+  back to the ImGui tower.
 
 **Native LIVE, Dec 2.** The TV cell's "LIVE" is the game's own `CtrlRaceLive` from Live View (online
 spectating): `LiveViewHUD::GetEnabledCtrlRaceBases` is `0x20A`, and bit `0x200` makes `InitCtrlRaceBase` build it
@@ -367,8 +368,8 @@ Every player already sees their own place on their own screen. So, like F1's gra
 - **Opacity:** the tower is drawn at 82% (pane alpha of each row's root; the layouts already pass alpha to their
   children); the caption stays solid.
 
-Code: `LayoutTower` (slots, fades) and the row branch of `DrawSharedHud`. `MKW_EIGHT_VIEW_TV_TOWER_FULL=1` keeps
-all 12 rows, and `MKW_EIGHT_VIEW_TV_TOWER_OPACITY` sets the opacity. Checked in a 5-player race: full order at the
+Code: `LayoutTower` (slots, fades) and the row branch of `DrawSharedHud`. The opacity is fixed at
+0.82 (`MKW_EIGHT_VIEW_TV_TOWER_FULL` and `_OPACITY` were removed on Dec 3). Checked in a 5-player race: full order at the
 start and at a new lap, compact in between.
 
 **Still to try:** desaturating the CPU rows. The game's pre-race grid list looks paler than the results screen;
@@ -528,3 +529,59 @@ Item cuts in the final run:
 
 No crash. Still to try in a real playtest: whether 15 s is the right max for a finished race, and whether the
 blue shell's hops should be slower.
+
+## Real racing, red shells on impact, typed structures (Dec 3, second round)
+
+User playtest (6-screen, 5 players, "nothing happening"):
+- the director thought idle players were a pack or a fight and held on them;
+- "if someone or two players are just messing around, that's not interesting";
+- it cut to red shells that the course ate before they hit;
+- "even highlighting Bloopers is just dumb";
+- a red shell should get a cut only "when it knows it's about to hit, or follow it on its arc".
+
+### Active racing
+A kart is **active** when its progress over the last 3 s is at least half the field's median. Idle,
+wandering, stuck or reversing karts fall below that.
+- **Fights** need both karts active (two parked or dawdling players side by side aren't a fight).
+- **The pack** splits at any inactive kart, so idle players never form a group.
+- **A human's solo shot** scores 1 less while they aren't active (it used to be only when completely still).
+
+The field's median adapts to the course and the class, so no speed constant is tuned per track.
+
+### Red shell: on impact, not on the throw
+No cut when a red shell leaves someone's inventory. Instead, every red-shell object (item holder 1) is tracked
+each step:
+- **Moving:** pooled shells don't move, so a shell that moves is flying.
+- **Closing:** the director tracks the nearest racing kart and the distance to it.
+- **Cut:** when the shell has under 1 s to impact at its closing speed, and the target or a kart next to it in
+  the order is human. The cut is a moment (tier 2), on the target, captioned RED SHELL, held 2.5 s.
+
+A shell the course eats never gets near a kart, so it never cuts.
+
+The first test showed one more case: triple red shells circle their owner, the owner is always the nearest kart, and
+the wobble of that distance looked like a shell closing in (cuts 2 s into the race). So a shell must get nearer to
+the same kart for **10 steps in a row, by at least 500 units**, before it can fire. Each firing logs its numbers
+(`red shell closing on racer N: … units away, … a step, … steps from …`). In the retest (12 racers, everyone
+given triple red shells), 29 approaches were detected, at 18–55 units a step over 10–62 steps from 700–3,200
+units away, and 9 became cuts (the rest had no human in them, or a higher moment was on). Following the shell along its arc (as the blue
+shell does) is the other option the user mentioned. It's not built: the impact cut shows the payoff without
+following shells that go nowhere.
+
+### Dropped
+- **Blooper and POW** are no longer moments. Lightning stays (everyone shrinks; the camera shows the user or the
+  best-placed human).
+
+### Typed structures (docs/8-player/27)
+`DirectTvCamera`, `WriteTvRacer`, `RotateTvCamera` and all of `race_determinism.cpp` now go through `mkw::`
+views. Added to `mkw/guest_types.h`, each with its evidence, and checked in `guest_types_check.cpp`:
+- **`RaceinfoPlayer`:** `Completion`, `Position`, `Lap`.
+- **`Raceinfo`:** `FrameCounter`.
+- **Input:** `input::ControllerHolder` (vtable, current and previous input) and `input::RaceInputState` (the 20
+  bytes ghosts record, every field named).
+- **Items:**
+  - `item::Player` (inventory id and count), with `item::Manager::PlayerFor`;
+  - `ObjHolder::OutCount` and `ObjHolder::Get`, `item::Object::PositionAddress`;
+  - item ids and holder indexes.
+- **Culling:** `ClipInfo::PositionPointer`.
+- **Cameras:** `RaceCamera::Racer` and `RaceCameraMgr`.
+- **OS and random:** `os::Thread` (stack and list links), and `Random` (state and seed).

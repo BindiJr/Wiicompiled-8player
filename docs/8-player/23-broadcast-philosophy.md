@@ -205,7 +205,8 @@ the credits):
   row.
 - Only players' moments are replayed. The TV cell's own past carries its tower and LIVE graphic burned in
   (seen in the first test), and a CPU's moment was on the TV live already.
-- `MKW_EIGHT_VIEW_TV_REPLAY=0` turns it off.
+- Removed on Dec 3, 2026 (with `MKW_EIGHT_VIEW_TV_REPLAY`): replays are re-simulated from recorded inputs
+  ([29](29-race-replays.md)).
 
 Checked in 5-player races with blue shells handed out: replays of a player being hit and of a player taking
 the lead, at 60 fps with capture on.
