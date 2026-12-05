@@ -18,6 +18,35 @@
 #include <vector>
 
 namespace {
+// The mix worker reads and writes every active voice's DSP parameter block (320 bytes each, one
+// contiguous array) on its own core. The guest's next __AXOutNewFrame then walks the same blocks on
+// this thread (__AXSyncPBs -> __AXServiceVPB), and took one cache-line transfer after another, in
+// series: about 0.6 ms per video frame at 8 screens, nearly all of it in two loads (sampled Dec 5,
+// 2026). Asking for the whole array right after the join lets those transfers overlap. A prefetch
+// changes no state and cannot fault, so this is exact by construction.
+// MKW_AX_PB_PREFETCH=0 turns it off.
+void PrefetchAxParamBlocks() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("MKW_AX_PB_PREFETCH");
+        return !(v != nullptr && std::strcmp(v, "0") == 0);
+    }();
+    if (!enabled) {
+        return;
+    }
+    static const uint32_t kPbArrayPtrAddr = MKW_GADDR(80386590); // __AXPB
+    static const uint32_t kMaxVoicesAddr = MKW_GADDR(8038659C);  // __AXMaxVoices
+    const uint32_t pbs = MemoryInline::FlatRead32(kPbArrayPtrAddr);
+    const uint32_t count = MemoryInline::FlatRead32(kMaxVoicesAddr);
+    if (pbs < 0x80000000u || count == 0 || count > 128) {
+        return;
+    }
+    const uint8_t* p = MKW_FLAT_GUEST_BASE + (pbs & ~63u);
+    const uint8_t* end = MKW_FLAT_GUEST_BASE + pbs + count * 320u;
+    for (; p < end; p += 64) {
+        __builtin_prefetch(p, 1, 3);
+    }
+}
+
 constexpr uint32_t kDefaultSampleRate = 32000u;
 constexpr uint32_t kAudioChannels = 2u;
 constexpr uint32_t kBytesPerSample = 2u;
@@ -438,6 +467,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
         // callback), so the mix worker must finish first; the join also publishes its
         // aux-out shadow.
         AxDspHle::JoinMixWorker();
+        PrefetchAxParamBlocks();
 
         if (!EnsureAudioBackend(sampleRate)) {
             std::lock_guard<std::mutex> lock(g_ai.mutex);

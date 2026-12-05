@@ -368,6 +368,50 @@ About 2,400 draws per frame, so `draw_prim` plus `handle_draw_unmerged` is about
 
 **What this changes.** Work that only shortens the game thread does not shorten the frame while the FIFO processor finishes about 1.1 ms after it. The exact targets with the most direct effect are now in aurora's command processor: the per-draw hashing (hash only what changed since the last draw), the two draw functions, and the command loop. That is the rendering session's code; the raw and named profiles are in the shared notes (`aurora-fifo-thread-profile-dec4.txt`).
 
+## Redundant state writes reaching aurora (Dec 4, 2026, night)
+
+**Whose backlog is the end-of-frame wait?** The FIFO processor's alone. The game thread's wait and the GX worker's frame-end step are the same length (1.22 against 1.24 ms in one window), so the GX worker has already caught up when the game thread reaches the end of the frame. Less work for the GX worker would not shorten the frame today. Less work for the FIFO processor does, by up to about 1.1 ms; then the game thread is the limit again.
+
+**Count** (temporary counters at every place the runtime hands register state to aurora: `GXApplyBPReg` and the buffers given to `GXCallDisplayList`; a shadow of the BP registers and XF memory; 8 screens, per frame; one run, not kept in the tree):
+
+| Per frame | Writes | Same value as the register already had |
+|---|---|---|
+| BP register writes | 41,038 | 23,265 (57%) |
+| XF register packets | 8,901 | 7,520 (84%) |
+| CP register writes | 6,505 | not compared |
+| Indexed XF loads | 474 | |
+| Buffers handed over | 11,998 (3.0 MB, mostly draw lists) | |
+
+The BP registers written most: `0xFE` (the write mask) 8,216 per frame; the TEV colour registers `0xE2`-`0xE7` 12,360 together, where the game writes each "blue/green" register three times as the hardware asks, so 4,635 are back-to-back repeats; `0xF6` 1,281; `0x40`-`0x42` and `0xE0` 773 each, almost all repeats.
+
+**Caveat:** "same value" is not always "can be dropped". The mask register `0xFE` applies to the next write only, so a repeat of it is not redundant by itself, and registers that trigger an action (EFB copy, texture and TLUT loads, draw-done) must always run. The count is an upper bound.
+
+**What it means: less than it looks.** About 59,000 commands a frame reach the FIFO processor, and a third to a half of them change nothing. But aurora already drops them at dispatch (confirmed by the rendering session): `handle_bp` in `regs.cpp` compares with a register cache and returns before calling the handler or setting a dirty bit when the value is unchanged, the CP and XF paths do the same, the `0xFE` mask is applied first, and action registers always run. So a repeat costs one compare and never forces a pipeline rebuild. My reading of `bp_tev_reg` ("stores without comparing") was of code that only runs on real changes.
+
+**Where the per-draw time is instead** (the rendering session's profile): real material changes between draws. `populate_pipeline_config` rebuilds the whole configuration after any pipeline-dirty bit, 0.57 ms per frame. It has added an exact "rebuilt configuration is byte-identical: reuse the pipeline" check, which skips the hash, the lookup and `build_shader_info`. The next step there would be rebuilding only what changed; parked for now.
+
+Filtering repeats in the runtime is not worth doing: it would mean rewriting the game's display lists on the way through, to save a compare per command.
+
+## Sound: the voice blocks bounce between two cores; fetch them back in one batch (Dec 5, 2026)
+
+**Result: about 0.35 to 0.45 ms per frame off the game thread, exact, on by default (`MKW_AX_PB_PREFETCH=0` turns it off).**
+
+A fresh game-thread profile showed the earlier sound candidates are small now that `Voice::ResetDelta` is native: `SeqTrack::UpdateChannelParam` 0.03 ms per frame, `NotifyVoiceUpdate` 0.02. What is left sits in two SDK functions under `__AXOutNewFrame`: `__AXServiceVPB` 0.48 ms per frame of its own time and `__AXSyncPBs` 0.16. They copy each voice's changed settings into its 320-byte DSP parameter block, once per 3 ms audio frame.
+
+Their translated code is already straight-line loads and stores, so a native rewrite had little to win. Sampling inside `__AXServiceVPB` (`MKW_PERF_SAMPLE_FUNC=801271B8`, then a disassembly of the mapped build) put two thirds of its time right after two loads: the first read of the block's state word (+16) and of its volume word (+122). Those are cache misses. The cause is the mix worker thread (`ax_mix.cpp`): it reads and writes every active block on its own core, so each audio frame the game thread has to pull every block back, one line after another, each waiting on the one before.
+
+The change is in `runtime/src/hle/audio/audio.cpp`: right after the game thread joins the mix worker, `PrefetchAxParamBlocks` asks for the whole block array (`__AXPB`, `__AXMaxVoices` blocks, about 480 cache lines) with write intent. The transfers then overlap instead of running in series. A prefetch changes no state and cannot fault.
+
+| Sampler, 30 s windows, ms per frame | off | on |
+|---|---|---|
+| `__AXOutAiCallback`, inclusive (3 runs each) | 0.81, 0.84, 0.71 | 0.48, 0.36, 0.43 |
+| `__AXServiceVPB`, own time | 0.50, 0.52, 0.44 | 0.20, 0.18, 0.20 |
+| Game thread not waiting (runs 2 and 3) | 59.9%, 59.1% | 55.6%, 58.0% |
+
+Run 1 with it on was disturbed by something else on the PC (drawing 30% slower than every other run), so its whole-thread share is left out. Pictures identical on both courses in `Visual-Check.ps1` (7 of 7 each), race traces identical (123 of 123 lines).
+
+Not measured: whole-frame numbers from `Bench-Race.ps1`, and whether the same batch fetch would pay on the mix worker's side when it takes the blocks the other way. The game thread is not the limit on frame time today (the command processor is), so this shows as game-thread headroom, not as a shorter frame.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
