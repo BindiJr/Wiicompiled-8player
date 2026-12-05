@@ -180,7 +180,15 @@ TEST_P(GxCopyTest, ReadbackIsRecordedAfterItsCopyWithoutAnImplicitFence) {
     const auto stream = AuroraReadbackCreateStream();
     ASSERT_NE(stream, 0u);
     const AuroraReadbackCopySrc source{.key = 7, .src = GuestToHostPtr(kGuestBase)};
-    ASSERT_TRUE(AuroraReadbackCaptureCopies(stream, &source, 1));
+    // Captures are issued on the GX thread after their copy (Aurora's probe path calls this from
+    // inside GXCopyTex). With the worker on, the copy is still queued at this point, so the capture
+    // goes through the worker too, ordered after it.
+    std::atomic<bool> captured{false};
+    GxWorker::Run([stream, source, &captured] {
+        captured = AuroraReadbackCaptureCopies(stream, &source, 1);
+    });
+    GxWorker::Sync();
+    ASSERT_TRUE(captured.load());
     Drain();
     ASSERT_EQ(stub::readbackJobs.size(), 1u);
     ASSERT_EQ(stub::readbackJobCopies.size(), 1u);
@@ -200,6 +208,9 @@ TEST_P(GxCopyTest, CopyStillFlushesUnpublishedDirtyState) {
     GxWorker::Sync();
     ASSERT_NE(__gx->dirtyState, 0u);
     Copy(kGuestBase, GX_FALSE);
+    // With the worker on, the copy (and its flush) is queued: wait for the worker, but not for
+    // AuroraGXSync, which would flush the state itself.
+    GxWorker::Sync();
     EXPECT_EQ(__gx->dirtyState, 0u);
     Drain();
     EXPECT_EQ(g_drawDoneCallbacks.load(), 0u);
