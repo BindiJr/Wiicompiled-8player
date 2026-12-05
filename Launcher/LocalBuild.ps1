@@ -508,7 +508,11 @@ try {
                 Write-Host 'MKWCBUILD: Reusing the incremental native build directory'
             } else {
                 Write-Host 'MKWCBUILD: The native build cache does not belong to this toolchain; rebuilding from scratch'
-                Remove-Item -LiteralPath $build -Recurse -Force
+                # Everything but the PGO profile unpacked above: a first build (a fresh install) gets here
+                # with nothing else in the folder, and deleting the profile left the compiler pointed at a
+                # missing file. The profile is named by its own hash, so it is never stale.
+                Get-ChildItem -LiteralPath $build -Force | Where-Object { $_.Name -ne 'pgo' } |
+                    Remove-Item -Recurse -Force
             }
         }
         Invoke-Checked $cmake $configure 'Configuring the bundled native toolchain' -StepId 'configure-native'

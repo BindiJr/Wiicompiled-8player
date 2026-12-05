@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using System.Runtime.InteropServices;
+using WiiCompiled.Setup.Common;
 
 internal static class Program
 {
@@ -15,11 +16,14 @@ internal static class Program
 
             if (args.Length == 0 && GetConsoleProcessList(new uint[1], 1) == 1)
             {
-                Console.Out.WriteLine(
-                    "Mario Kart WiiCompiled is installed through Wheel Wizard - download it from " +
-                    "https://github.com/TeamWheelWizard/WheelWizard");
+                // Started by a double-click. Upstream WiiCompiled is installed through Wheel Wizard,
+                // which knows nothing of this fork, so the fork asks for the disc here and runs the
+                // same silent install Wheel Wizard would.
+                var exitCode = InteractiveInstall.Run();
+                Console.Out.WriteLine();
+                Console.Out.WriteLine("Press any key to close this window.");
                 Console.ReadKey(intercept: true);
-                return 0;
+                return exitCode;
             }
 
             CommandLine command;
@@ -126,7 +130,7 @@ internal static class PlatformChecks
 
 internal static class ProductInfo
 {
-    public const string Name = "WiiCompiled";
+    public const string Name = ProductIdentity.DisplayName;
     public static readonly string Version =
         typeof(ProductInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
             .InformationalVersion;
@@ -137,8 +141,9 @@ internal static class ProductInfo
     /// </summary>
     public const string SetupCopyName = "WiiCompiled-Setup.exe";
 
-    public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\WiiCompiled";
+    public const string UninstallKey =
+        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + ProductIdentity.UninstallKeyName;
     public static string DefaultInstallDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Programs", "WiiCompiled");
+            "Programs", ProductIdentity.InstallDirectoryName);
 }

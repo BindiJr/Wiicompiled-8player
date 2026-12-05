@@ -53,7 +53,9 @@ Set-StrictMode -Version 3.0
 if (-not (Test-Path -LiteralPath $Exe)) { throw "No executable at $Exe" }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 if ($Exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
-$logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled\Logs'
+# The runtime's data folder (kApplicationDirectoryName in runtime_config.h); builds from before the
+# 8-player fork got its own product name log to WiiCompiled\Logs instead.
+$logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $env:TEMP ("wiicompiled-bench-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }

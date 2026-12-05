@@ -13,6 +13,7 @@ internal static class GameLaunchService
         PortableInstallHealing.HealMovedInstall(installation,
             new DelegatingInstallReporter(Console.Error.WriteLine));
         EnsureProductIsCurrent(installation, profile);
+        UpdateCheck.OfferIfNewer(Path.GetDirectoryName(installation.ConfigPath)!);
         return Task.FromResult(LaunchInstalledProduct(installation, profile));
     }
 
@@ -26,7 +27,7 @@ internal static class GameLaunchService
                 "Retro Rewind is not installed. Install Retro Rewind through Wheel Wizard first.");
 
         throw new InvalidDataException(string.IsNullOrWhiteSpace(state.Detail)
-            ? "This product must be repaired through Wheel Wizard before it can be launched."
+            ? "This product must be repaired before it can be launched: run the " + ProductInfo.Name + " setup again."
             : state.Detail);
     }
 

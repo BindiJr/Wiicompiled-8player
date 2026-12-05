@@ -54,10 +54,10 @@ path, so un-dropping can't rumble players 1–4's pads by mistake.
 
 ## The old crash
 
-History: `f925dc6` added the rumble parts (a Bob-omb's camera shake had "jumped to address 0" without them). Then
-`5ce9965` said it "still crashed with a pad on player 5" and dropped the requests at `ControllerHolder::RequestRumble*`.
+History: `7c9364f` added the rumble parts (a Bob-omb's camera shake had "jumped to address 0" without them). Then
+`006d669` said it "still crashed with a pad on player 5" and dropped the requests at `ControllerHolder::RequestRumble*`.
 That hook stopped the game at start (stale indirect dispatch: the memory note says dispatch-table hooks need a full
-LocalBuild). `70b6ae8` moved the drop to `RumbleController::Request(float)` (PAL `80525A74`, today's hook).
+LocalBuild). `34af115` moved the drop to `RumbleController::Request(float)` (PAL `80525A74`, today's hook).
 
 The code doesn't explain the crash:
 
@@ -73,7 +73,7 @@ The code doesn't explain the crash:
 
 - **Today's drop is only partial (verified).** `RequestRumble(4 args)` calls `Request(KRMEntry)` (0x80521500) for
   KRM entries whose first byte is 0, and `Request(float)` (0x80521600, the hooked one) only for entries whose first
-  byte is 1. `RequestRumbleByDuration` also only uses `Request(float)`. So since `70b6ae8` the `KRMEntry` half of the
+  byte is 1. `RequestRumbleByDuration` also only uses `Request(float)`. So since `34af115` the `KRMEntry` half of the
   requests for players 5–8 has been running: queued, played by `RumbleController::Update`, and sent to
   `PAD::ControlMotor(4..7)`, which reaches no pad. Races with pads on 5–8 have run since then without the crash,
   which is evidence that the playback half is safe. What's still blocked is the float branch: KRM entries with first

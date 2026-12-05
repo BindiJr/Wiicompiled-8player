@@ -37,6 +37,19 @@ internal static partial class SelfTests
         Test("Retro-WFC payload snapshot reconciliation", TestRetroWfcPayloadSnapshotReconciliation, failures);
         Test("Retro-WFC transient retry policy", TestRetroWfcTransientRetryPolicy, failures);
         Test("Host CPU requirement", TestHostCpuRequirement, failures);
+        Test("Update version order", () =>
+        {
+            (string Candidate, string Installed, bool Newer)[] cases =
+            [
+                ("0.9.5-8p.2", "0.9.5-8p.1", true), ("0.9.5-8p.10", "0.9.5-8p.9", true),
+                ("0.9.6-8p.1", "0.9.5-8p.7", true), ("0.9.5-8p.1", "0.9.5-8p.1", false),
+                ("0.9.5-8p.1", "0.9.5-8p.2", false), ("0.9.5-8p.1", "0.9.5", true),
+                ("0.9.4-8p.9", "0.9.5-8p.1", false), ("garbage", "0.9.5-8p.1", false)
+            ];
+            foreach (var (candidate, installed, newer) in cases)
+                if (UpdateCheck.IsNewer(candidate, installed) != newer)
+                    throw new Exception($"IsNewer({candidate}, {installed}) should be {newer}.");
+        }, failures);
         Test("Shared runtime configuration", () => TestPathSettingRoundTrip("dvd_root",
             RuntimeConfiguration.SetDvdRoot, RuntimeConfiguration.RemoveDvdRootIfOwned), failures);
         Test("Canonical Retro Rewind configuration", () => TestPathSettingRoundTrip("retro_rewind_root",

@@ -1,3 +1,5 @@
+Committed to the aurora fork (wiicompiled-8player c7149cd, Dec 4, 2026): kept for history, do not apply again.
+
 Per-frame GPU buffer sizes raised for the 8-view experiment (docs/8-player/06-eight-view-mode.md).
 At 8 screens with culling disabled, one frame overran the 2 MiB index buffer by 14 bytes and
 aurora aborted with "ByteBuffer overflow". Apply inside aurora-main (a submodule; this repo's

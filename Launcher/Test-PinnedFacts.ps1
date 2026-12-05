@@ -141,6 +141,17 @@ $emittedSteps = @([regex]::Matches($localBuild, "(?:-StepId|Write-MkwBuildStep)\
     ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
 Compare-Set $knownSteps $emittedSteps 'BuildStepIds' 'the steps LocalBuild.ps1 emits'
 
+# --- The per-user data folder: setup writes the disc path into the Config.toml the runtime reads.
+$productIdentity = Read-SourceFile (Join-Path $common 'ProductIdentity.cs') 'ProductIdentity.cs'
+$setupDataFolder = Get-CapturedValue $productIdentity 'ApplicationDataDirectoryName\s*=\s*"([^"]+)"' `
+    'ProductIdentity.ApplicationDataDirectoryName'
+$runtimeConfig = Read-SourceFile (Join-Path $repoRoot 'runtime\include\runtime_config.h') 'runtime_config.h'
+$runtimeDataFolder = Get-CapturedValue $runtimeConfig 'kApplicationDirectoryName\s*=\s*"([^"]+)"' `
+    'The runtime kApplicationDirectoryName'
+if ($setupDataFolder -cne $runtimeDataFolder) {
+    Add-Failure "ProductIdentity.ApplicationDataDirectoryName is '$setupDataFolder' but runtime_config.h uses '$runtimeDataFolder'."
+}
+
 if ($failures.Count -gt 0) {
     throw "Pinned facts disagree between their copies:`n  $($failures -join "`n  ")"
 }

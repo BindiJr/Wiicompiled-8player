@@ -8,7 +8,8 @@ internal static class ConsoleCommands
     public static int Help()
     {
         Console.Out.WriteLine($"{ProductInfo.Name} command-line setup {ProductInfo.Version}");
-        Console.Out.WriteLine("Wheel Wizard is the graphical interface for installing and launching WiiCompiled.");
+        Console.Out.WriteLine("Double-click the setup to install from a disc image; new versions are at " +
+                              ProductIdentity.ReleasesUrl + ".");
         Console.Out.WriteLine();
         Console.Out.WriteLine("Commands:");
         Console.Out.WriteLine("  --silent --game <image> --install-dir <dir> [--retro-dir <folder>] [--portable]");
@@ -180,7 +181,7 @@ internal static class ConsoleCommands
 
     public static async Task<int> Install(CommandLine command, CancellationToken cancellationToken = default)
     {
-        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled-setup.log");
+        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log");
         var logLock = new object();
         void Log(string message)
         {
@@ -272,7 +273,7 @@ internal static class ConsoleCommands
     public static async Task<int> RepairProducts(CommandLine command,
         CancellationToken cancellationToken = default)
     {
-        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled-repair.log");
+        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled8P-repair.log");
         var logLock = new object();
         void Log(string message)
         {
