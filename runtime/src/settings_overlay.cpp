@@ -178,8 +178,8 @@ std::array<int32_t, PAD_MAX_CONTROLLERS> g_configuredControllerIndices = [] {
 using ControllerNames::kNativeButtons;
 using ControllerNames::NativeButtonItem;
 constexpr const auto& kControllerButtons = ControllerNames::kGameCubeButtons;
-// Per-port bindings persist as [controller] "<key>_<port + 1>"; keep the config side's port
-// count honest against the pad layer's channel count.
+// Per-player bindings persist as [controller] "<key>_<player>"; keep the config side's player count
+// honest against aurora's player slots (8: ports 1-4, then players 5-8).
 static_assert(RuntimeConfigFile::kControllerPortCount == PAD_MAX_CONTROLLERS);
 
 // Classic Controller Pro layout, indexed like kControllerButtons: the SNES-style
@@ -891,7 +891,7 @@ void DrawRumbleSettings() {
         if (!g_rumbleEnabled) {
             // Stop whatever is already running: the game will not send another
             // motor command until its own state machine decides to.
-            constexpr std::array<uint32_t, PAD_MAX_CONTROLLERS> stopAll{
+            constexpr std::array<uint32_t, PAD_CHANMAX> stopAll{
                 PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD,
             };
             PADControlAllMotors(stopAll.data());
@@ -1364,74 +1364,12 @@ void DrawPlayerRow(uint32_t port) {
     ImGui::PopID();
 }
 
-} // namespace
-extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice);
-extern "C" int32_t PAD_HLE_GetExtraPadChoice(uint32_t extra);
-extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);
-namespace {
-
-// Players 5-8 (8-player mode): the game has 4 controller ports, so these pads are read by the
-// runtime itself (hle/input/pad.cpp). Each row picks a controller, or Automatic: the next one no
-// other player uses.
-void DrawExtraPlayerRow(uint32_t extra) {
-    const int32_t choice = PAD_HLE_GetExtraPadChoice(extra);
-    const int32_t used = PAD_HLE_GetExtraPadIndex(extra);
-    std::string preview;
-    if (choice == -2) {
-        preview = "None";
-    } else if (choice == -1) {
-        preview = used >= 0 ? "Automatic: " + ControllerLabel(static_cast<uint32_t>(used)) : "Automatic: no free controller";
-    } else {
-        preview = used >= 0 ? ControllerLabel(static_cast<uint32_t>(used)) : "Disconnected controller";
-    }
-    ImGui::PushID(static_cast<int>(100 + extra));
-    ImGui::AlignTextToFramePadding();
-    // One list for all 8 players: players 5-8 are selected like players 1-4 (their details below).
-    const std::string label = "Player " + std::to_string(extra + 5);
-    if (ImGui::RadioButton(label.c_str(), g_controllerPort == static_cast<int>(4 + extra))) {
-        g_controllerPort = static_cast<int>(4 + extra);
-    }
-    ImGui::SameLine(ImGui::CalcTextSize("Player 0").x + ImGui::GetFrameHeight() + 16.0f);
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##extra", preview.c_str())) {
-        g_controllerPort = static_cast<int>(4 + extra);
-        if (ImGui::Selectable("Automatic", choice == -1)) {
-            PAD_HLE_SetExtraPadChoice(extra, -1);
-        }
-        if (ImGui::Selectable("None", choice == -2)) {
-            PAD_HLE_SetExtraPadChoice(extra, -2);
-        }
-        const uint32_t controllerCount = PADCount();
-        for (uint32_t index = 0; index < controllerCount; ++index) {
-            std::string item = ControllerLabel(index);
-            for (uint32_t other = 0; other < PAD_MAX_CONTROLLERS; ++other) {
-                if (PADGetIndexForPort(other) == static_cast<s32>(index)) {
-                    item += " (Player " + std::to_string(other + 1) + ")";
-                }
-            }
-            for (uint32_t other = 0; other < 4; ++other) {
-                if (other != extra && PAD_HLE_GetExtraPadIndex(other) == static_cast<int32_t>(index)) {
-                    item += " (Player " + std::to_string(other + 5) + ")";
-                }
-            }
-            ImGui::PushID(static_cast<int>(index));
-            if (ImGui::Selectable(item.c_str(), choice == static_cast<int32_t>(index))) {
-                PAD_HLE_SetExtraPadChoice(extra, static_cast<int32_t>(index));
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::PopID();
-}
-
 void DrawControllerSettings() {
     ImGui::Dummy(ImVec2(kControllerMenuWidth, 0.0f));
+    // Players 1-8: ports 1-4, then players 5-8 (5-8 Players on the main menu), aurora's player slots
+    // 5-8 with the same controller memory, mappings, keyboard and expressions.
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         DrawPlayerRow(port);
-    }
-    for (uint32_t extra = 0; extra < 4; ++extra) {
-        DrawExtraPlayerRow(extra);
     }
     bool anyRemote = false;
     for (uint32_t player = 0; player < PAD_MAX_CONTROLLERS; ++player) {
@@ -1443,23 +1381,6 @@ void DrawControllerSettings() {
 
     const uint32_t port = static_cast<uint32_t>(g_controllerPort);
     ImGui::SeparatorText(("Player " + std::to_string(port + 1)).c_str());
-    if (port >= PAD_MAX_CONTROLLERS) {
-        // Players 5-8 (5-8 Players on the main menu): read by the runtime itself, with the standard
-        // button layout (matched by button label), so there is nothing to customise per player yet.
-        const int32_t used = PAD_HLE_GetExtraPadIndex(port - PAD_MAX_CONTROLLERS);
-        if (used >= 0) {
-            ImGui::TextUnformatted("Ready to play (5-8 Players on the main menu).");
-            ImGui::TextDisabled("Uses the standard button layout; customizing it isn't available for players 5-8 yet.");
-        } else {
-            ImGui::TextDisabled("No controller. Pick one in the list above, or leave it on Automatic.");
-        }
-        ImGui::Spacing();
-        controller_mapping_wizard::DrawSetupList();
-        DrawWiiRemoteSetup();
-        DrawRumbleSettings();
-        DrawDirectInputSetting();
-        return;
-    }
     const Wiimote::SlotInfo remote = Wiimote::Slot(port);
     if (remote.attached) {
         DrawWiiRemoteDetails(port, remote);
@@ -2659,7 +2580,7 @@ void ReleaseControllers() noexcept {
             queued = true;
         }
     }
-    constexpr std::array<uint32_t, PAD_MAX_CONTROLLERS> stopAll{
+    constexpr std::array<uint32_t, PAD_CHANMAX> stopAll{
         PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD, PAD_MOTOR_STOP_HARD};
     PADControlAllMotors(stopAll.data());
     PAD_HLE_StopExtraMotors();

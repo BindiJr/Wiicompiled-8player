@@ -363,6 +363,7 @@ namespace {
 void InputManagerUpdateBody(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
     MKW_GUEST_NEXT(805238F0)(ctx);
+    EightViewPads::Tick(); // players 5-8: present, A presses (eight_view_pads.h), before any user
     EightViewPicksAfterInputUpdate(ctx, manager); // players 5-8's select screens
     EightViewReconnectGlyphTick();
     if (!PadsForSpectators()) {
@@ -401,7 +402,8 @@ void InputManagerUpdateBody(CpuContext* ctx) {
         // a kart on the grid and the race waiting for it forever. A pad that drops out mid-race pauses
         // the race instead, as in the base game (see UpdateExtraPadDriver).
         // Only "no controller" counts: other errors (not ready, transfer) are momentary.
-        UpdateExtraPadDriver(g_extraPads[i], TestPadThere(i, g_extraPadErr != -1));
+        // The one "pad present" rule (eight_view_pads.h: gone after a few updates in a row without it).
+        UpdateExtraPadDriver(g_extraPads[i], TestPadThere(i, EightViewPads::Present(i)));
         // Start pauses the race, as on pads 1-4 (opened in the HUD's own update, see below).
         const bool start = mkw::input::GcnController(pad.controller).Status().Buttons().Has(
                                mkw::input::PadStatus::kButtonStart) ||

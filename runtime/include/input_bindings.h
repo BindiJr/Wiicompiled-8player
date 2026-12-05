@@ -46,6 +46,7 @@ bool InputBlocked() noexcept;
 
 // Mix expression output into a freshly read status set. Call once per guest
 // PADRead, after every other input source has been merged.
+// statuses: one per player slot, PAD_MAX_CONTROLLERS (8: ports 1-4, then players 5-8).
 void Apply(PADStatus* statuses) noexcept;
 
 std::string GetExpression(uint32_t port, size_t control) noexcept;

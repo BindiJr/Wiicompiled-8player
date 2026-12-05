@@ -87,16 +87,14 @@ everywhere else (step 4).
   goes on.
 - A controller that drops out and reconnects mid-race is picked up again (player 5's pad came back after the pads
   briefly disconnected). The thunder cloud draws on screen 5 (an earlier report didn't reproduce).
-- F10: "Players 5-8 (8-player mode)" rows pick each player's pad: Automatic (the next controller no other player
-  uses), None, or a controller. Saved in the config (Nov 30, 2026): `[controller] player5_controller` …
-  `player8_controller` = `"auto"`, `"none"` or the controller's identity (SDL GUID and which of the pads with that
-  GUID it is, `<guid>#<n>`), since aurora's controller numbers change as pads connect. A saved pad that isn't
-  connected shows as "Disconnected controller" and the player has no pad until it is back. (Built; saving and
-  reloading not yet tried in the F10 menu.)
+- F10: players 5-8's pads were first picked in separate rows (Automatic, None, a controller), saved as
+  `[controller] player5_controller` … `player8_controller`. Replaced on Dec 5, 2026 by aurora's player slots 5-8
+  (see "One input path for all 8 players" below); those keys are no longer read.
 - Testing with humans on 1–4: the direct boot (`--race-players`) wires one controller and CPU-drives the rest;
   use the menu route (join with all pads) with `MKW_EIGHT_VIEW_PADS=1`.
 
 - Pads 5–8 read A/B/X/Y by printed label (`SDL_GetGamepadButtonLabel`), so a Nintendo pad matches an Xbox pad.
+  (Since Dec 5, 2026 through the same label-matched race defaults as ports 1–4, `ApplyLabelMatchedRaceDefaults`.)
 - Test switch `MKW_EIGHT_VIEW_PADS_CPU=1`: racers 5–8 still become local players but keep their AI holder, so the
   CPU drives them (for checking items and such without pads).
 
@@ -202,6 +200,33 @@ What the runtime adds (`eight_view_mode.cpp`, "Main menu: 5-8 player buttons"):
 - Back on the main menu, the 5-8 button last clicked is selected again (`MainMenu::OnActivate`, USA `0x8083179C`,
   selects by the stored id, which is the 4P id; the page's select call, vtable `+120`, then picks ours).
 - Navigation follows the game's nearest-button rule (Right from 6 can land on 8).
+
+## One input path for all 8 players (Dec 5, 2026)
+
+Players 5-8 had their own copy of the input path (`BuildStatus` / `AxisToStick` in `hle/input/pad.cpp`: the default
+layout only, a fixed dead zone, no F10 rebinds, expressions, keyboard, motion tricks or per-controller settings) and
+their own way of remembering a pad (`<guid>#<n>`, whose `n` followed aurora's hash-map order, so two pads of one model
+could swap). Now they are aurora's player slots 5-8:
+
+- **aurora** (`include/dolphin/pad.h`): `PAD_MAX_CONTROLLERS` is 8 (player slots), `PAD_CHANMAX` stays 4 (the
+  console's ports, which `PADRead` reads). `PADReadSlots(first, count, status)` reads any slots the way `PADRead`
+  reads a port. Port memory (`controller_ports.dat`, still version 4: the 4 port records and device trailer as before,
+  then a count and records for slots 5-8, which older builds stop before), keyboard bindings (`keyboard_bindings.dat`, 8 records; an older 4-record file
+  keeps defaults for 5-8), mappings and `PADSetPortForIndex` / `PADGetIndexForPort` / `PADClearPort` all take slots
+  0-7. A fifth connected controller takes a free slot 5-8 by itself, as the first four take ports 1-4.
+- **Sticky pads:** `apply_port_preferences` breaks ties between equally good matches in favour of the controller
+  already on that port, so a plug or unplug no longer swaps two pads of one model.
+  `ensure_player_index` takes SDL's starting port (an Xbox pad's XInput slot) only when it is free.
+- **Runtime** (`PAD__Read_HLE`): ports 1-4 and slots 5-8 are read together and go through the same steps
+  (`FillTriggersHeldByButtons`, `InputBindings::Apply`, `MotionTrick::Apply`, 8 entries each); slots 5-8 are kept
+  for `PAD_HLE_ExtraStatus`. Player 5+i's pad is `PADGetIndexForPort(4 + i)`. Rumble goes through
+  `PADControlMotorForIndex`, which now loads the controller's mapping (its rumble intensity).
+- **F10:** eight rows of the same kind (`DrawPlayerRow`), each with the mapping, keyboard, expression and motion
+  pages; the config keys are `a_1` … `right_8` (`kControllerPortCount` 8) and `expr_1_*` … `expr_8_*`.
+- **One lifecycle** (`hle/eight_view_pads.{h,cpp}`, `EightViewPads`): one "pad present" rule (gone after 6 input
+  updates in a row without it) for the race, the menus' reconnect screen and the connect screen; one A-press
+  tracker keyed by SDL instance (connect screen, title screen, a spare pad taking over a lost player); one lender of
+  SectionPad slot 4 (race reconnect screen and pause menu, menu reconnect screen); one reset at a section change.
 
 ## Findings for step 3 (USA addresses)
 
