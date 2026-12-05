@@ -163,6 +163,9 @@ bool SpectatedKartStatus(uint32_t offset, uint32_t mask) {
         return false;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (IsTvIndex(i)) {
+            continue; // a TV screen's CPU, like the 3-player race's 4th screen: not a player
+        }
         const uint32_t kart = Memory::Read32(list + g_state.spectated[i] * 4);
         const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
         const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
@@ -206,6 +209,17 @@ REGISTER_NATIVE_WRAPPER_AS(0x80711668, AudioRaceMgr_IsAPlayerSquishedOrSmall_807
 // spectator screen that kart is the one being followed, so for a spectated racer's actor it runs as
 // a local player's for the call. (The actor isn't made local outright: its screen index, +0xB3, is
 // passed on to sound tables sized for 4 players.)
+namespace {
+// Spectated on a player's screen (a TV screen's CPU stays a quiet non-local kart, as in the game).
+bool IsPlayerSpectated(uint32_t racer) {
+    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
+        if (g_state.spectated[i] == racer) {
+            return !IsTvIndex(i);
+        }
+    }
+    return false;
+}
+} // namespace
 extern "C" void AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c(CpuContext* ctx) {
     const uint32_t actor = ctx->gpr[3];
     bool spectated = false;
@@ -213,7 +227,7 @@ extern "C" void AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c(CpuContext*
         const uint32_t link = Memory::Read32(actor + 0xDC);
         const uint32_t a = IsGuestPointer(link) ? Memory::Read32(link) : 0;
         const uint32_t b = IsGuestPointer(a) ? Memory::Read32(a) : 0;
-        spectated = IsGuestPointer(b) && IsSpectated(Memory::Read8(b + 0x10));
+        spectated = IsGuestPointer(b) && IsPlayerSpectated(Memory::Read8(b + 0x10));
     }
     if (!spectated) {
         MKW_GUEST_NEXT(8070BE0C)(ctx);
@@ -240,11 +254,180 @@ struct SoundStats {
     std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
 };
 SoundStats g_soundStats;
+
+// MKW_AUDIO_STATS=race-end also logs every sound start from the first finish of a race until the
+// screens after it are gone: sound id, result, and the three guest functions that asked for it, to see
+// which post-race sounds screens 5-8 get compared with screens 1-4 (and with a 4-player race).
+bool AudioTraceRaceEnd() {
+    static const bool s_on = [] {
+        const char* v = std::getenv("MKW_AUDIO_STATS");
+        return v != nullptr && std::strcmp(v, "race-end") == 0;
+    }();
+    return s_on;
+}
+
+extern "C" {
+extern const uint32_t kGuestMapSymbolCount;
+extern const uint32_t kGuestMapSymbolAddresses[];
+extern const char* const kGuestMapSymbolNames[];
+}
+
+std::string GuestCodeName(uint32_t address) {
+    const uint32_t* end = kGuestMapSymbolAddresses + kGuestMapSymbolCount;
+    const uint32_t* it = std::upper_bound(kGuestMapSymbolAddresses, end, address);
+    char buffer[160];
+    if (it == kGuestMapSymbolAddresses || address - *(it - 1) >= 0x10000u) {
+        std::snprintf(buffer, sizeof(buffer), "%08X", address);
+    } else {
+        const size_t index = static_cast<size_t>(it - 1 - kGuestMapSymbolAddresses);
+        std::snprintf(buffer, sizeof(buffer), "%s+0x%X", kGuestMapSymbolNames[index], address - *(it - 1));
+    }
+    return buffer;
+}
+
+// In a race once any racer has finished (8-view or not, for comparing), and on the screens after an
+// 8-view race (g_lastRaceState).
+bool InRaceEndWindow() {
+    if (!g_state.active && g_lastRaceState.active) {
+        return true;
+    }
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t players = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
+    if (!IsGuestPointer(players)) {
+        return false;
+    }
+    for (uint32_t r = 0; r < 12; ++r) {
+        const uint32_t info = Memory::Read32(players + r * 4);
+        if (IsGuestPointer(info) && (Memory::Read32(info + 0x38) & 0x2u) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Each distinct start (id, result, callers) is logged the first time; repeats (held sounds that fail
+// every frame) are counted and listed when the window ends.
+// nw4r::snd::SoundArchivePlayer +52: its SoundPlayers, 92 bytes each; a SoundPlayer starts with its
+// sound list (ut::LinkList, count at +0), +36 is how many may play at once and +40 the cap on that.
+void LogSoundPlayers(uint32_t archivePlayer) {
+    const uint32_t players = IsGuestPointer(archivePlayer) ? Memory::Read32(archivePlayer + 52) : 0;
+    if (!IsGuestPointer(players)) {
+        return;
+    }
+    std::string text;
+    for (uint32_t i = 0; i < 24; ++i) {
+        const uint32_t player = players + i * 92;
+        const uint32_t playing = Memory::Read32(player), allowed = Memory::Read32(player + 36), cap = Memory::Read32(player + 40);
+        if (allowed > 256 || playing > 256) {
+            break; // past the array
+        }
+        text += " p" + std::to_string(i) + "=" + std::to_string(playing) + "/" + std::to_string(allowed) + "/" + (cap == 0x7FFFFFFFu ? std::string("-") : std::to_string(cap)) +
+                (playing >= allowed && allowed > 0 ? "!" : "");
+    }
+    RT_LOGF("audio-trace", "sound players (playing/allowed/cap, ! = full):%s%c", text.c_str(), 10);
+}
+
+void TraceRaceEndSound(uint32_t archivePlayer, uint32_t entryLr, uint32_t entrySp, uint32_t soundId, uint32_t result) {
+    static std::map<std::string, uint32_t> s_seen;
+    static bool s_inWindow = false;
+    static auto s_lastCounts = std::chrono::steady_clock::now();
+    const auto logCounts = [] {
+        for (const auto& [line, count] : s_seen) {
+            if (count > 1) {
+                RT_LOGF("audio-trace", "x%u %s%c", count, line.c_str(), 10);
+            }
+        }
+    };
+    const bool inWindow = InRaceEndWindow();
+    if (inWindow != s_inWindow) {
+        s_inWindow = inWindow;
+        if (!inWindow) {
+            logCounts();
+        }
+        s_lastCounts = std::chrono::steady_clock::now();
+        s_seen.clear();
+        RT_LOGF("audio-trace", "race-end sound trace %s%c", inWindow ? "starts" : "ends (repeat counts above)", 10);
+    }
+    if (!inWindow) {
+        return;
+    }
+    // Counts so far every 10 s too (a test may end the process before the window closes).
+    if (std::chrono::steady_clock::now() - s_lastCounts > std::chrono::seconds(10)) {
+        s_lastCounts = std::chrono::steady_clock::now();
+        RT_LOGF("audio-trace", "counts so far:%c", 10);
+        logCounts();
+        LogSoundPlayers(archivePlayer);
+    }
+    // Callers: the return address, then the saved LRs up the guest stack's back chain.
+    uint32_t callers[3] = {entryLr, 0, 0};
+    uint32_t frame = IsGuestPointer(entrySp) ? Memory::Read32(entrySp) : 0;
+    for (int i = 1; i < 3 && IsGuestPointer(frame); ++i) {
+        callers[i] = Memory::Read32(frame + 4);
+        frame = Memory::Read32(frame);
+    }
+    const std::string line = "sound " + std::to_string(soundId) + (result == 0 ? " started" : " failed r" + std::to_string(result)) +
+                             " <- " + GuestCodeName(callers[0]) + " <- " + GuestCodeName(callers[1]) + " <- " +
+                             GuestCodeName(callers[2]);
+    if (++s_seen[line] == 1 && s_seen.size() <= 400) {
+        RT_LOGF("audio-trace", "%s%c", line.c_str(), 10);
+    }
+}
+
+// The kart sounds' SoundPlayer (index 3 of the archive player's, +52) lets 5 play at once: one kart
+// per player of a 4-player race and one more, the same rule as the kart row of the sound budget
+// (audio_3d.part.h). On 8 screens that budget keeps 9 karts audible, so they fought over the 5 places:
+// after a finish the held kart sounds (ids 303, 304) failed to start ~35,000 times and restarted
+// ~7,000 times in a 3-minute headless race, against ~45 restarts in a 4-player one, and other sounds
+// lost places too (audio-trace, Dec 5, 2026). While an 8-screen race runs the player gets the same
+// +4, and its own count comes back when the race is over.
+constexpr uint32_t kKartSoundPlayer = 3;
+constexpr uint32_t kKartSoundsFor4 = 5; // the game's count, checked before changing it
+constexpr uint32_t kKartSoundsExtra = 4;
+uint32_t g_kartSoundsPlayer = 0; // the SoundPlayer whose count is raised, 0 when it isn't
+
+void UpdateKartSoundPlayer(uint32_t archivePlayer) {
+    const bool want = g_state.active && g_state.screens > 4;
+    if (want == (g_kartSoundsPlayer != 0)) {
+        return;
+    }
+    if (!want) {
+        Memory::Write32(g_kartSoundsPlayer + 36, kKartSoundsFor4);
+        g_kartSoundsPlayer = 0;
+        return;
+    }
+    const uint32_t players = IsGuestPointer(archivePlayer) ? Memory::Read32(archivePlayer + 52) : 0;
+    if (!IsGuestPointer(players)) {
+        return;
+    }
+    const uint32_t player = players + kKartSoundPlayer * 92;
+    static bool s_logged = false;
+    if (Memory::Read32(player + 36) != kKartSoundsFor4) {
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view", "audio: kart sound player count is %u, not %u; left as it is%c", Memory::Read32(player + 36), kKartSoundsFor4, 10);
+        }
+        return;
+    }
+    Memory::Write32(player + 36, kKartSoundsFor4 + kKartSoundsExtra); // its cap (+40) is unlimited
+    g_kartSoundsPlayer = player;
+    if (!s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "audio: kart sound player plays %u at once on 8 screens (game: %u)%c", kKartSoundsFor4 + kKartSoundsExtra, kKartSoundsFor4, 10);
+    }
+}
 }
 extern "C" void SoundArchivePlayer_SetupSoundImpl_800a1820(CpuContext* ctx) {
     static const bool s_on = std::getenv("MKW_AUDIO_STATS") != nullptr;
     const uint32_t soundId = ctx->gpr[5];
+    const uint32_t archivePlayer = ctx->gpr[3];
+    UpdateKartSoundPlayer(archivePlayer);
+    const uint32_t entryLr = static_cast<uint32_t>(ctx->lr);
+    const uint32_t entrySp = ctx->gpr[1];
     MKW_GUEST_NEXT(800A1820)(ctx);
+    if (AudioTraceRaceEnd()) {
+        TraceRaceEndSound(archivePlayer, entryLr, entrySp, soundId, ctx->gpr[3]);
+        return;
+    }
     if (!s_on) {
         return;
     }
