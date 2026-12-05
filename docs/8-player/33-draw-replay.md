@@ -257,6 +257,55 @@ The memo was exact but unproven as a speed-up, so it was **removed again** (ther
 - **Timed and dropped (same afternoon).** Temporary time-stamp timers around the burst path, one exe, switchable: about 3,700 bursts per frame of 14 bytes each, 180-270 ticks per burst the old way and about 229 with inline gates and whole-BP-command skipping in the copy's parser (timer included; one run each, on a machine that was not quiet). That is **0.2-0.25 ms per frame for the whole path, timer included, and no measurable difference between the two versions**. The sampler's 0.5 ms was skid, as with `GX_HLE_FIFO_Write32` in [25](25-performance-roadmap.md). The fast path was removed again; nothing was kept.
 - **What the profile leaves:** no cheap exact target on the game thread. The time is spread over the volume of draws, so what remains is sending fewer of them (LODs and culling, [34](34-lod-and-distance.md)) or the native material path (weeks, ceiling about 1.2-1.5 ms).
 
+## Busy PC: a core of its own for each busy thread (Dec 4, 2026, evening)
+
+**Cause, measured.** The dips on a busy PC come from sharing a physical core. Same exe, six busy background threads, 8 screens at 60 fps, 90-second runs:
+
+| Background threads | Runs | Game thread busy (ms) | fps |
+|---|---|---|---|
+| placed by Windows anywhere | 5 | 10.8 – 17.1 | 51.5 – 60.0 (dips in 2 of 5) |
+| kept on cores 6-11, game on cores 0-5 | 4 | 10.1 – 10.3 | 59.98 – 60.00 |
+| none | 2 | 8.8 – 8.9 | 60.00 |
+
+With the load on other cores the game thread is steady. The 1.3 ms that remains against a quiet PC is the CPU's lower boost clock under load (108% of base against 120%), which nothing in the game can change.
+
+**The fix** ([core_placement.cpp](../../runtime/src/core_placement.cpp), on by default, `MKW_CORE_PLACEMENT=0` turns it off, `=log` logs every move). A watcher thread wakes once a second. It finds the threads of the process that used at least a quarter of a logical CPU in that second (at most three: in a race these are the game thread, the GX worker and the render worker), and gives each a physical core of its own, both hyper-threads of it. It moves a thread when other work on its core reaches 30% of a logical CPU and a core under 12% busy is free. A thread that goes quiet for three seconds gets the whole process mask back. It only acts on CPUs with at least four hyper-threaded cores in one processor group, uses only the fastest core class on hybrid CPUs, and stays inside the process's own affinity mask.
+
+**Exact:** it changes where threads run, never what they compute. Visual check 7 of 7 frames identical and race trace identical (123 lines), off against on.
+
+**Measured under the same six free background threads, 4 interleaved runs each:**
+
+| | Game thread busy (ms) | Render worker (ms) | fps |
+|---|---|---|---|
+| off | 13.5 – 16.2 (mean 14.76) | 10.48 | 54.2 – 56.4 |
+| on | 11.2 – 13.0 (mean 12.07) | 8.16 | 58.9 – 59.9 |
+
+Better in every run, but not yet the steady 60 of the "kept apart" test: Windows still puts background threads on a chosen core's second hyper-thread, and the watcher only notices at its next tick.
+
+**Not benchmarked yet** (shipped on reasoning; on the overnight list):
+- Cost on a quiet PC. Expected none: the Dec 1 pinning test in [17](17-performance.md) found separate cores neutral to slightly positive.
+- A faster-reacting variant (250 ms tick, move at 20%). One attempt at this benchmark was spoiled by a build and by the PC being in use.
+
+## Skipping the vertex-layout republish on the GX worker: built, exact, useless, removed (Dec 4, 2026, evening)
+
+The second of the two worker items from "Acting on the sizing": before every drawing display list the worker publishes the vertex descriptor and the list's attribute formats to aurora (0.93 ms per frame together with the arrays). The note there said this "repeats work for consecutive lists with the same layout". It does not.
+
+**What was built.** A skip of the two publish loops when it is certain they would write nothing: same format selection as last time, HLE layout unchanged (`vtxStateGeneration`), and nothing else has written aurora's descriptor or formats since (a new counter bumped by the direct GX entry points in `gx_vertex.cpp`, by `PublishAuroraVtxState`, and after any list that can carry its own layout writes). With a check mode that ran the loops anyway and counted skips that would have missed a write.
+
+**Result.** Exact: visual check 7 of 7 identical and race traces identical on Luigi Circuit and course `0x0D`, check mode 0 wrong in 16 million and 7 million list draws. But it **skipped 184 of 16 million** on one course and none on the other.
+
+**Why** (miss reasons counted over 12 million list draws):
+
+| What changed since the list before | Share |
+|---|---|
+| the HLE layout itself (a real descriptor or format change) | 35% |
+| only aurora's copy: the game called `GXSetVtxDesc`/`GXSetVtxAttrFmt` again, or the list before carried its own layout writes | 50% |
+| only the format row the list uses | 15% |
+
+The game sets up the vertex layout again before practically every shape, so there is no run of lists with an untouched layout to skip. The loops also write little: 9.6 million aurora writes in those 12 million calls, under one per call. Their cost is walking 25 attributes twice, not the writes.
+
+**Removed again** (the patch is not kept in the tree). What could still be saved here is small: a publish that compares only the attributes that were touched since the last list would cut the two walks, perhaps 0.3 ms of worker time, in code where a mistake corrupts geometry. Not worth it while the worker has spare time.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
