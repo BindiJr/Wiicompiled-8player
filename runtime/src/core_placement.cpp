@@ -31,7 +31,7 @@
 
 namespace {
 
-constexpr int kMaxHot = 3;
+constexpr int kMaxHot = 4; // game thread, GX worker, aurora's FIFO processor and render worker
 constexpr double kHotShare = 0.25;      // of one logical CPU, to be given a core
 constexpr double kColdShare = 0.10;     // below this for kColdTicks: mask given back
 constexpr int kColdTicks = 3;
@@ -105,7 +105,7 @@ void RescanThreads() {
                 it->second.seen = true;
                 continue;
             }
-            HANDLE h = ::OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, FALSE, te.th32ThreadID);
+            HANDLE h = ::OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
             if (h == nullptr) continue;
             ThreadInfo t{};
             t.handle = h;
@@ -179,6 +179,24 @@ void Watch() {
             t.share = static_cast<double>(c - t.cycles) / span;
             t.cycles = c;
             if (t.share >= kHotShare) hot.emplace_back(t.share, id);
+        }
+        if (g_log && tick % 10 == 0) {
+            // Every busy thread of the process, with its name where it has one.
+            std::vector<std::pair<double, DWORD>> all;
+            for (auto& [id, t] : g_threads) {
+                if (t.share >= 0.03) all.emplace_back(t.share, id);
+            }
+            std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (size_t i = 0; i < all.size() && i < 8; ++i) {
+                char name[64] = "";
+                PWSTR wide = nullptr;
+                if (SUCCEEDED(::GetThreadDescription(g_threads[all[i].second].handle, &wide)) && wide != nullptr) {
+                    ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof(name) - 1, nullptr, nullptr);
+                    ::LocalFree(wide);
+                }
+                RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu '%s' %.0f%% of a CPU%s\n", all[i].second, name,
+                        all[i].first * 100.0, g_threads[all[i].second].core >= 0 ? " (placed)" : "");
+            }
         }
         if (settle) {
             settle = false;

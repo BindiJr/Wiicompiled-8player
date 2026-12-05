@@ -956,6 +956,34 @@ void GxWorkerReplayFifoWrite(uint32_t value, uint32_t sizeBytes) { HleFifoWrite(
 
 void GxWorkerReplayFifoBurst(const uint8_t* data, uint32_t sizeBytes) { FifoWriteBurstImpl(data, sizeBytes); }
 
+// A burst the worker reads where it lies, instead of from a copy in the gather-pipe record.
+// The caller guarantees: the bytes stay as they are until the worker has run them (GxWorker::Sync
+// before changing or freeing them); they are whole GX commands starting at a command boundary,
+// with no primitive; and copySpans lists (offset, length) of every command in them that the game
+// thread's vertex-state copy has to see (CP register loads, display-list calls). Only those are
+// fed to the copy. Used by draw replay for a recording's bursts (docs/8-player/33).
+void GX_HLE_FIFO_WriteBurstByRef(const uint8_t* data, uint32_t sizeBytes, const uint32_t* copySpans,
+                                 uint32_t copySpanCount) {
+    if (data == nullptr || sizeBytes == 0) {
+        return;
+    }
+    if (GxRecord::Active() || !GxWorker::ShouldDefer()) {
+        GX_HLE_FIFO_WriteBurst(data, sizeBytes);
+        return;
+    }
+    EnsureAuroraFrameForFifo();
+    for (uint32_t i = 0; i < copySpanCount; ++i) {
+        GxVtxShadow::OnFifoBurst(data + copySpans[2 * i], copySpans[2 * i + 1]);
+    }
+    GxWorker::Submit([data, sizeBytes] {
+        try {
+            GxWorkerReplayFifoBurst(data, sizeBytes);
+        } catch (...) {
+            RT_LOGF(RT_TAG_GX, "GX worker FIFO burst (by reference) failed\n");
+        }
+    });
+}
+
 static void FifoWriteBurstImpl(const uint8_t* data, uint32_t sizeBytes) {
     if (IsDisplayListActive() && WriteDisplayListBurst(data, sizeBytes)) {
         return;
