@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -51,6 +52,11 @@ namespace {
 
 bool IsGuestPointer(uint32_t p) {
     return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
+}
+
+// Milliseconds on a steady clock, for timing menu work that may hitch a frame (kart archive loads).
+double MenuNowMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // Pages::RegisteredPads (USA ctor 0x805DE624): 4 PadControl boxes of 388 bytes inline from +68,
@@ -170,4 +176,5 @@ void PlaceGrid(uint32_t page) {
 #include "eight_view/menu_models.part.h"
 #include "eight_view/menu_kart_select.part.h"
 #include "eight_view/menu_drift_select.part.h"
+#include "eight_view/menu_team_select.part.h"
 #include "eight_view/menu_course_select.part.h"

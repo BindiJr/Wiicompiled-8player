@@ -256,6 +256,7 @@ public:
 
     // Values (plain constants: an enum named GameMode would clash with the GameMode() accessor).
     static constexpr uint32_t kGameModeVs = 1;    // eight_view_mode.cpp / boot_race.cpp kGameModeVs
+    static constexpr uint32_t kGameModeBattle = 3; // offline battle (eight_view_mode.cpp, docs/8-player/24)
     static constexpr uint32_t kModeFlagTeams = 0x2; // ModeFlags bit: teams (RacedataScenario::AreTeamsEnabled)
     static constexpr uint32_t kCc150 = 2;         // boot_race.cpp kCc150 (EngineClass)
     static constexpr uint32_t kCpuHard = 2;       // boot_race.cpp kCpuHard (CpuMode)
@@ -337,6 +338,27 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------
+// SectionParams (SectionMgr +0x98; SectionMgr* at PAL 0x809C1E38): the menus' player count and
+// per-player picks, 4 x u32 each (eight_view_picks.cpp kSpCount / kSp*; docs/8-player/15).
+// ---------------------------------------------------------------------------------------------
+class SectionParams : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kPicksInGame = 4;
+
+    // u32 menu local player count (GetLocalPlayerCount USA 0x8083B9B0), 4 in a 5-8 player game.
+    GuestRef<uint32_t> MenuPlayerCount() const noexcept { return Field<uint32_t>(292); }
+    // u32 team of menu player p < 4 (MultiTeamSelect::OnButtonClick USA 0x80856EFC writes it with the
+    // menu racer's Team(): 0 the blue button, 1 the red one).
+    GuestRef<uint32_t> Team(uint32_t player) const noexcept { return Field<uint32_t>(372 + player * 4); }
+
+    static SectionParams Get() {
+        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
+        return SectionParams(IsGuestPointer(mgr) ? Memory::Read32(mgr + 0x98) : 0);
+    }
+};
+
+// ---------------------------------------------------------------------------------------------
 // Raceinfo (global at PAL 0x809BD730)
 // ---------------------------------------------------------------------------------------------
 
@@ -356,6 +378,15 @@ public:
     // (docs/8-player/08: RaceinfoPlayer::__ct USA 0x8052F390, EndRace USA 0x8052FCAC;
     // eight_view_mode.cpp kRaceinfoPlayerHolder). community name: realControllerHolder.
     GuestRef<uint32_t> ControllerHolder() const noexcept { return Field<uint32_t>(0x48); }
+
+    // f32 race completion: the lap (1 on the first) plus the fraction of it done; written by
+    // RaceinfoPlayer::Update (USA 0x805307BC). The TV director's gaps and the determinism trace use it
+    // (docs/8-player/22, 29). community name: raceCompletion.
+    GuestRef<float> Completion() const noexcept { return Field<float>(0x0C); }
+    // u8 place, 1 = first (TV director, timing tower). community name: position.
+    GuestRef<uint8_t> Position() const noexcept { return Field<uint8_t>(0x20); }
+    // s16 lap, 1 on the first lap (timing tower). community name: currentLap.
+    GuestRef<int16_t> Lap() const noexcept { return Field<int16_t>(0x24); }
 };
 
 class Raceinfo : public GuestObject {
@@ -383,6 +414,10 @@ public:
     // u32 race stage, see Stage (eight_view_mode.cpp "Raceinfo +0x28: 0 intro, 1 countdown, 2 race,
     // 4 finished"). community name: stage.
     GuestRef<uint32_t> RaceStage() const noexcept { return Field<uint32_t>(0x28); }
+    // u32 frames in the current stage; Raceinfo::Update (USA 0x8052E66C) writes it. It stands still during
+    // the intro flyover, so race files key inputs by their own tick instead (docs/8-player/29, race file v2).
+    // community name: frameCounter.
+    GuestRef<uint32_t> FrameCounter() const noexcept { return Field<uint32_t>(0x20); }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -559,6 +594,9 @@ class ClipInfo : public GuestObject {
 public:
     using GuestObject::GuestObject;
     static constexpr uint32_t kSize = 0x24;     // eight_view_mode.cpp kClipStride
+    // Vec3* the owner's live position: karts are the first 12 entries, an item object's own ClipInfo is at
+    // its +164 (TV director's blue shell, checked with MKW_EXP_GIVE=7, Dec 2, 2026).
+    uint32_t PositionPointer() const { return PointerAt(0x0); }
     static constexpr uint32_t kFlagCulled = 0x01; // eight_view_mode.cpp kClipFlagCulled
     static constexpr uint32_t kScreenSlots = 4;   // the game keeps 4 per-screen entries (docs/8-player/06)
 
@@ -592,6 +630,33 @@ public:
     static CameraList Get() { return CameraList(MKW_GADDR(809C1868)); }
     GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(0x4); } // kCameraListCount
     GuestRef<uint32_t> Array() const noexcept { return Field<uint32_t>(0x8); } // kCameraListArray
+};
+
+// RaceCamera: the racer it follows, s8 at +0x9C; RaceCamera::Update reloads the kart from it every frame, and the
+// TV screen's camera is pointed at a racer by writing it (docs/8-player/21, 22; the game's own 3-player TV
+// rotation, USA 0x8059E3F8, does the same).
+class RaceCamera : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GuestRef<int8_t> Racer() const noexcept { return Field<int8_t>(0x9C); }
+};
+
+// RaceCameraMgr (global pointer at PAL 0x809C19B8): +0x18 the camera array, one RaceCamera* per screen
+// (eight_view_mode.cpp kRaceCameraMgrPtr, kCameraArray).
+class RaceCameraMgr : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static uint32_t InstanceAddress() { return MKW_GADDR(809C19B8); }
+    static RaceCameraMgr Get() { return FromGlobalPointer<RaceCameraMgr>(InstanceAddress()); }
+    uint32_t CameraArray() const { return PointerAt(0x18); }
+    RaceCamera Camera(uint32_t screen) const {
+        const uint32_t array = CameraArray();
+        if (array == 0) {
+            return RaceCamera();
+        }
+        const uint32_t p = Memory::Read32(array + screen * 4);
+        return RaceCamera(IsGuestPointer(p) ? p : 0);
+    }
 };
 
 // u32 copy of the race screen count written by ScnMgr::InitScn (USA 0x808B0540). No entry of its
@@ -710,6 +775,38 @@ public:
     PadStatus PreviousStatus() const noexcept { return PadStatus(Embedded(0xA8)); }
 };
 
+// Input::RaceInputState, 0x18 bytes: a vtable, then the frame's race input, the 20 bytes the game's ghosts are
+// recorded from (RealControllerHolder::Update USA 0x8051D2F4 resets them; GhostWriter::WriteFrame 0x80520A00 reads
+// buttons, raw stick and raw trick). docs/8-player/29: recording and playing them back re-runs a race exactly.
+class RaceInputState : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 0x18;
+    static constexpr uint32_t kDataOffset = 4; // past the vtable
+    static constexpr uint32_t kDataSize = 20;
+    uint32_t Data() const noexcept { return Embedded(kDataOffset); }
+    GuestRef<uint16_t> Buttons() const noexcept { return Field<uint16_t>(0x4); }
+    GuestRef<uint16_t> RawButtons() const noexcept { return Field<uint16_t>(0x6); }
+    GuestRef<float> StickX() const noexcept { return Field<float>(0x8); }
+    GuestRef<float> StickY() const noexcept { return Field<float>(0xC); }
+    GuestRef<uint8_t> RawStickX() const noexcept { return Field<uint8_t>(0x10); } // 7 = centred
+    GuestRef<uint8_t> RawStickY() const noexcept { return Field<uint8_t>(0x11); }
+    GuestRef<uint8_t> Trick() const noexcept { return Field<uint8_t>(0x12); }
+    GuestRef<uint8_t> RawTrick() const noexcept { return Field<uint8_t>(0x13); }
+    GuestRef<uint8_t> Flags() const noexcept { return Field<uint8_t>(0x14); }
+};
+
+// Any Input::ControllerHolder (real, AI, ghost); RaceinfoPlayer::ControllerHolder() points at one. The vtable
+// tells them apart: a real holder's is the one at input::Manager +4 (docs/8-player/29).
+class ControllerHolder : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GuestRef<uint32_t> Vtable() const noexcept { return Field<uint32_t>(0x0); }
+    // This frame's input and the last frame's (ControllerHolder::Update USA 0x8051CD24 moves one to the other).
+    RaceInputState CurrentInput() const noexcept { return RaceInputState(Embedded(0x28)); }
+    RaceInputState PreviousInput() const noexcept { return RaceInputState(Embedded(0x40)); }
+};
+
 // Input::RealControllerHolder, 236 bytes (eight_view_mode.cpp kRealHolderSize; ctor USA 0x8051DC48).
 class RealControllerHolder : public GuestObject {
 public:
@@ -758,20 +855,61 @@ public:
 // ---------------------------------------------------------------------------------------------
 namespace item {
 
-// An item object: its ClipInfo* at +164.
+// Item ids (inventory) as the TV director uses them (docs/8-player/22, item moments; MKW_EXP_GIVE tests).
+enum ItemId : uint32_t {
+    kRedShell = 1,
+    kBobOmb = 6,
+    kBlueShellItem = 7,
+    kLightning = 8,
+    kStar = 9,
+    kMegaMushroom = 11,
+    kBlooper = 12,
+    kPow = 13,
+    kBulletBill = 15,
+    kTripleRedShells = 17,
+};
+// ObjHolder indexes (one per item object kind): 1 red shell, 5 blue shell (TV director, MKW_EXP_GIVE=7).
+constexpr uint32_t kHolderRedShell = 1;
+constexpr uint32_t kHolderBlueShell = 5;
+
+// An item object: its ClipInfo* at +164, its position also at +0x44 (TV director's blue shell).
 class Object : public GuestObject {
 public:
     using GuestObject::GuestObject;
     ClipInfo Clip() const { return ClipInfo(PointerAt(164)); }
+    // Vec3 address of the live position: the ClipInfo's, else the object's own +0x44.
+    uint32_t PositionAddress() const {
+        const uint32_t viaClip = Clip().PositionPointer();
+        return viaClip != 0 ? viaClip : Embedded(0x44);
+    }
 };
 
-// ObjHolder, 36 bytes: +4 Object*[], +16 count.
+// ObjHolder, 36 bytes: +4 Object*[], +16 count, +20 how many are out (TV director's blue shell).
 class ObjHolder : public GuestObject {
 public:
     using GuestObject::GuestObject;
     static constexpr uint32_t kSize = 36;
     uint32_t ObjectsArray() const { return PointerAt(4); }
     GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(16); }
+    GuestRef<uint32_t> OutCount() const noexcept { return Field<uint32_t>(20); }
+    Object Get(uint32_t index) const {
+        const uint32_t array = ObjectsArray();
+        if (array == 0) {
+            return Object();
+        }
+        const uint32_t p = Memory::Read32(array + index * 4);
+        return Object(IsGuestPointer(p) ? p : 0);
+    }
+};
+
+// Item::Player, 0x248 bytes each, one per racer (array at Manager +0x14). The inventory is at +0x88: +4 the item
+// id, +8 the count (MKW_EXP_GIVE writes them; the TV director reads them for threats and item moments).
+class Player : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 0x248;
+    GuestRef<uint32_t> ItemId() const noexcept { return Field<uint32_t>(0x88 + 4); }
+    GuestRef<uint32_t> ItemCount() const noexcept { return Field<uint32_t>(0x88 + 8); }
 };
 
 class Manager : public GuestObject {
@@ -782,8 +920,44 @@ public:
     static Manager Get() { return FromGlobalPointer<Manager>(InstanceAddress()); }
     // ObjHolder[15] at +72.
     ObjHolder Holder(uint32_t index) const noexcept { return ObjHolder(Embedded(72 + index * ObjHolder::kSize)); }
+    // Item::Player[12] at the pointer +0x14.
+    Player PlayerFor(uint32_t racer) const {
+        const uint32_t array = PointerAt(0x14);
+        return Player(array != 0 ? array + racer * Player::kSize : 0);
+    }
 };
 
 } // namespace item
+
+// ---------------------------------------------------------------------------------------------
+// OS threads (runtime/src/hle/os/os_thread.cpp keeps the SDK's list) and the game's Random class
+// (docs/8-player/29: race rewind and deterministic seeds)
+// ---------------------------------------------------------------------------------------------
+namespace os {
+
+// OSThread: the runtime's OSCreateThread writes stack top/end at +0x304/+0x308 and links the list at
+// +0x2FC (next) / +0x300 (prev); the list head is at 0x800000DC (os_internal.h kThreadListHeadAddr).
+class Thread : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 0x318;
+    static Thread First() { return FromGlobalPointer<Thread>(0x800000DCu); }
+    Thread Next() const { return Thread(PointerAt(0x2FC)); }
+    GuestRef<uint32_t> StackTop() const noexcept { return Field<uint32_t>(0x304); }
+    GuestRef<uint32_t> StackEnd() const noexcept { return Field<uint32_t>(0x308); }
+};
+
+} // namespace os
+
+// Random: a 64-bit state at +8 and the seed it started from at +16 (Random::__ct PAL 0x80555464 and
+// Random::Reset PAL 0x805554D0 write both from the time base; race_determinism.cpp replaces that).
+class Random : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GuestRef<uint32_t> StateHigh() const noexcept { return Field<uint32_t>(8); }
+    GuestRef<uint32_t> StateLow() const noexcept { return Field<uint32_t>(12); }
+    GuestRef<uint32_t> SeedHigh() const noexcept { return Field<uint32_t>(16); }
+    GuestRef<uint32_t> SeedLow() const noexcept { return Field<uint32_t>(20); }
+};
 
 } // namespace mkw

@@ -407,10 +407,13 @@ extern "C" void RacedataScenario_InitRng_8052f924(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8052F924, RacedataScenario_InitRng_8052f924, "RacedataScenario_InitRng_8052f924");
 
-// SectionPad::GetFirstDeactivatedPad; a CPU driven racer needs no controller.
+// SectionPad::GetFirstDeactivatedPad; a CPU driven racer needs no controller. (Not when MKW_TEST_PADS
+// unplugs a pad, to test the reconnect screens: that needs the game's own check.)
+extern "C" bool PAD_HLE_TestPadsUnplug(); // input/pad.cpp
 extern "C" void SectionPad_GetFirstDeactivatedPad_8061b9bc(CpuContext* ctx) {
     MKW_GUEST_FUNC(8061B9BC)(ctx);
-    if (g_cpuDriven) {
+    static const bool s_unplugTest = PAD_HLE_TestPadsUnplug();
+    if (g_cpuDriven && !s_unplugTest) {
         ctx->gpr[3] = static_cast<uint32_t>(-1);
     }
 }

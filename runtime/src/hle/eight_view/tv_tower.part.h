@@ -171,182 +171,6 @@ bool IsHumanRacer(int32_t racer) {
     }
     return false;
 }
-void MaybeScheduleReplay(uint32_t type, int32_t a, int32_t b, uint32_t step) {
-    if (!ReplaySwitch() || g_replay.pending || (g_replay.endedAt != 0 && step < g_replay.endedAt + kReplayCooldown) ||
-        TowerReplayScreen() == 0) {
-        return;
-    }
-    int32_t racer = -1;
-    if (type == kTvBlueShellHit && IsHumanRacer(a)) {
-        racer = a;
-    } else if (type == kTvLeadChange && (IsHumanRacer(a) || IsHumanRacer(b))) {
-        racer = IsHumanRacer(a) ? a : b;
-    } else if (type == kTvFall && IsHumanRacer(a)) {
-        racer = a;
-    }
-    if (racer < 0) {
-        return;
-    }
-    // A replay shows what live coverage missed: none when the TV was already on that player (e.g. the blue
-    // shell it chased up the field, which played out live; user, Dec 2, 2026).
-    if (g_tvShot.racer == racer || g_tvShot.rival == racer) {
-        RT_LOGF("eight-view", "TV replay: none for racer %d, the TV showed it live%c", racer + 1, 10);
-        return;
-    }
-    // Only from a ring that holds the whole replay (recorded since before the replay's first frame).
-    int32_t slot = -1;
-    for (uint32_t i = 0; i < kHotSlots; ++i) {
-        if (g_hot[i].racer == racer && g_hot[i].count > 0 && g_hot[i].since + kReplayBefore <= step) {
-            slot = static_cast<int32_t>(i);
-        }
-    }
-    if (slot < 0) {
-        RT_LOGF("eight-view", "TV replay: none for racer %d, not recorded%c", racer + 1, 10);
-        return;
-    }
-    g_replay.pending = true;
-    g_replay.moment = step;
-    g_replay.racer = racer;
-    g_replay.slot = slot;
-    RT_LOGF("eight-view", "TV replay: scheduled for racer %d (event %u) at %.1f s, ring %d%c", racer + 1, type,
-            step / 60.0f, slot, 10);
-}
-
-// Keeps up to kHotSlots players recorded: the riskiest players with a screen of their own; a hot player
-// stays at least kHotHold steps, and the ring a pending replay plays from is never reassigned.
-void UpdateHotRings(const std::array<float, kPlayerCount>& risk, const std::array<bool, kPlayerCount>& human,
-                    uint32_t step) {
-    const uint32_t scenario = RaceScenario();
-    const auto hasScreen = [&](int32_t r) {
-        if (scenario == 0 || r < 0) {
-            return false;
-        }
-        const int8_t own = static_cast<int8_t>(Memory::Read8(PlayerEntry(scenario, static_cast<uint32_t>(r)) + kPlayerScreen));
-        return own >= 0 && static_cast<uint32_t>(own) < g_state.screens && !IsTvScreen(static_cast<uint32_t>(own));
-    };
-    for (uint32_t i = 0; i < kHotSlots; ++i) {
-        HotRing& ring = g_hot[i];
-        const bool locked = g_replay.pending && g_replay.slot == static_cast<int32_t>(i);
-        if (ring.racer >= 0 && !locked && step - ring.since >= kHotHold && risk[ring.racer] <= 0.0f) {
-            ring = HotRing{};
-        }
-    }
-    for (uint32_t i = 0; i < g_ringSlots; ++i) {
-        if (g_hot[i].racer >= 0) {
-            continue;
-        }
-        int32_t best = -1;
-        for (int32_t r = 0; r < static_cast<int32_t>(kPlayerCount); ++r) {
-            bool taken = false;
-            for (const HotRing& other : g_hot) {
-                taken = taken || other.racer == r;
-            }
-            if (!taken && human[r] && risk[r] > 0.0f && hasScreen(r) && (best < 0 || risk[r] > risk[best])) {
-                best = r;
-            }
-        }
-        if (best >= 0) {
-            g_hot[i] = HotRing{};
-            g_hot[i].racer = best;
-            g_hot[i].since = step;
-        }
-    }
-}
-
-// The ring memory: each slot is a copy's full GX size, so no two copies overlap (with only an address apart,
-// aurora treated the copies as writes into each other's memory and the replay was full of speckles; user
-// test, Dec 2, 2026). Two players' rings, or one when the heap is short.
-void AllocateRings(CpuContext* ctx) {
-    if (!ReplaySwitch() || g_ringBlock != 0 || g_efbFrame[2] <= 0.0f || g_towerBase == 0) {
-        return;
-    }
-    const uint32_t w = static_cast<uint32_t>(g_efbFrame[2] / static_cast<float>(GridColumns())) & ~1u;
-    const uint32_t h = static_cast<uint32_t>(g_efbFrame[3] / 2.0f) & ~1u;
-    g_ringStride = (((w + 3) / 4) * ((h + 3) / 4) * 64 + 31) & ~31u;
-    const CpuContext saved = *ctx;
-    for (uint32_t slots = kHotSlots; slots >= 1 && g_ringBlock == 0; --slots) {
-        ctx->gpr[3] = slots * kRingFrames * g_ringStride;
-        MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
-        if (IsGuestPointer(ctx->gpr[3])) {
-            g_ringBlock = ctx->gpr[3];
-            g_ringSlots = slots;
-        }
-    }
-    *ctx = saved;
-    RT_LOGF("eight-view", "TV replay: ring memory %s (%u player%s x %u copies of %ux%u, %u KB)%c",
-            g_ringBlock != 0 ? "allocated" : "not available", g_ringSlots, g_ringSlots == 1 ? "" : "s", kRingFrames, w, h,
-            g_ringSlots * kRingFrames * g_ringStride / 1024, 10);
-}
-
-// Runs a scheduled replay; true while it is on screen (the caller then shows the REPLAY caption). The
-// replay screen control (TowerReplayScreen) shows the ring slot of the moment being replayed.
-bool RunReplay(uint32_t stage) {
-    const uint32_t screenCtrl = TowerReplayScreen();
-    const auto hideScreen = [&] {
-        if (screenCtrl != 0) {
-            Memory::Write8(screenCtrl + 0x80, 1);
-        }
-    };
-    if (!ReplaySwitch() || g_tvFirst >= g_state.screens || stage < 2 || stage >= 4) {
-        if (stage >= 4 || stage < 1) {
-            g_replay = {};
-            g_hot = {};
-        }
-        hideScreen();
-        return false;
-    }
-    if (!g_replay.pending || screenCtrl == 0) {
-        hideScreen();
-        return false;
-    }
-    const uint32_t now = g_tvRaceStep;
-    if (now < g_replay.moment + kReplayDelay) {
-        hideScreen();
-        return false;
-    }
-    const uint32_t k = now - (g_replay.moment + kReplayDelay);
-    const HotRing& ring = g_hot[static_cast<uint32_t>(g_replay.slot)];
-    if (k >= kReplayLength || ring.racer != g_replay.racer) {
-        hideScreen();
-        g_replay.pending = false;
-        g_replay.endedAt = now;
-        return false;
-    }
-    // The newest copy taken at or before the moment shown (real speed: shown = moment - before + k).
-    const uint32_t shown = g_replay.moment - kReplayBefore + k;
-    int32_t pick = -1;
-    for (uint32_t back = 0; back < ring.count; ++back) {
-        const uint32_t i = (ring.head + kRingFrames - 1 - back) % kRingFrames;
-        if (ring.step[i] <= shown) {
-            pick = static_cast<int32_t>(i);
-            break;
-        }
-    }
-    if (pick < 0 || ring.w == 0) {
-        hideScreen();
-        return true; // keep the caption; nothing older is held
-    }
-    // Point the screen's picture at that copy: nw4r::lyt::TexMap (Material +64): +0 image, +8/+10 width/
-    // height, +24 bits (format in the top 4 bits; GX_TF_RGBA8 = 6, no mipmap).
-    const uint32_t root = Memory::Read32(screenCtrl + kCtrlRootPane);
-    const uint32_t row = root != 0 ? FindChildPane(root, "ranking_null") : 0;
-    const uint32_t iconNull = row != 0 ? FindChildPane(row, "chara_icon_null") : 0;
-    const uint32_t icon = iconNull != 0 ? FindChildPane(iconNull, "chara_icon") : 0;
-    const uint32_t material = icon != 0 ? Memory::Read32(icon + kPaneMaterial) : 0;
-    const uint32_t texMap = IsGuestPointer(material) ? Memory::Read32(material + 64) : 0;
-    if (!IsGuestPointer(texMap)) {
-        hideScreen();
-        return true;
-    }
-    Memory::Write32(texMap + 0, g_ringBlock + (static_cast<uint32_t>(g_replay.slot) * kRingFrames + static_cast<uint32_t>(pick)) * g_ringStride);
-    Memory::Write16(texMap + 8, static_cast<uint16_t>(ring.w));
-    Memory::Write16(texMap + 10, static_cast<uint16_t>(ring.h));
-    Memory::Write32(texMap + 24, (Memory::Read32(texMap + 24) & 0x07FFFFFFu) | (6u << 28));
-    Memory::Write8(screenCtrl + 0x80, 0);
-    g_captionSlide = k;
-    return true;
-}
-
 void UpdateTvBoard(CpuContext* ctx) {
     const uint32_t scenario = RaceScenario();
     const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
@@ -357,7 +181,6 @@ void UpdateTvBoard(CpuContext* ctx) {
     const uint32_t players = HudSlots();
     if (g_tvFirst >= g_state.screens || !g_state.assigned || scenario == 0 || !IsGuestPointer(array) ||
         !IsGuestPointer(cameras) || players == 0 || stage < 1) {
-        RunReplay(0); // no race on: stop capturing, free the replay buffer
         std::lock_guard<std::mutex> lock(g_tvBoardMutex);
         g_tvBoardValid = false;
         return;
@@ -529,20 +352,7 @@ void UpdateTvBoard(CpuContext* ctx) {
         }
         const bool show = (a >= 0 || pack) && stage >= 2 && g_tvCaptionSteps < kCaptionShownSteps;
         g_captionSlide = g_tvCaptionSteps;
-        AllocateRings(ctx);
-        if (RunReplay(stage)) {
-            if (g_towerLive != 0) {
-                Memory::Write8(g_towerLive + 0x80, 1);
-            }
-            for (uint32_t i = 0; i < kTowerRows; ++i) {
-                if (g_towerRows[i] != 0) {
-                    Memory::Write8(g_towerRows[i] + 0x80, 1);
-                }
-            }
-            const int32_t r = g_replay.racer;
-            const uint32_t place = r >= 0 && rowOf[r] >= 0 ? board.row[rowOf[r]].position : 0u;
-            FillCaption(ctx, place != 0 ? r : -1, place, -1, 0, "REPLAY", true);
-        } else if (!RunStoryCard(ctx, stage, board, rowOf)) {
+        if (!RunStoryCard(ctx, stage, board, rowOf)) {
             FillCaption(ctx, a, posA, b, posB, title, show);
         }
         // Full tower: grid and countdown, the first 10 s, 6 s from each new lap of the leader, the finish.
@@ -570,49 +380,6 @@ void UpdateTvBoard(CpuContext* ctx) {
 }
 } // namespace
 
-// Just before the game's display copy (gx_copy.cpp GX__CopyDisp): the hot players' cells, copied out of
-// the finished frame into their rings, 30 times a second.
-void EightViewBeforeDisplayCopy() {
-    if (!g_state.active || g_ringBlock == 0 || g_efbFrame[2] <= 0.0f || g_tvRaceStep == g_lastCopyStep ||
-        (g_lastCopyStep != 0xFFFFFFFFu && g_tvRaceStep - g_lastCopyStep < kCopyEverySteps && g_tvRaceStep > g_lastCopyStep)) {
-        return;
-    }
-    const uint32_t scenario = RaceScenario();
-    if (scenario == 0) {
-        return;
-    }
-    g_lastCopyStep = g_tvRaceStep;
-    const float cw = g_efbFrame[2] / static_cast<float>(GridColumns());
-    const float ch = g_efbFrame[3] / 2.0f;
-    for (uint32_t i = 0; i < g_ringSlots; ++i) {
-        HotRing& ring = g_hot[i];
-        if (ring.racer < 0) {
-            continue;
-        }
-        const int8_t screen = static_cast<int8_t>(Memory::Read8(PlayerEntry(scenario, static_cast<uint32_t>(ring.racer)) + kPlayerScreen));
-        if (screen < 0 || static_cast<uint32_t>(screen) >= g_state.screens) {
-            continue;
-        }
-        // EFB copy rectangles are on even coordinates and sizes.
-        const uint32_t x = static_cast<uint32_t>(g_efbFrame[0] + GridColumn(static_cast<uint32_t>(screen)) * cw) & ~1u;
-        const uint32_t y = static_cast<uint32_t>(g_efbFrame[1] + GridRow(static_cast<uint32_t>(screen)) * ch) & ~1u;
-        const uint32_t w = static_cast<uint32_t>(cw) & ~1u;
-        const uint32_t h = static_cast<uint32_t>(ch) & ~1u;
-        if (w == 0 || h == 0 || ((w + 3) / 4) * ((h + 3) / 4) * 64 > g_ringStride) {
-            continue;
-        }
-        const uint32_t dest = g_ringBlock + (i * kRingFrames + ring.head) * g_ringStride;
-        GX__SetTexCopySrc_8016f478(x, y, w, h);
-        GX__SetTexCopyDst_8016f4dc(w, h, 6 /* GX_TF_RGBA8 */, 0);
-        GX__CopyTex_8016fd74(dest, 0);
-        ring.w = w;
-        ring.h = h;
-        ring.step[ring.head] = g_tvRaceStep;
-        ring.head = (ring.head + 1) % kRingFrames;
-        ring.count = std::min(ring.count + 1, kRingFrames);
-    }
-}
-
 void EightViewTvEvent(uint32_t type, int32_t a, int32_t b) {
     if (g_state.active && g_tvFirst < g_state.screens) {
         RecordTvEvent(type, a, b);
@@ -636,7 +403,6 @@ void EightViewRaceTick(CpuContext* ctx) {
         g_tvSteps = 0;
         g_tvPlayer = 0;
         ClearTvBoard();
-        RunReplay(0);
         return;
     }
     RotateTvCamera();

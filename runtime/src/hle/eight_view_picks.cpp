@@ -21,6 +21,9 @@
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
+#include <dolphin/pad.h>
+
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -351,8 +354,13 @@ void RestoreBank0(CpuContext* ctx) {
 // Writes bank 1's picks into the menu scenario's racers 4..N-1 (still CPU type; the race makes them
 // local players once it is built).
 void WritePicksToMenuScenario(uint32_t racedata, const char* when) {
-    if (!g_picks.valid || g_picks.forPlayers != EightViewMenuPlayers() || !IsGuestPointer(racedata) ||
-        Memory::Read32(racedata + kMenuGameMode) != kGameModeVs) {
+    if (!g_picks.valid || g_picks.forPlayers != EightViewMenuPlayers() || !IsGuestPointer(racedata)) {
+        return;
+    }
+    // VS and offline battle (the shared pages run in both; battle was left out, so players 5-8 raced
+    // the CPUs' characters there).
+    const uint32_t gameMode = mkw::Racedata(racedata).Menu().Settings().GameMode().Get();
+    if (gameMode != mkw::Settings::kGameModeVs && gameMode != mkw::Settings::kGameModeBattle) {
         return;
     }
     for (uint32_t i = 0; i < g_picks.count; ++i) {
@@ -426,8 +434,10 @@ void EightViewPicksSetShared(const std::array<uint32_t, 4>& characters, const st
 // the reconnect code writes slot 4 for races: their holder, their id as current id, and as new id only
 // while the pad is there (a missing pad gets the game's reconnect screen).
 void EightViewMenuTitlePress(); // eight_view_menu.cpp: any controller can press A on the title screen
+void MenuLockAfterSectionPadUpdate(uint32_t sectionPad); // below: a pad 5-8 gone in the menus
 void EightViewPicksAfterSectionPadUpdate(uint32_t sectionPad) {
     EightViewMenuTitlePress();
+    MenuLockAfterSectionPadUpdate(sectionPad);
     if (!g_round.active || sectionPad != g_round.sectionPad) {
         return;
     }
@@ -442,13 +452,198 @@ void EightViewPicksAfterSectionPadUpdate(uint32_t sectionPad) {
 }
 
 // After Input::Manager::Update (eight_view_mode.cpp): the menu controllers read pads 5-8.
+void MenuLockAfterInputUpdate(CpuContext* ctx, uint32_t manager); // below
 void EightViewPicksAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
+    MenuLockAfterInputUpdate(ctx, manager);
     if (!g_round.active) {
         return;
     }
     for (uint32_t i = 0; i < g_round.count; ++i) {
         g_round.padErr[i] = EightViewUpdateExtraController(ctx, i, g_round.controller[i], g_round.holder[i], manager);
     }
+}
+
+// ---- A pad 5-8 that goes away in the 8-player menus ---------------------------------------------
+// In the menus the game locks up for a player 1-4 whose controller goes away: every page asks
+// SectionPad::GetFirstDeactivatedPad each frame and shows Pages::RecognizePad ("reconnect the
+// controller") until the slot is fine again (see eight_view/pads.part.h, "The reconnect screen for
+// pads 5-8"). Players 5-8 drive the shared select pages from pads 5-8 directly and have no slot, so
+// nothing stopped when one went away. As in a race, the pad borrows SectionPad slot 4 (the menus'
+// extra controller, not used by a local multiplayer menu): after each SectionPad::Update the slot is
+// written as that pad's (a menu controller and holder for it, its id as current id, and as new id only
+// while the pad is there) and its bit added to the mask, so the game shows its own reconnect screen
+// for it, with player 5+i's grid as the icon (the white set's GameCube bar i, eight_view_mode.cpp).
+// From the player's join on the connect screen until the race (whose own reconnect code takes over).
+// While the window is up, a spare controller (on no port and no other player's) that presses A
+// becomes the player's, as the window asks ("Please press the A Button"): a pad that died for good
+// doesn't hold everyone up. Not while players 5-8's own round (bank 1) is up: there slots 0-3 are
+// their pads already.
+bool EightViewMenuExtraJoined(uint32_t i);           // eight_view_menu.cpp
+bool EightViewRaceActive();                          // eight_view_mode.cpp
+extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
+extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index);                // input/pad.cpp
+extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);           // input/pad.cpp
+extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp
+extern "C" bool PAD_HLE_TestPadsActive();                               // input/pad.cpp
+void MenuLockTakeSpareController(uint32_t i); // below
+namespace {
+constexpr uint32_t kLockSlot = 4;
+constexpr uint32_t kSectionPadMask = 0x58;
+constexpr uint32_t kMissingUpdates = 6; // a pad gone this many input updates in a row (not a one-read blip)
+struct MenuLock {
+    int32_t pad = -1;            // the pad 5-8 (0-3) holding slot 4, or -1
+    uint32_t sectionPad = 0;     // the SectionPad it was borrowed from
+    std::array<uint32_t, 4> saved{}; // slot 4 as it was
+    uint32_t backFor = 0;        // updates the pad has been back (the slot is let go after a few)
+    std::array<uint32_t, 4> missing{}; // input updates each pad 5-8 has been gone
+};
+MenuLock g_lock;
+
+uint32_t MenuTopPage() {
+    const uint32_t mgr = SectionMgr();
+    const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
+    if (!IsGuestPointer(section)) {
+        return 0;
+    }
+    const uint32_t depth = Memory::Read32(section + 892); // Section: +852 page stack, +892 its depth
+    return depth >= 1 && depth <= 10 ? Memory::Read32(section + 852 + (depth - 1) * 4) : 0;
+}
+
+bool ExtraPadThere(uint32_t i) {
+    PADStatus status{};
+    return PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
+}
+} // namespace
+
+// The pad 5-8 (0-3) holding SectionPad slot 4 for the menu reconnect screen, or -1 (for the reconnect
+// window's colour and icon, eight_view_mode.cpp / eight_view_menu.cpp).
+int32_t EightViewMenuLockPad() {
+    return g_lock.pad;
+}
+
+void MenuLockRelease(const char* why) {
+    if (g_lock.pad >= 0 && IsGuestPointer(g_lock.sectionPad)) {
+        const uint32_t slot = g_lock.sectionPad + 4 + kLockSlot * 16;
+        for (uint32_t k = 0; k < 4; ++k) {
+            Memory::Write32(slot + k * 4, g_lock.saved[k]);
+        }
+        RT_LOGF("eight-view", "menu: player %u's pad lets go of SectionPad slot %u (%s)%c", 5 + g_lock.pad, kLockSlot, why, 10);
+    }
+    g_lock.pad = -1;
+    g_lock.sectionPad = 0;
+    g_lock.backFor = 0;
+}
+
+void MenuLockAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
+    const uint32_t players = EightViewMenuPlayers();
+    if (players < 5 || players > 8 || g_round.active || EightViewRaceActive()) {
+        g_lock.missing = {};
+        if (g_lock.pad >= 0) {
+            MenuLockRelease(g_round.active ? "players 5-8's round" : "race");
+        }
+        return;
+    }
+    // (The connect screen too: there the game waits for players 1-4 the same way, and a player 5-8
+    // who joined keeps their place, as the user's playtest of Dec 5, 2026 asked.)
+    for (uint32_t i = 0; i < 4; ++i) {
+        const bool watched = i < players - 4 && EightViewMenuExtraJoined(i);
+        if (!watched || ExtraPadThere(i)) {
+            g_lock.missing[i] = 0;
+        } else if (g_lock.missing[i] < kMissingUpdates) {
+            ++g_lock.missing[i];
+        }
+    }
+    if (g_lock.pad < 0) {
+        for (uint32_t i = 0; i < players - 4; ++i) {
+            if (g_lock.missing[i] >= kMissingUpdates && MakeMenuController(ctx, i)) {
+                g_lock.pad = static_cast<int32_t>(i);
+                g_lock.backFor = 0;
+                RT_LOGF("eight-view", "menu: player %u's pad went away; the game waits for it (SectionPad slot %u)%c", 5 + i,
+                        kLockSlot, 10);
+                break;
+            }
+        }
+    }
+    if (g_lock.pad < 0) {
+        return;
+    }
+    const uint32_t i = static_cast<uint32_t>(g_lock.pad);
+    // Its holder reads the pad (the reconnect screen takes the reconnected pad's presses).
+    EightViewUpdateExtraController(ctx, i, g_madeController[i], g_madeHolder[i], manager);
+    if (g_lock.missing[i] == 0) {
+        if (g_lock.backFor == 0) {
+            RT_LOGF("eight-view", "menu: player %u's pad is back%c", 5 + i, 10);
+        }
+        // Fine for a few updates (the reconnect screen closes), then the slot goes back.
+        if (++g_lock.backFor > 30) {
+            MenuLockRelease("pad back");
+        }
+    } else {
+        g_lock.backFor = 0;
+        MenuLockTakeSpareController(i);
+    }
+}
+
+// A spare controller's A press while player 5+i's reconnect window is up: that controller is theirs.
+void MenuLockTakeSpareController(uint32_t i) {
+    static std::array<bool, 16> s_a{};
+    if (PAD_HLE_TestPadsActive()) {
+        return; // (test pads 5-8 are players 5-8's, whatever is picked)
+    }
+    const uint32_t count = std::min<uint32_t>(PADCount(), static_cast<uint32_t>(s_a.size()));
+    for (uint32_t c = 0; c < count; ++c) {
+        const bool a = PAD_HLE_ControllerAHeld(c);
+        const bool pressed = a && !s_a[c];
+        s_a[c] = a;
+        if (!pressed) {
+            continue;
+        }
+        bool taken = false;
+        for (uint32_t port = 0; port < PAD_CHANMAX; ++port) {
+            taken |= PADGetIndexForPort(port) == static_cast<int32_t>(c);
+        }
+        for (uint32_t e = 0; e < 4; ++e) {
+            taken |= PAD_HLE_GetExtraPadIndex(e) == static_cast<int32_t>(c);
+        }
+        if (taken) {
+            continue;
+        }
+        PAD_HLE_SetExtraPadChoice(i, static_cast<int32_t>(c));
+        RT_LOGF("eight-view", "menu: controller %u pressed A; it is player %u's now%c", c + 1, 5 + i, 10);
+        return;
+    }
+}
+
+void MenuLockAfterSectionPadUpdate(uint32_t sectionPad) {
+    if (g_lock.pad < 0 || !IsGuestPointer(sectionPad)) {
+        return;
+    }
+    const uint32_t i = static_cast<uint32_t>(g_lock.pad);
+    const uint32_t slot = sectionPad + 4 + kLockSlot * 16;
+    if (g_lock.sectionPad != sectionPad) {
+        if (g_lock.sectionPad != 0) {
+            MenuLockRelease("another SectionPad");
+            return;
+        }
+        if ((Memory::Read32(sectionPad + kSectionPadMask) & (1u << kLockSlot)) != 0) {
+            static bool s_logged = false;
+            if (!s_logged) {
+                s_logged = true;
+                RT_LOGF("eight-view", "menu: SectionPad slot %u is in use; no reconnect screen for players 5-8%c", kLockSlot, 10);
+            }
+            return;
+        }
+        for (uint32_t k = 0; k < 4; ++k) {
+            g_lock.saved[k] = Memory::Read32(slot + k * 4);
+        }
+        g_lock.sectionPad = sectionPad;
+    }
+    const uint32_t id = ExtraPadControllerId(i);
+    Memory::Write32(slot + 0, id);
+    Memory::Write32(slot + 4, g_lock.missing[i] == 0 ? id : 0u);
+    Memory::Write32(slot + 8, 0);
+    Memory::Write32(slot + 12, g_madeHolder[i]);
+    Memory::Write32(sectionPad + kSectionPadMask, Memory::Read32(sectionPad + kSectionPadMask) | (1u << kLockSlot));
 }
 
 // Racedata::InitRace (eight_view_mode.cpp, before the menu scenario is copied).
@@ -545,9 +740,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x8083761C, Menu_LoadNextPageWithDelayById_8083761c,
 
 // SectionMgr::ExitSection (USA 0x80604304): every section change (main menu, disconnects, the race).
 void EightViewMenuSectionExit(); // eight_view_menu.cpp
+void EightViewRestoreReconnectGlyph(); // eight_view_mode.cpp: a menu reconnect screen's grid icon
 void ClearResultRows(); // wipe.part.h: results rows recoloured for players 5-8
 extern "C" void SectionMgr_ExitSection_8063519c(CpuContext* ctx) {
     AbortRound(ctx, "section exit");
+    MenuLockRelease("section exit");
+    EightViewRestoreReconnectGlyph();
     EightViewMenuSectionExit();
     // The standings and victory pages live in this section's heap: forget their rows before it goes.
     ClearResultRows();

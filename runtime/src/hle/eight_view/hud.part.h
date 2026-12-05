@@ -71,7 +71,6 @@ uint32_t TowerRow(uint32_t i); // below; 0 when the tower isn't built
 uint32_t TowerCaptionRow(uint32_t i); // below; the lower third's rows
 uint32_t g_captionSlide = 0xFFFFFFFFu; // race steps since the TV shot began (UpdateTvBoard); slides the caption
 std::array<float, 4> g_efbFrame{};     // the whole frame in EFB units (x, y, w, h), from DrawSharedHud
-uint32_t TowerReplayScreen();          // below: the control that shows replays, 0 if none
 // The tower's motion (LayoutTower): each row's slot (0 = top, fractional while gliding) and opacity.
 std::array<float, kTowerRows> g_towerSlot{};
 std::array<float, kTowerRows> g_towerFade{};
@@ -296,6 +295,10 @@ void TrimTowerRow(uint32_t root) {
 // Draws the HUD page's shared layer with every per-player control in its own cell.
 void DrawSharedHud(CpuContext* ctx) {
     const uint32_t pass = ctx->gpr[4];
+    // The minimap's "race_null" parks 360 units from its place; from 300 on (most of the way out, the
+    // end of a slide included) the map and its icons aren't drawn.
+    constexpr float kMapParkedFrom = 300.0f;
+    bool mapParked = false;
     // Layout extent from the current orthographic projection (x_ndc = v1 * x + v2).
     const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
     const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 228.0f;
@@ -318,16 +321,15 @@ void DrawSharedHud(CpuContext* ctx) {
         float v[4];
     };
     // The TV tower's rows keep their layout's spacing (row 1 to row 12), shrunk to a share of the TV
-    // cell's height and moved so row 1 sits at a point in the cell. Fractions of the cell, overridable
-    // for tuning: MKW_EIGHT_VIEW_TV_TOWER_X / _Y (row 1's root pane) and _H (row 1 to 12).
+    // cell's height and moved so row 1 sits at a point in the cell. As fractions of the cell: X the rows'
+    // left edge, Y row 1's top, H rows 1 to 12 (fixed values since Dec 3, 2026; they were tuning switches).
     const auto towerSetting = [](const char* name, float fallback) {
         const char* v = std::getenv(name);
         return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : fallback;
     };
-    // X: the rows' left edge; Y: row 1's top; H: rows 1 to 12, all as fractions of the cell.
-    static const float s_towerX = towerSetting("MKW_EIGHT_VIEW_TV_TOWER_X", 0.02f);
-    static const float s_towerY = towerSetting("MKW_EIGHT_VIEW_TV_TOWER_Y", 0.05f);
-    static const float s_towerH = towerSetting("MKW_EIGHT_VIEW_TV_TOWER_H", 0.64f);
+    constexpr float s_towerX = 0.02f;
+    constexpr float s_towerY = 0.05f;
+    constexpr float s_towerH = 0.64f;
     bool tower = false;
     float towerK = 0.0f, towerX0 = 0.0f, towerY0 = 0.0f, towerAx = 0.0f, towerAy = 0.0f, towerPitch = 0.0f;
     if (TowerRow(0) != 0 && TowerRow(kTowerRows - 1) != 0 && g_tvFirst < g_state.screens) {
@@ -369,48 +371,6 @@ void DrawSharedHud(CpuContext* ctx) {
         }
         if (c.owner == kTowerOwner) {
             if (!tower) {
-                continue;
-            }
-            if (c.name == "replayscreen") {
-                const Rect tvc = cell(g_tvFirst);
-                saved.push_back({pane,
-                                 {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
-                Memory::WriteFloat32(pane + kPaneTrans, tvc.x + tvc.w * 0.5f);
-                Memory::WriteFloat32(pane + kPaneTrans + 4, tvc.top - tvc.h * 0.5f);
-                Memory::WriteFloat32(pane + kPaneScale, 1.0f);
-                Memory::WriteFloat32(pane + kPaneScale + 4, 1.0f);
-                if (const uint32_t row = FindChildPane(pane, "ranking_null"); row != 0) {
-                    Memory::WriteFloat32(row + kPaneTrans, 0.0f);
-                    Memory::WriteFloat32(row + kPaneTrans + 4, 0.0f);
-                    // Only the picture: every other pane of the row is hidden.
-                    const uint32_t head = row + 0x14;
-                    uint32_t node = Memory::Read32(head);
-                    for (uint32_t i = 0; i < Memory::Read32(row + 0x10) && i < 40 && node != head && IsGuestPointer(node); ++i) {
-                        const uint32_t child = node - 4;
-                        const bool keep = ReadGuestString(child + 0xBC, 16) == "chara_icon_null";
-                        Memory::Write8(child + 0xBB, keep ? (Memory::Read8(child + 0xBB) | 1u) : (Memory::Read8(child + 0xBB) & ~1u));
-                        node = Memory::Read32(node);
-                    }
-                    if (const uint32_t iconNull = FindChildPane(row, "chara_icon_null"); iconNull != 0) {
-                        Memory::WriteFloat32(iconNull + kPaneTrans, 0.0f);
-                        Memory::WriteFloat32(iconNull + kPaneTrans + 4, 0.0f);
-                        Memory::WriteFloat32(iconNull + kPaneScale, 1.0f);
-                        Memory::WriteFloat32(iconNull + kPaneScale + 4, 1.0f);
-                        if (const uint32_t shadow = FindChildPane(iconNull, "chara_icon_sha"); shadow != 0) {
-                            Memory::Write8(shadow + 0xBB, Memory::Read8(shadow + 0xBB) & ~1u);
-                        }
-                        if (const uint32_t icon = FindChildPane(iconNull, "chara_icon"); icon != 0) {
-                            Memory::WriteFloat32(icon + kPaneTrans, 0.0f);
-                            Memory::WriteFloat32(icon + kPaneTrans + 4, 0.0f);
-                            Memory::WriteFloat32(icon + kPaneScale, 1.0f);
-                            Memory::WriteFloat32(icon + kPaneScale + 4, 1.0f);
-                            Memory::WriteFloat32(icon + 0x4C, tvc.w);
-                            Memory::WriteFloat32(icon + 0x50, tvc.h);
-                            Memory::Write8(icon + 0xB8, 255);
-                        }
-                    }
-                }
                 continue;
             }
             const bool caption0 = c.name == "caption0", caption1 = c.name == "caption1", title = c.name == "title";
@@ -530,8 +490,15 @@ void DrawSharedHud(CpuContext* ctx) {
                 // still peeked out at the bottom before the start (user playtest Dec 1, 2026). The
                 // slide ends at 0, so only the parked spot and the slide-in path move.
                 constexpr float kMapParkExtra = 1.3f;
-                Memory::WriteFloat32(slide + kPaneTrans + 4,
-                                     Memory::ReadFloat32(slide + kPaneTrans + 4) * kMapParkExtra / mapScale);
+                const float slideY = Memory::ReadFloat32(slide + kPaneTrans + 4);
+                Memory::WriteFloat32(slide + kPaneTrans + 4, slideY * kMapParkExtra / mapScale);
+                // Parked (before the start, and slid out for the pause menu): not drawn at all. How
+                // far a parked map must go depends on how tall the map is (battle arenas' maps
+                // still showed at the bottom on pause and at the start, user playtest Dec 3,
+                // 2026), and a parked map is never meant to be seen, so no distance is needed.
+                if (std::fabs(slideY) >= kMapParkedFrom) {
+                    mapParked = true;
+                }
             }
             const uint32_t group = c.ctrl + kCtrlChildren;
             const uint32_t data = Memory::Read32(group);
@@ -613,7 +580,8 @@ void DrawSharedHud(CpuContext* ctx) {
     const auto drawWith = [&](int32_t owner) {
         for (size_t i = 0; i < g_hudControls.size(); ++i) {
             const bool mine = g_hudControls[i].owner == owner;
-            Memory::Write8(g_hudControls[i].ctrl + 0x80, mine ? hidden[i] : 1);
+            const bool parkedMap = mapParked && g_hudControls[i].name.rfind("map_", 0) == 0;
+            Memory::Write8(g_hudControls[i].ctrl + 0x80, mine && !parkedMap ? hidden[i] : 1);
         }
         ctx->gpr[3] = page;
         ctx->gpr[4] = pass;
@@ -737,6 +705,10 @@ void DumpHudControls() {
         for (const HudControl& c : g_hudControls) {
             if (c.name.rfind("CtrlRaceItemWindow", 0) == 0 && (c.owner == 1 || c.owner == 5)) {
                 RT_LOGF("eight-view", "  item window owner %d (frame %u):\n", c.owner, frames);
+                DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
+            }
+            if (c.name.rfind("map_", 0) == 0) {
+                RT_LOGF("eight-view", "  minimap (frame %u):%c", frames, 10);
                 DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
             }
         }

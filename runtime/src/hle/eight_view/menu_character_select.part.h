@@ -1002,8 +1002,9 @@ bool EightViewMenuExtraCharacters(std::array<uint32_t, 4>& out) {
 // Menu::LoadNextPageWithDelayById from the character select (eight_view_picks.cpp's hook calls in
 // first): held back while players 5-8 haven't all picked. Returns whether it was held.
 bool EightViewMenuHoldKartNext(CpuContext* ctx); // below: the vehicle select's way on, likewise
+bool EightViewMenuHoldTeamNext(CpuContext* ctx); // below: the team select's way on, likewise
 bool EightViewMenuHoldCharacterNext(CpuContext* ctx) {
-    if (EightViewMenuHoldKartNext(ctx)) {
+    if (EightViewMenuHoldKartNext(ctx) || EightViewMenuHoldTeamNext(ctx)) {
         return true;
     }
     const uint32_t page = ctx->gpr[3];

@@ -11,6 +11,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_types.h"
 #include "runtime_log.h"
 
 #include <algorithm>
@@ -41,10 +42,11 @@ void Reseed(uint32_t random, const char* what) {
     uint32_t& s_count = s_seedCount;
     ++s_count;
     const uint32_t seed = (s_count * 0x2545F491u + 0x9E3779B9u) & 0x0FFFFFFFu;
-    Memory::Write32(random + 8, 0);
-    Memory::Write32(random + 12, seed);
-    Memory::Write32(random + 16, 0);
-    Memory::Write32(random + 20, seed);
+    const mkw::Random r(random);
+    r.StateHigh().Set(0);
+    r.StateLow().Set(seed);
+    r.SeedHigh().Set(0);
+    r.SeedLow().Set(seed);
     if (s_count <= 64) {
         RT_LOGF("determinism", "%s #%u at 0x%08X seeded 0x%07X%c", what, s_count, random, seed, 10);
     }
@@ -91,18 +93,32 @@ REGISTER_NATIVE_FUNCTION_AS(0x805554D0, Random_Reset_805554d0, "Random_Reset_805
 // matter. Playback checks each race's scenario against the recorded one and logs any difference.
 namespace {
 
-const uint32_t kRaceinfoPtr = MKW_GADDR(809BD730);
-const uint32_t kRacedataPtr = MKW_GADDR(809BD728);
-constexpr uint32_t kRaceScenario = 0x20;
-constexpr uint32_t kScenarioSize = 0xBF0;
-constexpr uint32_t kScenarioCompared = 0xB48 + 0x34; // racers and settings (not the ghost pointers after)
-constexpr uint32_t kRaceinfoPlayers = 0xC;
-constexpr uint32_t kRaceinfoStage = 0x28;
-constexpr uint32_t kPlayerHolder = 72;
-constexpr uint32_t kHolderState = 0x28 + 4; // past the state's vtable
-constexpr uint32_t kStateBytes = 20;
-constexpr uint32_t kManagerFirstHolder = 4;
-constexpr uint32_t kMaxRacers = 12;
+// The race scenario is copied whole into the race file: from Racedata +0x20 up to the menu scenario.
+constexpr uint32_t kScenarioSize = mkw::Racedata::kMenuScenarioOffset - mkw::Racedata::kRaceScenarioOffset;
+constexpr uint32_t kScenarioCompared = mkw::RaceScenario::kSettingsOffset + 0x34; // racers and settings (not the ghost pointers after)
+constexpr uint32_t kStateBytes = mkw::input::RaceInputState::kDataSize;
+constexpr uint32_t kMaxRacers = mkw::kRacerCount;
+
+std::array<uint8_t, kStateBytes> ReadInput(const mkw::input::RaceInputState& state) {
+    std::array<uint8_t, kStateBytes> s{};
+    for (uint32_t b = 0; b < kStateBytes; ++b) {
+        s[b] = Memory::Read8(state.Data() + b);
+    }
+    return s;
+}
+void WriteInput(const mkw::input::RaceInputState& state, const std::array<uint8_t, kStateBytes>& s) {
+    for (uint32_t b = 0; b < kStateBytes; ++b) {
+        Memory::Write8(state.Data() + b, s[b]);
+    }
+}
+// The racer's current input state, when its kart reads a real controller holder (not a CPU's or a ghost's).
+mkw::input::RaceInputState HumanInput(const mkw::Raceinfo& raceinfo, uint32_t racer, uint32_t realHolderVtable) {
+    const mkw::input::ControllerHolder holder(raceinfo.Player(racer).ControllerHolder().Get());
+    if (!holder || holder.Vtable().Get() != realHolderVtable) {
+        return mkw::input::RaceInputState();
+    }
+    return holder.CurrentInput();
+}
 constexpr char kMagic[8] = {'M', 'K', 'W', 'R', 'A', 'C', 'E', '2'};
 constexpr uint8_t kBlockRace = 1;
 constexpr uint8_t kBlockInput = 2;
@@ -201,12 +217,10 @@ InputTape& Tape() {
 
 // A race started: write its scenario (recording), or compare it with the recorded one (playback).
 void StartRace(InputTape& tape) {
-    const uint32_t racedata = Memory::Read32(kRacedataPtr);
+    const mkw::RaceScenario raceScenario = mkw::Racedata::Get().Race();
     std::vector<uint8_t> scenario(kScenarioSize);
-    if (mkw::IsGuestPointer(racedata)) {
-        for (uint32_t b = 0; b < kScenarioSize; ++b) {
-            scenario[b] = Memory::Read8(racedata + kRaceScenario + b);
-        }
+    for (uint32_t b = 0; raceScenario && b < kScenarioSize; ++b) {
+        scenario[b] = Memory::Read8(raceScenario.Address() + b);
     }
     const uint32_t race = static_cast<uint32_t>(tape.race);
     if (tape.out != nullptr) {
@@ -324,12 +338,7 @@ void RunMemDiffProbe(int32_t stage) {
 // MKW_RACE_TRACE repeat seconds 11-20 exactly, and the race then carries on live.
 namespace {
 
-constexpr uint32_t kOsThreadSize = 0x318;
-constexpr uint32_t kThreadNext = 0x2FC;
-constexpr uint32_t kThreadStackTop = 0x304;
-constexpr uint32_t kThreadStackEnd = 0x308;
-constexpr uint32_t kThreadListHead = 0x800000DC;
-constexpr uint32_t kArenaLow = 0x80000030;
+constexpr uint32_t kArenaLow = 0x80000030; // OS globals: MEM1 arena low, the end of the program's static data
 
 struct Rewind {
     int mode = 0; // 0 off, 1 all, 2 heaps
@@ -359,15 +368,15 @@ std::vector<std::pair<uint32_t, uint32_t>> ExcludedRanges(int mode) {
     if (mode == 2) {
         out.emplace_back(0x80004000u, Memory::Read32(kArenaLow)); // the program's static data
     }
-    uint32_t thread = Memory::Read32(kThreadListHead);
-    for (int guard = 0; mkw::IsGuestPointer(thread) && guard < 64; ++guard) {
-        out.emplace_back(thread, thread + kOsThreadSize);
-        const uint32_t top = Memory::Read32(thread + kThreadStackTop);
-        const uint32_t end = Memory::Read32(thread + kThreadStackEnd);
+    mkw::os::Thread thread = mkw::os::Thread::First();
+    for (int guard = 0; thread && guard < 64; ++guard) {
+        out.emplace_back(thread.Address(), thread.Address() + mkw::os::Thread::kSize);
+        const uint32_t top = thread.StackTop().Get();
+        const uint32_t end = thread.StackEnd().Get();
         if (mkw::IsGuestPointer(end) && top > end && top - end < 0x100000) {
             out.emplace_back(end, top);
         }
-        thread = Memory::Read32(thread + kThreadNext);
+        thread = thread.Next();
     }
     return out;
 }
@@ -414,7 +423,7 @@ size_t RestoreRegion(const std::vector<uint8_t>& snap, uint32_t base, size_t siz
 
 // Runs after the tape's own work each input tick. Returns true when it rewound (the caller then skips
 // this tick's playback: memory already holds the snapshot tick's inputs).
-bool RunRewind(InputTape& tape, int32_t stage, uint32_t humans, uint32_t players) {
+bool RunRewind(InputTape& tape, int32_t stage, uint32_t humans, const mkw::Raceinfo& raceinfo, uint32_t realHolderVtable) {
     Rewind& r = RewindState();
     if (r.mode == 0) {
         return false;
@@ -426,22 +435,18 @@ bool RunRewind(InputTape& tape, int32_t stage, uint32_t humans, uint32_t players
         if ((humans & (1u << i)) == 0) {
             continue;
         }
-        const uint32_t holder = Memory::Read32(Memory::Read32(players + i * 4) + kPlayerHolder);
-        const uint32_t state = holder + kHolderState;
+        const mkw::input::RaceInputState state = HumanInput(raceinfo, i, realHolderVtable);
+        if (!state) {
+            continue;
+        }
         if (r.rewound && tape.tick <= r.replayUntil) {
             const auto it = r.inputs.find(Key(race, tape.tick, i));
             if (it != r.inputs.end()) {
-                for (uint32_t b = 0; b < kStateBytes; ++b) {
-                    Memory::Write8(state + b, it->second[b]);
-                }
+                WriteInput(state, it->second);
             }
             continue;
         }
-        std::array<uint8_t, kStateBytes> s{};
-        for (uint32_t b = 0; b < kStateBytes; ++b) {
-            s[b] = Memory::Read8(state + b);
-        }
-        r.inputs[Key(race, tape.tick, i)] = s;
+        r.inputs[Key(race, tape.tick, i)] = ReadInput(state);
     }
     if (!r.rewound && r.stage2Ticks == 600) {
         const uint8_t* m1 = Memory::GetPointer(Memory::kMem1CachedBase, Memory::kMem1Size);
@@ -474,22 +479,19 @@ bool RunRewind(InputTape& tape, int32_t stage, uint32_t humans, uint32_t players
 } // namespace
 
 void RaceInputsAfterInputUpdate(uint32_t manager) {
-    {
-        const uint32_t raceinfo = Memory::Read32(kRaceinfoPtr);
-        RunMemDiffProbe(mkw::IsGuestPointer(raceinfo) ? static_cast<int32_t>(Memory::Read32(raceinfo + kRaceinfoStage)) : -1);
-    }
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    RunMemDiffProbe(raceinfo ? static_cast<int32_t>(raceinfo.RaceStage().Get()) : -1);
     InputTape& tape = Tape();
     if (tape.out == nullptr && !tape.loaded && RewindState().mode == 0) {
         return;
     }
-    const uint32_t raceinfo = Memory::Read32(kRaceinfoPtr);
-    if (!mkw::IsGuestPointer(raceinfo) || !mkw::IsGuestPointer(manager)) {
+    const mkw::input::Manager input(manager);
+    if (!raceinfo || !input) {
         tape.lastStage = -1;
         return;
     }
-    const uint32_t players = Memory::Read32(raceinfo + kRaceinfoPlayers);
-    const int32_t stage = static_cast<int32_t>(Memory::Read32(raceinfo + kRaceinfoStage));
-    if (!mkw::IsGuestPointer(players) || stage < 0 || stage > 4) {
+    const int32_t stage = static_cast<int32_t>(raceinfo.RaceStage().Get());
+    if (raceinfo.PlayersArray() == 0 || stage < 0 || stage > static_cast<int32_t>(mkw::Raceinfo::kStageFinished)) {
         tape.lastStage = -1;
         return;
     }
@@ -502,24 +504,20 @@ void RaceInputsAfterInputUpdate(uint32_t manager) {
     }
     tape.lastStage = stage;
     const uint32_t race = static_cast<uint32_t>(tape.race);
-    const uint32_t realHolderVtable = Memory::Read32(manager + kManagerFirstHolder);
+    // A real controller holder's vtable: the first of the manager's own (players 5-8's are built the same way).
+    const uint32_t realHolderVtable = mkw::input::ControllerHolder(input.RealHolder(0).Address()).Vtable().Get();
     uint32_t humans = 0;
     for (uint32_t i = 0; i < kMaxRacers; ++i) {
-        const uint32_t player = Memory::Read32(players + i * 4);
-        if (!mkw::IsGuestPointer(player)) {
+        if (!raceinfo.Player(i)) {
             break;
         }
-        const uint32_t holder = Memory::Read32(player + kPlayerHolder);
-        if (!mkw::IsGuestPointer(holder) || Memory::Read32(holder) != realHolderVtable) {
+        const mkw::input::RaceInputState state = HumanInput(raceinfo, i, realHolderVtable);
+        if (!state) {
             continue; // CPU (AI holder) or ghost: re-simulated, not recorded
         }
         humans |= 1u << i;
-        const uint32_t state = holder + kHolderState;
         if (tape.out != nullptr) {
-            std::array<uint8_t, kStateBytes> s{};
-            for (uint32_t b = 0; b < kStateBytes; ++b) {
-                s[b] = Memory::Read8(state + b);
-            }
+            const std::array<uint8_t, kStateBytes> s = ReadInput(state);
             WriteValue(tape.out, kBlockInput);
             WriteValue(tape.out, race);
             WriteValue(tape.out, tape.tick);
@@ -534,13 +532,11 @@ void RaceInputsAfterInputUpdate(uint32_t manager) {
                 ++tape.missing;
                 continue;
             }
-            for (uint32_t b = 0; b < kStateBytes; ++b) {
-                Memory::Write8(state + b, it->second[b]);
-            }
+            WriteInput(state, it->second);
             ++tape.played;
         }
     }
-    RunRewind(tape, stage, humans, players);
+    RunRewind(tape, stage, humans, raceinfo, realHolderVtable);
     if (tape.out != nullptr && tape.tick % 60 == 0) {
         std::fflush(tape.out);
     }

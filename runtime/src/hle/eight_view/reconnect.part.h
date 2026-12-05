@@ -16,6 +16,7 @@
 // half of a player-1 bar over the bottom half of another (sharing the middle line), lit cells from
 // the 4 player-1 bars, unlit ones from the darkest of them, and the frame recoloured with the
 // player's HUD colour, keeping the art's shading. The cyan light keeps its colour.
+bool EightViewPicksRoundActive(); // eight_view_picks.cpp: players 5-8's own round (bank 1) is up
 namespace {
 constexpr uint32_t kFontCellW = 89, kFontCellH = 50, kFontCellsPerSheet = 11, kFontSheetW = 1024;
 constexpr uint32_t kFontSheetSize = 0x20000;
@@ -37,6 +38,8 @@ uint32_t TexelAddress(uint32_t sheets, uint32_t glyph, uint32_t x, uint32_t y); 
 struct SwappedGlyph {
     uint32_t sheets = 0;
     uint32_t glyph = 0;
+    uint32_t page = 0; // the reconnect window showing it (put back once it closes, EightViewReconnectGlyphTick)
+    bool pageSeenActive = false;
     std::vector<uint16_t> saved;
 };
 SwappedGlyph g_swappedGlyph;
@@ -186,8 +189,14 @@ uint32_t PatchIndicatorFont(CpuContext* ctx, uint32_t file) {
 // the bar the game picks gets their grid while the screen is up (ShowGridOnGlyph); it is put back
 // when another is needed and at the end of the race, as the menus use the same bars.
 namespace {
+// In the menus of a 5-8 player game the same: a player 1-4 whose controller goes away, or a pad 5-8
+// holding slot 4 (eight_view_picks.cpp, EightViewMenuLockPad), gets their grid, as on the connect
+// screen's boxes.
+bool ReconnectGridsWanted() {
+    return g_state.active ? g_state.screens > 4 : EightViewMenuPlayers() > 4;
+}
 void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
-    if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(page)) {
+    if (!ReconnectGridsWanted() || !IsGuestPointer(page)) {
         return;
     }
     const uint32_t control = page + 68;
@@ -197,11 +206,14 @@ void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
         return;
     }
     uint32_t player = slot;
-    if (slot == kBorrowedSlot) {
-        if (g_slotPad < 0) {
+    if (slot < kBorrowedSlot && !g_state.active && EightViewPicksRoundActive()) {
+        player = 4u + slot; // players 5-8's own round: slots 0-3 are their pads
+    } else if (slot == kBorrowedSlot) {
+        const int32_t holder = EightViewBorrowedSlotPad(); // the race's, else the menus'
+        if (holder < 0) {
             return;
         }
-        player = 4u + static_cast<uint32_t>(g_slotPad);
+        player = 4u + static_cast<uint32_t>(holder);
     }
     // The grids are made in the window's font the first time (its text pane "text_set_p").
     std::vector<uint32_t> panes;
@@ -239,6 +251,10 @@ void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
             }
             const uint32_t bar = (type == 0x20u ? 4u : 0u) + channel;
             ShowGridOnGlyph(sheets, 3u + 8u * slot + bar, player);
+            if (g_swappedGlyph.page != page) {
+                g_swappedGlyph.page = page;
+                g_swappedGlyph.pageSeenActive = false;
+            }
         }
         break;
     }
@@ -291,8 +307,8 @@ extern "C" void LayoutUIControl_SetMessage_8063ddb4(CpuContext* ctx) {
     const uint32_t message = ctx->gpr[4];
     NoteMultiplayerMessage(control, message);
     MKW_GUEST_NEXT(8063DDB4)(ctx);
-    if (message == 9502 && g_state.active && IsGuestPointer(control)) {
-        SetReconnectIcon(ctx, control - 68);
+    if (message == 9502 && IsGuestPointer(control)) {
+        SetReconnectIcon(ctx, control - 68); // (8-player races and menus only)
     }
     if (message == 9502) {
         EightViewMenuAfterPadIcon(ctx, control); // eight_view_menu.cpp: the connect screen's grids
@@ -302,6 +318,30 @@ REGISTER_NATIVE_WRAPPER_AS(0x8063DDB4, LayoutUIControl_SetMessage_8063ddb4, "Lay
 
 extern "C" void PAD_HLE_StopExtraMotors(); // pad.cpp
 
+// SectionMgr::ExitSection (eight_view_picks.cpp): a player 1-4's bar given their grid by a menu
+// reconnect screen goes back (the race's are put back in ClearExtraPads).
+// Each input update (race_input.part.h): a player's bar given a grid by a reconnect window goes back
+// once the window has been up (page state 4) and is idle again (state 0-1, waiting for a pad to go),
+// as the glyph is also the menus' and the next reconnect window may be for someone else.
+void EightViewReconnectGlyphTick() {
+    SwappedGlyph& g = g_swappedGlyph;
+    if (g.page == 0) {
+        return;
+    }
+    const uint32_t state = IsGuestPointer(g.page) ? Memory::Read32(g.page + 8) : 0; // Page +8: state
+    if (state == 4) {
+        g.pageSeenActive = true;
+    } else if (g.pageSeenActive && state <= 1) {
+        RestoreSwappedGlyph();
+    }
+}
+
+void EightViewRestoreReconnectGlyph() {
+    if (!g_state.active) {
+        RestoreSwappedGlyph();
+    }
+}
+
 void ClearExtraPads() {
     // Their holders aren't updated any more, so their rumble can't stop itself (19-rumble.md).
     PAD_HLE_StopExtraMotors();
@@ -309,6 +349,7 @@ void ClearExtraPads() {
     RestoreSwappedGlyph();
     g_extraPads = {};
     g_extraPausePending = 0;
+    g_extraPausePad = -1;
     g_extraStartHeld = {};
 }
 

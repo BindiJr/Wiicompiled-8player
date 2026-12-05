@@ -223,10 +223,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x8071E8A4, LakituManager_StartCountdownAnm_8071e8a4,
 // The TV's race event log (docs/8-player/23): what happened, to whom, when; defined with the TV director.
 enum TvEventType : uint32_t { kTvPass = 1, kTvLeadChange, kTvBlueShell, kTvBlueShellHit, kTvFall, kTvComeback, kTvDuel, kTvItem };
 void EightViewTvEvent(uint32_t type, int32_t a, int32_t b);
-// The game's GX copy functions as the runtime runs them (gx_copy.cpp: GX worker ordering included).
-extern "C" void GX__SetTexCopySrc_8016f478(uint32_t l, uint32_t t, uint32_t w, uint32_t h);
-extern "C" void GX__SetTexCopyDst_8016f4dc(uint32_t w, uint32_t h, uint32_t f, uint32_t m);
-extern "C" void GX__CopyTex_8016fd74(uint32_t da, uint32_t c);
 uint32_t EightViewDynamicMessage(uint32_t slot, uint32_t styleMessage, const char* text); // eight_view_menu.cpp
 
 // Lakitu::Manager::DoEnableRespawnAction(manager, playerId): Kart::Movement::DoRespawn asks the

@@ -9,7 +9,7 @@ namespace {
 // fight for a position that has a human in it (following the kart behind, so the course camera
 // usually shows both), with an airtime bonus so every human is shown regularly. Only the camera's
 // racer index changes, as in the rotation; the game's automatic camera picks the shots.
-// Off until playtested (the plain rotation runs instead); MKW_EIGHT_VIEW_TV_DIRECTOR=1 turns it on.
+// MKW_EIGHT_VIEW_TV_DIRECTOR=0 brings back the plain rotation.
 constexpr uint32_t kInfoCompletion = 0xC; // f32: lap (s16 +0x24) + lap fraction; written by
                                           // RaceinfoPlayer::Update (USA 0x805307BC)
 constexpr uint32_t kInfoPosition = 0x20;  // u8, 1 = first
@@ -25,7 +25,7 @@ constexpr float kTvMargin = 0.5f;         // a new racer must beat the current o
 bool TvDirectorOn() {
     static const bool on = [] {
         const char* v = std::getenv("MKW_EIGHT_VIEW_TV_DIRECTOR");
-        return v != nullptr && std::strcmp(v, "0") != 0;
+        return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return on;
 }
@@ -76,7 +76,6 @@ int32_t g_tvLastLeader = -1;
 // each: +4 the objects, +20 how many are out); holder 5 is the blue shell (one pooled object; checked with
 // MKW_EXP_GIVE=7, Dec 2, 2026). While one flies the TV follows the kart nearest to it, so the shot hops up
 // the field with the shell to the leader; after it is gone the leader is held for the hit.
-constexpr uint32_t kBlueShellHolder = 5;
 constexpr uint32_t kBlueShellHop = 45;     // re-pick the kart nearest the shell at most every 0.75 s
 constexpr uint32_t kBlueShellAfter = 150;  // hold on the leader 2.5 s after the shell is gone
 bool g_blueShellOn = false;
@@ -121,56 +120,12 @@ const char* ThreatTitle(uint32_t item) {
     }
 }
 uint32_t g_tvRaceStep = 0;                        // steps since the race stage began
-// Instant replays (docs/8-player/23, step D), made inside the game's own frame: at the end of each frame
-// (just before the display copy) the cells of up to two "hot" players are copied out of the EFB with the
-// game's own GX copy (full rendering resolution; aurora keeps EFB copies on the GPU, keyed by their
-// destination address) into a ring per player. A replay is a picture in the TV cell's HUD whose texture
-// points at the ring slot of the moment shown, so the caption draws over it like the rest of the HUD.
-// Hot players: the players most likely to have a moment the TV is not showing (a close fight, a weapon
-// behind them, the lead under attack, a blue shell on its way); only they are recorded, and only while hot.
-// A moment for a player the TV was already on plays out live, with no replay.
-// MKW_EIGHT_VIEW_TV_REPLAY=0 turns it off.
-constexpr uint32_t kReplayDelay = 30;        // steps from the moment to the replay
-constexpr uint32_t kReplayBefore = 90;       // the replay starts 1.5 s before the moment...
-constexpr uint32_t kReplayLength = 120;      // ...and runs 2 s, at real speed
-constexpr uint32_t kReplayCooldown = 900;    // at most one replay every 15 s
-constexpr uint32_t kCopyEverySteps = 2;      // 30 copies a second
-constexpr uint32_t kHotHold = 180;           // a hot player stays recorded at least 3 s
-struct HotRing {
-    int32_t racer = -1;
-    uint32_t since = 0;                      // g_tvRaceStep it became hot
-    uint32_t head = 0, count = 0;
-    std::array<uint32_t, kRingFrames> step{}; // g_tvRaceStep of each copy
-    uint32_t w = 0, h = 0;                   // copy size (EFB units)
-};
-std::array<HotRing, kHotSlots> g_hot;
-void UpdateHotRings(const std::array<float, kPlayerCount>& risk, const std::array<bool, kPlayerCount>& human,
-                    uint32_t step);
-uint32_t g_lastCopyStep = 0xFFFFFFFFu;
-struct ReplayPlan {
-    bool pending = false;
-    uint32_t moment = 0; // g_tvRaceStep of the moment
-    int32_t racer = -1;
-    int32_t slot = -1;   // the hot ring it plays from
-    uint32_t endedAt = 0;
-};
-ReplayPlan g_replay;
-// Off by default (MKW_EIGHT_VIEW_TV_REPLAY=1 turns it on): a video buffer is the stopgap; replays are to be
-// re-simulated from recorded inputs, the game's own ghost/replay system (docs/8-player/29).
-bool ReplaySwitch() {
-    static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_REPLAY");
-        return v != nullptr && std::strcmp(v, "0") != 0;
-    }();
-    return on;
-}
-void RecordTvEvent(uint32_t type, int32_t a, int32_t b);
-void MaybeScheduleReplay(uint32_t type, int32_t a, int32_t b, uint32_t step);
+// Instant replays are re-simulated from recorded inputs (docs/8-player/29), not kept as video: the video-buffer
+// replay (MKW_EIGHT_VIEW_TV_REPLAY) was removed on Dec 3, 2026.
 void RecordTvEvent(uint32_t type, int32_t a, int32_t b) {
     if (g_tvEvents.size() < 2000) {
         g_tvEvents.push_back({g_tvRaceStep, type, a, b});
     }
-    MaybeScheduleReplay(type, a, b, g_tvRaceStep);
 }
 uint32_t g_tvShotStart = 0;                       // g_tvRaceStep when the current shot began
 TvShot g_tvShot;
@@ -187,6 +142,28 @@ constexpr uint32_t kReturnCooldown = 360;   // 6 s before a story/filler shot ma
 int32_t g_tvLeftRacer = -1;
 uint32_t g_tvLeftAt = 0;
 bool g_tvFinalLapPending = false;
+// RED SHELL (user playtest, Dec 3: "the camera's insistence on switching for red shells when often they get eaten
+// by the map"): no cut on the throw; a flying red shell is tracked, and the cut comes when it is about to hit.
+struct TvRedShell {
+    uint32_t object = 0;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float dist = 0.0f;     // to the nearest racing kart, last step
+    int32_t target = -1;   // that kart
+    uint32_t seen = 0;     // g_tvRaceStep last seen
+    bool fired = false;    // the cut for this shell happened
+    uint32_t closingSteps = 0; // steps in a row the shell got nearer the same kart
+    float approachFrom = 0.0f; // the distance when that run began
+};
+std::vector<TvRedShell> g_tvRedShells;
+constexpr uint32_t kRedShellImpactSteps = 60; // cut when the shell will reach its kart within 1 s
+// A real approach, not the wobble of triple shells circling their owner (always the nearest kart): getting nearer
+// to the same kart for 10 steps in a row, by at least 500 units (first test, Dec 3: circling shells fired cuts
+// 2 s into the race).
+constexpr uint32_t kRedShellMinClosingSteps = 10;
+constexpr float kRedShellMinApproach = 500.0f;
+// Real racing (user playtest, Dec 3: idle players and players messing around read as packs and fights): a kart is
+// active when its progress over the last 3 s is at least half the field's median.
+constexpr float kActiveShare = 0.5f;
 // Item moments (user playtest, Dec 3: "which items should be interesting enough for the camera to switch to"):
 // a racer using a big item is a cut, and the shot is held while the item lasts. Use = the inventory count going
 // down (Item::Player +0x88: +4 item, +8 count). Item ids: 1 red shell, 6 Bob-omb, 8 Lightning, 9 Star,
@@ -215,28 +192,60 @@ constexpr uint32_t kClosingMaxShot = 1800;  // 30 s: even the closing stretch cu
 std::array<uint32_t, kPlayerCount> g_tvLastSeen{}; // g_tvRaceStep when each human was last shown
 
 void WriteTvRacer(uint32_t cameras, uint32_t racer) {
+    (void)cameras; // the TV screens' cameras, from the RaceCameraMgr
+    const mkw::RaceCameraMgr mgr = mkw::RaceCameraMgr::Get();
     for (uint32_t screen = g_tvFirst; screen < g_state.screens; ++screen) {
-        const uint32_t camera = Memory::Read32(cameras + screen * 4);
-        if (IsGuestPointer(camera) && racer < kPlayerCount) {
-            Memory::Write8(camera + kRaceCameraPlayer, static_cast<uint8_t>(racer));
+        const mkw::RaceCamera camera = mgr.Camera(screen);
+        if (camera && racer < kPlayerCount) {
+            camera.Racer().Set(static_cast<int8_t>(racer));
         }
     }
 }
 
 // Picks the shot for this step and cuts to it when the shot rules allow. Returns false while the
 // race stage hasn't begun (the caller then keeps player 1 on screen, as the rotation does).
+// A Vec3 at a guest address (an object's live position).
+std::array<float, 3> ReadVec3(uint32_t address) {
+    if (!mkw::IsGuestPointer(address)) {
+        return {0.0f, 0.0f, 0.0f};
+    }
+    return {Memory::ReadFloat32(address), Memory::ReadFloat32(address + 4), Memory::ReadFloat32(address + 8)};
+}
+
+// The racing kart nearest to a point (karts are the first 12 ClipInfos); -1 when none. dist: its distance.
+int32_t NearestRacingKart(const std::array<float, 3>& at, const std::array<bool, kPlayerCount>& racing, float& dist) {
+    float best = 1e30f;
+    int32_t nearest = -1;
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        const uint32_t kart = racing[r] ? mkw::ClipInfo(g_clipPool + r * mkw::ClipInfo::kSize).PositionPointer() : 0;
+        if (kart == 0) {
+            continue;
+        }
+        const std::array<float, 3> k = ReadVec3(kart);
+        const float dx = k[0] - at[0], dy = k[1] - at[1], dz = k[2] - at[2];
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d < best) {
+            best = d;
+            nearest = static_cast<int32_t>(r);
+        }
+    }
+    dist = nearest >= 0 ? std::sqrt(best) : 0.0f;
+    return nearest;
+}
+
 bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
-    const uint32_t array = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-    if (stage != 2 || !IsGuestPointer(array)) {
-        return stage > 2; // after the race: leave the last shot alone
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    const uint32_t stage = raceinfo ? raceinfo.RaceStage().Get() : 0;
+    if (stage != mkw::Raceinfo::kStageRace || raceinfo.PlayersArray() == 0) {
+        return stage > mkw::Raceinfo::kStageRace; // after the race: leave the last shot alone
     }
     const uint32_t step = g_tvRaceStep++;
+    const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
+    const mkw::item::Manager items = mkw::item::Manager::Get();
 
     std::array<bool, kPlayerCount> human{};
     for (uint32_t i = 0; i < players; ++i) {
-        const uint8_t racer = Memory::Read8(scenario + kHudPlayerIds + i);
+        const uint8_t racer = static_cast<uint8_t>(settings.HudPlayerId(i).Get());
         if (racer < kPlayerCount) {
             human[racer] = true;
         }
@@ -246,17 +255,17 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     std::array<int32_t, kPlayerCount + 1> atPosition;
     atPosition.fill(-1);
     for (uint32_t r = 0; r < kPlayerCount; ++r) {
-        const uint32_t info = Memory::Read32(array + r * 4);
-        if (!IsGuestPointer(info)) {
+        const mkw::RaceinfoPlayer info = raceinfo.Player(r);
+        if (!info) {
             continue;
         }
-        const uint8_t position = Memory::Read8(info + kInfoPosition);
+        const uint8_t position = info.Position().Get();
         if (position == 0 || position > kPlayerCount || atPosition[position] >= 0) {
             continue;
         }
         atPosition[position] = static_cast<int32_t>(r);
-        completion[r] = Memory::ReadFloat32(info + kInfoCompletion);
-        racing[r] = (Memory::Read32(info + kInfoFlags) & 0x2u) == 0 && std::isfinite(completion[r]);
+        completion[r] = info.Completion().Get();
+        racing[r] = !info.Finished() && std::isfinite(completion[r]);
     }
     // The human(s) of the current shot count as seen.
     for (const int32_t r : {g_tvShot.racer, g_tvShot.rival}) {
@@ -273,7 +282,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
 
     // The act, from the leader's race completion (lap + fraction, 1.x on the first lap) and the lap count
     // (settings.lapCount, racedata scenario +0xB48 +0x25 [I]; 0 when unknown: always act 2).
-    const uint8_t lapCount = Memory::Read8(scenario + 0xB48 + 0x25);
+    const uint8_t lapCount = settings.LapCount().Get();
     const float leadCompletion = atPosition[1] >= 0 ? completion[atPosition[1]] : 0.0f;
     const uint32_t act = lapCount == 0 || lapCount > 9 ? 2u
                          : leadCompletion < 2.0f       ? 1u
@@ -283,14 +292,10 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     // goes on for the others with the normal rules; it used to stay "closing" for good).
     const bool closing = act == 3 && atPosition[1] >= 0 && racing[atPosition[1]] && leadCompletion >= lapCount + kClosingFrom;
     std::array<const char*, kPlayerCount> threat{};
-    {
-        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));
-        const uint32_t itemPlayers = IsGuestPointer(items) ? Memory::Read32(items + 0x14) : 0;
-        for (uint32_t r = 0; IsGuestPointer(itemPlayers) && r < kPlayerCount; ++r) {
-            const uint32_t player = itemPlayers + r * 0x248u;
-            if (Memory::Read32(player + 0x88 + 8) > 0) {
-                threat[r] = ThreatTitle(Memory::Read32(player + 0x88 + 4));
-            }
+    for (uint32_t r = 0; items && r < kPlayerCount; ++r) {
+        const mkw::item::Player player = items.PlayerFor(r);
+        if (player && player.ItemCount().Get() > 0) {
+            threat[r] = ThreatTitle(player.ItemId().Get());
         }
     }
     // Movement: progress over the last 3 s (sampled once a second).
@@ -301,16 +306,30 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
         ++g_tvCompCount;
     }
     std::array<bool, kPlayerCount> still{};
+    std::array<bool, kPlayerCount> active = racing; // until there are 3 s of history
     if (g_tvCompCount >= 4) {
+        std::array<float, kPlayerCount> moved{};
+        std::vector<float> field;
         for (uint32_t r = 0; r < kPlayerCount; ++r) {
             const float then = g_tvCompHistory[r][g_tvCompCount % 4]; // the oldest of the four samples
-            still[r] = racing[r] && completion[r] - then < kStillLaps;
+            moved[r] = completion[r] - then;
+            still[r] = racing[r] && moved[r] < kStillLaps;
+            if (racing[r]) {
+                field.push_back(moved[r]);
+            }
+        }
+        float median = 0.0f;
+        if (!field.empty()) {
+            std::nth_element(field.begin(), field.begin() + field.size() / 2, field.end());
+            median = field[field.size() / 2];
+        }
+        const float threshold = std::max(kStillLaps, median * kActiveShare);
+        for (uint32_t r = 0; r < kPlayerCount; ++r) {
+            active[r] = racing[r] && moved[r] >= threshold;
         }
     }
     // Item uses.
     {
-        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));
-        const uint32_t itemPlayers = IsGuestPointer(items) ? Memory::Read32(items + 0x14) : 0;
         int32_t topHuman = -1;
         for (uint32_t p = 1; p <= kPlayerCount; ++p) {
             const int32_t r = atPosition[p];
@@ -319,16 +338,19 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
                 break;
             }
         }
-        for (uint32_t r = 0; IsGuestPointer(itemPlayers) && r < kPlayerCount; ++r) {
-            const uint32_t player = itemPlayers + r * 0x248u;
-            const uint32_t id = Memory::Read32(player + 0x88 + 4), count = Memory::Read32(player + 0x88 + 8);
+        for (uint32_t r = 0; items && r < kPlayerCount; ++r) {
+            const mkw::item::Player player = items.PlayerFor(r);
+            if (!player) {
+                continue;
+            }
+            const uint32_t id = player.ItemId().Get(), count = player.ItemCount().Get();
             const uint32_t wasId = g_tvItemId[r], wasCount = g_tvItemCount[r];
             g_tvItemId[r] = id;
             g_tvItemCount[r] = count;
             if (!racing[r] || wasCount == 0 || count >= wasCount || step < 60) {
                 continue;
             }
-            if (wasId != 8 && step - g_tvLightningAt < kLightningEcho) {
+            if (wasId != mkw::item::kLightning && step - g_tvLightningAt < kLightningEcho) {
                 continue; // lost to a Lightning, not used
             }
             const int32_t me = static_cast<int32_t>(r);
@@ -339,31 +361,23 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
             const int32_t ahead = place > 1 ? atPosition[place - 1] : -1;
             const bool humanNear = human[r] || (ahead >= 0 && human[ahead]);
             TvItemMoment m;
+            // Not cut to: Blooper and POW (little to see; user playtest, Dec 3), and the red shell's throw (it is cut
+            // to when it is about to hit, below).
             switch (wasId) {
-            case 15: // Bullet Bill: ride along as it carves through the field
+            case mkw::item::kBulletBill: // ride along as it carves through the field
                 m = {me, -1, "BULLET", human[r] ? 6.0f : 3.5f, step + 420};
                 break;
-            case 11: // Mega Mushroom
+            case mkw::item::kMegaMushroom:
                 m = {me, -1, "MEGA", human[r] ? 5.5f : 3.5f, step + 480};
                 break;
-            case 9: // Star
+            case mkw::item::kStar:
                 m = {me, -1, "STAR", human[r] ? 5.0f : 3.0f, step + 420};
                 break;
-            case 8: // Lightning: the user if human, else the best-placed human (shrunk)
+            case mkw::item::kLightning: // the user if human, else the best-placed human (shrunk)
                 g_tvLightningAt = step;
                 m = {human[r] ? me : topHuman, -1, "LIGHTNING", 5.0f, step + 240};
                 break;
-            case 12: // Blooper
-            case 13: // POW
-                m = {human[r] ? me : topHuman, -1, wasId == 12 ? "BLOOPER" : "POW", 3.0f, step + 180};
-                break;
-            case 1:
-            case 17: // a red shell at the kart ahead: watch the target
-                if (humanNear && ahead >= 0) {
-                    m = {ahead, me, "RED SHELL", 4.0f, step + 150};
-                }
-                break;
-            case 6: // Bob-omb
+            case mkw::item::kBobOmb:
                 if (humanNear) {
                     m = {me, ahead, "BOB-OMB", 2.5f, step + 150};
                 }
@@ -384,27 +398,6 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     if (act != g_tvAct) {
         RT_LOGF("eight-view", "TV director (%.1f s): act %u%c", step / 60.0f, act, 10);
         g_tvAct = act;
-    }
-
-    // Hot players for the replay rings: risk of a moment the TV may not be showing.
-    {
-        std::array<float, kPlayerCount> risk{};
-        for (uint32_t p = 2; p <= kPlayerCount; ++p) {
-            const int32_t behind = atPosition[p], ahead = atPosition[p - 1];
-            if (behind < 0 || ahead < 0 || !racing[behind] || !racing[ahead]) {
-                continue;
-            }
-            const float gap = completion[ahead] - completion[behind];
-            if (gap < 0.0f || gap >= kTvBattleGap) {
-                continue;
-            }
-            risk[behind] += 1.0f;
-            risk[ahead] += 1.0f + (threat[behind] != nullptr ? 1.5f : 0.0f) + (p - 1 == 1 ? 1.0f : 0.0f);
-        }
-        if (g_blueShellOn && atPosition[1] >= 0) {
-            risk[atPosition[1]] += 3.0f;
-        }
-        UpdateHotRings(risk, human, step);
     }
 
     // Events: an overtake is a kart up a place with the kart it passed right behind it (the two swapped);
@@ -495,7 +488,8 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     };
     for (uint32_t p = 2; p <= kPlayerCount; ++p) {
         const int32_t behind = atPosition[p], ahead = atPosition[p - 1];
-        if (behind < 0 || ahead < 0 || !racing[behind] || !racing[ahead] || (!human[behind] && !human[ahead])) {
+        // A fight needs both karts actually racing: idle or wandering players near each other are not one.
+        if (behind < 0 || ahead < 0 || !active[behind] || !active[ahead] || (!human[behind] && !human[ahead])) {
             continue;
         }
         const float gap = completion[ahead] - completion[behind];
@@ -527,7 +521,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     for (uint32_t r = 0; r < kPlayerCount; ++r) {
         if (human[r] && racing[r]) {
             TvShot shot{static_cast<int32_t>(r), static_cast<int32_t>(r), -1, 0.0f,
-                        airtime(static_cast<int32_t>(r)) - (still[r] ? kStillPenalty : 0.0f)};
+                        airtime(static_cast<int32_t>(r)) - (!active[r] ? kStillPenalty : 0.0f)};
             if (comeback(static_cast<int32_t>(r))) {
                 shot.score += 1.5f;
                 shot.story = "COMEBACK";
@@ -545,18 +539,12 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     // the first 12 ClipInfos, the shell's own is at +164 of its object, its position also at +0x44).
     TvShot shellShot;
     {
-        const uint32_t items = Memory::Read32(MKW_GADDR(809C3618));
-        const uint32_t holder = IsGuestPointer(items) ? items + 72 + kBlueShellHolder * 36 : 0;
-        const bool flying = holder != 0 && Memory::Read32(holder + 20) > 0;
+        const mkw::item::ObjHolder holder = items ? items.Holder(mkw::item::kHolderBlueShell) : mkw::item::ObjHolder();
+        const bool flying = holder && holder.OutCount().Get() > 0;
         const int32_t leaderNow = atPosition[1];
         if (flying) {
-            const uint32_t objects = Memory::Read32(holder + 4);
-            const uint32_t obj = IsGuestPointer(objects) ? Memory::Read32(objects) : 0;
-            uint32_t shellPos = 0;
-            if (IsGuestPointer(obj)) {
-                const uint32_t clip = Memory::Read32(obj + 164);
-                shellPos = IsGuestPointer(clip) && IsGuestPointer(Memory::Read32(clip)) ? Memory::Read32(clip) : obj + 0x44;
-            }
+            const mkw::item::Object obj = holder.Get(0);
+            const uint32_t shellPos = obj ? obj.PositionAddress() : 0;
             if (!g_blueShellOn) {
                 g_blueShellOn = true;
                 g_blueShellFollow = -1;
@@ -564,23 +552,8 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
                 RecordTvEvent(kTvBlueShell, -1, -1);
             }
             if (shellPos != 0 && g_clipPool != 0 && (g_blueShellFollow < 0 || step - g_blueShellPicked >= kBlueShellHop)) {
-                const float sx = Memory::ReadFloat32(shellPos), sy = Memory::ReadFloat32(shellPos + 4),
-                            sz = Memory::ReadFloat32(shellPos + 8);
-                float bestDist = 1e30f;
-                int32_t nearest = -1;
-                for (uint32_t r = 0; r < kPlayerCount; ++r) {
-                    const uint32_t kp = racing[r] ? Memory::Read32(g_clipPool + r * kClipStride) : 0;
-                    if (!IsGuestPointer(kp)) {
-                        continue;
-                    }
-                    const float dx = Memory::ReadFloat32(kp) - sx, dy = Memory::ReadFloat32(kp + 4) - sy,
-                                dz = Memory::ReadFloat32(kp + 8) - sz;
-                    const float d = dx * dx + dy * dy + dz * dz;
-                    if (d < bestDist) {
-                        bestDist = d;
-                        nearest = static_cast<int32_t>(r);
-                    }
-                }
+                float bestDist = 0.0f;
+                const int32_t nearest = NearestRacingKart(ReadVec3(shellPos), racing, bestDist);
                 if (nearest >= 0) {
                     g_blueShellFollow = nearest;
                     g_blueShellPicked = step;
@@ -599,13 +572,74 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
             shellShot = {leaderNow, leaderNow, -1, 0.0f, 100.0f, "BLUE SHELL"};
         }
     }
+    // RED SHELL: a flying red shell closing on the nearest racing kart, under 1 s from it, with a human in it (the
+    // target, or a human just ahead of or behind the target). A shell the course eats never gets that close.
+    if (items && g_clipPool != 0) {
+        const mkw::item::ObjHolder holder = items.Holder(mkw::item::kHolderRedShell);
+        const uint32_t count = std::min<uint32_t>(holder ? holder.Count().Get() : 0, 64);
+        for (uint32_t i = 0; i < count; ++i) {
+            const mkw::item::Object obj = holder.Get(i);
+            if (!obj) {
+                continue;
+            }
+            const std::array<float, 3> at = ReadVec3(obj.PositionAddress());
+            TvRedShell* track = nullptr;
+            for (TvRedShell& t : g_tvRedShells) {
+                track = t.object == obj.Address() ? &t : track;
+            }
+            if (track == nullptr) {
+                g_tvRedShells.push_back({obj.Address(), at[0], at[1], at[2], 0.0f, -1, 0, false, 0, 0.0f});
+                track = &g_tvRedShells.back();
+            }
+            const float mx = at[0] - track->x, my = at[1] - track->y, mz = at[2] - track->z;
+            const bool moving = mx * mx + my * my + mz * mz > 1.0f; // pooled shells don't move
+            float dist = 0.0f;
+            const int32_t target = moving ? NearestRacingKart(at, racing, dist) : -1;
+            const bool nearer = moving && target >= 0 && target == track->target && track->seen + 1 == step && dist < track->dist;
+            if (!nearer) {
+                track->closingSteps = 0;
+                track->approachFrom = dist;
+            } else {
+                ++track->closingSteps;
+            }
+            if (nearer && !track->fired && track->closingSteps >= kRedShellMinClosingSteps &&
+                track->approachFrom - dist >= kRedShellMinApproach) {
+                const float closing = track->dist - dist;
+                uint32_t place = 0;
+                for (uint32_t q = 1; q <= kPlayerCount; ++q) {
+                    place = atPosition[q] == target ? q : place;
+                }
+                const bool humanInIt = human[target] || (place > 1 && atPosition[place - 1] >= 0 && human[atPosition[place - 1]]) ||
+                                       (place >= 1 && place < kPlayerCount && atPosition[place + 1] >= 0 && human[atPosition[place + 1]]);
+                if (humanInIt && dist / closing <= static_cast<float>(kRedShellImpactSteps)) {
+                    track->fired = true;
+                    RT_LOGF("eight-view", "TV director (%.1f s): red shell closing on racer %d: %.0f units away, %.0f a step, %u steps from %.0f%c",
+                            step / 60.0f, target + 1, dist, closing, track->closingSteps, track->approachFrom, 10);
+                    const TvItemMoment m{target, -1, "RED SHELL", human[target] ? 5.0f : 4.0f, step + 150};
+                    if (step >= g_tvItem.until || m.score > g_tvItem.score) {
+                        g_tvItem = m;
+                        RecordTvEvent(kTvItem, target, static_cast<int32_t>(mkw::item::kRedShell));
+                    }
+                }
+            }
+            track->x = at[0];
+            track->y = at[1];
+            track->z = at[2];
+            track->dist = dist;
+            track->target = target;
+            track->seen = step;
+            if (!moving) {
+                track->fired = false; // back in the pool: the next throw is a new shell
+            }
+        }
+    }
     // THE PACK: the middle kart of the biggest group (groups split where the gap is wider than kPackGap).
     TvShot packShot;
     {
         uint32_t bestSize = 0, bestFrom = 0, from = 1;
         for (uint32_t p = 2; p <= kPlayerCount + 1; ++p) {
-            const bool split = p > kPlayerCount || atPosition[p] < 0 || atPosition[p - 1] < 0 || !racing[atPosition[p]] ||
-                               completion[atPosition[p - 1]] - completion[atPosition[p]] > kPackGap;
+            const bool split = p > kPlayerCount || atPosition[p] < 0 || atPosition[p - 1] < 0 || !active[atPosition[p]] ||
+                               !active[atPosition[p - 1]] || completion[atPosition[p - 1]] - completion[atPosition[p]] > kPackGap;
             if (split) {
                 if (p - from > bestSize) {
                     bestSize = p - from;
@@ -781,7 +815,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
         ++s_logged;
         uint32_t playerNumber = 0;
         for (uint32_t i = 0; i < players; ++i) {
-            if (Memory::Read8(scenario + kHudPlayerIds + i) == static_cast<uint32_t>(next.human)) {
+            if (static_cast<uint8_t>(settings.HudPlayerId(i).Get()) == static_cast<uint32_t>(next.human)) {
                 playerNumber = i + 1;
             }
         }
@@ -790,7 +824,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
                     next.story, next.racer + 1, next.rival + 1, playerNumber, next.score, 10);
         } else if (next.rival >= 0) {
             RT_LOGF("eight-view", "TV director (%.1f s): racer %d, fight for P%u with racer %d (gap %.3f lap), player %u, score %.2f%c",
-                    step / 60.0f, next.racer + 1, static_cast<unsigned>(Memory::Read8(Memory::Read32(array + next.rival * 4) + kInfoPosition)),
+                    step / 60.0f, next.racer + 1, static_cast<unsigned>(raceinfo.Player(static_cast<uint32_t>(next.rival)).Position().Get()),
                     next.rival + 1, next.gap, playerNumber, next.score, 10);
         } else if (next.human < 0 && next.racer >= 0) {
             RT_LOGF("eight-view", "TV director (%.1f s): fallback, racer %d (no human shot left), score %.2f%c", step / 60.0f,
@@ -808,12 +842,13 @@ void RotateTvCamera() {
         return;
     }
     const uint32_t scenario = RaceScenario();
-    const uint32_t mgr = Memory::Read32(kRaceCameraMgrPtr);
-    const uint32_t cameras = IsGuestPointer(mgr) ? Memory::Read32(mgr + kCameraArray) : 0;
+    const mkw::RaceCameraMgr cameraMgr = mkw::RaceCameraMgr::Get();
+    const uint32_t cameras = cameraMgr.CameraArray();
     const uint32_t players = HudSlots();
-    if (scenario == 0 || !IsGuestPointer(cameras) || players == 0) {
+    if (scenario == 0 || cameras == 0 || players == 0) {
         return;
     }
+    const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
     if (TvDirectorOn()) {
         if (g_tvSteps == 0) {
             g_tvRaceStep = 0;
@@ -827,7 +862,6 @@ void RotateTvCamera() {
             g_tvHistoryCount = 0;
             g_tvSwaps.clear();
             g_tvEvents.clear();
-            g_replay = {};
             g_tvWorstPos = {};
             g_tvLastLeader = -1;
             g_blueShellOn = false;
@@ -844,10 +878,11 @@ void RotateTvCamera() {
             g_tvLeftRacer = -1;
             g_tvLeftAt = 0;
             g_tvFinalLapPending = false;
+            g_tvRedShells.clear();
         }
         if (g_tvSteps == 0 || !DirectTvCamera(scenario, cameras, players)) {
             // Before the race stage: player 1, as the game's rotation starts.
-            WriteTvRacer(cameras, Memory::Read8(scenario + kHudPlayerIds));
+            WriteTvRacer(cameras, static_cast<uint8_t>(settings.HudPlayerId(0).Get()));
         }
         ++g_tvSteps;
         return;
@@ -861,13 +896,8 @@ void RotateTvCamera() {
         g_tvPlayer = (g_tvPlayer + 1) % players;
     }
     ++g_tvSteps;
-    const uint8_t racer = Memory::Read8(scenario + kHudPlayerIds + g_tvPlayer);
-    for (uint32_t screen = g_tvFirst; screen < g_state.screens; ++screen) {
-        const uint32_t camera = Memory::Read32(cameras + screen * 4);
-        if (IsGuestPointer(camera) && racer < kPlayerCount) {
-            Memory::Write8(camera + kRaceCameraPlayer, racer);
-        }
-    }
+    const uint8_t racer = static_cast<uint8_t>(settings.HudPlayerId(g_tvPlayer).Get());
+    WriteTvRacer(cameras, racer);
     static uint32_t s_logged = 0;
     if (s_logged < 6) {
         ++s_logged;

@@ -37,6 +37,73 @@ $env:MKW_EIGHT_VIEW = "1"; $env:MKW_EIGHT_VIEW_BATTLE = "1"; $env:MKW_EIGHT_VIEW
 Not checked yet (needs eyes on a window): what the HUD looks like, balloons on every screen, the team score bar
 and timer at the top centre (a column border in 4×2), end of battle, results and "next battle", the menu route.
 
+## Status (Dec 3, 2026): team select for players 5–8; user playtest notes
+
+User playtest (PGO build in `Experiment`, `MKW_EIGHT_VIEW_BATTLE=1`): battle itself works for 5–8 players (every
+screen and HUD). Reported: the red/blue team select offers players 1–4 only; button-layout changes from races don't
+carry into battle; the minimaps don't fully leave the screen on pause and at the start.
+
+**Battle menu flow** (from `Section::CreatePageById` and the pages' `LoadNextPage*` calls [V]): CharacterSelect
+(107) → with teams, **MultiTeamSelect (131)** (`CharacterSelect::OnButtonDriverClick` USA `0x80823548`) →
+VSTeamsView (116, the team confirmation) → vehicles → drift → BattleSettings / cups / arenas. **Correction (Dec 3,
+afternoon):** in the multiplayer battle menus the vehicle and drift pages are the same shared pages as in VS (129 and
+130): a 6-player battle run with virtual pads logged "players 1-4 have picked vehicles; waiting for players 5-6" and
+the same for drift, and players 5–6 got the battle karts (`-allkart_BT`, 2 vehicles each). So players 5–8 do pick a
+battle kart and a drift type. (BattleKartSelect 118 / DriftSelect 109 are the 1-player pages.)
+
+| Done (built into `BattleTest`, 09:27 and 09:33 builds; not deployed) | Where | Checked |
+|---|---|---|
+| **Team select for players 5–8** on the game's page, as the shared drift page does: per player a box (`MultiNULL4S` "nP"), Blue/Red buttons (`TeamSelect_4` `ButtonBlue`/`ButtonRed`, messages 3507/3506, `flag_set_p` = `flag_blue`/`flag_red`) and their driver model (bank 1), two columns like the drift page. Pads 5–8: any direction switches, A picks, B un-picks. The page's way on (`LoadNextPageWithDelayById` to 116) waits for them; then racers 4–7 get their teams (`+0xCC`) and `AssignCPUTeams` (PAL `0x8084CE1C`) runs again with the menu count at 4 + N, so only racers 8–11 are balanced as CPUs. `MKW_EIGHT_VIEW_SHARED_TEAMS=0` turns it off | `eight_view_menu.cpp` Part 4b; hooks `MultiTeamSelect::OnInit/OnActivate/AfterControlUpdate` (PAL `0x8084BB34`/`0x8084C444`/`0x8084C714`) | windowed menu boot (`--race-battle=balloon --race-cpu`, `MKW_BOOT_SECTION=54`, `MKW_TEST_MENU_PLAYERS=8`, `MKW_TEST_JUMP_PAGE=131`): "team boxes for players 5-8", no fault. **Layout not seen yet** |
+| Players 5–8's shared-page picks now reach battle races (`WritePicksToMenuScenario` was VS-only) | `eight_view_picks.cpp` | — |
+| Race start logs every racer's team (`teams (racers 1-12, * = has a screen)`) | `Activate()` | boot: `0* 1* 0* 1* 0* 1* 0* 1* 0 1 0 1` |
+| Typed views: `ScenarioPlayer::Team()`, `Settings::BattleType()`, `kGameModeBattle`, `kModeFlagTeams`, `SectionParams` (menu count, teams) | `mkw/guest_types.h` | built |
+
+Team values: **0 = red, 1 = blue** (corrected Dec 3, afternoon: seen on the team page and on the team
+confirmation; the button variant names `ButtonBlue`/`ButtonRed` and the flag pane names don't match the colours
+shown: button 0 reads "Red Team"). The earlier logs' R/B letters for players 5–8 were the wrong way round; the
+teams themselves were right.
+
+### Fixes, Dec 3 afternoon (built into `BattleTest`; not deployed)
+
+Checked with a scripted 6-player battle menu run in a window (virtual pads: join, Battle, Balloon Battle,
+characters, teams, Check Teams, vehicles, drift; with `-Reload` also back to the characters, players 5–6 on other
+characters, and on again). Screenshots every second.
+
+| Fix | Where | Checked |
+|---|---|---|
+| **Crash entering the battle vehicle page** (user: "fatal error", log `base_1796319051_pid52836`: unmapped read in `ResAnmChr::GetAnmResult_ST`, "rio_eye"). Players 5–8's driver rides the kart on the vehicle pages with on-kart animations that `MenuDriverModelMgr::PrepareDriverOnKartAnms` (USA `0x8084D93C`) links from **files of the kart archive** (`MenuModelBRRESHandle::LinkDriverAnim` → `ArchiveMgr::GetKartArchiveFile`), into a transformator of its own (driver model +16). Reloading the archive (race karts → battle karts, or another character) freed those files while the driver still used them. Now, before the archive is freed: the driver back on its own transformator (`ModelDirector::ChangeTransformator`, +12) and +16 cleared (`MenuDriverModel::SwitchState` skips a 0) until the next `MenuKartModelMgr::Load` prepares new ones. Linking them again at once instead panicked: it allocates a transformator from a heap closed by then (`ExpHeap::Alloc` "DAME DAME") | `menu_kart_select.part.h` `DetachExtraDriverAnims` | reload run: "player 6's driver off the old karts' animations", new karts loaded, on to the arenas, no fault |
+| **Characters jump between the battle menu pages** (user). On Team Settings players 1–4's drivers stood behind their Red/Blue buttons and 5–8's at the screen's edges. Now every driver stays where the character select showed it (same columns and rows, `EightViewColumnRow`, placed against its `model_null` pane as on the character select), with its Red/Blue box beside it towards the middle (`kTeamBoxFromModel` 75) | `menu_team_select.part.h` `LayOutTeamPage` | screenshots: characters → Team Settings with no jump |
+| **Check Teams lit only players 1–4's rows** (user). `CtrlMenuTeamConfirmTeam::InitSelf` (USA `0x807E06B0`) lights a row when the racer's index is below the menu player count (SectionParams +292, 4). Now the count is 4 + N while the rows are made | `menu_team_select.part.h`, hook PAL `0x807E9F5C` | log "team confirmation rows lit for players 1-6"; screenshot: 6 rows lit |
+| **Team Settings wrong on the first visit, fine after B and back** (user). Players 1–4's drivers showed at the game's own size and 4-player spot (players 3–4 over the row below). Their draw place (+76.., `UIControl::CalculatePosition`, USA `0x8060C130`: screen place + slide offset) is only worked out when a control slides in, and on the first visit they don't: it stayed 0,0 at scale 1 (logged). Now worked out after every placing | `LayOutTeamPage` | first visit screenshots: every driver at its character select spot and size |
+| **Players 5–8's drivers vanished and popped back between pages** (user). Two causes: the team page asked for their driver model again (`ModelRenderer::RequestCharacterModel` reloads it) although the character select had loaded the same one; and their drivers slid out with the page while players 1–4's held still. Now: no new request when bank 1's slot already holds the character (only the character at +380 and `SetModelPositionOnAnim`); and `DriverModelControl::SetPositionAnim` (USA `0x80636900`, hook PAL `0x805F37E4`) gives their controls player 1's +384 flag (set: the picture doesn't slide) | `SetTeamModel`, `DriverModelControl_SetPositionAnim_805f37e4` | screenshots every 0.25 s: characters → Team Settings, all 6 drivers hold still |
+| **Players 5–8's buttons in the other order** (Blue/Red; user). Their buttons now take the game's own box's button places, child for child | `LayOutTeamPage` | screenshot: Red left, Blue right on every row |
+| **Players 5–8 kept the character select's "picked" pose** (user). `MenuDriverModel::SwitchState` (USA `0x8084C850`) as the game does for players 1–4: 0 (standing) when the page opens, 1 on a team pick, 0 on B | `SetExtraDriverState` | screenshots |
+| **Players 5–8 started on the other team's button** (user). They alternated red/blue on purpose; now they start where the game starts player 1 (SectionParams +372), then on their own last pick | `MultiTeamSelect_OnActivate` | — |
+| **Check Teams showed CPUs' characters for players 5–8** (and lit those rows). Their characters reached menu racers 4–7 only after the drift select; now when the team page finishes | `ApplyExtraTeams` | screenshot: Toad (red) and Baby Mario (blue) lit in their columns |
+
+Still different between pages: the vehicle page shows each player's kart with the driver on it inside the box, and
+the drift page shows the karts at the screen's edges; those pictures are karts, not standing drivers, so they don't
+line up with the character and team pages. Also open: in battle and team VS, CPUs can keep players 5–8's characters
+(two Toads on Check Teams and in the race): `eight_view_cpu_picks.cpp` re-picks clashing CPUs only in VS without teams.
+
+**Minimap on pause / at the start.** The battle map (`map_4`) has `race_null` directly under its root like the
+race map (pane dump under `MKW_EIGHT_VIEW_HUDLOG`: root scale 1.30, `race_null` 220×220 with a hidden `coin`
+child), so the parked-offset fix of note 06 already applied to it; how far a parked map must go depends on how tall
+the map is. **Changed (09:42 `BattleTest` build, not deployed):** a map whose `race_null` sits 300 or more of its
+360 units from its place (parked before the start, or slid out for the pause menu) isn't drawn at all, icons
+included (`DrawSharedHud`, `kMapParkedFrom`), for every course and arena. Headless coin battle: runs, no fault; not
+looked at in a window.
+
+**Tricks with RB in battle (user, Dec 3).** Not the pad layout: every pad in the user's battle runs had RB → D-pad
+up (8BitDo session checked the logs). The game's trick code (`Kart::Trick::UpdateNext` USA `0x8056F2D4`) has no
+game-mode check: it needs the kart's trick-ramp/jump status bits and the trick input from the racer's input holder,
+the same path as in VS for players 1–8. Likely the arena's ramp wasn't a trick ramp; to check, try D-pad up at the
+same spot.
+
+**Button layout (open).** Nothing in the controller code (`pad.cpp`, the F10 mapping, Steam Input) checks race vs
+battle. Players 5–8 do get the shared drift page in battle (see the correction above), so the drift type is not the
+cause either. Still waiting for the user to say which change they mean.
+
 ## Summary
 
 - **Most of the 8-player work carries over.** Battle is a race scenario like VS: same screens, cameras, kart

@@ -46,8 +46,8 @@ struct Shadow {
     // Gather-pipe parsing (only while valid). Vertex bytes still expected for the open primitive
     // (from the GXBegin hook or a draw command in the stream), then commands, as the worker reads
     // them: a command is collected in `cmd` until its length is known and complete.
-    bool inPrimitive = false;
-    uint64_t primitiveBytesLeft = 0;
+    // (Whether a primitive is open and how many of its bytes are still expected live in the header,
+    // g_inPrimitive / g_primitiveBytesLeft, so the gather-pipe write path can test them inline.)
     uint8_t cmd[9]{};
     uint32_t cmdLen = 0;
 };
@@ -90,7 +90,7 @@ void Drop(int reason) {
     }
     g_shadow.valid = false;
     g_copyValid = false;
-    g_shadow.inPrimitive = false;
+    g_inPrimitive = false;
     g_shadow.cmdLen = 0;
 }
 
@@ -157,7 +157,7 @@ void Refill() {
             g_shadow.fmt[vf][a] = g_hleGxState.vtxAttrFmt[vf][a];
         }
     }
-    g_shadow.inPrimitive = false;
+    g_inPrimitive = false;
     g_shadow.cmdLen = 0;
     g_shadow.valid = true;
     g_copyValid = true;
@@ -258,15 +258,23 @@ void OnBegin(uint32_t vf, uint32_t vertexCount) {
             Drop(kDropFifoOutsideBegin);
             return;
         }
-        g_shadow.primitiveBytesLeft = VertexSize(vf) * vertexCount;
-        g_shadow.inPrimitive = g_shadow.primitiveBytesLeft != 0;
+        g_primitiveBytesLeft = VertexSize(vf) * vertexCount;
+        g_inPrimitive = g_primitiveBytesLeft != 0;
     });
 }
 
 void OnEnd() {
     if (!GxWorker::OnWorker()) {
-        g_shadow.inPrimitive = false;
+        g_inPrimitive = false;
     }
+}
+
+bool WholeCommandsEnabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("MKW_GX_VTX_SHADOW_FAST");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return enabled;
 }
 
 // Feeds gather-pipe bytes recorded for the worker through the same command framing the worker
@@ -274,15 +282,54 @@ void OnEnd() {
 // loads are applied to the copy, BP/XF/indexed loads don't touch it. Anything else drops it.
 void FeedFifo(const uint8_t* p, uint32_t n) {
     while (n != 0 && g_shadow.valid) {
-        if (g_shadow.inPrimitive) {
-            const uint64_t take = std::min<uint64_t>(n, g_shadow.primitiveBytesLeft);
-            g_shadow.primitiveBytesLeft -= take;
+        if (g_inPrimitive) {
+            const uint64_t take = std::min<uint64_t>(n, g_primitiveBytesLeft);
+            g_primitiveBytesLeft -= take;
             p += take;
             n -= static_cast<uint32_t>(take);
-            if (g_shadow.primitiveBytesLeft == 0) {
-                g_shadow.inPrimitive = false;
+            if (g_primitiveBytesLeft == 0) {
+                g_inPrimitive = false;
             }
             continue;
+        }
+        // A whole command at the start of what is left: frame it in one step. Same result as
+        // collecting it byte by byte below, which still handles commands split across calls and
+        // every other opcode. Bursts carry tens of thousands of register loads per frame, and the
+        // byte-by-byte path was about 0.7 ms of game-thread time per frame at 8 screens.
+        // MKW_GX_VTX_SHADOW_FAST=0 turns this off.
+        if (g_shadow.cmdLen == 0 && WholeCommandsEnabled()) {
+            const uint8_t c0 = *p;
+            const uint8_t op0 = c0 & GxCmd::GX_OPCODE_MASK_CMD;
+            if (c0 == GxCmd::GX_NOP_CMD) {
+                ++p;
+                --n;
+                continue;
+            }
+            if (c0 == GxCmd::GX_LOAD_BP_REG_CMD ||
+                (op0 >= GxCmd::GX_LOAD_INDX_A_CMD && op0 <= GxCmd::GX_LOAD_INDX_D_CMD)) {
+                if (n >= 5) {
+                    p += 5;
+                    n -= 5;
+                    continue;
+                }
+            } else if (op0 == GxCmd::GX_LOAD_CP_REG_CMD) {
+                if (n >= 6) {
+                    const uint32_t value = (uint32_t{p[2]} << 24) | (uint32_t{p[3]} << 16) | (uint32_t{p[4]} << 8) | p[5];
+                    GxCpDecode::DecodeVtxCpRegWrite(g_shadow.desc, g_shadow.fmt, p[1], value);
+                    p += 6;
+                    n -= 6;
+                    continue;
+                }
+            } else if (op0 == GxCmd::GX_LOAD_XF_REG_CMD) {
+                if (n >= 5) {
+                    const uint32_t count = (uint32_t{p[1]} << 8) | p[2];
+                    g_inPrimitive = true;
+                    g_primitiveBytesLeft = (uint64_t{count} + 1u) * 4u;
+                    p += 5;
+                    n -= 5;
+                    continue;
+                }
+            }
         }
         g_shadow.cmd[g_shadow.cmdLen++] = *p++;
         --n;
@@ -325,8 +372,8 @@ void FeedFifo(const uint8_t* p, uint32_t n) {
             GxCpDecode::DecodeVtxCpRegWrite(g_shadow.desc, g_shadow.fmt, cmd[1], value);
         } else if (opcode == GxCmd::GX_LOAD_XF_REG_CMD && c != GxCmd::GX_LOAD_BP_REG_CMD) {
             const uint32_t count = (uint32_t{cmd[1]} << 8) | cmd[2];
-            g_shadow.inPrimitive = true;
-            g_shadow.primitiveBytesLeft = (uint64_t{count} + 1u) * 4u;
+            g_inPrimitive = true;
+            g_primitiveBytesLeft = (uint64_t{count} + 1u) * 4u;
         } else if (opcode == GxCmd::GX_CMD_CALL_DL_CMD) {
             const uint32_t addr = (uint32_t{cmd[1]} << 24) | (uint32_t{cmd[2]} << 16) | (uint32_t{cmd[3]} << 8) | cmd[4];
             const uint32_t size = (uint32_t{cmd[5]} << 24) | (uint32_t{cmd[6]} << 16) | (uint32_t{cmd[7]} << 8) | cmd[8];
@@ -335,10 +382,15 @@ void FeedFifo(const uint8_t* p, uint32_t n) {
             }
         } else if (c != GxCmd::GX_NOP_CMD && IsDrawOpcode(opcode)) {
             const uint32_t count = (uint32_t{cmd[1]} << 8) | cmd[2];
-            g_shadow.primitiveBytesLeft = VertexSize(c & GxCmd::GX_VAT_MASK_CMD) * count;
-            g_shadow.inPrimitive = g_shadow.primitiveBytesLeft != 0;
+            g_primitiveBytesLeft = VertexSize(c & GxCmd::GX_VAT_MASK_CMD) * count;
+            g_inPrimitive = g_primitiveBytesLeft != 0;
         }
     }
+}
+
+bool InlineVertexSkipEnabled() {
+    const char* v = std::getenv("MKW_GX_VTX_SHADOW_INLINE");
+    return v == nullptr || std::strcmp(v, "0") != 0;
 }
 
 void OnFifoWrite(uint32_t value, uint32_t sizeBytes) {
@@ -347,10 +399,10 @@ void OnFifoWrite(uint32_t value, uint32_t sizeBytes) {
     }
     const uint32_t count = sizeBytes == 0 || sizeBytes > 4 ? 4u : sizeBytes;
     // Fast path: vertex data of the open primitive.
-    if (g_shadow.inPrimitive && count <= g_shadow.primitiveBytesLeft) {
-        g_shadow.primitiveBytesLeft -= count;
-        if (g_shadow.primitiveBytesLeft == 0) {
-            g_shadow.inPrimitive = false;
+    if (g_inPrimitive && count <= g_primitiveBytesLeft) {
+        g_primitiveBytesLeft -= count;
+        if (g_primitiveBytesLeft == 0) {
+            g_inPrimitive = false;
         }
         return;
     }
