@@ -33,6 +33,13 @@ static_assert(15264 == 0x3BA0, "GCN controllers (boot_race.cpp kGcnControllers)"
 static_assert(15264 + 4 * input::GcnController::kSize <= 16672, "GCN controllers fit before the statuses");
 
 static_assert(ClipInfo::kSize == 0x24 && ClipInfo::kFlagCulled == 0x01, "ClipInfo");
+// Race input state (docs/8-player/29): the holder's current state at +0x28, 20 bytes of data after the vtable,
+// the ghost writer's fields at holder +44 (buttons), +56/+57 (raw stick), +59 (raw trick).
+static_assert(0x28 + input::RaceInputState::kDataOffset == 44, "buttons at holder +44");
+static_assert(0x28 + 0x10 == 56 && 0x28 + 0x13 == 59, "raw stick and raw trick");
+static_assert(input::RaceInputState::kDataOffset + input::RaceInputState::kDataSize == input::RaceInputState::kSize,
+              "the data fills the state");
+static_assert(item::Player::kSize == 0x248, "Item::Player");
 static_assert(lakitu::Manager::kSize == 0x28 && 0x14 + lakitu::Manager::kMaxPlayers * 4 == 0x24,
               "Lakitu manager: 4 players, then the count");
 static_assert(KartStatus::kFlagCpu == 0x1 && KartStatus::kFlagLocal == 0x2, "kart flags");
@@ -164,6 +171,44 @@ void GuestTypesCompileCheck() {
     (void)holder.Count().Get();
     (void)holder.ObjectsArray();
     (void)item::Object(0).Clip();
+    (void)item::Object(0).PositionAddress();
+    (void)holder.OutCount().Get();
+    (void)holder.Get(0);
+    (void)items.PlayerFor(0).ItemId().Get();
+    (void)items.PlayerFor(0).ItemCount().Get();
+    (void)clip.PositionPointer();
+    const RaceCameraMgr cameraMgr = RaceCameraMgr::Get();
+    (void)cameraMgr.CameraArray();
+    (void)cameraMgr.Camera(0).Racer().Get();
+
+    const RaceinfoPlayer racer = Raceinfo::Get().Player(0);
+    (void)racer.Completion().Get();
+    (void)racer.Position().Get();
+    (void)racer.Lap().Get();
+    (void)Raceinfo::Get().FrameCounter().Get();
+    const input::ControllerHolder anyHolder(0);
+    (void)anyHolder.Vtable().Get();
+    const input::RaceInputState state = anyHolder.CurrentInput();
+    (void)anyHolder.PreviousInput();
+    (void)state.Data();
+    (void)state.Buttons().Get();
+    (void)state.RawButtons().Get();
+    (void)state.StickX().Get();
+    (void)state.StickY().Get();
+    (void)state.RawStickX().Get();
+    (void)state.RawStickY().Get();
+    (void)state.Trick().Get();
+    (void)state.RawTrick().Get();
+    (void)state.Flags().Get();
+    const os::Thread thread = os::Thread::First();
+    (void)thread.Next();
+    (void)thread.StackTop().Get();
+    (void)thread.StackEnd().Get();
+    const Random random(0);
+    (void)random.StateHigh().Get();
+    (void)random.StateLow().Get();
+    (void)random.SeedHigh().Get();
+    (void)random.SeedLow().Get();
 
     (void)IsGuestPointer(racedata.Address());
 }
