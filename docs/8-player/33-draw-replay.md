@@ -457,6 +457,82 @@ Changed in `runtime/src/core_placement.cpp`: each core now carries Windows' rank
 
 **Status (Dec 5, late morning): builds and runs; not benchmarked, and not yet seen on a quiet PC.** The first version did not compile (the toolchain's headers do not declare `GetSystemCpuSetInformation` at this build's target Windows version; it is now looked up by name). That copy sat in the shared build folder from 03:36 to 08:53 on Dec 5 and failed every build there in that time. One logged run of the fixed version: Windows ranks the first half's cores 6 to 10 (cache 0) and the second half's 0 to 5 (cache 12), which confirms the cause. In that run another session's build was using the PC, the first-half cores did not count as free, and the threads went to cores 5, 6, 7 and 8 (the best-ranked free ones, across both halves). So the rule does what it says, but the quiet-PC case it was written for has not been observed. Still owed: the off / `flat` / ranked benchmark on a quiet PC, and a look at whether a thread placed on a second-half core should move when a first-half core frees up (it stays put today).
 
+## The command processor's pipeline work per draw (Dec 5, 2026; committed opt-in as aurora `1a15477` on Dec 6)
+
+The command processor ("Aurora FIFO processor" thread) limits the frame. Temporary counters in `push_gx_draw` (`AURORA_PIPE_STATS=1`; since removed from the file and kept as a patch for counter builds, scratchpad `clean/aurora_pipe_stats.patch`) show what its pipeline work is made of, per 1.2 million draws of an 8-screen race:
+
+| | Luigi Circuit | Course `0x0D` |
+|---|---|---|
+| Draws whose pipeline is still valid | 19 to 20% | 6 to 8% |
+| Config rebuilt and found identical (reused) | 3 to 4% | 6 to 9% |
+| Config really different (rebuilt) | 76 to 78% | 83 to 88% |
+| Distinct configs among about 1 million rebuilt draws | 121 to 126 | 102 to 130 |
+
+Cost per draw, averaged over all draws, in clock cycles (with the old code): rebuilding the config about 1,280; copy and compare about 175; what follows a real change (`build_shader_info` and the pipeline lookup) about 1,400. The lookup is expensive because `find_pipeline` hashes the 2,772-byte config twice, copies it twice (once into a `std::function`) and takes the cache's lock twice, every time.
+
+### 1. Rebuild only the parts whose registers changed (built, exact, measured once)
+
+- Each register that sets `DirtyPipeline` now also names the part of the config it can change (`PipeSection` in `gx.hpp`, a `sections` field in the register tables in `regs.cpp`, collected in `GXState::pipeSections`): vertex layout, TEV and indirect stages, or channels and texgens. Scalar fields (depth, blend, fog type, alpha compare and so on) are rebuilt every time. A register not classified rebuilds everything, as before.
+- `populate_pipeline_config_sections` (`gx.cpp`) rebuilds the named parts on top of the cached config; `populate_pipeline_config` is the same code with every part selected.
+- Off by default until its gain is measured (aurora `1a15477`, Dec 6): `AURORA_PIPE_INCREMENTAL=1` turns it on; `=check` runs both on every draw, compares the 2,772 bytes, logs mismatches and uses the whole rebuild.
+- **Exact:** 0 mismatches in more than 20 million checked draws over both courses; `Visual-Check.ps1` identical on both (7 of 7); race traces identical (126 and 127 lines).
+- **Speed:** rebuilding the config falls from about 1,280 to 610 cycles per draw, all pipeline work from about 3,080 to 2,550. The thread's share of a core, from the core-placement log, four off/on pairs of 95 s runs: 42.7 / 39.4, 43.0 / 40.2, 45.5 / 51.8, 43.0 / 42.6 percent. Pairs 1 and 2 say about 0.5 ms per frame; pair 3 was spoiled (one of my own builds ran during it); pair 4 shows no difference. **Not settled**: the cycle counts say the work is less, the thread-level gain is unproven until the night run.
+- The upstream merge does not touch this code.
+
+### 2. A table in front of the pipeline lookup (built, check mode clean in one run, counters only; timing owed)
+
+With about 120 configs in use, a simulated direct-mapped table of the rebuilt configs would hit 59% of the time at 16 slots, 73% at 64, 85 to 88% at 256 and 97 to 98% at 1,024, on both courses.
+
+- `push_gx_draw` keeps 2,048 slots keyed by a hash of the config. A slot is used only when the layout key, the blocking flag and the whole config compare equal; then the stored `ShaderInfo` and pipeline ref are reused, and `build_shader_info` and `find_pipeline` are skipped.
+- A slot is filled only when `find_pipeline` reports the pipeline compiled (new overload with a `settled` result in `pipeline_cache.cpp`): from then on a repeat of the call does nothing but return the same ref. The cache's new generation counter (bumped when it forgets pipelines) and the frame counter guard the rest.
+- Off by default until it has been built, checked and measured: `AURORA_PIPE_FRONT=1` turns it on; `=check` looks up and also does the full work, compares and logs.
+- `tests/gx_test_stubs.cpp` has stubs for the new functions; the tests have not been built.
+- **First version, no gain:** it hashed and compared the whole 2,772-byte config per lookup. Counters (one daytime run): the work after a real change stayed at about 1,700 cycles per draw, and copy-and-compare rose from about 175 to about 1,000, probably cache pressure from 2.7 KB entries.
+- **Revised:** three quarters of a config are TEV stages past the stage count, which `populate_pipeline_config` leaves at their defaults. The table now hashes and compares only the bytes up to the last used stage and from the stage count to the end. Check mode also compares the whole config.
+- **Counters with the revision** (one daytime race, Luigi Circuit, same exe, table off against on, cycles per draw over all draws): the work after a real change about 2,000 against about 400; all pipeline work about 2,950 against about 1,150. At about 2,300 draws per frame that would be about 1 ms per frame on the command processor's thread. Cycle counts from an instrumented build, one run each: the thread-level number comes from the night run.
+- Check mode: 8 million table hits compared against the full work, 0 mismatches (first version, one race). The revision's check runs in the night script.
+
+**Owed, night of Dec 5** (scratchpad `night_exp.ps1`, deterministic races, randomized order per round): check modes, pictures and traces on both courses; off / part 1 / parts 1+2 over seven rounds (thread share, end-of-frame wait, game busy median, p95 and max); counters with the table off and on; and the core-placement comparison (off, old rule, ranked) at 1, 4 and 8 screens, quiet and with background load.
+
+### 3. Repeated register writes: what they cost is not known yet (design notes, nothing built)
+
+57% of BP writes and 84% of XF packets repeat the value already set (section "Redundant state writes reaching aurora"). The command processor already drops them at dispatch, so the question is only what reading and comparing them costs it.
+
+- From the code: a repeated BP write is one byte read, a switch, a 32-bit read and `handle_bp`'s mask, table load and compare. A repeated matrix-memory packet is a per-word compare in `copy_xf_data`. My estimate from instruction counts is 0.1 to 0.3 ms per frame for all of them; the profile's 1.23 ms of own time in `fifo::process` cannot be split by command kind, so this is a guess.
+- **Measurement prepared for the night of Dec 5:** `AURORA_REG_STATS=1` (a patch kept outside the working tree, scratchpad `clean/aurora_reg_stats.patch`, applied only for its own test build and removed again) counts BP, CP, XF register and XF memory writes, changed and unchanged, with cycles and bytes for each, and cycles per `process()` call.
+- **If the cost is real, where a filter could sit:** on the GX worker, which sees every byte in order and has spare time, with its own copy of the register values. It may drop a write only when its copy is known to equal what aurora holds. That means the copy must be marked unknown whenever bytes go to aurora that the worker does not parse itself (display lists handed over as a block, aurora's own GX calls on the worker), and must mirror aurora's rules: the `0xFE` mask register applies to the next BP write only, and registers aurora always handles (EFB copy, TLUT load, array bases) are never dropped.
+- **How it would be proven:** a check mode in aurora that counts writes which changed state although the worker's filter would have dropped them; any count above zero is a bug. Plus pictures and traces.
+- Decision waits for the numbers. If repeats cost under about 0.2 ms, this is not worth a filter that can change pixels when it is wrong.
+
+## Night of Dec 5 to 6: results
+
+One script (scratchpad `night_exp.ps1`), deterministic 8-screen races unless noted, 90 s runs, order randomized in every round, warm-up runs after the build. 01:00 to 03:02 on a PC with nothing else running.
+
+### Ranked core placement (`c28d046`) is a regression: about 3 ms per frame at 8 screens on a quiet PC
+
+| 8 screens, game busy median, ms | Placement off | Old rule (`flat`) | Ranked |
+|---|---|---|---|
+| Quiet PC | 8.27, 8.23, 8.21 | 8.52, 8.13, 8.51 | 11.82, 8.36, 11.40 |
+| Six spinning background threads | 9.57, 9.64, 9.61 (p95 12.8, min 58.9 fps) | 9.24, 9.21, 9.18 (p95 10.0) | 9.30, 9.18, 9.35 (p95 10.2) |
+
+- All 21 runs of the pipeline timing below also ran with ranked placement, and 17 of them were slow in the same way. Together: **20 of 24 quiet ranked runs slow, 0 of 6 quiet runs with placement off or `flat`.**
+- A slow run is a distinct state, not a spread: game busy 11.3 to 12.9 ms against 8.0 to 8.5, end-of-frame wait 0.05 ms against about 1.0, GX worker 9.4 ms of CPU per frame against 5.7, command processor 47 to 53% of a core against 35 to 42%.
+- **Cause, from the placement log of every run:** in each slow run the four threads sit under both of the processor's cache groups (for example cores 2 and 5 in the first half with cores 7 and 8 in the second). In each fast run they share one. The ranked rule places the first thread while the fast cores are still busy from start-up, then pulls later threads toward the fast half. The four threads hand data down a chain, so a split is expensive. The old rule kept them together by accident: the emptiest cores are all in the second half.
+- At 4 screens the three settings do not differ (4.6 to 4.7 ms quiet, 5.2 loaded). With background load at 8 screens, `flat` and ranked both cut the p95 from 12.8 to about 10 ms against placement off.
+- **Fixed the morning of Dec 6:** `flat` is the default again; `MKW_CORE_PLACEMENT=ranked` or `rankedlog` selects the ranked rule. `MKW_CORE_PLACEMENT=group` (or `grouplog`) is a first version of the real fix, written and syntax-checked, never built or run: six seconds after start it limits the busy threads, together, to the cache group with the faster cores, using Windows CPU sets instead of one fixed core each; it moves the whole group when other work leaves its cache less than a core's worth of room per busy thread plus half a core for three seconds and another cache has at least one core more free. On a processor with one last-level cache it falls back to the default rule. It stays opt-in unless it beats the default under load without losing on a quiet PC.
+- The quiet-PC cost of `flat` against no placement is still there (8.5 against 8.2 ms).
+
+### 1-screen runs: my script crashed the game 19 times
+
+`--race-players=1` with `MKW_BOOT_SECTION=27` (team VS) crashes at boot. Every 1-screen run did, and each crash wrote a problem-report folder to the Desktop (`WiiCompiled-report-20261206-01*` and `-02*`). No 1-screen numbers exist. The script needs the single-player boot section; whether the game should refuse that combination instead of crashing is a separate question.
+
+### The pipeline changes: exact; speed needs a rerun in the fast state
+
+- **Exact:** `AURORA_PIPE_INCREMENTAL=check` and `AURORA_PIPE_FRONT=check` together, 0 mismatches in 14 million config checks and 10 million table hits over both courses; `Visual-Check.ps1` identical on both; race traces identical (134 lines each).
+- **Counters** (instrumented build, table off against on, cycles per draw over all draws): all pipeline work 2,320 to 2,410 against 1,030 to 1,080 on Luigi Circuit and 2,760 to 2,830 against 1,380 to 1,430 on course `0x0D`. The work after a real pipeline change falls from about 1,650 to 380 and from about 1,860 to 430.
+- **Thread timing:** only 4 of the 21 runs were in the fast state, because of the placement problem above. Those four: command processor 42.4% of a core with both changes off, 39.6% with part 1, 35.2% and 37.8% with both; end-of-frame wait 1.59, 1.06, 0.41 and 0.86 ms. Among the 17 slow-state runs: 49.1%, 47.3%, 47.4% (medians). The direction agrees with the counters; the size is not established.
+- **Owed:** the same three-way comparison with `MKW_CORE_PLACEMENT=flat`, six rounds.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
