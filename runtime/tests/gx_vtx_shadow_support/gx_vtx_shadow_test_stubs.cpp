@@ -1,5 +1,6 @@
 // Host seams for mkw_gx_vtx_shadow_tests (see gx_vtx_shadow_tests.cpp).
 #include "../../src/hle/gx/gx_internal.h"
+#include "env_switches.h"
 
 #include <cstdlib>
 
@@ -18,6 +19,8 @@ constinit thread_local int t_inlineDepth = 0;
 [[noreturn]] static void NotInThisTest() { std::abort(); }
 
 extern "C" const uint8_t kMkwGuestRegion = 0;
+// The runtime's switch reads (gx_vtx_shadow.cpp, gx_dl.cpp) without its registry: the environment as is.
+const char* EnvSwitches::Get(const char* name) { return std::getenv(name); }
 namespace GxWorker::detail {
 bool g_fifoPending = false;
 void* Reserve(size_t, void (*)(void*)) { NotInThisTest(); }
