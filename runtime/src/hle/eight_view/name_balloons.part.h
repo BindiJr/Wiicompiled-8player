@@ -228,9 +228,8 @@ extern "C" void RendererRaceUIOrtho_Draw_805b42d8(CpuContext* ctx) {
         MKW_GUEST_NEXT(805B42D8)(ctx);
         return;
     }
-    g_drawingSharedHud = true;
+    const mkw::ScopedValue<bool> shared(g_drawingSharedHud, true);
     MKW_GUEST_NEXT(805B42D8)(ctx);
-    g_drawingSharedHud = false;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B42D8, RendererRaceUIOrtho_Draw_805b42d8, "RendererRaceUIOrtho_Draw_805b42d8");
 

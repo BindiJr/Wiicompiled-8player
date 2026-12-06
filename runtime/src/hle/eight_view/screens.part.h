@@ -391,7 +391,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x80530864, Racedata_InitAwards_80530864, "Racedata_I
 
 void LogRaceEndSettings(const char* when);
 void ClearResultRows();
+void EightViewHeapCheckAtExit(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK)
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
+    EightViewHeapCheckAtExit(ctx); // before anything here drops the race's managers
     LogRaceEndSettings("race scene exit");
     ClearResultRows();
     Deactivate("race scene exit");

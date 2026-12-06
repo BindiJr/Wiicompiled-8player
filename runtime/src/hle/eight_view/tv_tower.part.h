@@ -395,6 +395,7 @@ bool EightViewGetTvBoard(EightViewTvBoard& out) {
 
 // Once per race logic step, after RaceScene::OnCalc (called from split_screen_experiment.cpp's
 // OnCalc hook): the per-step work of this file, in this order.
+void EightViewHeapCheckTick(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK=N)
 void EightViewRaceTick(CpuContext* ctx) {
     if (!g_state.active) {
         g_countdownSteps = 0;
@@ -403,6 +404,7 @@ void EightViewRaceTick(CpuContext* ctx) {
         ClearTvBoard();
         return;
     }
+    EightViewHeapCheckTick(ctx);
     RotateTvCamera();
     UpdateTvBoard(ctx);
     // Determinism test (docs/8-player/29): MKW_RACE_TRACE=1 logs every racer's place and race progress

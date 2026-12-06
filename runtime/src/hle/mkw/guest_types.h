@@ -209,6 +209,38 @@ public:
     ScopedGuestWrite(GuestRef<T> ref, T value) : ScopedGuestRestore<T>(ref) { ref.Set(value); }
 };
 
+// The host-side counterpart: sets a host variable (a mode flag other hooks read while a guest call
+// runs, such as "the HUD is being built") for a scope, and puts the old value back at scope exit, also
+// when the guest call throws. Without it one guest exception left such a flag set for every later call
+// (docs/8-player/44-technical-audit.md D3).
+//
+//   {
+//       mkw::ScopedValue<bool> building(g_hudBuild, true);
+//       MKW_GUEST_NEXT(...)(ctx);
+//   }
+template <typename T>
+class ScopedValue {
+public:
+    ScopedValue(T& variable, T value) : variable_(variable), saved_(variable) { variable_ = value; }
+    ~ScopedValue() { Restore(); }
+
+    ScopedValue(const ScopedValue&) = delete;
+    ScopedValue& operator=(const ScopedValue&) = delete;
+
+    // Puts the old value back now instead of at scope exit (the destructor then does nothing).
+    void Restore() noexcept {
+        if (armed_) {
+            armed_ = false;
+            variable_ = saved_;
+        }
+    }
+
+private:
+    T& variable_;
+    T saved_;
+    bool armed_ = true;
+};
+
 // ---------------------------------------------------------------------------------------------
 // Racedata (global at PAL 0x809BD728)
 // community names: Racedata / RacedataScenario / RacedataPlayer / RacedataSettings

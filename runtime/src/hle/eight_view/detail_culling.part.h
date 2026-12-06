@@ -629,8 +629,12 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         uint32_t addr;
         uint16_t value;
         ~RestoreMask() {
-            if (addr != 0) {
-                Memory::Write16(addr, value);
+            // A destructor is noexcept: a fault here must not end the game (audit A5).
+            try {
+                if (addr != 0) {
+                    Memory::Write16(addr, value);
+                }
+            } catch (...) {
             }
         }
     } restoreMask{maskAddr, savedMask};

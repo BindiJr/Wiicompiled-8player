@@ -22,9 +22,12 @@ const uint32_t kRaceCameraMgrPtr = MKW_GADDR(809C19B8); // +0x18: camera array, 
 constexpr uint32_t kSoundListeners = 0x6E4;
 constexpr uint32_t kSound3DManager = 0x6BC; // nw4r::snd::Sound3DManager: +0xC count, +0x10 list sentinel
 constexpr uint32_t kSoundMgrParam = 0x8BC;  // a float UpdatePlayerMatrix reads from the sound manager
-// Only the listener array and that float are read through the sound manager pointer, so the extra
-// listeners live in a small block, and the "shadow" manager address is the block minus 0x6E4.
-constexpr uint32_t kListenerBlockSize = 0x1E0;
+// The "shadow" sound manager the global pointer is aimed at while the second pass runs: a block of
+// the manager's full size up to that float, zero-filled, with the extra listeners at +0x6E4 and the
+// float copied in. (It used to be a 0x1E0-byte block for the listeners and the float only, with the
+// shadow address 0x6E4 bytes before it: any other field the game read through the pointer then came
+// from a neighbouring heap block. Now it reads zero from memory of our own; audit A4.)
+constexpr uint32_t kShadowSoundMgrSize = kSoundMgrParam + 4;
 constexpr uint32_t kListenerSize = 88;
 constexpr uint32_t kListenerLink = 80; // ut::Link: +0 next, +4 prev
 // Audio::RaceMgr's screen count, listener data and positions: mkw::audio::RaceMgr (mkw/guest_types.h).
@@ -49,7 +52,7 @@ void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr) {
         return;
     }
     const SavedRegs regs = SaveRegisters(ctx);
-    ctx->gpr[3] = kListenerBlockSize;
+    ctx->gpr[3] = kShadowSoundMgrSize;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
     const uint32_t block = ctx->gpr[3];
     RestoreRegisters(ctx, regs);
@@ -57,7 +60,10 @@ void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr) {
         RT_LOGF("eight-view", "audio: could not allocate the extra listeners%c", 10);
         return;
     }
-    g_shadowSoundMgr = block - kSoundListeners;
+    for (uint32_t off = 0; off < kShadowSoundMgrSize; off += 4) {
+        Memory::Write32(block + off, 0);
+    }
+    g_shadowSoundMgr = block;
     g_audioRaceMgr = raceMgr;
 }
 
@@ -178,20 +184,30 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
     for (uint32_t i = 0; i < saved.size(); ++i) {
         saved[i] = mgr.ScreenDataWord(i).Get();
     }
-    const uint8_t count = mgr.ScreenCount().Get();
-    mgr.ScreenCount().Set(static_cast<uint8_t>(extra));
-    Memory::Write32(cameraMgr + kCameraArray, cameras + 4 * 4);
-    Memory::Write32(kSoundMgrPtr, g_shadowSoundMgr);
-    RestoreRegisters(ctx, before);
-    MKW_GUEST_NEXT(80711198)(ctx);
-    for (uint32_t i = 0; i < extra * 3; ++i) { // the spectator cameras' positions, for the pan
-        g_extraPositions[i] = mgr.PositionWord(i).Get();
-    }
-    Memory::Write32(kSoundMgrPtr, soundMgr);
-    Memory::Write32(cameraMgr + kCameraArray, cameras);
-    mgr.ScreenCount().Set(count);
-    for (uint32_t i = 0; i < saved.size(); ++i) {
-        mgr.ScreenDataWord(i).Set(saved[i]);
+    {
+        // Put back at the end of this block, also if the call throws (audit A4/A5): the per-screen data
+        // last, after the three pointers and the count.
+        struct RestoreScreenData {
+            const mkw::audio::RaceMgr& mgr;
+            const decltype(saved)& words;
+            ~RestoreScreenData() {
+                try {
+                    for (uint32_t i = 0; i < words.size(); ++i) {
+                        mgr.ScreenDataWord(i).Set(words[i]);
+                    }
+                } catch (...) {
+                }
+            }
+        } restoreScreenData{mgr, saved};
+        const mkw::ScopedGuestWrite<uint8_t> count(mgr.ScreenCount(), static_cast<uint8_t>(extra));
+        const mkw::ScopedGuestWrite<uint32_t> cameraArray(mkw::GuestRef<uint32_t>(cameraMgr + kCameraArray),
+                                                          cameras + 4 * 4);
+        const mkw::ScopedGuestWrite<uint32_t> soundMgrPtr(mkw::GuestRef<uint32_t>(kSoundMgrPtr), g_shadowSoundMgr);
+        RestoreRegisters(ctx, before);
+        MKW_GUEST_NEXT(80711198)(ctx);
+        for (uint32_t i = 0; i < extra * 3; ++i) { // the spectator cameras' positions, for the pan
+            g_extraPositions[i] = mgr.PositionWord(i).Get();
+        }
     }
     RestoreRegisters(ctx, after);
     g_extraListeners = extra;
@@ -245,6 +261,29 @@ void RestoreListeners(const ListSnapshot& snap) {
     Memory::Write32(snap.manager + 0x10, snap.links[8].first);
     Memory::Write32(snap.manager + 0x14, snap.links[8].second);
 }
+
+// Puts the listener list back when the scope ends, also if the engine call throws: a list left
+// pointing at the extra listeners would carry into every later frame (audit A5).
+class ListenerRelinkScope {
+public:
+    explicit ListenerRelinkScope(const ListSnapshot& snap) : snap_(snap) {}
+    ~ListenerRelinkScope() { Restore(); }
+    ListenerRelinkScope(const ListenerRelinkScope&) = delete;
+    ListenerRelinkScope& operator=(const ListenerRelinkScope&) = delete;
+    void Restore() noexcept {
+        if (armed_) {
+            armed_ = false;
+            try {
+                RestoreListeners(snap_);
+            } catch (...) {
+            }
+        }
+    }
+
+private:
+    ListSnapshot snap_;
+    bool armed_ = true;
+};
 
 // Whether the 8-listener mixing applies to this call: 8 screens, extra listeners up. Listeners 0-3
 // follow screens 0-3 whoever is on them (with 3 local players, screen 3 is a spectator's), so the
@@ -307,7 +346,7 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     }
 
     static constexpr uint32_t kExtraListenerIds[4] = {4, 5, 6, 7}; // as many as there are extra screens
-    const ListSnapshot snap = RelinkListeners(manager, soundMgr, kExtraListenerIds, g_extraListeners);
+    ListenerRelinkScope relinked(RelinkListeners(manager, soundMgr, kExtraListenerIds, g_extraListeners));
     const mkw::audio::RaceMgr mgr(g_audioRaceMgr);
     std::array<uint32_t, mkw::audio::RaceMgr::kPositionWords> positions{};
     for (uint32_t w = 0; w < positions.size(); ++w) {
@@ -319,7 +358,7 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     for (uint32_t w = 0; w < positions.size(); ++w) {
         mgr.PositionWord(w).Set(positions[w]);
     }
-    RestoreListeners(snap);
+    relinked.Restore();
     for (uint32_t w = 0; w < passB.size(); ++w) {
         passB[w] = Memory::Read32(ambient + w * 4);
     }
@@ -425,9 +464,9 @@ extern "C" void Sound3DManager_GetAmbientPriority_8009da00(CpuContext* ctx) {
         MKW_GUEST_NEXT(8009DA00)(ctx);
         return;
     }
-    const ListSnapshot snap = RelinkListeners(manager, soundMgr, order.data(), 4);
+    ListenerRelinkScope relinked(RelinkListeners(manager, soundMgr, order.data(), 4));
     MKW_GUEST_NEXT(8009DA00)(ctx);
-    RestoreListeners(snap);
+    relinked.Restore();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8009DA00, Sound3DManager_GetAmbientPriority_8009da00,
                            "Sound3DManager_GetAmbientPriority_8009da00");
@@ -549,7 +588,6 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
     for (uint32_t i = 0; i < mkw::audio::RaceMgr::kPositionWords; ++i) {
         g_budgetSlots[i] = mgr.PositionWord(i).Get();
     }
-    g_budgetRaceMgr = g_budgetCount > 0 ? raceMgr : 0;
     // The two per-player sizes for this screen count, one more place for each screen 5-8 player.
     const uint32_t table = g_budgetCount == 4 ? BudgetTable() : 0;
     const mkw::audio::BudgetTable sizes(table);
@@ -557,17 +595,19 @@ extern "C" void Audio_RaceMgr_SortAndToggleActors_80712b58(CpuContext* ctx) {
     const auto voiceByte = sizes.VoiceSize(g_budgetCount);
     const uint8_t kartSize = table ? kartByte.Get() : 0;
     const uint8_t voiceSize = table ? voiceByte.Get() : 0;
-    if (table != 0) {
-        const uint32_t extra = std::min<uint32_t>(g_extraListeners, kBudgetExtraPlayers);
-        kartByte.Set(static_cast<uint8_t>(std::min<uint32_t>(kartSize + extra, kBudgetListSlots)));
-        voiceByte.Set(static_cast<uint8_t>(std::min<uint32_t>(voiceSize + extra, kBudgetListSlots)));
+    {
+        // The DOL's table bytes and the ranking's RaceMgr, put back when the sort ends, also if it throws:
+        // a table left raised would carry into every later race (audit A5).
+        const mkw::ScopedValue<uint32_t> ranking(g_budgetRaceMgr, g_budgetCount > 0 ? raceMgr : 0);
+        std::optional<mkw::ScopedGuestWrite<uint8_t>> kartRaised;
+        std::optional<mkw::ScopedGuestWrite<uint8_t>> voiceRaised;
+        if (table != 0) {
+            const uint32_t extra = std::min<uint32_t>(g_extraListeners, kBudgetExtraPlayers);
+            kartRaised.emplace(kartByte, static_cast<uint8_t>(std::min<uint32_t>(kartSize + extra, kBudgetListSlots)));
+            voiceRaised.emplace(voiceByte, static_cast<uint8_t>(std::min<uint32_t>(voiceSize + extra, kBudgetListSlots)));
+        }
+        MKW_GUEST_NEXT(80712B58)(ctx);
     }
-    MKW_GUEST_NEXT(80712B58)(ctx);
-    if (table != 0) {
-        kartByte.Set(kartSize);
-        voiceByte.Set(voiceSize);
-    }
-    g_budgetRaceMgr = 0;
     for (uint32_t i = 0; i < mkw::audio::RaceMgr::kPositionWords; ++i) {
         mgr.PositionWord(i).Set(g_budgetSlots[i]);
     }

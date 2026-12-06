@@ -9,7 +9,8 @@
 # stops the game and reads that run's console.log:
 #   - "race screens 4 -> N" with the case's N
 #   - "test: ending the race"
-#   - none of "unmapped guest touch", "Runtime error", and no crash* file in the run's log folder
+#   - none of "unmapped guest touch", "Runtime error", any "ERROR" line (the guest heap check's included) or
+#     an audio guard overrun, and no crash* file in the run's log folder
 # Before each case it waits while any WiiCompiled, ninja or cmake process runs (a build, or someone playing).
 # Problem reports that a crash put on the desktop are removed when their report.txt names this folder's exe
 # (only those); the run's log folder keeps the crash files.
@@ -36,7 +37,9 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "No WiiCompiled.exe in $ExeDir" 
 $exe = (Resolve-Path -LiteralPath $exe).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 
-$race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter" }
+# MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
+# write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
+$race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_GUEST_HEAP_CHECK = '300' }
 $pads = @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' }
 # 0x2B is the real battle section (the menus use it for 5-8 players too); without it the boot races the battle in
 # the 1-player VS section 0x20 (VS HUD, no battle end). Builds before #7 (docs/8-player/24-battle-mode.md gap 1) fail
@@ -176,6 +179,11 @@ foreach ($case in $cases) {
         if ($text -notmatch 'test: ending the race') { $why += 'race never ended' }
         if ($text -match 'unmapped guest touch(?!es)') { $why += 'unmapped guest touch' }
         if ($text -match 'Runtime error') { $why += 'Runtime error' }
+        # Lines the runtime marks as errors: heap check, grown-manager misses, [dvd] and others. In the 40 runs
+        # before this check was added the only one was a real failure (no DVD root).
+        $errorLine = [regex]::Match($text, '(?m)^.*\bERROR\b.*$')
+        if ($errorLine.Success) { $why += 'ERROR line: ' + $errorLine.Value.Trim() }
+        if ($text -match 'was written past its end') { $why += 'audio guard overrun' }
         if ($case.ContainsKey('Expect')) { foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } } }
         if ($case.ContainsKey('Forbid')) { foreach ($f in $case.Forbid) { if ($text -match $f) { $why += "matched forbidden '$f'" } } }
     }

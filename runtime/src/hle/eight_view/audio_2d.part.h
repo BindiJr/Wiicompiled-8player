@@ -76,10 +76,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229d
 // Audio::ItemWarningMgr::CreateInstance (USA 0x80714148): returns the instance, made on first call.
 extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
     const bool grow = g_state.active && g_state.screens > 4;
-    g_growItemWarningMgr = grow;
     g_itemWarningGrown = {};
-    MKW_GUEST_NEXT(806F7EE8)(ctx);
-    g_growItemWarningMgr = false;
+    {
+        const mkw::ScopedValue<bool> growing(g_growItemWarningMgr, grow); // off again even if the call throws
+        MKW_GUEST_NEXT(806F7EE8)(ctx);
+    }
     const uint32_t mgr = ctx->gpr[3];
     // Grown only if the returned instance is one of the blocks grown during this call. An instance
     // made earlier (it is made on first call) keeps its 4 warnings: Init's count then stays at 4.
