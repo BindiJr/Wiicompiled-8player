@@ -113,6 +113,24 @@ void EightViewPicksApplyDrift(CpuContext* ctx, uint32_t holder, uint32_t slot); 
 extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     MKW_GUEST_NEXT(80533ED8)(ctx);
     const uint32_t info = ctx->gpr[3];
+    // F10's solo testing: players 2-4 (local, on a port) are driven by the CPU. boot_race.cpp's IsCPU
+    // hooks file them as CPUs, but the constructor gave their kart the holder of their port's controller
+    // (a stand-in that presses nothing), so they stood still at the start (user playtest, Dec 5, 2026):
+    // the AI's holder instead, as for a CPU. (The CPU-driven boot does it by taking their controller
+    // channel away; a race from the menus has its channels set where that doesn't reach.)
+    if (PAD_HLE_SoloTesting() && IsGuestPointer(info)) {
+        const uint32_t racer = Memory::Read8(info + 8);
+        const uint32_t scenario = RaceScenario();
+        // (Player 1 too when the solo tester races as player 5-8, MKW_SOLO_PLAYER.)
+        const uint32_t first = PAD_HLE_SoloPlayer() >= 5 ? 0u : 1u;
+        if (racer >= first && racer < 4 && scenario != 0 && mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
+            const uint32_t ai = AiHolderFor(racer);
+            if (IsGuestPointer(ai)) {
+                mkw::RaceinfoPlayer(info).ControllerHolder().Set(ai);
+                RT_LOGF("eight-view", "solo testing: racer %u is driven by the CPU (AI holder)%c", racer + 1, 10);
+            }
+        }
+    }
     if (!PadsForSpectators() || !IsGuestPointer(info)) {
         return;
     }
@@ -181,7 +199,10 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     EightViewPicksApplyDrift(ctx, holder, static_cast<uint32_t>(slot)); // the drift type player 5+slot picked
     // MKW_EIGHT_VIEW_PADS_CPU=1 (test): the kart keeps its AI holder, so the CPU drives it while the
     // racer still becomes a local player.
-    static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
+    // (F10's solo testing too: the CPU drives players 2-8.)
+    // (Solo testing: all but the solo player's own kart, MKW_SOLO_PLAYER 5-8.)
+    const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr ||
+                       (PAD_HLE_SoloTesting() && slot != PAD_HLE_SoloPlayer() - 5);
     if (!s_cpu) {
         mkw::RaceinfoPlayer(info).ControllerHolder().Set(holder);
     }

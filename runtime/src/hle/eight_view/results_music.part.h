@@ -145,6 +145,28 @@ extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8063C91C, AnimationGroup_SetAnimation_8063c91c, "AnimationGroup_SetAnimation_8063c91c");
 
 
+// End-of-cup results (the award scene's rows): AwardDemoResultItem::SetValues(item, slot, teams?, ..)
+// (USA 0x8062194C, PAL 0x805BBBD0) colours a row by its award slot (the awards scenario, Racedata
+// +0x1800): animation group 3 gets player colour 0-3 for slots 0-3 and nothing for slots 4+, so with
+// players 5-8 in the award (Racedata_InitAwards) rows 5-8 stayed player 1's orange (playtest, Dec 5
+// 2026). Rows 5-8 are recoloured at draw like the race results rows (wipe.part.h, NoteAwardRow).
+void NoteAwardRow(uint32_t item, uint32_t slot); // wipe.part.h
+extern "C" void AwardDemoResultItem_SetValues_805bbbd0(CpuContext* ctx) {
+    const uint32_t item = ctx->gpr[3];
+    const uint32_t slot = ctx->gpr[4];
+    const bool teams = ctx->gpr[5] != 0;
+    MKW_GUEST_NEXT(805BBBD0)(ctx);
+    if (slot < 8 && !teams) {
+        NoteAwardRow(item, slot);
+        static bool s_logged = false;
+        if (slot >= 4 && !s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view", "awards: rows 5-8 of the end-of-cup results get players 5-8's colours%c", 10);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805BBBD0, AwardDemoResultItem_SetValues_805bbbd0, "AwardDemoResultItem_SetValues_805bbbd0");
+
 // ---- Star and Mega music for screens 5-8 ------------------------------------------------------------
 // Audio::RaceMgr::IsAPlayerInMega / IsAPlayerInStar / IsAPlayerSquishedOrSmall (USA 0x80709CFC,
 // 0x80709C88, 0x80709BC4) decide the item music (Audio::ItemAlterationMgr): each loops over the
@@ -212,12 +234,19 @@ REGISTER_NATIVE_WRAPPER_AS(0x80711668, AudioRaceMgr_IsAPlayerSquishedOrSmall_807
 namespace {
 // Spectated on a player's screen (a TV screen's CPU stays a quiet non-local kart, as in the game).
 bool IsPlayerSpectated(uint32_t racer) {
+    bool spectated = false;
     for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
         if (g_state.spectated[i] == racer) {
-            return !IsTvIndex(i);
+            spectated = !IsTvIndex(i);
+            break;
         }
     }
-    return false;
+    if (TableCheckOn() && g_state.active) {
+        const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
+        TableCheck("IsPlayerSpectated", racer, spectated,
+                   e != nullptr && e->spectatorIndex >= 0 && e->kind != EightViewScreenKind::kTv);
+    }
+    return spectated;
 }
 } // namespace
 extern "C" void AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c(CpuContext* ctx) {

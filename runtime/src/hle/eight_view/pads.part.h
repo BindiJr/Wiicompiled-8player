@@ -3,6 +3,9 @@
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
 
+extern "C" bool PAD_HLE_SoloTesting(); // input/pad.cpp: F10's solo testing (the CPU drives players 2-8)
+extern "C" int32_t PAD_HLE_SoloPlayer(); // input/pad.cpp: MKW_SOLO_PLAYER (5-8: that player keeps the real pad)
+
 // ---- Pads 5-8 drive the spectated racers (MKW_EIGHT_VIEW_PADS=1) --------------------------------
 // A racer's kart reads its input from the controller holder in its RaceinfoPlayer (+0x48):
 // RaceinfoPlayer::__ct (USA 0x8052F390) points it at one of Input::Manager's 4 real holders for a
@@ -71,13 +74,15 @@ uint32_t PadSlotCount() {
 bool EightViewPadDriven(uint32_t racer) {
     // Test switch: MKW_EIGHT_VIEW_PADS_CPU=1 lets the CPU-driving test modes drive racers 5-8 too
     // (still local players), so items and the like can be checked without pads.
+    // (F10's solo testing too: the CPU drives players 2-8.)
     static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
     if (!g_state.active || !PadsForSpectators() || s_cpu) {
         return false;
     }
     for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
         if (g_state.spectated[i] == racer && IsGuestPointer(g_extraPads[i].holder)) {
-            return true;
+            // (Solo testing: only the solo player's own, MKW_SOLO_PLAYER 5-8.)
+            return !PAD_HLE_SoloTesting() || static_cast<int32_t>(i) == PAD_HLE_SoloPlayer() - 5;
         }
     }
     return false;

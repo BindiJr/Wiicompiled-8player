@@ -11,7 +11,7 @@ the screen count, local count, `hudPlayerIds`, a racer's screen and type) were t
 
 ## Status (Dec 2, 2026): first steps built, headless-tested
 
-Switch: **`MKW_EIGHT_VIEW_BATTLE=1`** (off by default). Built into `%LOCALAPPDATA%\Programs\WiiCompiled\BattleTest\` and deployed to `Experiment` (Dec 2, 08:05 build;
+Switch: **`MKW_EIGHT_VIEW_BATTLE=1`** (off by default then; **on by default since Dec 5**, `[eight_player] battle = false` or `MKW_EIGHT_VIEW_BATTLE=0` turns it off). Built into `%LOCALAPPDATA%\Programs\WiiCompiled\BattleTest\` and deployed to `Experiment` (Dec 2, 08:05 build;
 the previous exe is kept as `Experiment\WiiCompiled.exe.before-battle`).
 
 | Done | Where | Checked |
@@ -80,11 +80,13 @@ characters, and on again). Screenshots every second.
 | **Players 5–8 kept the character select's "picked" pose** (user). `MenuDriverModel::SwitchState` (USA `0x8084C850`) as the game does for players 1–4: 0 (standing) when the page opens, 1 on a team pick, 0 on B | `SetExtraDriverState` | screenshots |
 | **Players 5–8 started on the other team's button** (user). They alternated red/blue on purpose; now they start where the game starts player 1 (SectionParams +372), then on their own last pick | `MultiTeamSelect_OnActivate` | — |
 | **Check Teams showed CPUs' characters for players 5–8** (and lit those rows). Their characters reached menu racers 4–7 only after the drift select; now when the team page finishes | `ApplyExtraTeams` | screenshot: Toad (red) and Baby Mario (blue) lit in their columns |
+| **The arena select showed players 1–4's karts only** (user, Dec 5). Battle has its own cup and stage selects (`BattleCupSelect` page 120, `BattleStageSelect` 121), built like the VS ones; they now get players 5–8's pictures the same way (hooks PAL `0x80838F70`/`0x80839084`/`0x808393F4`, `0x8083CC68`/`0x8083CD54`/`0x8083CEC8`) | `menu_course_select.part.h` | log "page 120 / 121 has pictures for players 5-6"; screenshots: 6 karts on both |
 
 Still different between pages: the vehicle page shows each player's kart with the driver on it inside the box, and
 the drift page shows the karts at the screen's edges; those pictures are karts, not standing drivers, so they don't
-line up with the character and team pages. Also open: in battle and team VS, CPUs can keep players 5–8's characters
-(two Toads on Check Teams and in the race): `eight_view_cpu_picks.cpp` re-picks clashing CPUs only in VS without teams.
+line up with the character and team pages. Fixed Dec 5, 2026: in battle and team VS, CPUs could keep players 5–8's
+characters (two Toads on Check Teams and in the race), because `eight_view_cpu_picks.cpp` re-picked clashing CPUs only
+in VS without teams. It now runs in VS, team VS and battle ([26](26-cpu-character-picks.md)).
 
 **Minimap on pause / at the start.** The battle map (`map_4`) has `race_null` directly under its root like the
 race map (pane dump under `MKW_EIGHT_VIEW_HUDLOG`: root scale 1.30, `race_null` 220×220 with a hidden `coin`
@@ -103,6 +105,42 @@ same spot.
 **Button layout (open).** Nothing in the controller code (`pad.cpp`, the F10 mapping, Steam Input) checks race vs
 battle. Players 5–8 do get the shared drift page in battle (see the correction above), so the drift type is not the
 cause either. Still waiting for the user to say which change they mean.
+
+## Parity gaps for players 5–8 (audit, Dec 5, 2026)
+
+What players 5–8 get differently from players 1–4 in Balloon Battle and Coin Runners, 6 and 8 screens. Read-only
+in race code: each row gives the cause and the fix to make, in terms of the race screen table
+([38](38-race-screen-table.md): flags `kEvHud`, `kEvLocalAtBuild`, …, fields `bank`, `racer`, `padSlot`).
+Addresses are USA (the decompiled shards) with PAL in brackets.
+
+**Runs** (build of Dec 5 14:09, copied to `BattleAudit`; `MKW_EIGHT_VIEW=1`, pads on and CPU-driven, Delfino Pier):
+
+| Run | Setup | Result |
+|---|---|---|
+| R1 | headless, Balloon, 8 screens, `MKW_BOOT_SECTION=2B`, **no** `MKW_TEST_END_RACE` (natural time-up) | unmapped read `0x524D434D` at time-up (gap 1) |
+| R2 | headless, Balloon, plain 4-player battle (8-view off), section `0x2B`, natural time-up | battle ends, **no** unmapped read |
+| B8 / B6 / C8 | windowed, section `0x2B`, 8 / 6 screens Balloon, 8 screens Coin Runners, `MKW_TEST_END_RACE=75`, a screenshot every 4 s | battle HUD on all screens; the same unmapped read at the end of each; results and "Next Battle" follow |
+| b8 / b6 / c8 | as above without `MKW_BOOT_SECTION` | the boot races battle in **section `0x20` (1-player VS)**: VS HUD (place, LAP 1/3), no battle end (gap 3) |
+| menu | 6 players through the menus (`battle_drive.ps1`, virtual pads), twice | stopped on the battle vehicle page both times: only player 1's vehicle pick registered. The menu-pages session's drives pass that page every time: the script's one press per player can land during the page's slide-in and is lost (fixed: two presses). The big red balloon and coin on that page are the game's own battle backdrop |
+
+**Same as players 1–4 (seen in the screenshots):** team-coloured balloons on every kart and screen; the balloon/coin
+count at each cell's bottom outer corner in team colours; item windows and roulette; name tags; Blooper ink on screens
+5–8; the shared timer and team score; coin piles over the karts; the results rows (players 5–8 get the
+player highlight, yellow names, on their team colour; CPUs plain); "The red team wins!" and "Next Battle".
+
+| # | Gap | Cause | Fix (table terms) |
+|---|---|---|---|
+| 1 | **Done (Dec 5, build #7):** `Kart_PlaceAtBattleEndPoint_8058473c` and a scoped `KMP_GetHolderMSPT_80518b2c` hook (`screens.part.h`) put racers 5–8 300 units beside the end point of the player above (`MSPT[racer-4]`). Checked by the user in real play through the menus to the time limit, three battles (MergePlay `base_1796503909_pid4632`: "battle end: racer N placed beside player M's end point", no unmapped read). Was: **Unmapped read at the end of every 8-view battle raced in section `0x2B`** (the section the menus use: battle sections `0x28`–`0x2B` go by the menu's local count, which is 4 with 5–8 players). Balloon and Coin, 6 and 8 screens, natural time-up and the test switch alike. Not in a plain 4-player `0x2B` battle, not in the `0x20` test boot. The runtime commits a zero-filled block and the game goes on to the results, so it is a wrong read, not a crash in these runs | At time-up `Kart::Sub` `0x80591BE8` [`0x8059840C`] puts each **local** kart on its end-of-battle point: `0x8057DF18` [`0x8058473C`] calls `KMP::Manager::GetHolder<MSPT>(index)` `0x805146B8` [`0x80518B2C`], which returns **0 when the index is ≥ the arena's MSPT count**. The arena has points for 4 local players; racers 5–8 are local from the build (pads), so their index (4–7) has none, and the next read is `Read32(0)` = `0x524D4345` ("RMCE", the disc id at address 0), then a float read at that + 8 = `0x524D434D`. The dump shows `r4 = 4` (racer 5). [13](13-race-state-inventory.md) and [20](20-local-parity.md) list `0x8057DF18` as "safe" from the VS route; battle's end placement is the exception | Hook `0x8058473C` (PAL): for a racer with `kEvLocalAtBuild` whose MSPT point doesn't exist, skip the call (its kart stays where the time ran out, as a CPU's does). For full parity instead: give it the point of the player above it (`MSPT[bank]`) with a sideways offset so the two karts don't overlap. The current `MKW_BOOT_SECTION=2B` "unmapped touch" note in `Pre-Playtest-Check.ps1` is this bug, not a test-only mismatch |
+| 2 | **Coin Runners: screens 5, 6 and 8 show other players' coin stacks; screen 7 shows none; no screen 5–8 shows its own.** Screen 6 had a stack floating in the sky, and screen 8 had a coin beside a kart that held 0 coins | The coin manager is built for 4 screens (`detail_culling.part.h:968-993`), so only screens 0–3 get a per-screen coin-stack object (`0x808841F0` into `+8104[s]`). Those objects carry the ModelDirector default flags `0x00B00000` (bits 20, 21, 23 = screens 4, 5, 7), the same collision the POW block and the Blooper had (`items.part.h:6-36, 127-185`), so they are drawn on screens 5, 6 and 8 from the wrong camera | As for POW/Blooper: (a) in `ModelDirector::UpdateVisibility` hide the four game stacks on screens ≥ 4 (side table of their ModelDirectors); (b) build four more `0x808841F0` objects in a holder, one per screen with `kEvHud` and `bank >= 0`, indexed by `bank`, updated with their screen folded (`screen - 4`) and shown only on their own screen. Until (b), (a) alone removes the wrong stacks |
+| 3 | **The battle test boots and the B6/B8 pre-playtest cases don't test battle's HUD or its end.** Without `MKW_BOOT_SECTION` the boot races battle in the 1-player VS section `0x20`: VS HUD (place, LAP 1/3), VS end. `Launcher/Pre-Playtest-Check.ps1` B6/B8 and doc 38 §4's battle line run that way | `boot_race.cpp` `BootSection()` defaults to `kSectionP1Vs` for battle too | Force `MKW_BOOT_SECTION=2B` in B6/B8 (and doc 38's B6TV/B8), and expect gap 1's read as a known failure until it is fixed. Not race code: left to the conductor |
+| 4 | Screen 6 of a 6-screen battle showed **black horizontal stripes** in the one screenshot taken at time-up (timer 00:00.000). In the 8-screen run a thin black bar showed at the edge of screen 8. Seen once each; not reproduced | Unknown. Candidates: the per-cell wipe redraw for spectator screens (`wipe.part.h:419-440`), or gap 1's zero read moving racer 6's kart and camera to the origin for a frame | First check whether it goes away with gap 1's fix; if not, a `MKW_EIGHT_VIEW_HUDLOG` run around time-up |
+| 5 | Win/lose jingle after the battle uses players 1–4's teams only | Result music, battle/team case `0x8070A7DC` [`0x80712280`] reads `hudPlayerIds[0..3]` (section C above). Wrong only when players 1–4 are all on the losing side | Hook `0x80712280`: count the teams of every screen with `kEvHud` (`racer` field), not just hud ids 0–3 |
+| 6 | The AI counts players 5–8 as CPUs when it balances each team | `AiHolder_getRealPlayerCountPerTeam` `0x8072C284` [`0x807398AC`] loops the AI's 4-slot local table (section D). Minor: it tunes how hard the CPUs on each team drive | Hook `0x807398AC`: add racers with `kEvLocalAtBuild` to their team's count |
+| 7 | Players 5–8 can't end the battle by idling | Balloon-battle idle check `0x805348BC` [`0x80539404`] asks only controller channels 0–3 (section D) | None needed (the game's own rule for pads it doesn't own); listed for completeness |
+| 8 | TV screen (5 or 7 players) gets an item warning for its CPU | `ItemWarningMgr_Init` count = all screens (`audio_2d.part.h:77-83`); doc 38 X1 | Doc 38 step 3: warning count = last screen with `kEvPlayerAudio` + 1 |
+
+Not checked (needs ears or a longer run): Lakitu on screens 5–8 (no respawn was caught on them); item sounds and warnings on screens 5–8 by ear; POW and Lightning in
+battle (none came up in the runs); whether players 5–8's end-of-battle pose (gap 1's fix) looks right.
 
 ## Summary
 
@@ -236,11 +274,10 @@ select (`MultiTeamSelect`, its `OnButtonClick` `0x80856EFC` → page 116) → ba
 `BattleStageSelect::LoadNextPage` `0x808528C8` [`0x8083CFE8`] (`SetBattleArenas`, then `ChangeSectionById`). Log
 the page ids in one menu run to confirm the order.
 
-- The players 5–8 picks round ([15](15-player-picks.md)) **skips battle**: they would race CPU characters.
-  Battle needs the round with `BattleKartSelect` (its own inline per-player arrays, `GetLocalPlayerCount`
-  `0x8085235C`) in place of `MultiKartSelect`.
-- **Team pick for 5–8:** a bank-1 `MultiTeamSelect` round (`TeamSelect_4` layout, `SectionParams +372` is
-  banked already). Until then, the game's balance assigns them.
+- ~~The players 5–8 picks round skips battle~~ (plan of Dec 1). Done instead without a round: players 5–8 pick on
+  the shared character, team, vehicle and drift pages, as in VS ([15](15-player-picks.md); the vehicle and drift
+  pages are the multiplayer ones, 129 and 130, see the correction above).
+- ~~Team pick for 5–8: a bank-1 `MultiTeamSelect` round~~. Done on the shared team page (Part 4b, above).
 - Cursor and button colours in `CtrlMenuBattleStageSelectCupSub::OnUpdate` `0x8083D41C` are players 1–4
   only, like the VS cup select (note 11).
 
@@ -274,7 +311,8 @@ local).
 3. ~~**Results remap breaks team colours** for racers 5–8~~ (also hit team VS). Fixed in code (Dec 1, 2026), not yet built or playtested.
 4. **Battle HUD:** no name-balloon count hook for `BattleMultiHUD`; `BattleAddPoint` drawn as a shared control;
    no placement for the point controls.
-5. **Players 5–8 have no battle picks round and no team pick** (CPU characters and CPU-balanced teams).
+5. ~~Players 5–8 have no battle picks round and no team pick~~: done on the shared pages (Dec 3; one picks store,
+   Dec 5).
 
 ## Likely hook points
 
@@ -311,8 +349,7 @@ local).
    "next battle".
 3. **Coin Runners:** cap the coin manager to 4 screens and the two count tables; check what the per-screen 2D coin
    object shows and whether screens 5–8 need a holder.
-4. **Teams for 5–8:** write their teams at `InitRace` (env pick first, e.g. `MKW_EIGHT_VIEW_TEAMS=RBRB`), then the
-   bank-1 `MultiTeamSelect` round.
-5. **Battle picks round** (`BattleKartSelect` in bank 1).
+4. ~~Teams for 5–8~~: done on the shared team page.
+5. ~~Battle picks round~~: done on the shared pages, no round.
 6. **3×2 / TV:** check arena `CAME` shots; battle TV director.
 7. Polish: result music for 8, AI per-team count, item-frame colours.

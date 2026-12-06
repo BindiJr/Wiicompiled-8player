@@ -230,6 +230,48 @@ extern "C" bool PAD_HLE_TestPadsUnplug() {
 
 extern "C" bool PAD_HLE_TestPadsActive() { return std::getenv("MKW_TEST_PADS") != nullptr; }
 
+// Solo testing (F10 "8 players" > "Solo testing", Config.toml [eight_player] solo_testing; MKW_SOLO_TESTING
+// =1/0 wins for a run): one person tests the multiplayer menus and races. Ports 2-4 and players 5-8's
+// slots read as connected controllers that press nothing, except what the menus press for them
+// (PAD_HLE_SoloPress: the connect screen's joins, each select page's pick once player 1 has picked,
+// eight_view_menu.cpp); in races the CPU drives players 2-8 (boot_race.cpp, eight_view_mode.cpp). Port 1
+// stays the real controller. Off while MKW_TEST_PADS scripts every pad.
+bool EightPlayerSettingSoloTesting(); // split_screen_experiment.cpp
+extern "C" bool PAD_HLE_SoloTesting() {
+    if (PAD_HLE_TestPadsActive()) {
+        return false;
+    }
+    static const int s_env = [] {
+        const char* v = std::getenv("MKW_SOLO_TESTING");
+        return v == nullptr || *v == 0 ? -1 : (std::strcmp(v, "0") == 0 ? 0 : 1);
+    }();
+    return s_env >= 0 ? s_env == 1 : EightPlayerSettingSoloTesting();
+}
+// Solo testing's own player (MKW_SOLO_PLAYER=5..8, else 1): in races the real controller (port 1) drives
+// that player's kart and the CPU drives player 1's, so one person can race as a player 5-8 (user, Dec 5,
+// 2026: to win a cup as a bottom-screen player). The menus stay on port 1.
+extern "C" int32_t PAD_HLE_SoloPlayer() {
+    static const int32_t s_player = [] {
+        const char* v = std::getenv("MKW_SOLO_PLAYER");
+        const int n = v != nullptr ? std::atoi(v) : 1;
+        return n >= 5 && n <= 8 ? n : 1;
+    }();
+    return PAD_HLE_SoloTesting() ? s_player : 1;
+}
+bool EightViewRaceActive(); // eight_view_mode.cpp
+namespace {
+std::array<std::atomic<uint16_t>, PAD_MAX_CONTROLLERS> g_soloButtons{};
+std::array<std::atomic<uint32_t>, PAD_MAX_CONTROLLERS> g_soloReads{};
+} // namespace
+// Solo testing: player slot `slot` (1-7: ports 2-4, then players 5-8) holds `buttons` for `reads` pad reads.
+extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads) {
+    if (slot == 0 || slot >= PAD_MAX_CONTROLLERS) {
+        return;
+    }
+    g_soloButtons[slot].store(buttons, std::memory_order_relaxed);
+    g_soloReads[slot].store(reads, std::memory_order_relaxed);
+}
+
 extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 {
     if (statusPtr == 0) {
@@ -306,6 +348,23 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
             statuses[i] = {};
             statuses[i].err = TestPadUnplugged(i) ? PAD_ERR_NO_CONTROLLER : PAD_ERR_NONE;
             statuses[i].button = TestPadUnplugged(i) ? 0 : TestPadButtons(i);
+        }
+    }
+    if (PAD_HLE_SoloTesting()) {
+        const uint32_t own = static_cast<uint32_t>(PAD_HLE_SoloPlayer() - 1);
+        const bool racing = own >= PAD_CHANMAX && EightViewRaceActive();
+        for (uint32_t i = 1; i < PAD_MAX_CONTROLLERS; ++i) {
+            if (racing && i == own) {
+                statuses[i] = statuses[0]; // the real controller drives the solo player's kart
+                continue;
+            }
+            statuses[i] = {};
+            statuses[i].err = PAD_ERR_NONE;
+            const uint32_t left = g_soloReads[i].load(std::memory_order_relaxed);
+            if (left > 0) {
+                g_soloReads[i].store(left - 1, std::memory_order_relaxed);
+                statuses[i].button = g_soloButtons[i].load(std::memory_order_relaxed);
+            }
         }
     }
     g_port1Status = statuses[0]; // for MKW_EXTRA_PADS_FROM_PORT1

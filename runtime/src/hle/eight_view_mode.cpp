@@ -9,6 +9,7 @@
 
 #include "abi_bridge.h"
 #include "eight_view_pads.h"
+#include "eight_view_race_table.h"
 #include "eight_view_tv_board.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -147,7 +148,8 @@ uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return mkw::RaceScenar
 // settings.modeFlags bit 0x2: teams (team VS, every battle). RacedataScenario::AreTeamsEnabled (USA
 // 0x8052C3C4). With teams the game colours results rows, HUD, balloons and minimap by team.
 // Offline battle (gameMode 3, Balloon Battle and Coin Runners) gets the 8-player screens with the
-// [eight_player] battle setting or MKW_EIGHT_VIEW_BATTLE=1 (off by default until the team menu is done).
+// [eight_player] battle setting (on by default since the team menu is done, Dec 5 2026); battle = false
+// or MKW_EIGHT_VIEW_BATTLE=0 turns it off.
 // docs/8-player/24-battle-mode.md.
 constexpr uint32_t kGameModeBattle = 3;
 bool BattleSwitch() {
@@ -185,6 +187,7 @@ bool IsSpectated(uint32_t player) {
 // The rest of the 8-player mode, split by topic on Dec 3, 2026 (docs/8-player/README.md, "Code layout").
 // The parts are compiled here, in this order, as one translation unit: they share this file's state
 // and helpers, and later parts use what earlier ones define.
+#include "eight_view/race_table.part.h"
 #include "eight_view/screens.part.h"
 #include "eight_view/detail_culling.part.h"
 #include "eight_view/hud.part.h"

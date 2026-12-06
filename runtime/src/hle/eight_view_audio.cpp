@@ -37,6 +37,7 @@
 
 uint32_t EightViewScreenCount(); // eight_view_mode.cpp: 6 or 8 in a 6/8-screen race, else 0
 bool EightViewIsPlayerScreen(uint32_t screen); // eight_view_mode.cpp: not a TV screen, within the count
+#include "eight_view_race_table.h"
 float EightViewColumnPan(uint32_t screen); // eight_view_mode.cpp: the screen's pan by grid column
 
 namespace {
@@ -391,7 +392,7 @@ extern "C" void RaceMgr_UpdateLocalPlayerParams_80711514(CpuContext* ctx) {
         if (!EightViewIsPlayerScreen(screen)) {
             continue;
         }
-        const auto racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen));
+        const auto racer = static_cast<int8_t>(EightViewRacerOnScreen(screen)); // the race screen table
         if (racer < 0 || racer >= 12) {
             continue;
         }
@@ -460,7 +461,7 @@ extern "C" void RaceRsarPlayer_RequestItemSound_80715648(CpuContext* ctx) {
         Memory::Read32(racedata + 0xB74) == 1 || !IsRam(players)) {
         return;
     }
-    const auto racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen));
+    const auto racer = static_cast<int8_t>(EightViewRacerOnScreen(screen)); // the race screen table
     const uint32_t info = racer >= 0 && racer < 12 ? Memory::Read32(players + static_cast<uint32_t>(racer) * 4) : 0;
     if (!IsRam(info) || (Memory::Read32(info + 0x38) & 2u) != 0) {
         return;

@@ -63,7 +63,7 @@ They apply from the next race. Each one's environment variable, when set, wins o
 | Setting | Default | Variable | What it does |
 | --- | --- | --- | --- |
 | `six_screen` | on | `MKW_EIGHT_VIEW_SIX` | 5-6 players race on a 3x2 grid; with 5 the spare screen is a TV view |
-| `battle` | off | `MKW_EIGHT_VIEW_BATTLE` | Balloon Battle and Coin Runners for 5-8 players (team menu still being finished) |
+| `battle` | on | `MKW_EIGHT_VIEW_BATTLE` | Balloon Battle and Coin Runners for 5-8 players (on by default since Dec 5; `0` turns it off) |
 | `spectator_screens` | off | `MKW_EIGHT_VIEW` | 2-4 player VS races get extra screens following CPUs (not needed for a 5-8 Players pick) |
 | `spectator_pads` | off | `MKW_EIGHT_VIEW_PADS` | pads 5-8 drive those racers (on by itself after a 5-8 Players pick) |
 

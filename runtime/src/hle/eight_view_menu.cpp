@@ -11,6 +11,7 @@
 #include "abi_bridge.h"
 #include "eight_view_pads.h"
 #include "eight_view_layout.h"
+#include "eight_view_picks.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -39,6 +40,8 @@ extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads);        // in
 extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp (saved, as F10)
 extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);              // input/pad.cpp
 extern "C" bool PAD_HLE_TestPadsActive(); // input/pad.cpp: MKW_TEST_PADS virtual controllers
+extern "C" bool PAD_HLE_SoloTesting();     // input/pad.cpp: F10's solo testing (CPUs play players 2-8)
+extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
 // The controller index on port 0-3: with MKW_TEST_PADS, virtual pad 1-4 is port 1-4's.
 inline int32_t PortPadIndex(uint32_t port) {
     return PAD_HLE_TestPadsActive() ? static_cast<int32_t>(port) : PADGetIndexForPort(port);
@@ -93,6 +96,7 @@ struct ConnectScreen {
     uint32_t prompted = 0xFFFFFFFFu; // the player 5-8 the instruction line last asked for
     std::array<bool, 4> claimed{};   // a controller pressed A for this player 5-8 (joins this update)
     std::array<uint32_t, 4> portHeld{};  // updates a port stays reserved for a controller just moved there
+    uint32_t joinNotes = 0;              // join sounds on this page so far (the next one's note step)
     // PadControl::Load arguments of the game's own boxes (dir, control file, then 3 flags).
     bool loadSeen = false;
     uint32_t loadDir = 0, loadCtrl = 0, loadFlag8 = 0, loadFlag9 = 0, loadFlag10 = 0;
@@ -108,6 +112,41 @@ bool g_buildingConnect = false;
 uint32_t ExtraPlayers() {
     const uint32_t players = EightViewMenuPlayers();
     return players > 4 && players <= 8 ? players - 4 : 0;
+}
+
+// The notes of the join sound (connect screen) and the pick sound (select pages) in a 5-8 player game,
+// by the order of joining / picking (step 0 = the first): semitones from the game's own player 1 note.
+// Which pattern, for choosing by ear, is the test switch MKW_EIGHT_VIEW_NOTES (Dec 5, 2026: the straight
+// scale climbed too high; up-then-down sounded sad, as it ends falling). Original patterns that end
+// rising on the home note, within an octave: "fanfare" (default) do mi so mi so do' so do'; "hop" so,
+// do re mi so mi so do'. Also: "updown" do re mi fa so fa mi re; "arch" do mi so do' so mi re do; "low"
+// the scale from a fifth below, so la ti do re mi fa so; "scale" do re mi fa so la ti do'.
+struct NotePattern {
+    const char* name;
+    std::array<int16_t, 8> steps;
+};
+const NotePattern& MenuNotePattern() {
+    static const NotePattern kPatterns[] = {
+        {"fanfare", {0, 4, 7, 4, 7, 12, 7, 12}},
+        {"hop", {-5, 0, 2, 4, 7, 4, 7, 12}},
+        {"updown", {0, 2, 4, 5, 7, 5, 4, 2}},
+        {"arch", {0, 4, 7, 12, 7, 4, 2, 0}},
+        {"low", {-5, -3, -1, 0, 2, 4, 5, 7}},
+        {"scale", {0, 2, 4, 5, 7, 9, 11, 12}},
+    };
+    static const NotePattern* s_pattern = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_NOTES");
+        for (const NotePattern& p : kPatterns) {
+            if (v != nullptr && std::strcmp(v, p.name) == 0) {
+                return &p;
+            }
+        }
+        return &kPatterns[0];
+    }();
+    return *s_pattern;
+}
+int16_t MenuNote(uint32_t step) {
+    return MenuNotePattern().steps[std::min<uint32_t>(step, 7u)];
 }
 
 
@@ -169,6 +208,7 @@ void PlaceGrid(uint32_t page) {
 #include "eight_view/menu_box_colours.part.h"
 #include "eight_view/menu_texts_bmg.part.h"
 #include "eight_view/menu_connect.part.h"
+#include "eight_view/menu_extra_players.part.h"
 #include "eight_view/menu_character_select.part.h"
 #include "eight_view/menu_models.part.h"
 #include "eight_view/menu_kart_select.part.h"

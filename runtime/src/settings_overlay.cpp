@@ -1514,9 +1514,14 @@ void DrawEightPlayerSettings() {
         "chase cameras on the spare screens.",
         "MKW_EIGHT_VIEW_SIX");
     row("Battle for 5-8 players", RuntimeConfigFile::EightPlayerBattle(), &RuntimeConfigFile::SetEightPlayerBattle,
-        "Balloon Battle and Coin Runners get the 8-player screens. The team menu for players 5-8 is still "
-        "being finished.",
+        "Balloon Battle and Coin Runners get the 8-player screens (on by default). Off: battle with 5-8 "
+        "players falls back to the game's 4-screen battle.",
         "MKW_EIGHT_VIEW_BATTLE");
+    row("Solo testing: CPUs play players 2-8", RuntimeConfigFile::EightPlayerSoloTesting(),
+        &RuntimeConfigFile::SetEightPlayerSoloTesting,
+        "For testing the 8-player menus and races alone: players 2-8 join on their own, pick as soon as "
+        "player 1 has picked on a page, and the CPU drives them in races (they stay players). Applies at once.",
+        "MKW_SOLO_TESTING");
     ImGui::Separator();
     row("Spectator screens in 2-4 player races", RuntimeConfigFile::EightPlayerSpectatorScreens(),
         &RuntimeConfigFile::SetEightPlayerSpectatorScreens,

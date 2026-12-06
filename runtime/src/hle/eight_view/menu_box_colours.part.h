@@ -89,7 +89,10 @@ void LearnColourMap(uint32_t one, uint32_t two) {
 
 // Gives a box (connect box or reconnect window) player 5+slot's colour. ownShade: keep the box's
 // own shade of the colour (a connect box, loaded in a player 1-4 colour); else player 1's colour
-// is the base (the reconnect window, which is white).
+// is the base (the reconnect window, which is white), scaled by how bright the window has each spot
+// now: the game draws a missing pad's window darker and lights it once the pad is back, and writing
+// the full colour every draw showed player 5-8's window lit while their pad was still gone (user
+// playtest, Dec 5, 2026).
 void RecolourBox(uint32_t box, int slot, bool ownShade) {
     std::vector<uint32_t> panes;
     EightViewCollectPanes(Memory::Read32(box + kCtrlRootPane), panes);
@@ -102,10 +105,22 @@ void RecolourBox(uint32_t box, int slot, bool ownShade) {
             continue;
         }
         float rgb[3];
+        float bright = 1.0f;
+        if (!ownShade) {
+            // The white window's spot now: 255 lit, less while dimmed.
+            int now = 0;
+            for (uint32_t k = 0; k < 3; ++k) {
+                now = std::max(now, ReadComponent(addr, spot.kind, k));
+            }
+            bright = static_cast<float>(now) / 255.0f;
+        }
         for (uint32_t k = 0; k < 3; ++k) {
             rgb[k] = static_cast<float>(ownShade ? ReadComponent(addr, spot.kind, k) : spot.rgb[k]);
         }
         EightViewRetint(rgb[0], rgb[1], rgb[2], slot);
+        for (uint32_t k = 0; k < 3; ++k) {
+            rgb[k] *= bright;
+        }
         for (uint32_t k = 0; k < 3; ++k) {
             WriteComponent(addr, spot.kind, k, static_cast<int>(rgb[k] + 0.5f));
         }

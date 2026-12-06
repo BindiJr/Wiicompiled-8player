@@ -6,7 +6,7 @@
 // even. KartSelect (USA 0x8082A584) then gives each CPU-type racer from the count on a random vehicle
 // of its character's weight class (karts / bikes as the VS settings allow).
 //
-// In the 5-8 Players modes the menus run with a count of 4, so the CPUs are picked for racers 4..11
+// In the 5-8 Players modes (VS, team VS and battle) the menus run with a count of 4, so the CPUs are picked for racers 4..11
 // avoiding players 1-4's characters only. Players 5-N's picks are then written over racers 4..N-1
 // (eight_view_picks.cpp), and the CPUs left in racers N..11 may have their characters.
 //
@@ -33,84 +33,105 @@ uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Pla
 
 namespace eight_view_cpu_picks {
 
-const uint32_t kSectionMgrPtr = MKW_GADDR(809C1E38);
-constexpr uint32_t kSectionParams = 0x98;
-constexpr uint32_t kSpCount = 292;
-
-// Racedata's menu scenario: 12 racers of 240 bytes from +0xC18 (vehicle +8, character +12, type +16).
-constexpr uint32_t kMenuPlayers = 0xC18;
-constexpr uint32_t kPlayerSize = 240;
-constexpr uint32_t kRacers = 12;
-constexpr uint32_t kPlayerVehicle = 8;
-constexpr uint32_t kPlayerCharacter = 12;
-constexpr uint32_t kPlayerType = 16;
-constexpr uint32_t kTypeCpu = 1;
-constexpr uint32_t kMenuGameMode = 0xC10 + 0xB48 + 0x8;
-constexpr uint32_t kMenuModeFlags = 0xC10 + 0xB48 + 0x28;
-constexpr uint32_t kGameModeVs = 1;
-
-bool IsGuestPointer(uint32_t p) {
-    return mkw::IsGuestPointer(p); // MEM1, MEM2 (mkw/guest_types.h)
-}
-
-uint32_t Character(uint32_t racedata, uint32_t racer) {
-    return Memory::Read32(racedata + kMenuPlayers + racer * kPlayerSize + kPlayerCharacter);
-}
-
-// The first CPU racer (players..11) with a character one of racers 0..players-1 has, or kRacers.
-uint32_t FirstClash(uint32_t racedata, uint32_t players) {
-    for (uint32_t cpu = players; cpu < kRacers; ++cpu) {
-        if (Memory::Read32(racedata + kMenuPlayers + cpu * kPlayerSize + kPlayerType) != kTypeCpu) {
+// The first CPU racer (players..11) with a character one of racers 0..players-1 has, or kRacerCount.
+uint32_t FirstClash(const mkw::RaceScenario& menu, uint32_t players) {
+    for (uint32_t cpu = players; cpu < mkw::kRacerCount; ++cpu) {
+        if (!menu.Player(cpu).IsCpu()) {
             continue;
         }
         for (uint32_t p = 0; p < players; ++p) {
-            if (Character(racedata, cpu) == Character(racedata, p)) {
+            if (menu.Player(cpu).CharacterId().Get() == menu.Player(p).CharacterId().Get()) {
                 return cpu;
             }
         }
     }
-    return kRacers;
+    return mkw::kRacerCount;
 }
 
-void LogRacers(uint32_t racedata, const char* when) {
+void LogRacers(const mkw::RaceScenario& menu, const char* when) {
     char line[160];
     int at = 0;
-    for (uint32_t r = 0; r < kRacers && at < static_cast<int>(sizeof(line)) - 12; ++r) {
-        const uint32_t entry = racedata + kMenuPlayers + r * kPlayerSize;
-        at += std::snprintf(line + at, sizeof(line) - at, " %u/%u", Memory::Read32(entry + kPlayerCharacter),
-                            Memory::Read32(entry + kPlayerVehicle));
+    for (uint32_t r = 0; r < mkw::kRacerCount && at < static_cast<int>(sizeof(line)) - 12; ++r) {
+        at += std::snprintf(line + at, sizeof(line) - at, " %u/%u", menu.Player(r).CharacterId().Get(),
+                            menu.Player(r).KartId().Get());
     }
     RT_LOGF("eight-view", "cpu picks: %s (racers 1-12 character/vehicle):%s%c", when, line, 10);
 }
 
+// Battle allows only karts 0-2 and bikes 18-20 (MultiKartSelect::FillPossibleKarts, USA 0x8082D520). Run
+// here, outside the vehicle page, the CPUs' vehicle picker gave battle CPUs race vehicles (10, 17, 14 in a
+// battle menu run, Dec 5, 2026); the game's own run of it from the vehicle page gives battle ones. So in
+// battle a CPU's vehicle outside that set becomes the battle kart (or bike) of its character's weight class.
+int32_t CallWeight(CpuContext* ctx, uint32_t fn, uint32_t id) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = id;
+    ctx->gpr[12] = fn;
+    ctx->ctr = fn;
+    InvokeIndirectCpu(fn, ctx);
+    const int32_t r = static_cast<int32_t>(ctx->gpr[3]);
+    *ctx = saved;
+    return r;
+}
+
+void KeepBattleVehicles(CpuContext* ctx, const mkw::RaceScenario& menu, uint32_t players) {
+    for (uint32_t r = players; r < mkw::kRacerCount; ++r) {
+        const mkw::ScenarioPlayer racer = menu.Player(r);
+        const uint32_t vehicle = racer.KartId().Get();
+        if (!racer.IsCpu() || vehicle <= 2 || (vehicle >= 18 && vehicle <= 20)) {
+            continue;
+        }
+        const int32_t weight = CallWeight(ctx, MKW_GADDR(8081CD3C), racer.CharacterId().Get()); // GetCharacterWeightClass
+        const uint32_t first = vehicle >= 18 ? 18u : 0u; // a bike stays a bike
+        for (uint32_t k = first; k < first + 3; ++k) {
+            if (CallWeight(ctx, MKW_GADDR(8081CB70), k) == weight) { // GetKartWeightClass
+                RT_LOGF("eight-view", "cpu picks: racer %u's vehicle %u -> %u (battle)%c", r + 1, vehicle, k, 10);
+                racer.KartId().Set(k);
+                break;
+            }
+        }
+    }
+}
+
 void AfterExtraPicks(uint32_t racedata) {
     const uint32_t players = EightViewMenuPlayers();
-    const uint32_t mgr = Memory::Read32(kSectionMgrPtr);
-    if (players < 5 || players > 8 || !IsGuestPointer(racedata) || !IsGuestPointer(mgr) ||
-        Memory::Read32(racedata + kMenuGameMode) != kGameModeVs || (Memory::Read32(racedata + kMenuModeFlags) & 0x2u) != 0) {
+    const mkw::RaceScenario menu = mkw::Racedata(racedata).Menu();
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    if (players < 5 || players > 8 || !menu.Valid() || !params.Valid()) {
         return;
     }
-    const uint32_t params = Memory::Read32(mgr + kSectionParams);
-    if (!IsGuestPointer(params) || Memory::Read32(params + kSpCount) != 4) {
+    // VS (team VS too) and offline battle: the modes with players 5-8 on the select pages. Both pickers
+    // are the ones the game runs in all of them (from CharacterSelect and MultiKartSelect), so they pick
+    // as they would for that mode; teams are given later (MultiTeamSelect::AssignCPUTeams).
+    const uint32_t gameMode = menu.Settings().GameMode().Get();
+    if (gameMode != mkw::Settings::kGameModeVs && gameMode != mkw::Settings::kGameModeBattle) {
         return;
     }
-    const uint32_t clash = FirstClash(racedata, players);
-    if (clash == kRacers) {
+    if (params.MenuPlayerCount().Get() != 4) {
         return;
     }
-    LogRacers(racedata, "CPU has a player's character");
+    if (FirstClash(menu, players) == mkw::kRacerCount) {
+        if (std::getenv("MKW_TEST_PADS") != nullptr) {
+            LogRacers(menu, "no CPU has a player's character"); // (test: the check ran in this mode)
+        }
+        return;
+    }
+    LogRacers(menu, "CPU has a player's character");
     CpuContext* ctx = TryGetCpuContext();
     if (ctx == nullptr) {
         return;
     }
-    const CpuContext saved = *ctx;
-    Memory::Write32(params + kSpCount, players);
-    MKW_GUEST_FUNC(8083EC28)(ctx); // CharacterSelect: the CPUs' characters (USA 0x808241C8)
-    *ctx = saved;
-    MKW_GUEST_FUNC(8084745C)(ctx); // KartSelect: the CPUs' vehicles (USA 0x8082A584)
-    *ctx = saved;
-    Memory::Write32(params + kSpCount, 4);
-    LogRacers(racedata, "picked again with the player count");
+    {
+        const mkw::ScopedGuestWrite<uint32_t> count(params.MenuPlayerCount(), players);
+        const CpuContext saved = *ctx;
+        MKW_GUEST_FUNC(8083EC28)(ctx); // CharacterSelect: the CPUs' characters (USA 0x808241C8)
+        *ctx = saved;
+        MKW_GUEST_FUNC(8084745C)(ctx); // KartSelect: the CPUs' vehicles (USA 0x8082A584)
+        *ctx = saved;
+    }
+    if (gameMode == mkw::Settings::kGameModeBattle) {
+        KeepBattleVehicles(ctx, menu, players);
+    }
+    LogRacers(menu, "picked again with the player count");
 }
 } // namespace eight_view_cpu_picks
 

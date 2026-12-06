@@ -348,15 +348,64 @@ public:
 
     // u32 menu local player count (GetLocalPlayerCount USA 0x8083B9B0), 4 in a 5-8 player game.
     GuestRef<uint32_t> MenuPlayerCount() const noexcept { return Field<uint32_t>(292); }
+    // u32 character of menu player p < 4 (CharacterSelect::OnButtonDriverClick USA 0x80823548).
+    GuestRef<uint32_t> Character(uint32_t player) const noexcept { return Field<uint32_t>(300 + player * 4); }
+    // u32 vehicle of menu player p < 4 (MultiKartSelect::OnUpDownClick USA 0x8082D228).
+    GuestRef<uint32_t> Vehicle(uint32_t player) const noexcept { return Field<uint32_t>(316 + player * 4); }
+    // u32 drift of menu player p < 4 (MultiDriftSelect::OnButtonClick USA 0x80855CE4): 2 for the first
+    // button, 1 for the second.
+    static constexpr uint32_t kDriftFirstButton = 2, kDriftSecondButton = 1;
+    GuestRef<uint32_t> Drift(uint32_t player) const noexcept { return Field<uint32_t>(356 + player * 4); }
     // u32 team of menu player p < 4 (MultiTeamSelect::OnButtonClick USA 0x80856EFC writes it with the
     // menu racer's Team(): 0 the blue button, 1 the red one).
     GuestRef<uint32_t> Team(uint32_t player) const noexcept { return Field<uint32_t>(372 + player * 4); }
 
     static SectionParams Get() {
-        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
+        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38)); // (SectionMgr::Get().Params(), below)
         return SectionParams(IsGuestPointer(mgr) ? Memory::Read32(mgr + 0x98) : 0);
     }
 };
+
+// ---------------------------------------------------------------------------------------------
+// SectionMgr (global at PAL 0x809C1E38) and its current Section (the menus' pages)
+// ---------------------------------------------------------------------------------------------
+
+// A menu section: +8 + id * 4 its page of that id (or 0), +852 the page stack, +892 its depth
+// (eight_view_menu.cpp, eight_view_pads.cpp TopPage).
+class Section : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    uint32_t Page(uint32_t id) const { return PointerAt(8 + id * 4); }
+    // The page on top of the stack, or 0.
+    uint32_t TopPage() const {
+        const uint32_t depth = Valid() ? Memory::Read32(Address() + 892) : 0;
+        return depth >= 1 && depth <= 10 ? PointerAt(852 + (depth - 1) * 4) : 0;
+    }
+};
+
+class SectionMgr : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static uint32_t InstanceAddress() { return MKW_GADDR(809C1E38); }
+    static SectionMgr Get() { return FromGlobalPointer<SectionMgr>(InstanceAddress()); }
+
+    mkw::Section Section() const { return mkw::Section(PointerAt(0x0)); }
+    // SectionPad, inline at +0x34: 5 slots of 16 bytes from its +4 {current id, new id, status, holder},
+    // the slot mask at +0x58 (eight_view_pads.h).
+    uint32_t SectionPadAddress() const { return Embedded(0x34); }
+    GuestRef<uint32_t> PadSlotId(uint32_t slot) const noexcept { return Field<uint32_t>(0x34 + 4 + slot * 16); }
+    SectionParams Params() const { return SectionParams(PointerAt(0x98)); }
+};
+
+// Menu page ids (Page +4; Section +8 + id * 4 is the section's page of that id).
+namespace page {
+constexpr uint32_t kCharacterSelect = 107;
+constexpr uint32_t kKartSelect = 108;        // single-player: where CharacterSelect goes for 1 player
+constexpr uint32_t kMultiKartSelect = 129;
+constexpr uint32_t kMultiDriftSelect = 130;
+constexpr uint32_t kMultiTeamSelect = 131;
+constexpr uint32_t kConfirmPads = 100; // Pages::ConfirmPads
+} // namespace page
 
 // ---------------------------------------------------------------------------------------------
 // Raceinfo (global at PAL 0x809BD730)

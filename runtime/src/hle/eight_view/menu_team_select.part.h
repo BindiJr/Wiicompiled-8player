@@ -14,7 +14,8 @@
 // DriverModelControl ("PadEasyModel", 392 bytes, an array at
 // page +1736). The page's code is for 4 (SectionParams +372 + 4p is the next field for p >= 4), so
 // players 5-8 get the same controls built natively with no player of the page's cursor manager, driven
-// from pads 5-8 like the drift boxes: any direction switches blue/red, A picks, B un-picks. Once players
+// from pads 5-8 like the drift boxes (menu_extra_players.part.h): any direction switches blue/red, A
+// picks, B un-picks. Once players
 // 1-4 have all picked, OnButtonClick (USA 0x80856EFC) gives the CPUs teams (AssignCPUTeams, USA
 // 0x80857600: racers from the menu count on, balanced against the players' teams) and moves on with
 // LoadNextPageWithDelayById (to VSTeamsView, 116); that waits for players 5-8. Their teams go into menu
@@ -23,19 +24,17 @@
 // game's (players 5-8 then get CPU teams).
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata); // eight_view_cpu_picks.cpp: no CPU with their characters
 namespace {
-constexpr uint32_t kPageTeamSelect = 131;
 constexpr uint32_t kTypeCpuRacer = 1; // ScenarioPlayer::PlayerType: CPU (players 5-8 are CPU entries in the menus)
 constexpr uint32_t kTeamPageBoxes = 1732, kTeamPageModels = 1736;
 constexpr uint32_t kTeamBlueMessage = 3507, kTeamRedMessage = 3506;
 
 struct TeamPlayer {
+    std::array<bool, 2> full{}; // the team already has 6 players (greyed, not pickable): see kTeamMax
     uint32_t box = 0, model = 0;
     std::array<uint32_t, 2> button{}; // 0 team 0 (red), 1 team 1 (blue); see the note at the top
-    uint32_t hover = 0;
+    uint32_t hover = 0; // the team (0, 1) under the cursor
     int32_t shown = -1;
-    bool picked = false;
-    bool aHeld = true, bHeld = true;
-    int32_t held = -1;
+    ExtraSlot slot;     // input and whether picked
     int32_t modelCharacter = -1;
 };
 struct TeamScreen {
@@ -46,13 +45,7 @@ struct TeamScreen {
     std::array<TeamPlayer, 4> player{};
     std::array<Place, 4> baseBox{}, baseModel{};
     std::array<uint32_t, 8> modelPane{}; // each driver's model_null pane (LayOutTeamPage)
-    bool holding = false;
-    uint32_t heldNext = 0;
-    double heldDelay = 0.0;
-    // Each player 5-8's last team, the start next time (as the game starts players 1-4 on theirs, its
-    // SectionParams +372). Before their first pick, the button the game starts player 1 on, so everyone
-    // starts alike (user, Dec 3: they started on the other team from everyone else; it was alternating).
-    std::array<int32_t, 4> lastHover{-1, -1, -1, -1};
+    HeldNext next; // the page's way on, held while players 5-8 pick
 };
 TeamScreen g_team;
 
@@ -192,7 +185,7 @@ void BuildTeamControls(CpuContext* ctx, uint32_t page) {
 
 bool AllTeamsPicked() {
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
-        if (!g_team.player[i].picked) {
+        if (!g_team.player[i].slot.picked) {
             return false;
         }
     }
@@ -277,6 +270,32 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
     }
 }
 
+// At most 6 racers a team. The team totals after a team race (CtrlRaceResultTeam::InitSelf, USA
+// 0x807EC3BC) has 6 rows a team at control +0x174: a 7th racer's entry overwrote the first row control's
+// vtable and the page jumped to 0 (docs/8-player/06, "Race-end crash in the boot route"). The game never
+// had more than 4 players, and AssignCPUTeams balances only the CPUs; with players 5-8 picking freely, 7
+// or 8 players could choose one team (user, Dec 5, 2026). So a player 5-8 can't pick a team that already
+// has 6 players (SE_UI_TAB_OK_NONE, the dull "nothing to confirm" sound), and ApplyExtraTeams moves
+// players 5-8 off a team that still ends up with more than 6 (players 1-4 pick on the game's page, maybe
+// after them).
+constexpr uint32_t kTeamMax = 6;
+constexpr uint32_t kSoundCant = 14; // SE_UI_TAB_OK_NONE
+
+// Players on `team` now: players 1-4 who have picked (their menu racer's team, written at the pick),
+// and players 5-8 who have picked, but player 5+except.
+uint32_t PlayersOnTeam(CpuContext* ctx, uint32_t team, int32_t except) {
+    const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
+    const uint32_t mask = GamePickedMask(ctx, g_team.page);
+    uint32_t count = 0;
+    for (uint32_t p = 0; p < 4 && mask != 0xFFFFFFFFu; ++p) {
+        count += (mask & (1u << p)) != 0 && menu.Valid() && menu.Player(p).Team().Get() == team ? 1u : 0u;
+    }
+    for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
+        count += static_cast<int32_t>(i) != except && g_team.player[i].slot.picked && g_team.player[i].hover == team ? 1u : 0u;
+    }
+    return count;
+}
+
 // Players 5-8's picked teams into menu racers 4-7, then the game's CPU balance over racers 8-11 (the
 // menu count raised to 4 + N for the call: AssignCPUTeams reads the 12 menu racers, no 4-entry array).
 void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
@@ -289,7 +308,7 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
     // the team confirmation next lists and lights racers by these entries, so it showed CPUs' characters
     // for players 5-8 (user, Dec 3). Then no CPU keeps one of their characters (as after the picks).
     std::array<uint32_t, 4> characters{};
-    if (EightViewMenuExtraCharacters(characters)) {
+    if (EightViewPicksAllDone(ExtraPick::kCharacter, &characters)) {
         for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
             const mkw::ScenarioPlayer racer = menu.Player(4 + i);
             if (racer.PlayerType().Get() == kTypeCpuRacer) {
@@ -297,6 +316,24 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
             }
         }
         EightViewCpuPicksAfterExtraPicks(mkw::Racedata::Get().Address());
+    }
+    // No team over 6 players: players 5-8 move off a full one, the last of them first.
+    for (uint32_t team = 0; team < 2; ++team) {
+        uint32_t players = 0;
+        for (uint32_t p = 0; p < 4 + ExtraPlayers() && p < 8; ++p) {
+            const uint32_t t = p < 4 ? menu.Player(p).Team().Get() : g_team.player[p - 4].hover;
+            players += t == team ? 1u : 0u;
+        }
+        for (int32_t i = static_cast<int32_t>(ExtraPlayers()) - 1; i >= 0 && players > kTeamMax; --i) {
+            TeamPlayer& tp = g_team.player[static_cast<uint32_t>(i)];
+            if (tp.hover == team) {
+                tp.hover = team ^ 1u;
+                EightViewPickSet(ExtraPick::kTeam, static_cast<uint32_t>(i), tp.hover);
+                --players;
+                RT_LOGF("eight-view", "menu: team %s would have more than %u players; player %d moves to the other%c",
+                        team == 0 ? "red" : "blue", kTeamMax, 5 + i, 10);
+            }
+        }
     }
     char text[32] = {};
     for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
@@ -320,21 +357,6 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
     RT_LOGF("eight-view", "menu: players 5-%u's teams %s-> racers 1-12: %s%c", 4 + ExtraPlayers(), text, all, 10);
 }
 
-void ReleaseHeldTeamNext(CpuContext* ctx) {
-    if (!g_team.holding) {
-        return;
-    }
-    g_team.holding = false;
-    ApplyExtraTeams(ctx, g_team.page);
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = g_team.page;
-    ctx->gpr[4] = g_team.heldNext;
-    ctx->fpr[1].d = g_team.heldDelay;
-    MKW_GUEST_NEXT(8083761C)(ctx); // Menu::LoadNextPageWithDelayById, as the page asked
-    *ctx = saved;
-    RT_LOGF("eight-view", "menu: players 5-%u have picked their teams; on%c", 4 + ExtraPlayers(), 10);
-}
-
 void ShowTeamHover(CpuContext* ctx, uint32_t i) {
     TeamPlayer& tp = g_team.player[i];
     for (uint32_t sub = 0; sub < 2; ++sub) {
@@ -355,8 +377,17 @@ void ShowTeamHover(CpuContext* ctx, uint32_t i) {
             SetPaneColours(ctx, Memory::Read32(button + kButtonFramePane), a, b);
             SetPaneColours(ctx, Memory::Read32(button + 588), single, single);
         }
-        // The other button greyed while picked, as the page does for players 1-4 (+128).
-        Memory::Write8(button + 128, tp.picked && !on ? 1 : 0);
+        // The other button greyed while picked, as the page does for players 1-4 (+128, which hides it).
+        Memory::Write8(button + 128, tp.slot.picked && !on ? 1 : 0);
+        // A full team's button (it can't be picked, see kTeamMax) stays in view but dimmed, as an
+        // unavailable choice: the button's root pane at 40% (nw4r::lyt::Pane +0xB8 alpha, +0xBB flag 2 so
+        // its children take it on). Hiding it (+128) made the choice vanish (user playtest, Dec 5, 2026).
+        const uint32_t root = Memory::Read32(button + kCtrlRoot);
+        if (IsGuestPointer(root)) {
+            const bool dim = !tp.slot.picked && tp.full[sub];
+            Memory::Write8(root + 0xB8, dim ? 100 : 255);
+            Memory::Write8(root + kPaneFlags, static_cast<uint8_t>(Memory::Read8(root + kPaneFlags) | 2u));
+        }
     }
     tp.shown = static_cast<int32_t>(tp.hover);
 }
@@ -420,51 +451,157 @@ void UpdateTeamPlayers(CpuContext* ctx) {
         if (tp.button[0] == 0 || tp.button[1] == 0) {
             continue;
         }
-        PADStatus status{};
-        bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
-        const int32_t padIndex = PAD_HLE_GetExtraPadIndex(i);
-        for (uint32_t port = 0; there && padIndex >= 0 && port < 4; ++port) {
-            there = PortPadIndex(port) != padIndex;
-        }
-        const uint16_t b = there ? status.button : 0;
-        const bool a = (b & PAD_BUTTON_A) != 0, back = (b & PAD_BUTTON_B) != 0;
-        const bool dir = (b & (PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT | PAD_BUTTON_UP | PAD_BUTTON_DOWN)) != 0 ||
-                         (there && (std::abs(status.stickX) > 40 || std::abs(status.stickY) > 40));
+        const ExtraStep step = ReadExtraStep(i, tp.slot);
         bool moved = false;
-        if (!dir) {
-            tp.held = -1;
-        } else {
-            tp.held = tp.held < 0 ? 0 : tp.held + 1;
-            if (!tp.picked && (tp.held == 0 || (tp.held >= 15 && tp.held % 15 == 0))) {
-                tp.hover ^= 1u;
-                ButtonSoundOn(ctx, tp.button[tp.hover], 7, i);
-                moved = true;
-            }
+        // A full team (6 players) is greyed and skipped, as the game skips options that can't be had: the
+        // cursor leaves it for the other team, and a move doesn't go onto it.
+        for (uint32_t team = 0; team < 2; ++team) {
+            tp.full[team] = !tp.slot.picked && PlayersOnTeam(ctx, team, static_cast<int32_t>(i)) >= kTeamMax;
         }
-        if (!moved) {
-            if (a && !tp.aHeld && !tp.picked) {
-                tp.picked = true;
-                g_team.lastHover[i] = static_cast<int32_t>(tp.hover);
-                SetExtraDriverState(ctx, i, 1);
-                PlayGroupAnim(ctx, tp.button[tp.hover], 2, 0);
-                PlayGroupAnim(ctx, tp.button[tp.hover], 3, 0);
-                ButtonSoundOn(ctx, tp.button[tp.hover], Memory::Read32(tp.button[tp.hover] + 592), i);
-                RT_LOGF("eight-view", "menu: player %u picks team %s%c", 5 + i, tp.hover == 0 ? "red" : "blue", 10);
-            } else if (back && !tp.bHeld && tp.picked) {
-                tp.picked = false;
-                ButtonSoundOn(ctx, tp.button[tp.hover], 6, i);
-                SetExtraDriverState(ctx, i, 0);
-            }
+        if (!tp.slot.picked && tp.full[tp.hover] && !tp.full[tp.hover ^ 1u]) {
+            tp.hover ^= 1u;
         }
-        tp.aHeld = a;
-        tp.bHeld = back;
+        if (step.tick && !tp.slot.picked && !tp.full[tp.hover ^ 1u]) {
+            tp.hover ^= 1u;
+            ExtraSound(ctx, tp.button[tp.hover], 7, i);
+            moved = true;
+            ExtraMoved(tp.slot, step);
+        }
+        const ExtraPress press = ExtraButtons(tp.slot, step, moved);
+        if (press.a && !tp.slot.picked && PlayersOnTeam(ctx, tp.hover, static_cast<int32_t>(i)) >= kTeamMax) {
+            ExtraSound(ctx, tp.button[tp.hover], kSoundCant, i); // full: pick the other team
+            RT_LOGF("eight-view", "menu: player %u can't join team %s: it has %u players%c", 5 + i, tp.hover == 0 ? "red" : "blue",
+                    kTeamMax, 10);
+        } else if (press.a && !tp.slot.picked) {
+            tp.slot.picked = true;
+            EightViewPickSet(ExtraPick::kTeam, i, tp.hover);
+            SetExtraDriverState(ctx, i, 1);
+            PlayGroupAnim(ctx, tp.button[tp.hover], 2, 0);
+            PlayGroupAnim(ctx, tp.button[tp.hover], 3, 0);
+            ExtraSound(ctx, tp.button[tp.hover], Memory::Read32(tp.button[tp.hover] + 592), i);
+            // The character's team voice, as MultiTeamSelect::OnButtonClick plays it for players 1-4 (USA
+            // 0x80863FB8(soundMgr, player, team): nothing for a player past 4; else 0x80864038(soundMgr,
+            // 3 for team 0 / 2 for team 1, the player's character, player)). Players 5-8's team picks
+            // were silent but for the click (user playtest, Dec 5, 2026).
+            {
+                const int32_t character = EightViewPickLast(ExtraPick::kCharacter, i);
+                if (character >= 0 && character < static_cast<int32_t>(kFirstMiiCharacter)) {
+                    PlayPickVoice(ctx, static_cast<uint32_t>(character), i & 3u, tp.hover == 0 ? 3u : 2u);
+                    if (PAD_HLE_TestPadsActive()) {
+                        RT_LOGF("eight-view", "test: player %u's team voice (character %d, kind %u)%c", 5 + i, character,
+                                tp.hover == 0 ? 3u : 2u, 10);
+                    }
+                }
+            }
+            RT_LOGF("eight-view", "menu: player %u picks team %s%c", 5 + i, tp.hover == 0 ? "red" : "blue", 10);
+        } else if (press.b && tp.slot.picked) {
+            tp.slot.picked = false;
+            EightViewPickUndo(ExtraPick::kTeam, i);
+            ExtraSound(ctx, tp.button[tp.hover], 6, i);
+            SetExtraDriverState(ctx, i, 0);
+        }
+        // (B with nothing picked does nothing, as for players 2-4: MultiTeamSelect::OnBackPress goes
+        // back a page only for player 1.)
         ShowTeamHover(ctx, i);
     }
-    if (g_team.holding && AllTeamsPicked()) {
-        ReleaseHeldTeamNext(ctx);
-    }
+    TestLogGamePicks(ctx, g_team.page, "teams");
+    SoloPicks(ctx, g_team.page, false, [](uint32_t i) { return g_team.player[i].slot.picked; });
+    UpdateHeldNext(g_team.next, ctx, AllTeamsPicked(), "teams", [&] { ApplyExtraTeams(ctx, g_team.next.page); });
 }
 } // namespace
+
+// SectionMgr::ExitSection (menu_connect.part.h EightViewMenuSectionExit): the section's select pages go
+// with its heap, and with them every page's state for players 5-8 (what they picked stays in the picks
+// store). A page built later at the same address, in another section, starts clean.
+void EightViewMenuForgetSelectPages() {
+    g_chars = {};
+    g_kart = {};
+    g_drift = {};
+    g_team = {};
+}
+
+// ---- The pick sound's note, by the order of picking ------------------------------------------------
+// A pick plays SE_UI_BTN_OK (sound 8), a sequence transposed by its local variable 0, and
+// Audio::RSARPlayer::PlaySound (USA 0x8070CED8, loc_8070D928) writes it right after the start: the player
+// index 0-3 (0 for any other player). So players 1-4's picks rise a semitone each by player number, and
+// players 5-8 (played as 1-4) went back down: picks 1-8 in turn sounded up four semitones and down again
+// (user, Dec 5, 2026). In a 5-8 player game, on the character, team, vehicle and drift pages, each pick
+// instead takes the next note of MenuNotePattern (eight_view_menu.cpp; the join screen uses the same) by
+// the order of picking on the page: its step is how many other players have picked there now, so a pick
+// taken back with B frees its note for the next one. A 2-4 player game keeps the game's notes.
+namespace {
+// Players 5-8 picked on the select page `page` (all but `except`), or -1 when it isn't one of them.
+int32_t ExtrasPickedOn(uint32_t page, int32_t except) {
+    int32_t count = 0;
+    for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
+        if (static_cast<int32_t>(i) == except) {
+            continue;
+        }
+        if (page == g_chars.page) count += g_chars.cursor[i].slot.picked ? 1 : 0;
+        else if (page == g_kart.page) count += g_kart.player[i].slot.picked ? 1 : 0;
+        else if (page == g_drift.page) count += g_drift.player[i].slot.picked ? 1 : 0;
+        else if (page == g_team.page) count += g_team.player[i].slot.picked ? 1 : 0;
+        else return -1;
+    }
+    return count;
+}
+
+// The pick sound just started (for player 1+gamePlayer, or player 5+extra): its note.
+void PickSoundNote(CpuContext* ctx, int32_t gamePlayer, int32_t extra) {
+    if (!InFiveToEightMenus()) {
+        return;
+    }
+    const uint32_t page = EightViewPads::TopPage();
+    if (page == 0 || (page != g_chars.page && page != g_kart.page && page != g_drift.page && page != g_team.page)) {
+        return;
+    }
+    const int32_t extras = ExtrasPickedOn(page, extra);
+    const uint32_t mask = GamePickedMask(ctx, page);
+    if (extras < 0 || mask == 0xFFFFFFFFu) {
+        return;
+    }
+    uint32_t others = static_cast<uint32_t>(extras);
+    for (int32_t p = 0; p < 4; ++p) {
+        others += (p != gamePlayer && (mask & (1u << p)) != 0) ? 1u : 0u;
+    }
+    const uint32_t step = std::min<uint32_t>(others, 7u);
+    const int16_t note = MenuNote(step);
+    const uint32_t handle = MKW_GADDR(809C282C); // the menu sound player's SoundHandle
+    const uint32_t sound = Memory::Read32(handle);
+    if (!IsGuestPointer(sound) || Memory::Read32(sound + 0x90) != kSoundOk) {
+        return; // (it didn't start)
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = handle;
+    ctx->gpr[4] = static_cast<uint32_t>(static_cast<int32_t>(note)); // value
+    ctx->gpr[5] = 0;                                                  // variable 0
+    MKW_GUEST_FUNC(80717C48)(ctx); // Audio::Manager::WriteSeqVariable
+    *ctx = saved;
+    if (PAD_HLE_TestPadsActive()) {
+        RT_LOGF("eight-view", "test: pick sound for player %d: %u. pick on the page, note %+d (%s)%c",
+                gamePlayer >= 0 ? gamePlayer + 1 : extra + 5, step + 1, note, MenuNotePattern().name, 10);
+    }
+}
+
+} // namespace
+
+// Audio::RSARPlayer::PlaySound (audio_2d.part.h's hook, after the game's, which has just written the
+// sound's variable 0): a player 1-4's pick sound gets its note by the order of picking.
+void EightViewMenuSoundPlayed(CpuContext* ctx, uint32_t soundId, int32_t player) {
+    if (PAD_HLE_TestPadsActive() && std::getenv("MKW_TEST_SOUNDLOG") != nullptr) {
+        RT_LOGF("eight-view", "test: menu sound %u for player %d%c", soundId, player, 10);
+    }
+    if (g_extraSoundPlaying || player < 0 || player > 3 || ExtraPlayers() == 0) {
+        return;
+    }
+    if (soundId == kSoundOk) {
+        PickSoundNote(ctx, player, -1);
+    } else if (soundId == 32 && g_connect.page != 0 && g_connect.joinNotes < 4 + ExtraPlayers()) {
+        // A player 1-4 joining on the connect screen. (Once everyone is in, the same sound is a
+        // reconnect: the game's own note.)
+        JoinSoundNote(ctx, static_cast<uint32_t>(player));
+    }
+}
 
 bool IsTeamExtraModel(uint32_t control) {
     for (const TeamPlayer& tp : g_team.player) {
@@ -490,16 +627,14 @@ bool EightViewMenuGrowTeamGroup(CpuContext* ctx) {
 // has given the CPUs their teams): held while players 5-8 are still picking. Returns whether it was held.
 bool EightViewMenuHoldTeamNext(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_team.page || page == 0 || Memory::Read32(page + 4) != kPageTeamSelect) {
+    if (ExtraPlayers() == 0 || page != g_team.page || !IsPage(page, mkw::page::kMultiTeamSelect)) {
         return false;
     }
     if (AllTeamsPicked()) {
         ApplyExtraTeams(ctx, page); // players 5-8 were done first: their teams in, then on at once
         return false;
     }
-    g_team.holding = true;
-    g_team.heldNext = ctx->gpr[4];
-    g_team.heldDelay = ctx->fpr[1].d;
+    HoldNext(g_team.next, ctx, HeldKind::kWithDelay);
     RT_LOGF("eight-view", "menu: players 1-4 have picked their teams; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
     return true;
 }
@@ -507,9 +642,7 @@ bool EightViewMenuHoldTeamNext(CpuContext* ctx) {
 // Pages::MultiTeamSelect::OnInit(page) (USA 0x80856318).
 extern "C" void MultiTeamSelect_OnInit_8084bb34(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    const std::array<int32_t, 4> last = g_team.lastHover;
     g_team = {};
-    g_team.lastHover = last;
     g_team.building = SharedTeams() && InFiveToEightMenus() && !EightViewPicksRoundActive();
     MKW_GUEST_NEXT(8084BB34)(ctx);
     const bool build = g_team.building;
@@ -528,21 +661,24 @@ extern "C" void MultiTeamSelect_OnActivate_8084c444(CpuContext* ctx) {
     if (page != g_team.page || page == 0 || EightViewPicksRoundActive()) {
         return;
     }
-    g_team.holding = false;
+    g_team.next = {};
+    EightViewPicksNewPass(ExtraPick::kTeam); // everyone picks again, as players 1-4 do
     std::array<uint32_t, 4> characters{};
-    const bool haveCharacters = EightViewMenuExtraCharacters(characters);
+    const bool haveCharacters = EightViewPicksAllDone(ExtraPick::kCharacter, &characters);
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
         TeamPlayer& tp = g_team.player[i];
-        if (g_team.lastHover[i] >= 0) {
-            tp.hover = static_cast<uint32_t>(g_team.lastHover[i]);
+        // Their last team (as the game starts players 1-4 on theirs, its SectionParams +372); before their
+        // first pick, the button the game starts player 1 on, so everyone starts alike (user, Dec 3: they
+        // started on the other team from everyone else; it was alternating).
+        const int32_t last = EightViewPickLast(ExtraPick::kTeam, i);
+        if (last >= 0) {
+            tp.hover = static_cast<uint32_t>(last) & 1u;
         } else {
             const mkw::SectionParams params = mkw::SectionParams::Get();
             tp.hover = params.Valid() && params.Team(0).Get() != 0 ? 1u : 0u; // as player 1's start
         }
         tp.shown = -1;
-        tp.picked = false;
-        tp.aHeld = tp.bHeld = true;
-        tp.held = -1;
+        ResetExtraSlot(tp.slot);
         for (uint32_t sub = 0; sub < 2; ++sub) {
             if (IsGuestPointer(tp.button[sub])) {
                 PlaySelectAnim(ctx, tp.button[sub], 0); // Free

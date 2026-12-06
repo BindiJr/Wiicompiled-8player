@@ -18,7 +18,6 @@ constexpr uint32_t kTextInfoSize = 0xD0;
 constexpr uint32_t kTextInfoSlot = 120;
 constexpr uint32_t kTextInfoFlag = 192;
 constexpr uint32_t kPadControlFlag = 380;
-constexpr uint32_t kSectionPadSlot4Id = 0x34 + 4 + 4 * 16; // SectionMgr: SectionPad slot 4 current id
 bool g_slot4Saved = false;
 uint32_t g_slot4SavedId = 0;
 bool g_settingGridIcon = false;
@@ -46,15 +45,15 @@ int32_t ConnectBoxPlayer(uint32_t control) {
 }
 
 void PointSlot4AtGrid(uint32_t player) {
-    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-    if (!IsGuestPointer(mgr)) {
+    const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
+    if (!mgr.Valid()) {
         return;
     }
     if (!g_slot4Saved) {
         g_slot4Saved = true;
-        g_slot4SavedId = Memory::Read32(mgr + kSectionPadSlot4Id);
+        g_slot4SavedId = mgr.PadSlotId(4).Get();
     }
-    Memory::Write32(mgr + kSectionPadSlot4Id, GridIconId(player));
+    mgr.PadSlotId(4).Set(GridIconId(player));
 }
 } // namespace
 
@@ -87,17 +86,19 @@ void EightViewMenuAfterPadIcon(CpuContext* ctx, uint32_t control) {
 }
 
 void EightViewMenuForgetCharacterMarks(); // below: the section's pages go, and their marks
+void EightViewMenuForgetSelectPages();    // below: likewise, players 5-8's state on the select pages
 // SectionMgr::ExitSection (eight_view_picks.cpp's hook): slot 4's id back.
 void EightViewMenuSectionExit() {
     if (g_slot4Saved) {
-        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-        if (IsGuestPointer(mgr)) {
-            Memory::Write32(mgr + kSectionPadSlot4Id, g_slot4SavedId);
+        const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
+        if (mgr.Valid()) {
+            mgr.PadSlotId(4).Set(g_slot4SavedId);
         }
         g_slot4Saved = false;
     }
     g_connect = {};
     EightViewMenuForgetCharacterMarks();
+    EightViewMenuForgetSelectPages();
 }
 
 int32_t ConnectBoxPlayerOf(uint32_t control) { return ConnectBoxPlayer(control); }

@@ -238,3 +238,170 @@ extern "C" void RendererRaceUIOrtho_Draw_805b42d8(CpuContext* ctx) {
     g_drawingSharedHud = false;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B42D8, RendererRaceUIOrtho_Draw_805b42d8, "RendererRaceUIOrtho_Draw_805b42d8");
+
+// ---- Shell targeting icon on screens 5-8 -------------------------------------------------------
+// Pages::RaceHUD::OnItemObjTargeting (USA 0x80836FC0): every update of a red or blue shell tells
+// each HUD slot's RaceBalloons (page +0x1D4, 196 bytes each) about it, but only for slots below the
+// race's local count, which 8-view keeps at 4 (docs/8-player/20-local-parity.md, rule 1). So the
+// "you are being targeted" icon never reached screens 5-8, while the thundercloud and the other
+// alerts, which each balloon works out for its own racer, did (user playtest, Dec 5, 2026).
+// The per-slot check (RaceBalloons::OnItemObjTargeting, USA 0x807E778C) reads the shell's distance
+// from its ClipInfo (+12 + slot * 4), which has room for four screens, so for slots 4-7 the same
+// check runs here with their distances from the spectator culling pass (detail_culling.part.h).
+namespace {
+constexpr uint32_t kHudRaceBalloons = 0x1D4; // Pages::RaceHUD: the RaceBalloons array
+constexpr uint32_t kRaceBalloonsSize = 196;
+constexpr uint32_t kBalloonSlot = 3;         // u8: the HUD slot
+constexpr uint32_t kBalloonDistance = 180;   // f32: the targeting shell's distance
+constexpr uint32_t kBalloonNearestBlue = 184; // the nearest blue shell
+constexpr uint32_t kBalloonTargeting = 188;  // the shell targeting this slot's racer
+constexpr uint32_t kItemObjKind = 4;         // 1 red shell, 5 blue shell
+constexpr uint32_t kItemObjClip = 164;       // ClipInfo*
+constexpr uint32_t kRedShellTarget = 640;    // the red shell's target holder; racer id at +24
+constexpr uint32_t kClipScreenFlags = 32;    // four per-screen flag bytes
+constexpr uint32_t kClipSkipFlags = 0x20202020u;
+
+// Temporary diagnostics (MKW_EIGHT_VIEW_ALERTLOG): how often the pass runs and where it stops.
+struct TargetingStats {
+    uint32_t calls = 0, off = 0, noClip = 0, flagged = 0, slots = 0, teamSkip = 0, busy = 0, red = 0, blue = 0, matched = 0;
+    uint32_t nativeMatched = 0;
+    std::array<uint32_t, 14> targets{}; // targeted racer 0-11, 12 none, 13 other
+};
+TargetingStats g_targetingStats;
+bool TargetingLog() {
+    static const bool on = std::getenv("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
+    return on;
+}
+void LogTargetingStats() {
+    TargetingStats& s = g_targetingStats;
+    if (!TargetingLog() || s.calls == 0 || (s.calls != 1 && s.calls != 30 && s.calls % 300 != 0)) {
+        return;
+    }
+    std::string hist;
+    for (size_t i = 0; i < s.targets.size(); ++i) {
+        hist += " " + std::to_string(s.targets[i]);
+    }
+    RT_LOGF("eight-view", "shell targeting: %u calls, off %u, no clip %u, flagged %u, slots %u, team skip %u, busy %u, red %u, blue %u, matched %u, native matched %u; targets by racer 1-12/none/other:%s%c",
+            s.calls, s.off, s.noClip, s.flagged, s.slots, s.teamSkip, s.busy, s.red, s.blue, s.matched, s.nativeMatched, hist.c_str(), 10);
+}
+
+void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
+    ++g_targetingStats.calls;
+    if (TargetingLog() && g_hudPage != 0 && IsGuestPointer(obj)) {
+        const uint32_t list = Memory::Read32(g_hudPage + kHudRaceBalloons);
+        for (uint32_t slot = 0; slot < 4 && IsGuestPointer(list); ++slot) {
+            g_targetingStats.nativeMatched += Memory::Read32(list + slot * kRaceBalloonsSize + kBalloonTargeting) == obj ? 1 : 0;
+        }
+        int32_t t = 13;
+        if (Memory::Read32(obj + kItemObjKind) == 1) {
+            const uint32_t holder = Memory::Read32(obj + kRedShellTarget);
+            t = IsGuestPointer(holder) ? Memory::Read8(holder + 24) : 12;
+            t = t > 12 ? 13 : t;
+        }
+        ++g_targetingStats.targets[static_cast<size_t>(t)];
+    }
+    LogTargetingStats();
+    if (!HudForSpectators() || g_hudPage == 0 || !IsGuestPointer(obj) || !g_spectatorClipValid) {
+        ++g_targetingStats.off;
+        return;
+    }
+    const uint32_t balloons = Memory::Read32(g_hudPage + kHudRaceBalloons);
+    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
+    const uint32_t clip = Memory::Read32(obj + kItemObjClip);
+    if (!IsGuestPointer(balloons) || !IsGuestPointer(racedata) || clip < g_clipPool ||
+        (clip - g_clipPool) % mkw::ClipInfo::kSize != 0) {
+        ++g_targetingStats.noClip;
+        return;
+    }
+    const size_t clipIndex = (clip - g_clipPool) / mkw::ClipInfo::kSize;
+    if (clipIndex >= g_spectatorDistance.size() || (Memory::Read32(clip + kClipScreenFlags) & kClipSkipFlags) != 0) {
+        ++g_targetingStats.flagged;
+        return;
+    }
+    const bool teams = (Memory::Read32(racedata + 0xB90) & 2u) != 0; // Racedata modeFlags
+    const uint32_t kind = Memory::Read32(obj + kItemObjKind);
+    const uint32_t savedLr = ctx->lr;
+    for (uint32_t slot = 4; slot < HudSlots() && slot < 8; ++slot) {
+        const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
+        if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - 4] & 0x20u) != 0) {
+            continue;
+        }
+        ++g_targetingStats.slots;
+        const int32_t hudRacer = ScreenRacer(slot, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + slot)));
+        if (teams) {
+            ctx->gpr[3] = obj;
+            ctx->gpr[4] = static_cast<uint32_t>(hudRacer) & 0xFFu;
+            MKW_GUEST_FUNC(807A33E0)(ctx); // the game's own team check
+            if (ctx->gpr[3] != 0) {
+                ++g_targetingStats.teamSkip;
+                continue;
+            }
+        }
+        if (Memory::Read32(balloon + kBalloonTargeting) != 0) {
+            ++g_targetingStats.busy;
+            continue;
+        }
+        float distance;
+        std::memcpy(&distance, &g_spectatorDistance[clipIndex][slot - 4], sizeof(distance));
+        int32_t target = -1;
+        if (kind == 5) {
+            ctx->gpr[3] = obj;
+            MKW_GUEST_FUNC(807AE8B0)(ctx); // Item::ObjKouraTogezo::GetTargetedPlayerId
+            target = static_cast<int32_t>(ctx->gpr[3] & 0xFFu);
+        } else if (kind == 1) {
+            const uint32_t holder = Memory::Read32(obj + kRedShellTarget);
+            target = IsGuestPointer(holder) ? Memory::Read8(holder + 24) : 12;
+        }
+        g_targetingStats.red += kind == 1 ? 1 : 0;
+        g_targetingStats.blue += kind == 5 ? 1 : 0;
+        if (target == hudRacer) {
+            ++g_targetingStats.matched;
+            Memory::Write32(balloon + kBalloonTargeting, obj);
+            Memory::WriteFloat32(balloon + kBalloonDistance, distance);
+            static uint32_t s_logged = 0;
+            if (s_logged < 6) {
+                ++s_logged;
+                RT_LOGF("eight-view", "shell targeting icon: %s shell on screen %u (racer %d, %.0f away)%c",
+                        kind == 5 ? "blue" : "red", slot + 1, hudRacer + 1, distance, 10);
+            }
+        }
+        if (kind == 5 && distance < Memory::ReadFloat32(balloon + kBalloonDistance)) {
+            Memory::WriteFloat32(balloon + kBalloonDistance, distance);
+            Memory::Write32(balloon + kBalloonNearestBlue, obj);
+        }
+    }
+    ctx->lr = savedLr;
+}
+} // namespace
+
+// Pages::RaceHUD::AfterControlUpdate (USA 0x80835A28, PAL 0x808574B8) starts by clearing every
+// local slot's RaceBalloons targeting (+188 shell, +184 nearest blue shell, +180 distance) for the
+// next frame's shells, for slots below the local count (4). Slots 4-7, set by the pass below, were
+// never cleared, so after a dodged blue shell (Mushroom) the alert stayed on screens 5-8 (playtest,
+// Dec 5 2026). The same clear for them, with slot 0's freshly cleared distance.
+extern "C" void RaceHUD_AfterControlUpdate_808574b8(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(808574B8)(ctx);
+    if (!HudForSpectators() || page != g_hudPage || g_hudPage == 0) {
+        return;
+    }
+    const uint32_t balloons = Memory::Read32(page + kHudRaceBalloons);
+    if (!IsGuestPointer(balloons)) {
+        return;
+    }
+    const uint32_t far = Memory::Read32(balloons + kBalloonDistance); // slot 0, as the game just set it
+    for (uint32_t slot = 4; slot < HudSlots() && slot < 8; ++slot) {
+        const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
+        Memory::Write32(balloon + kBalloonTargeting, 0);
+        Memory::Write32(balloon + kBalloonNearestBlue, 0);
+        Memory::Write32(balloon + kBalloonDistance, far);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x808574B8, RaceHUD_AfterControlUpdate_808574b8, "RaceHUD_AfterControlUpdate_808574b8");
+
+extern "C" void RaceHUD_OnItemObjTargeting_80858a50(CpuContext* ctx) {
+    const uint32_t obj = ctx->gpr[3];
+    MKW_GUEST_NEXT(80858A50)(ctx);
+    TargetSpectatorBalloons(ctx, obj);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80858A50, RaceHUD_OnItemObjTargeting_80858a50, "RaceHUD_OnItemObjTargeting_80858a50");

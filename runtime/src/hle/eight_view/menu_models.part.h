@@ -57,10 +57,8 @@ ModelBank g_bank;
 bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character); // Part 3: player 5+i's kart archive
 
 uint32_t ModelRendererPage() {
-    const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-    const uint32_t section = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr) : 0;
-    const uint32_t page = IsGuestPointer(section) ? Memory::Read32(section + 8 + kModelRendererPage * 4) : 0;
-    return IsGuestPointer(page) && Memory::Read32(page + 4) == kModelRendererPage ? page : 0;
+    const uint32_t page = mkw::SectionMgr::Get().Section().Page(kModelRendererPage);
+    return IsPage(page, kModelRendererPage) ? page : 0;
 }
 uint32_t DriverModels() { return g_bank.mgr != 0 ? Memory::Read32(g_bank.mgr + 20) : 0; }
 
@@ -264,7 +262,7 @@ void FreeExtraKarts(CpuContext* ctx) {
 void PutEarlierPicks(CpuContext* ctx) {
     g_bank.picksPut = true;
     std::array<uint32_t, 4> characters{};
-    if (!EightViewMenuExtraCharacters(characters)) {
+    if (!EightViewPicksForRace(&characters, nullptr)) {
         return; // (none picked yet: the character select fills the slots)
     }
     const uint32_t drivers = DriverModels();

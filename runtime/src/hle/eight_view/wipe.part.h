@@ -61,7 +61,8 @@ void RunWipeUpdate(CpuContext* ctx) {
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const uint32_t mgr = Memory::Read32(kKartObjectManager);
         if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < 8) {
-            const int8_t racer = static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen));
+            const int8_t racer =
+                static_cast<int8_t>(ScreenRacer(screen, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen))));
             const uint32_t list = Memory::Read32(mgr + 0x20);
             const uint32_t obj = racer >= 0 && IsGuestPointer(list) ? Memory::Read32(list + racer * 4) : 0;
             const uint32_t a = IsGuestPointer(obj) ? Memory::Read32(obj) : 0;
@@ -111,11 +112,20 @@ namespace {
 std::vector<std::pair<uint32_t, uint32_t>> g_spectatorRows;
 uint32_t g_plainRow = 0;
 std::array<uint32_t, 4> g_humanRows{}; // rows of the local players on screens 0-3
+// End-of-cup award rows (AwardDemoResultItem) by award slot: slots 0-3 are coloured by the game,
+// 4-7 are recoloured like the rows above (results_music.part.h, AwardDemoResultItem_SetValues).
+std::array<uint32_t, 8> g_awardRows{};
 } // namespace
 void ClearResultRows() {
     g_spectatorRows.clear();
     g_plainRow = 0;
     g_humanRows = {};
+    g_awardRows = {};
+}
+void NoteAwardRow(uint32_t item, uint32_t slot) {
+    if (slot < g_awardRows.size()) {
+        g_awardRows[slot] = item;
+    }
 }
 namespace {
 constexpr uint32_t kPaneMaterial = 0x28;  // nw4r::lyt::Pane: Material*
@@ -238,26 +248,15 @@ void RecolourField(const ColourField& f, int slot) {
     WriteComp(f, 3, ReadComp(f, 1, 3));
 }
 
-void RecolourResultRow(uint32_t row, uint32_t slot) {
-    if (slot < 4 || slot >= 8 || !IsGuestPointer(g_plainRow)) {
-        return;
-    }
-    uint32_t humanA = 0, humanB = 0;
-    for (const uint32_t h : g_humanRows) {
-        if (!IsGuestPointer(h)) {
-            continue;
-        }
-        if (humanA == 0) {
-            humanA = h;
-        } else if (humanB == 0) {
-            humanB = h;
-        }
-    }
-    if (humanA == 0 || humanB == 0) {
+// Recolours `row` (running human A's colour animation) for player slot 4-7, comparing it with two
+// rows of players in different colours (A, B) and a plain row. Without a plain row, pass B again:
+// every field where A and B differ is then a player colour.
+void RecolourRowFrom(uint32_t row, uint32_t slot, uint32_t humanA, uint32_t humanB, uint32_t plainRow) {
+    if (slot < 4 || slot >= 8 || !IsGuestPointer(humanA) || !IsGuestPointer(humanB) || !IsGuestPointer(plainRow)) {
         return;
     }
     std::array<std::vector<uint32_t>, 4> panes;
-    const uint32_t rows[4] = {row, humanA, humanB, g_plainRow};
+    const uint32_t rows[4] = {row, humanA, humanB, plainRow};
     for (int r = 0; r < 4; ++r) {
         CollectPanes(Memory::Read32(rows[r] + kCtrlRootPane), 0, panes[static_cast<size_t>(r)]);
     }
@@ -307,6 +306,21 @@ void RecolourResultRow(uint32_t row, uint32_t slot) {
         }
     }
 }
+
+void RecolourResultRow(uint32_t row, uint32_t slot) {
+    uint32_t humanA = 0, humanB = 0;
+    for (const uint32_t h : g_humanRows) {
+        if (!IsGuestPointer(h)) {
+            continue;
+        }
+        if (humanA == 0) {
+            humanA = h;
+        } else if (humanB == 0) {
+            humanB = h;
+        }
+    }
+    RecolourRowFrom(row, slot, humanA, humanB, g_plainRow);
+}
 } // namespace
 
 // For eight_view_menu.cpp (players 5-8's menu boxes recoloured like the results rows).
@@ -331,6 +345,15 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
         for (const auto& [row, slot] : g_spectatorRows) {
             if (row == ctrl) {
                 RecolourResultRow(row, slot);
+            }
+        }
+    }
+    if (g_awardRows[4] != 0) {
+        const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
+        for (uint32_t slot = 4; slot < g_awardRows.size(); ++slot) {
+            if (g_awardRows[slot] == ctrl) {
+                // Award rows have no plain row on screen: A and B (slots 0 and 1) differ only in colour.
+                RecolourRowFrom(ctrl, slot, g_awardRows[0], g_awardRows[1], g_awardRows[1]);
             }
         }
     }
