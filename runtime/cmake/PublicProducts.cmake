@@ -108,6 +108,21 @@ target_compile_definitions(mkw_game_data PRIVATE
 if(MKW_SETUP_VERSION)
     set_property(SOURCE "${MKW_RUNTIME_SOURCE_DIR}/game/setup_version.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "MKW_SETUP_VERSION=\"${MKW_SETUP_VERSION}\"")
+else()
+    # Rewritten on every build, but only when the version or commit changed (BuildStamp.cmake), so
+    # an unchanged stamp recompiles nothing.
+    set(MKW_BUILD_STAMP_DIR "${CMAKE_CURRENT_BINARY_DIR}/build_stamp")
+    add_custom_target(mkw_build_stamp
+        COMMAND "${CMAKE_COMMAND}" "-DMKW_STAMP_SOURCE=${MKW_STAMP_SOURCE}"
+                "-DMKW_STAMP_OUTPUT=${MKW_BUILD_STAMP_DIR}/mkw_build_stamp.h"
+                -P "${MKW_RUNTIME_SOURCE_DIR}/cmake/BuildStamp.cmake"
+        BYPRODUCTS "${MKW_BUILD_STAMP_DIR}/mkw_build_stamp.h"
+        VERBATIM)
+    add_dependencies(mkw_game_data mkw_build_stamp)
+    set_property(SOURCE "${MKW_RUNTIME_SOURCE_DIR}/game/setup_version.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${MKW_BUILD_STAMP_DIR}")
+    set_property(SOURCE "${MKW_RUNTIME_SOURCE_DIR}/game/setup_version.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "MKW_HAS_BUILD_STAMP=1")
 endif()
 mkw_runtime_link_dependencies(mkw_game_data PRIVATE)
 set_target_properties(mkw_game_data PROPERTIES UNITY_BUILD OFF)

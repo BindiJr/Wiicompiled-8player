@@ -6,32 +6,28 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report! Crashes are almost impossible to fix without logs, so please fill this in fully.
+        Thanks for reporting! After a crash, the error box asks **"Report this crash on GitHub?"**. Clicking **Yes** opens this form with the version, GPU and crash details already filled in, and shows the report zip on your desktop to drag into the **Logs** box.
 
-        **Easiest:** press **F8** in the game (or F10 > *Report on GitHub...*) - it saves a `WiiCompiled-report-....zip` on your desktop with all the logs. After a crash, the error box offers the same: click **Yes** and this form opens already filled in. Drag the zip into the **Logs** box below.
+        Crashes are almost impossible to fix without logs, so please attach them either way.
 
-        **Or by hand** (paste the path into the File Explorer address bar):
-        - Playing through **WheelWizard** (most people): `%APPDATA%\CT-MKWII\Recomp\UserData\Logs`
-        - Installed with the standalone setup exe: `%LOCALAPPDATA%\WiiCompiled\Logs`
+        **Fastest:** press **F8** in the game. It saves a `WiiCompiled-report-....zip` on your desktop with every log and your settings. Drag that zip into the **Logs** box below.
 
-        Every run gets its own folder. Open the **newest** one and attach (drag & drop) `console.log` and any `crash_*.txt` file from it.
+        **By hand:** the logs are in `%LOCALAPPDATA%\WiiCompiled8P\Logs` (paste that into the File Explorer address bar), or in `UserData\Logs` next to `WiiCompiled.exe` if you play from a copied folder. Each run has its own folder: attach `console.log` from the newest one.
   - type: checkboxes
     id: preflight
     attributes:
       label: Before you continue
       options:
-        - label: I'm on the latest release of WiiCompiled.
+        - label: I'm on the latest release of WiiCompiled 8P.
           required: true
-        - label: I searched the existing issues and nobody has reported this crash yet.
-          required: true
-        - label: This is about the game runtime, not the WheelWizard app itself (WheelWizard problems go to their tracker - see the link on the "New issue" page).
+        - label: I searched the existing issues and nobody has reported this yet.
           required: true
   - type: input
     id: version
     attributes:
-      label: WiiCompiled version
-      description: It's the very first line of `console.log` (the log you're attaching below) - it starts with `[runtime] WiiCompiled v…`.
-      placeholder: "e.g. v0.2.12"
+      label: WiiCompiled 8P version
+      description: Filled in for you by *Report on GitHub*. Otherwise it's the first line of `console.log`, after `[runtime] WiiCompiled`.
+      placeholder: "e.g. 0.9.6-8p.3 (a80ceca)"
     validations:
       required: true
   - type: dropdown
@@ -40,11 +36,12 @@ body:
       label: When does it crash?
       options:
         - During startup / before the menus
-        - In the menus
+        - In the menus (character, kart or track picks)
         - When loading a race
-        - During a race (offline)
-        - During a race (online)
+        - During a race
+        - During a battle
         - After finishing a race / results screen
+        - When a controller connects or disconnects
         - Randomly / no clear pattern
     validations:
       required: true
@@ -59,45 +56,41 @@ body:
         - Happened only once so far
     validations:
       required: true
+  - type: input
+    id: players
+    attributes:
+      label: Local players and controllers
+      description: How many people were playing, and on what.
+      placeholder: "e.g. 6 players: 4 Switch Pro, 2 Wii Remotes"
+    validations:
+      required: true
   - type: textarea
     id: doing
     attributes:
       label: What were you doing when it crashed?
-      description: Game mode, track, character/vehicle, how many players, anything you pressed right before. The more specific, the better.
-      placeholder: "e.g. Retro Rewind online room, playing SNES Mario Circuit 3, crashed right as I crossed the finish line…"
+      description: Mode (VS, teams, battle), track, settings you changed, anything pressed right before.
+      placeholder: "e.g. 8-player VS on Coconut Mall, crashed as player 7 crossed the finish line"
     validations:
       required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: Steps to reproduce
-      description: If you can make it crash on purpose, list the steps.
-      placeholder: |
-        1. Start the game
-        2. …
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Drag & drop the `WiiCompiled-report-....zip` from your desktop here (or `console.log` and any `crash_*.txt` from your newest run folder).
+      description: Drag & drop the `WiiCompiled-report-....zip` from your desktop here (or `console.log` and any `crash_*.txt` from your newest log folder).
     validations:
       required: true
-  - type: input
-    id: players
-    attributes:
-      label: How many local players?
-      placeholder: "e.g. 6 (4 controllers + 2 Wii Remotes)"
   - type: input
     id: gpu
     attributes:
       label: GPU + driver version
-      placeholder: "e.g. RTX 3060, driver 560.94"
+      description: Filled in for you by *Report on GitHub*.
+      placeholder: "e.g. RTX 3060, D3D12 driver version 32.0.15.6094"
     validations:
       required: true
   - type: input
     id: os
     attributes:
       label: Windows version
-      placeholder: "e.g. Windows 11 24H2"
+      placeholder: "e.g. Windows 11 (build 26100)"
     validations:
       required: true

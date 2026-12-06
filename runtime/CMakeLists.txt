@@ -72,6 +72,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$" AND
 endif()
 
 set(MKW_SETUP_VERSION "" CACHE STRING "WiiCompiled version recorded in the runtime log")
+# Without MKW_SETUP_VERSION, the build bakes in the version and git commit of this checkout
+# (cmake/BuildStamp.cmake). A copied source tree (the shared BuildWorkspace) names the checkout its
+# sources come from in <tree>/build-stamp-source.txt.
+set(MKW_STAMP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/.." CACHE PATH "Checkout whose version and commit go into the build stamp")
 
 option(MKW_PLATFORM_TESTS_ONLY "Build host-platform tests without graphics dependencies or game assets" OFF)
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/HostLibraries.cmake")

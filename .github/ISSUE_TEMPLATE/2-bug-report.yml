@@ -1,37 +1,33 @@
-name: In-game bug report
-description: Something looks, sounds, or behaves wrong (graphics, audio, input, online) - but the game doesn't crash.
+name: Bug report
+description: Something looks, sounds, or behaves wrong (split screen, HUD, audio, controllers, menus) - but the game doesn't crash.
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Easiest:** press **F8** in the game (or F10 > *Report on GitHub...*) - it saves a `WiiCompiled-report-....zip` on your desktop with all the logs. *Report on GitHub...* also opens this form already filled in. Drag the zip into the **Logs** box below.
+        In the game, **F10 > Report on GitHub...** saves the logs and opens this form already filled in. Press **F8** right when the bug happens so the log marks the moment.
 
-        **Or by hand** (paste the path into the File Explorer address bar):
-        - Playing through **WheelWizard** (most people): `%APPDATA%\CT-MKWII\Recomp\UserData\Logs`
-        - Installed with the standalone setup exe: `%LOCALAPPDATA%\WiiCompiled\Logs`
+        **Fastest:** press **F8** in the game. It saves a `WiiCompiled-report-....zip` on your desktop with every log and your settings. Drag that zip into the **Logs** box below.
 
-        Every run gets its own folder. Open the **newest** one and attach `console.log`.
+        **By hand:** the logs are in `%LOCALAPPDATA%\WiiCompiled8P\Logs` (paste that into the File Explorer address bar), or in `UserData\Logs` next to `WiiCompiled.exe` if you play from a copied folder. Each run has its own folder: attach `console.log` from the newest one.
 
-        For visual bugs, a screenshot or short clip helps enormously.
+        For anything visual, a screenshot or short clip helps a lot.
   - type: checkboxes
     id: preflight
     attributes:
       label: Before you continue
       options:
-        - label: I'm on the latest release of WiiCompiled.
+        - label: I'm on the latest release of WiiCompiled 8P.
           required: true
         - label: I searched the existing issues and nobody has reported this yet.
-          required: true
-        - label: The problem does NOT also happen on Dolphin or a real Wii (if it does, it's a game/mod issue, not a WiiCompiled issue).
           required: true
   - type: input
     id: version
     attributes:
-      label: WiiCompiled version
-      description: It's the very first line of `console.log` (see the log locations above) - it starts with `[runtime] WiiCompiled v…`.
-      placeholder: "e.g. v0.2.12"
+      label: WiiCompiled 8P version
+      description: Filled in for you by *Report on GitHub*. Otherwise it's the first line of `console.log`, after `[runtime] WiiCompiled`.
+      placeholder: "e.g. 0.9.6-8p.3 (a80ceca)"
     validations:
       required: true
   - type: dropdown
@@ -39,12 +35,13 @@ body:
     attributes:
       label: What kind of bug is it?
       options:
-        - Graphics / visual glitch
+        - Split screen / graphics
+        - HUD, names or minimap
         - Audio
-        - Input / controllers
-        - Online / matchmaking
-        - Gameplay behaves differently than on Wii/Dolphin
-        - Save data / settings
+        - Controllers / input
+        - Menus (character, kart or track picks)
+        - Gameplay (items, placement, race or battle rules)
+        - Settings / save data
         - Other
     validations:
       required: true
@@ -52,46 +49,50 @@ body:
     id: what
     attributes:
       label: What happens?
-      description: Describe the bug and what you expected instead.
-      placeholder: "e.g. The flag textures near the start line flicker on Coconut Mall…"
+      description: What went wrong, which player's screen it was on, and what you expected instead.
+      placeholder: "e.g. Player 6's lap counter stays on lap 1 for the whole race"
     validations:
       required: true
   - type: textarea
     id: doing
     attributes:
-      label: What were you doing? / How to reproduce
-      description: Game mode, track, and exact steps if you can reproduce it.
+      label: How to make it happen
+      description: Mode (VS, teams, battle), track, and the steps, if you can repeat it.
       placeholder: |
-        1. Start a VS race on …
-        2. …
+        1. Start an 8-player VS race on ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: players
+    attributes:
+      label: Local players and controllers
+      description: How many people were playing, and on what.
+      placeholder: "e.g. 6 players: 4 Switch Pro, 2 Wii Remotes"
     validations:
       required: true
   - type: textarea
     id: media
     attributes:
       label: Screenshot / video
-      description: Drag & drop images or clips here (very helpful for visual bugs).
+      description: Drag & drop images or clips here.
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Drag & drop the `WiiCompiled-report-....zip` from your desktop here (or `console.log` from your newest run folder). Press F8 right when the bug happens so the log marks the moment.
-  - type: input
-    id: players
-    attributes:
-      label: How many local players?
-      placeholder: "e.g. 6 (4 controllers + 2 Wii Remotes)"
+      description: Drag & drop the `WiiCompiled-report-....zip` from your desktop here (or `console.log` from your newest log folder).
   - type: input
     id: gpu
     attributes:
       label: GPU + driver version
-      placeholder: "e.g. RTX 3060, driver 560.94"
+      description: Filled in for you by *Report on GitHub*.
+      placeholder: "e.g. RTX 3060, D3D12 driver version 32.0.15.6094"
     validations:
       required: true
   - type: input
     id: os
     attributes:
       label: Windows version
-      placeholder: "e.g. Windows 11 24H2"
+      placeholder: "e.g. Windows 11 (build 26100)"
     validations:
       required: true
