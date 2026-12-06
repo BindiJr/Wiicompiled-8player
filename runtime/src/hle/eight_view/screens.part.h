@@ -62,14 +62,25 @@ float ColumnPan(uint32_t screen) {
 // The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
 uint32_t g_tvFirst = 0xFF;
 uint32_t g_lastRaceTvFirst = 0xFF; // g_tvFirst of the race kept in g_lastRaceState
-bool IsTvScreen(uint32_t screen) { return g_state.active && screen >= g_tvFirst && screen < g_state.screens; }
+bool IsTvScreen(uint32_t screen) {
+    const bool tv = g_state.active && screen >= g_tvFirst && screen < g_state.screens;
+    if (TableCheckOn() && g_state.active) {
+        const EightViewScreenInfo* e = RaceTableLive().At(screen);
+        TableCheck("IsTvScreen", screen, tv, e != nullptr && e->kind == EightViewScreenKind::kTv);
+    }
+    return tv;
+}
 // Whether a spectated racer (index into g_state.spectated) is on a TV screen.
 bool IsTvIndex(uint32_t i) { return IsTvScreen(g_state.nativeScreens + i); }
 }
 // A screen that belongs to a player (not a TV screen, within this race's screen count): for the
 // files outside the unity build (eight_view_audio.cpp), which can't see g_state.
 bool EightViewIsPlayerScreen(uint32_t screen) {
-    return g_state.active && screen < g_state.screens && !IsTvScreen(screen);
+    const bool player = g_state.active && screen < g_state.screens && !IsTvScreen(screen);
+    if (TableCheckOn() && g_state.active) {
+        TableCheck("EightViewIsPlayerScreen", screen, player, RaceTableLive().Has(screen, kEvPlayerAudio));
+    }
+    return player;
 }
 namespace {
 bool IsTvRacer(uint32_t racer) {
@@ -83,7 +94,11 @@ bool IsTvRacer(uint32_t racer) {
 // HUD slots: one per player screen (the TV screens get none, as the 3-player race's 4th screen).
 uint32_t HudSlots() {
     const uint32_t all = g_state.nativeScreens + g_state.spectatedCount;
-    return g_tvFirst < all ? g_tvFirst : all;
+    const uint32_t slots = g_tvFirst < all ? g_tvFirst : all;
+    if (TableCheckOn() && g_state.active) {
+        TableCheckValue("HudSlots", slots, RaceTableLive().hudSlots);
+    }
+    return slots;
 }
 
 // Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
@@ -127,6 +142,7 @@ void Deactivate(const char* why) {
         if (std::strcmp(why, "race scene exit") != 0) {
             g_lastRaceState = {};
             g_lastRaceTvFirst = 0xFF;
+            g_lastRaceTable = {};
         }
         return;
     }
@@ -141,6 +157,7 @@ void Deactivate(const char* why) {
     // Kept for the screens after the race (see g_lastRaceState), dropped when the next race starts.
     g_lastRaceState = std::strcmp(why, "race scene exit") == 0 ? g_state : State{};
     g_lastRaceTvFirst = g_lastRaceState.active ? g_tvFirst : 0xFF; // its TV screens stay plain CPU rows
+    RetireRaceTable(why);
     g_state = {};
     g_tvFirst = 0xFF;
     ClearHudControls();
@@ -255,8 +272,8 @@ void Activate() {
     const uint32_t locals = raceScenario.LocalCount().Get();
     const uint32_t gameMode = raceScenario.Settings().GameMode().Get();
     if (!ModeSupported(gameMode) || locals < 2 || screens < 2 || screens > 4) {
-        RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS, or battle with "
-                "MKW_EIGHT_VIEW_BATTLE=1, with 2-4 local players)\n",
+        RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS, or battle with the [eight_player] "
+                "battle setting on, with 2-4 local players)\n",
                 gameMode, locals, screens);
         return;
     }
@@ -305,6 +322,7 @@ void Activate() {
         }
         RT_LOGF("eight-view", "teams (racers 1-12, * = has a screen): %s%c", teams, 10);
     }
+    BuildRaceTable(g_state, g_tvFirst);
     MakeSpectatorsLocalAtBuild();
 }
 
@@ -332,6 +350,7 @@ uint32_t RemapModelScreen(uint32_t modelDirector, uint32_t screen) {
 
 } // namespace
 
+void AwardsRacersLocal(); // below
 // Racedata::InitRace copies the menu scenario into the race scenario; the race is set up from
 // that copy, so this is the last point before RaceScene loads anything.
 void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata); // eight_view_picks.cpp
@@ -340,11 +359,49 @@ extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
     EightViewPicksBeforeInitRace(ctx, ctx->gpr[3]);
     Deactivate("new race");
     MKW_GUEST_NEXT(805302C4)(ctx);
+    AwardsRacersLocal();
     if (Enabled()) {
         Activate();
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_InitRace_805302c4");
+
+// Racedata::InitAwards (USA 0x8052BD1C, PAL 0x80530864) picks the racers of the end-of-cup award
+// scene from the race scenario, right after its own InitRace copy: with teams, the winning team's
+// local players (type 0) by place, then its CPUs; without, the local players only. Players 5-8 were
+// local only in the race scenario (MakeSpectatorsLocalAtBuild), so here they were CPUs again: on the
+// team victory screen they came after the CPUs or not at all (playtest, Dec 5 2026). While InitAwards
+// runs, the last race's pad racers read local, as in the races. A VS award can then hold up to 8
+// local players (the game's own VS award never had more than 4; first tried Dec 5 2026).
+namespace {
+std::array<uint8_t, 4> g_awardsLocals{};
+uint32_t g_awardsLocalCount = 0;
+} // namespace
+void AwardsRacersLocal() {
+    if (g_awardsLocalCount == 0) {
+        return;
+    }
+    const mkw::RaceScenario race = Scenario();
+    if (race.Valid()) {
+        for (uint32_t i = 0; i < g_awardsLocalCount; ++i) {
+            race.Player(g_awardsLocals[i]).PlayerType().Set(mkw::ScenarioPlayer::kTypeLocal);
+        }
+        RT_LOGF("eight-view", "awards: players 5-8 (%u racers) count as local players for the award scene%c",
+                g_awardsLocalCount, 10);
+    }
+    g_awardsLocalCount = 0;
+}
+extern "C" void Racedata_InitAwards_80530864(CpuContext* ctx) {
+    g_awardsLocalCount = 0;
+    for (uint32_t r = 4; r < kPlayerCount && g_awardsLocalCount < g_awardsLocals.size(); ++r) {
+        if (g_lastRaceTable.RacerHas(r, kEvLocalAtBuild)) {
+            g_awardsLocals[g_awardsLocalCount++] = static_cast<uint8_t>(r);
+        }
+    }
+    MKW_GUEST_NEXT(80530864)(ctx);
+    g_awardsLocalCount = 0;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80530864, Racedata_InitAwards_80530864, "Racedata_InitAwards_80530864");
 
 void LogRaceEndSettings(const char* when);
 void ClearResultRows();
@@ -544,3 +601,92 @@ extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
         Memory::Write8(handle + 0x11, FullDetailDriver(player) ? 0 : 1);
     }
 }
+
+// Kart end-of-battle placement (USA 0x8057DF18, PAL 0x8058473C): at time-up each local kart is put
+// on its end-of-battle point, MSPT[racer] (KMP::Manager::GetHolder<MSPT>). An arena has those points
+// for 4 local players; players 5-8 are local from the build (pads), so their point doesn't exist,
+// GetHolder answers 0 and the game read the disc id at address 0 as a point (unmapped read at
+// 0x524D434D at the end of every 8-view battle raced from the menus; doc 24, parity gap 1).
+// Skipping the placement for them (Dec 5 build #6) left their karts falling through the arena
+// floor until Lakitu picked them up (playtest, Dec 5 2026). So they get the point of the player
+// above them (MSPT[racer - 4]), moved sideways so the two karts don't overlap: while the call
+// runs, GetHolder<MSPT> below answers with a copy of that point in scratch space under the stack.
+namespace {
+uint32_t g_battleEndScratch = 0; // fake MSPT holder (+0 -> point copy at +0x20) while racers 5-8 are placed
+constexpr float kBattleEndSideways = 300.0f; // about two kart widths
+
+float ReadGuestFloat(uint32_t a) {
+    const uint32_t v = Memory::Read32(a);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+}
+void WriteGuestFloat(uint32_t a, float f) {
+    uint32_t v;
+    std::memcpy(&v, &f, 4);
+    Memory::Write32(a, v);
+}
+} // namespace
+
+extern "C" void Kart_PlaceAtBattleEndPoint_8058473c(CpuContext* ctx) {
+    const uint32_t kart = ctx->gpr[3];
+    const uint32_t a = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
+    const uint32_t b = IsGuestPointer(a) ? Memory::Read32(a) : 0;
+    const uint32_t racer = IsGuestPointer(b) ? Memory::Read8(b + 16) : 0xFFu; // the kart's player id
+    if (!g_state.active || racer < 4 || racer >= kPlayerCount || !EightViewRacerHas(racer, kEvLocalAtBuild)) {
+        MKW_GUEST_NEXT(8058473C)(ctx);
+        return;
+    }
+    const uint32_t sp = ctx->gpr[1];
+    const uint32_t scratch = (sp - 0x100u) & ~0xFu;
+    g_battleEndScratch = scratch;
+    ctx->gpr[1] = scratch - 0x100u;
+    MKW_GUEST_NEXT(8058473C)(ctx);
+    ctx->gpr[1] = sp;
+    g_battleEndScratch = 0;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8058473C, Kart_PlaceAtBattleEndPoint_8058473c, "Kart_PlaceAtBattleEndPoint_8058473c");
+
+// KMP::Manager::GetHolder<MSPT> (USA 0x805146B8, PAL 0x80518B2C; index in r4, 0 past the arena's
+// count). Only changed while the placement above runs for racers 5-8. A holder's first word points
+// at the raw KMP entry: position (3 floats), rotation in degrees (3 floats), id.
+extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
+    const uint32_t scratch = g_battleEndScratch;
+    const uint32_t index = ctx->gpr[4];
+    if (scratch == 0 || index < 4 || index >= 8) {
+        MKW_GUEST_NEXT(80518B2C)(ctx);
+        return;
+    }
+    const CpuContext saved = *ctx;
+    MKW_GUEST_NEXT(80518B2C)(ctx);
+    if (ctx->gpr[3] != 0) {
+        return; // the arena has this point after all
+    }
+    *ctx = saved;
+    ctx->gpr[4] = index - 4;
+    MKW_GUEST_NEXT(80518B2C)(ctx);
+    const uint32_t holder = ctx->gpr[3];
+    const uint32_t entry = IsGuestPointer(holder) ? Memory::Read32(holder) : 0;
+    *ctx = saved;
+    if (!IsGuestPointer(entry)) {
+        ctx->gpr[3] = 0;
+        return;
+    }
+    const uint32_t copy = scratch + 0x20;
+    for (uint32_t o = 0; o < 0x20; o += 4) {
+        Memory::Write32(copy + o, Memory::Read32(entry + o));
+    }
+    const float ry = ReadGuestFloat(entry + 0x10) * 3.14159265f / 180.0f;
+    const float x = ReadGuestFloat(entry) + std::cos(ry) * kBattleEndSideways;
+    const float z = ReadGuestFloat(entry + 8) - std::sin(ry) * kBattleEndSideways;
+    WriteGuestFloat(copy, x);
+    WriteGuestFloat(copy + 8, z);
+    Memory::Write32(scratch, copy);
+    ctx->gpr[3] = scratch;
+    static uint32_t s_logged = 0;
+    if (s_logged++ < 4) {
+        RT_LOGF("eight-view", "battle end: racer %u placed beside player %u's end point (%.0f, %.0f, %.0f)%c", index + 1,
+                index - 3, x, ReadGuestFloat(entry + 4), z, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80518B2C, KMP_GetHolderMSPT_80518b2c, "KMP_GetHolderMSPT_80518b2c");

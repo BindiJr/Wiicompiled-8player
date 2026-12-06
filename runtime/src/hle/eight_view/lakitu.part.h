@@ -64,7 +64,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     {
         std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, 8> flagsLocal;
         for (uint32_t screen = 0; screen < g_state.screens && screen < flagsLocal.size(); ++screen) {
-            const uint32_t playerId = static_cast<uint8_t>(settings.HudPlayerId(screen).Get());
+            const uint32_t playerId = static_cast<uint8_t>(ScreenRacer(screen, settings.HudPlayerId(screen).Get()));
             const mkw::KartStatus kart = playerId < kPlayerCount ? KartStatusOf(playerId) : mkw::KartStatus();
             if (!kart.Valid()) {
                 continue;
@@ -116,8 +116,8 @@ void WithSpectatorKartsLocal(uint32_t first, uint32_t last, Fn&& fn) {
          g_state.active && g_state.assigned && scenario != 0 && screen < std::min(last, g_state.screens) &&
          n < saved.size();
          ++screen) {
-        const uint32_t playerId =
-            static_cast<uint8_t>(mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get());
+        const uint32_t playerId = static_cast<uint8_t>(
+            ScreenRacer(screen, mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get()));
         const mkw::KartStatus kart =
             playerId < kPlayerCount && !IsTvScreen(screen) ? KartStatusOf(playerId) : mkw::KartStatus();
         if (kart.Valid()) {
@@ -205,7 +205,7 @@ extern "C" void LakituManager_ToggleVisible_8071e7ac(CpuContext* ctx) {
     const uint32_t scenario = RaceScenario();
     for (uint32_t screen = g_state.nativeScreens; g_lakituHolder != 0 && scenario != 0 && screen < g_state.screens;
          ++screen) {
-        if (static_cast<uint8_t>(mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get()) == playerId &&
+        if (static_cast<uint8_t>(ScreenRacer(screen, mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get())) == playerId &&
             screen - 4 < 4) {
             g_spectatorLakituVisible[screen - 4] = visible;
         }

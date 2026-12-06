@@ -337,9 +337,8 @@ bool EightViewMenuGrowCharacterGroup(CpuContext* ctx) {
 // game's own menu player count 4 (a 1-player section reached with a 5-8 pick, e.g. by the test
 // switch, gets nothing of this).
 bool InFiveToEightMenus() {
-    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-    const uint32_t params = IsGuestPointer(mgr) ? Memory::Read32(mgr + 0x98) : 0;
-    return ExtraPlayers() > 0 && IsGuestPointer(params) && Memory::Read32(params + 292) == 4;
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    return ExtraPlayers() > 0 && params.Valid() && params.MenuPlayerCount().Get() == 4;
 }
 
 extern "C" void CharacterSelect_OnInit_8083d55c(CpuContext* ctx) {
@@ -367,10 +366,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x8083D55C, CharacterSelect_OnInit_8083d55c, "Charact
 // player's colour the way the game tints it for players 1-4 (ButtonDriver::SetButtonColours with the
 // player's slot: 180 while hovering, 255 once picked; slots 4-7 answer players 5-8's colours), A
 // picks, B un-picks. The page moves on (its LoadNextPageWithDelayById) only when players 5-8 have
-// picked too; their characters go to racers 5-8 (eight_view_picks.cpp), whose own round then skips
-// its character page. Mii characters are for players 1-4.
+// picked too; their characters go to the picks store (eight_view_picks.h) and from there to racers 5-8.
+// Mii characters are for players 1-4. Input: menu_extra_players.part.h.
 namespace {
-constexpr uint32_t kPageCharacterSelect = 107;
 constexpr uint32_t kCharSelectGrid = 1732;
 constexpr uint32_t kGridButtonCount = 428;
 constexpr uint32_t kGridButtons = 432;
@@ -381,24 +379,16 @@ constexpr uint8_t kHoverAlpha = 180, kPickedAlpha = 255;
 
 struct ExtraCursor {
     int32_t button = -1;
-    bool picked = false;
+    ExtraSlot slot;      // input and whether picked (menu_extra_players.part.h)
     uint32_t character = 0;
-    bool aHeld = false, bHeld = false;
     int32_t shown = -1;  // the button last shown as this player's
     bool stacked = false; // started on a button someone is on: not shown until the first move (as 2-4)
-    uint32_t dirBits = 0;          // direction held (1 up, 2 down, 4 right, 8 left)
-    int32_t held = -1;             // updates a direction has been held (-1 none)
-    bool aLocked = false, bLocked = false; // held through a move: not counted until released
 };
 struct CharacterScreen {
     uint32_t page = 0;
     uint32_t grid = 0;
     std::array<ExtraCursor, 4> cursor{};
-    bool holding = false;  // the page's own "next page" call is held back
-    uint32_t heldNext = 0; // its page id
-    double heldDelay = 0.0;
-    std::array<uint32_t, 4> lastPick{}; // remembered between visits (cursor start)
-    std::array<bool, 4> hasLastPick{};
+    HeldNext next; // the page's own "next page" call, held back while players 5-8 pick
 };
 CharacterScreen g_chars;
 
@@ -597,17 +587,9 @@ void TintButton(CpuContext* ctx, int32_t index, uint32_t slot, uint8_t alpha, bo
     // on the button's "OK" box, which ResetButtonColours leaves behind.)
     (void)alpha;
 }
-// UIControl::PlaySound(control, sound, player) (USA 0x8060C32C), player 1-4's table for 5-8.
+// A roster button's sound for player 5+extra (menu_extra_players.part.h ExtraSound).
 void ButtonSound(CpuContext* ctx, int32_t index, uint32_t sound, uint32_t extra) {
-    if (sound == 0 || sound > 0x1000) {
-        return;
-    }
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = GridButton(index);
-    ctx->gpr[4] = sound;
-    ctx->gpr[5] = extra;
-    MKW_GUEST_FUNC(8063D74C)(ctx);
-    *ctx = saved;
+    ExtraSound(ctx, GridButton(index), sound, extra);
 }
 void UntintButton(CpuContext* ctx, int32_t index) {
     for (const ExtraCursor& c : g_chars.cursor) {
@@ -791,25 +773,11 @@ int32_t ButtonForCharacter(uint32_t character) {
 bool AllExtrasPicked() {
     const uint32_t extras = ExtraPlayers();
     for (uint32_t i = 0; i < extras; ++i) {
-        if (!g_chars.cursor[i].picked) {
+        if (!g_chars.cursor[i].slot.picked) {
             return false;
         }
     }
     return true;
-}
-
-void ReleaseHeldNext(CpuContext* ctx) {
-    if (!g_chars.holding) {
-        return;
-    }
-    g_chars.holding = false;
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = g_chars.page;
-    ctx->gpr[4] = g_chars.heldNext;
-    ctx->fpr[1].d = g_chars.heldDelay;
-    MKW_GUEST_NEXT(8083761C)(ctx); // Menu::LoadNextPageWithDelayById, as the page asked
-    *ctx = saved;
-    RT_LOGF("eight-view", "menu: players 5-%u have picked; the character select moves on%c", 4 + ExtraPlayers(), 10);
 }
 
 // Player 5+i's model shown or hidden (its control's root pane), with or without a controller.
@@ -826,55 +794,19 @@ void UpdateExtraCursors(CpuContext* ctx) {
     const uint32_t extras = ExtraPlayers();
     for (uint32_t i = 0; i < extras; ++i) {
         ExtraCursor& c = g_chars.cursor[i];
-        PADStatus status{};
-        bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
-        // A controller already playing as one of players 1-4 isn't player 5+i's as well (players 5-8
-        // fall back to F10's saved controllers when nobody joined; that one may be on a port).
-        const int32_t index = PAD_HLE_GetExtraPadIndex(i);
-        for (uint32_t port = 0; there && index >= 0 && port < 4; ++port) {
-            there = PortPadIndex(port) != index;
-        }
-        const uint16_t b = there ? status.button : 0;
-        const bool a = (b & PAD_BUTTON_A) != 0, back = (b & PAD_BUTTON_B) != 0;
-        ShowExtraModel(i, there);
-        if (!there) {
-            // As for players 2-4 without a controller: no cursor (the button left), no model.
-            if (c.button >= 0 && c.shown >= 0) {
-                const int32_t old = c.button;
-                c.button = -1;
-                UntintButton(ctx, old);
-            }
-            c.button = -1;
-            c.shown = -1;
-            c.picked = false;
-            continue;
-        }
-        // Direction bits as the game reads them: the D-pad if any of it is down, else the stick.
-        uint32_t dirBits = 0;
-        if (b & (PAD_BUTTON_UP | PAD_BUTTON_DOWN | PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT)) {
-            dirBits |= (b & PAD_BUTTON_UP) ? 1u : (b & PAD_BUTTON_DOWN) ? 2u : 0u;
-            dirBits |= (b & PAD_BUTTON_RIGHT) ? 4u : (b & PAD_BUTTON_LEFT) ? 8u : 0u;
-        } else if (there) {
-            const int32_t on = 40, hold = 30; // pressed past 40, held while past 30
-            const bool wasUp = (c.dirBits & 1u) != 0, wasDown = (c.dirBits & 2u) != 0;
-            const bool wasRight = (c.dirBits & 4u) != 0, wasLeft = (c.dirBits & 8u) != 0;
-            if (status.stickY > (wasUp ? hold : on)) dirBits |= 1u;
-            else if (status.stickY < -(wasDown ? hold : on)) dirBits |= 2u;
-            if (status.stickX > (wasRight ? hold : on)) dirBits |= 4u;
-            else if (status.stickX < -(wasLeft ? hold : on)) dirBits |= 8u;
-        }
+        const ExtraStep step = ReadExtraStep(i, c.slot);
         if (c.button < 0 || !Selectable(c.button)) {
             // As players 2-4 start (CtrlMenuCharacterSelect::InitSelf): on their last picked
             // character, else on the one the game starts a player who hasn't picked on (player 2's
-            // SectionParams +300 + 4). On a button someone is already on, the cursor isn't shown until
+            // SectionParams character). On a button someone is already on, the cursor isn't shown until
             // its first move, as the game's own players stacked on one button.
+            const int32_t last = EightViewPickLast(ExtraPick::kCharacter, i);
             uint32_t start = 0;
-            if (g_chars.hasLastPick[i]) {
-                start = g_chars.lastPick[i];
+            if (last >= 0) {
+                start = static_cast<uint32_t>(last);
             } else {
-                const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-                const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
-                start = IsGuestPointer(params) ? Memory::Read32(params + 300 + 4) : 0;
+                const mkw::SectionParams params = mkw::SectionParams::Get();
+                start = params.Valid() ? params.Character(1).Get() : 0;
             }
             c.button = ButtonForCharacter(start);
             for (int32_t k = 0; c.button < 0 && k < static_cast<int32_t>(GridCount()); ++k) {
@@ -900,77 +832,65 @@ void UpdateExtraCursors(CpuContext* ctx) {
             c.stacked = Occupied(c.button, static_cast<int32_t>(i));
             c.shown = -1;
         }
-        // Held direction: a move on the first frame, then every 15 (the count runs on while any
-        // direction is held, as the game's does).
         bool moved = false;
-        if (dirBits == 0) {
-            c.held = -1;
-        } else {
-            c.held = c.held < 0 ? 0 : c.held + 1;
-            if (!c.picked && (c.held == 0 || (c.held >= 15 && c.held % 15 == 0))) {
-                const int32_t next = Neighbour(c.button, dirBits, static_cast<int32_t>(i));
-                if (next >= 0) {
-                    const int32_t old = c.button;
-                    const bool wasStacked = c.stacked;
-                    c.button = next;
-                    c.stacked = false;
-                    if (!wasStacked) {
-                        UntintButton(ctx, old);
-                    }
-                    moved = true;
-                    c.aLocked = c.aLocked || a; // A and B count again once released
-                    c.bLocked = c.bLocked || back;
-                    ButtonSound(ctx, c.button, 7, i); // as PushButton::HandleSelect
+        if (step.tick && !c.slot.picked) {
+            const int32_t next = Neighbour(c.button, step.dirBits, static_cast<int32_t>(i));
+            if (next >= 0) {
+                const int32_t old = c.button;
+                const bool wasStacked = c.stacked;
+                c.button = next;
+                c.stacked = false;
+                if (!wasStacked) {
+                    UntintButton(ctx, old);
                 }
+                moved = true;
+                ExtraMoved(c.slot, step);
+                ButtonSound(ctx, c.button, 7, i); // as PushButton::HandleSelect
             }
         }
-        c.dirBits = dirBits;
+        // Stacked: not shown, can't pick until it moves off the shared button.
+        const ExtraPress press = ExtraButtons(c.slot, step, moved, c.stacked);
         if (c.stacked) {
             ShowExtraModel(i, false);
-            c.aHeld = a;
-            c.bHeld = back;
-            continue; // not shown, can't pick until it moves off the shared button
+            continue;
         }
-        if (!a) c.aLocked = false;
-        if (!back) c.bLocked = false;
-        if (!moved) { // the frame a cursor moves, its other actions wait (as the game's)
-            if (a && !c.aHeld && !c.aLocked && !c.picked) {
-                c.picked = true;
-                c.character = Memory::Read32(GridButton(c.button) + kButtonCharacter);
-                g_chars.lastPick[i] = c.character;
-                g_chars.hasLastPick[i] = true;
-                ButtonSound(ctx, c.button, Memory::Read32(GridButton(c.button) + 592), i); // its click sound
-                // As PushButton::HandleClick: the click animations (groups 2 and 3), and the model
-                // "decided" as OnButtonDriverClick sets it.
-                PlayGroupAnim(ctx, GridButton(c.button), 2, 0);
-                PlayGroupAnim(ctx, GridButton(c.button), 3, 0);
-                SwitchExtraModel(ctx, i, 1);
-                {
-                    const CpuContext saved = *ctx;
-                    ctx->gpr[3] = GridButton(c.button);
-                    // "OK": the game's own (2555 + p, in player 1-4's colour; the partner's for now: this
-                    // text path has the message lookup inlined, so a custom text can't be given).
-                    ctx->gpr[4] = 2555 + (i & 3u);
-                    ctx->gpr[5] = 0;
-                    MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
-                    *ctx = saved;
-                }
-                PlayPickVoice(ctx, c.character, i & 3u);
-                RT_LOGF("eight-view", "menu: player %u picks character %u%c", 5 + i, c.character, 10);
-            } else if (back && !c.bHeld && !c.bLocked && c.picked) {
-                c.picked = false;
-                ButtonSound(ctx, c.button, 6, i); // as the page's B
-                SwitchExtraModel(ctx, i, 0);
-                ShowPickedOk(ctx, GridButton(c.button), false);
+        ShowExtraModel(i, true);
+        if (press.a && !c.slot.picked) {
+            c.slot.picked = true;
+            c.character = Memory::Read32(GridButton(c.button) + kButtonCharacter);
+            EightViewPickSet(ExtraPick::kCharacter, i, c.character);
+            ButtonSound(ctx, c.button, Memory::Read32(GridButton(c.button) + 592), i); // its click sound
+            // As PushButton::HandleClick: the click animations (groups 2 and 3), and the model
+            // "decided" as OnButtonDriverClick sets it.
+            PlayGroupAnim(ctx, GridButton(c.button), 2, 0);
+            PlayGroupAnim(ctx, GridButton(c.button), 3, 0);
+            SwitchExtraModel(ctx, i, 1);
+            {
+                const CpuContext saved = *ctx;
+                ctx->gpr[3] = GridButton(c.button);
+                // "OK": the game's own (2555 + p, in player 1-4's colour; the partner's for now: this
+                // text path has the message lookup inlined, so a custom text can't be given).
+                ctx->gpr[4] = 2555 + (i & 3u);
+                ctx->gpr[5] = 0;
+                MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+                *ctx = saved;
             }
+            PlayPickVoice(ctx, c.character, i & 3u);
+            RT_LOGF("eight-view", "menu: player %u picks character %u%c", 5 + i, c.character, 10);
+        } else if (press.b && c.slot.picked) {
+            c.slot.picked = false;
+            EightViewPickUndo(ExtraPick::kCharacter, i);
+            ButtonSound(ctx, c.button, 6, i); // as the page's B
+            SwitchExtraModel(ctx, i, 0);
+            ShowPickedOk(ctx, GridButton(c.button), false);
         }
-        c.aHeld = a;
-        c.bHeld = back;
+        // (B with nothing picked does nothing, as for players 2-4: only player 1's goes back a page,
+        // CharacterSelect::OnBackPress.)
         const uint32_t groups = Memory::Read32(GridButton(c.button) + kButtonAnimGroups);
         const uint32_t selectAnim = IsGuestPointer(groups) ? Memory::Read32(groups + kAnimGroupSize + 56) : 2u;
         const bool reshow = c.shown != c.button || selectAnim == 0 || selectAnim == 3; // a player 1-4 left it
-        TintButton(ctx, c.button, 4 + i, c.picked ? kPickedAlpha : kHoverAlpha, reshow);
-        if (c.picked) {
+        TintButton(ctx, c.button, 4 + i, c.slot.picked ? kPickedAlpha : kHoverAlpha, reshow);
+        if (c.slot.picked) {
             // As CtrlMenuCharacterSelect::OnUpdate: the OK only once the click's group 3 animation has
             // moved on to its anim 1 (the flash first); each update, as the page's OnUpdate may hide it.
             const uint32_t clickAnim = IsGuestPointer(groups) ? Memory::Read32(groups + 3 * kAnimGroupSize + 56) : 1u;
@@ -981,23 +901,11 @@ void UpdateExtraCursors(CpuContext* ctx) {
         SetModel(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
     }
     MarkExtraButtons();
-    if (g_chars.holding && AllExtrasPicked()) {
-        ReleaseHeldNext(ctx);
-    }
+    TestLogGamePicks(ctx, g_chars.page, "characters");
+    SoloPicks(ctx, g_chars.page, true, [](uint32_t i) { return g_chars.cursor[i].slot.picked; });
+    UpdateHeldNext(g_chars.next, ctx, AllExtrasPicked(), "characters", [] {});
 }
 } // namespace
-
-// For eight_view_picks.cpp: players 5-8's characters from this screen (all picked), to skip the
-// character page of their own round.
-bool EightViewMenuExtraCharacters(std::array<uint32_t, 4>& out) {
-    if (ExtraPlayers() == 0 || !IsGuestPointer(g_chars.page) || !AllExtrasPicked()) {
-        return false;
-    }
-    for (uint32_t i = 0; i < 4; ++i) {
-        out[i] = g_chars.cursor[i].character;
-    }
-    return true;
-}
 
 // Menu::LoadNextPageWithDelayById from the character select (eight_view_picks.cpp's hook calls in
 // first): held back while players 5-8 haven't all picked. Returns whether it was held.
@@ -1008,13 +916,10 @@ bool EightViewMenuHoldCharacterNext(CpuContext* ctx) {
         return true;
     }
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_chars.page || page == 0 || Memory::Read32(page + 4) != kPageCharacterSelect ||
-        AllExtrasPicked()) {
+    if (ExtraPlayers() == 0 || page != g_chars.page || !IsPage(page, mkw::page::kCharacterSelect) || AllExtrasPicked()) {
         return false;
     }
-    g_chars.holding = true;
-    g_chars.heldNext = ctx->gpr[4];
-    g_chars.heldDelay = ctx->fpr[1].d;
+    HoldNext(g_chars.next, ctx, HeldKind::kWithDelay);
     RT_LOGF("eight-view", "menu: players 1-4 have picked; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
     return true;
 }
@@ -1034,17 +939,14 @@ extern "C" void CharacterSelect_OnActivate_8083da78(CpuContext* ctx) {
         g_chars.page = 0;
         return;
     }
-    if (g_chars.page != page) {
-        g_chars.lastPick = {};
-        g_chars.hasLastPick = {};
-    }
     g_chars.grid = page + kCharSelectGrid;
     if (g_skipPage == page) {
         UnmarkExtraButtons(); // left marked from the last visit
     }
     g_chars.page = page;
     g_chars.cursor = {};
-    g_chars.holding = false;
+    g_chars.next = {};
+    EightViewPicksNewPass(ExtraPick::kCharacter); // everyone picks again, as players 1-4 do
     RT_LOGF("eight-view", "menu: character select with players 5-%u on the roster (%u buttons)%c", 4 + ExtraPlayers(),
             GridCount(), 10);
 }
@@ -1060,8 +962,7 @@ extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
         static uint32_t s_frames = 0;
         if (++s_frames == 90) {
             const uint32_t cmm = page + 1072;
-            const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-            const uint32_t pad = IsGuestPointer(sectionMgr) ? sectionMgr + 0x34 : 0;
+            const uint32_t pad = mkw::SectionMgr::Get().SectionPadAddress();
             RT_LOGF("eight-view", "test: cursor manager mask %08X, players %08X%c", Memory::Read32(cmm + 4),
                     Memory::Read32(page + 1728), 10);
             for (uint32_t p = 0; p < 5; ++p) {

@@ -26,10 +26,7 @@ struct KartPlayer {
     uint32_t count = 0;
     uint32_t index = 0;
     uint32_t character = 0; // their character (for the vehicle voice)
-    bool picked = false;
-    bool aHeld = true, bHeld = true; // (A from the character select may still be down)
-    int32_t held = -1;
-    uint32_t dirBits = 0;
+    ExtraSlot slot;         // input and whether picked (menu_extra_players.part.h)
 };
 struct KartScreen {
     uint32_t page = 0;
@@ -38,10 +35,7 @@ struct KartScreen {
     uint32_t strings = 0; // a guest block with the layout names
     std::array<KartPlayer, 4> player{};
     std::array<Place, 4> baseBox{}; // players 1-4's boxes as built
-    bool holding = false;
-    uint32_t heldNext = 0;
-    double heldDelay = 0.0;
-    std::array<int32_t, 4> lastKart{-1, -1, -1, -1};
+    HeldNext next; // the page's way on, held while players 5-8 pick
 };
 KartScreen g_kart;
 
@@ -204,7 +198,7 @@ void BuildKartControls(CpuContext* ctx, uint32_t page) {
 
 bool AllKartsPicked() {
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
-        if (!g_kart.player[i].picked) {
+        if (!g_kart.player[i].slot.picked) {
             return false;
         }
     }
@@ -223,8 +217,10 @@ int32_t CallInt(CpuContext* ctx, uint32_t fn, uint32_t a, uint32_t b = 0) {
     return r;
 }
 
-// Player 5+i's vehicles, as MultiKartSelect::FillPossibleKarts lists player p's: karts 0-35 of the
-// character's weight class that are unlocked (in battle only karts 0-2 and 18-20).
+// Player 5+i's vehicles, as MultiKartSelect::FillPossibleKarts (USA 0x8082D520) lists player p's: karts
+// 0-35 of the character's weight class that are unlocked (in battle only karts 0-2 and 18-20). The VS
+// karts / bikes setting (SectionParams +116) isn't read there: only the CPUs' picker (USA 0x8082A584)
+// follows it, so players 1-4 can pick either too.
 void FillExtraKarts(CpuContext* ctx, uint32_t page, uint32_t i, uint32_t character) {
     KartPlayer& kp = g_kart.player[i];
     kp.karts.fill(-1);
@@ -410,7 +406,7 @@ void KartBoxSelected(CpuContext* ctx, uint32_t updown) {
 
 void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
     std::array<uint32_t, 4> characters{};
-    if (!EightViewMenuExtraCharacters(characters)) {
+    if (!EightViewPicksAllDone(ExtraPick::kCharacter, &characters)) {
         if (std::getenv("MKW_TEST_JUMP_PAGE") == nullptr) {
             RT_LOGF("eight-view", "menu: vehicle select without players 5-8's characters%c", 10);
             return;
@@ -432,14 +428,13 @@ void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
             continue; // (an empty list would loop forever in UpDownControl)
         }
         kp.index = 0;
+        const int32_t last = EightViewPickLast(ExtraPick::kVehicle, i);
         for (uint32_t k = 0; k < kp.count; ++k) {
-            if (kp.karts[k] == g_kart.lastKart[i]) {
+            if (kp.karts[k] == last) {
                 kp.index = k;
             }
         }
-        kp.picked = false;
-        kp.aHeld = kp.bHeld = true;
-        kp.held = -1;
+        ResetExtraSlot(kp.slot);
         const CpuContext saved = *ctx;
         ctx->gpr[3] = kp.updown;
         ctx->gpr[4] = 0; // no player of the page's cursor manager drives it
@@ -449,7 +444,7 @@ void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
         ctx->gpr[5] = kp.index;
         MKW_GUEST_FUNC(8063F0C0)(ctx); // UpDownControl::SelectInitial
         *ctx = saved;
-        Memory::Write32(kp.updown + 524, 0); // (the player its sounds play for)
+        Memory::Write32(kp.updown + 524, i); // (the player its sounds play for: 5+i with 1+i's table)
         Memory::Write8(kp.updown + 529, 1);  // active
         KartBoxSelected(ctx, kp.updown);
         ShowExtraKart(ctx, i);
@@ -597,94 +592,50 @@ void ColourKartBox(CpuContext* ctx, uint32_t updown, uint32_t slot) {
     }
 }
 
-void ReleaseHeldKartNext(CpuContext* ctx) {
-    if (!g_kart.holding) {
-        return;
-    }
-    g_kart.holding = false;
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = g_kart.page;
-    ctx->gpr[4] = g_kart.heldNext;
-    ctx->fpr[1].d = g_kart.heldDelay;
-    MKW_GUEST_NEXT(8083761C)(ctx); // Menu::LoadNextPageWithDelayById, as the page asked
-    *ctx = saved;
-    RT_LOGF("eight-view", "menu: players 5-%u have picked their vehicles; on to the drift select%c", 4 + ExtraPlayers(), 10);
-}
-
 void UpdateKartPlayers(CpuContext* ctx) {
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
         KartPlayer& kp = g_kart.player[i];
         if (kp.updown == 0 || kp.count == 0) {
             continue;
         }
-        PADStatus status{};
-        bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
-        const int32_t padIndex = PAD_HLE_GetExtraPadIndex(i);
-        for (uint32_t port = 0; there && padIndex >= 0 && port < 4; ++port) {
-            there = PortPadIndex(port) != padIndex;
-        }
-        const uint16_t b = there ? status.button : 0;
-        const bool a = (b & PAD_BUTTON_A) != 0, back = (b & PAD_BUTTON_B) != 0;
-        uint32_t dirBits = 0;
-        if (b & (PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT)) {
-            dirBits = (b & PAD_BUTTON_RIGHT) ? 4u : 8u;
-        } else if (there) {
-            const bool wasRight = (kp.dirBits & 4u) != 0, wasLeft = (kp.dirBits & 8u) != 0;
-            if (status.stickX > (wasRight ? 30 : 40)) dirBits = 4u;
-            else if (status.stickX < -(wasLeft ? 30 : 40)) dirBits = 8u;
-        }
+        const ExtraStep step = ReadExtraStep(i, kp.slot, true);
         bool moved = false;
-        if (dirBits == 0) {
-            kp.held = -1;
-        } else {
-            kp.held = kp.held < 0 ? 0 : kp.held + 1;
-            if (!kp.picked && (kp.held == 0 || (kp.held >= 15 && kp.held % 15 == 0))) {
-                const CpuContext saved = *ctx;
-                ctx->gpr[3] = kp.updown;
-                ctx->gpr[4] = 0; // the sound's player
-                if (dirBits == 4u) {
-                    MKW_GUEST_FUNC(8063FB64)(ctx); // UpDownControl::HandleRightPress
-                } else {
-                    MKW_GUEST_FUNC(8063FC90)(ctx); // UpDownControl::HandleLeftPress
-                }
-                *ctx = saved;
-                kp.index = Memory::Read32(kp.updown + 516) % kp.count;
-                ShowExtraKart(ctx, i);
-                moved = true;
+        if (step.tick && !kp.slot.picked) {
+            const CpuContext saved = *ctx;
+            ctx->gpr[3] = kp.updown;
+            ctx->gpr[4] = i; // the sound's player (5+i with 1+i's table)
+            if (step.dirBits == 4u) {
+                MKW_GUEST_FUNC(8063FB64)(ctx); // UpDownControl::HandleRightPress
+            } else {
+                MKW_GUEST_FUNC(8063FC90)(ctx); // UpDownControl::HandleLeftPress
             }
+            *ctx = saved;
+            kp.index = Memory::Read32(kp.updown + 516) % kp.count;
+            ShowExtraKart(ctx, i);
+            moved = true;
+            ExtraMoved(kp.slot, step);
         }
-        kp.dirBits = dirBits;
-        if (!moved) {
-            if (a && !kp.aHeld && !kp.picked) {
-                kp.picked = true;
-                g_kart.lastKart[i] = kp.karts[kp.index];
-                Memory::Write8(kp.updown + 529, 0);
-                const CpuContext saved = *ctx;
-                ctx->gpr[3] = kp.updown;
-                ctx->gpr[4] = 8; // the click, as UpDownControl::HandleClick plays it
-                ctx->gpr[5] = 0;
-                MKW_GUEST_FUNC(8063D74C)(ctx); // UIControl::PlaySound
-                *ctx = saved;
-                // As MultiKartSelect::OnUpDownClick for players 1-4: the character's vehicle voice
-                // (USA 0x80863F58 -> 0x80864038(soundMgr, 1, character, player)) and the model's state 3
-                // (the kart's spin).
-                PlayPickVoice(ctx, kp.character, i & 3u, 1);
-                SwitchExtraModel(ctx, i, 3);
-                RT_LOGF("eight-view", "menu: player %u picks vehicle %d%c", 5 + i, kp.karts[kp.index], 10);
-            } else if (back && !kp.bHeld && kp.picked) {
-                kp.picked = false;
-                Memory::Write8(kp.updown + 529, 1);
-                const CpuContext saved = *ctx;
-                ctx->gpr[3] = kp.updown;
-                ctx->gpr[4] = 6;
-                ctx->gpr[5] = 0;
-                MKW_GUEST_FUNC(8063D74C)(ctx); // UIControl::PlaySound
-                *ctx = saved;
-                SwitchExtraModel(ctx, i, 2); // as MultiKartSelect::OnBackPress
-            }
+        const ExtraPress press = ExtraButtons(kp.slot, step, moved);
+        if (press.a && !kp.slot.picked) {
+            kp.slot.picked = true;
+            EightViewPickSet(ExtraPick::kVehicle, i, static_cast<uint32_t>(kp.karts[kp.index]));
+            Memory::Write8(kp.updown + 529, 0);
+            ExtraSound(ctx, kp.updown, 8, i); // the click, as UpDownControl::HandleClick plays it
+            // As MultiKartSelect::OnUpDownClick for players 1-4: the character's vehicle voice
+            // (USA 0x80863F58 -> 0x80864038(soundMgr, 1, character, player)) and the model's state 3
+            // (the kart's spin).
+            PlayPickVoice(ctx, kp.character, i & 3u, 1);
+            SwitchExtraModel(ctx, i, 3);
+            RT_LOGF("eight-view", "menu: player %u picks vehicle %d%c", 5 + i, kp.karts[kp.index], 10);
+        } else if (press.b && kp.slot.picked) {
+            kp.slot.picked = false;
+            EightViewPickUndo(ExtraPick::kVehicle, i);
+            Memory::Write8(kp.updown + 529, 1);
+            ExtraSound(ctx, kp.updown, 6, i);
+            SwitchExtraModel(ctx, i, 2); // as MultiKartSelect::OnBackPress
         }
-        kp.aHeld = a;
-        kp.bHeld = back;
+        // (B with nothing picked does nothing, as for players 2-4: MultiKartSelect::OnBackPress goes
+        // back a page only for player 1.)
         // Players 1-4's boxes stay in their Select state (group 0 anim 2) while their cursor is on them;
         // the page's activation sets 5-8's back to Free (0) after ActivateKartPlayers, and Update dims a
         // Free box (its +124). Back into Select whenever it is Free.
@@ -694,9 +645,9 @@ void UpdateKartPlayers(CpuContext* ctx) {
         }
         ColourKartBox(ctx, kp.updown, 4 + i);
     }
-    if (g_kart.holding && AllKartsPicked()) {
-        ReleaseHeldKartNext(ctx);
-    }
+    TestLogGamePicks(ctx, g_kart.page, "vehicles");
+    SoloPicks(ctx, g_kart.page, false, [](uint32_t i) { return g_kart.player[i].slot.picked; });
+    UpdateHeldNext(g_kart.next, ctx, AllKartsPicked(), "vehicles", [] {});
 }
 } // namespace
 
@@ -720,27 +671,13 @@ bool EightViewMenuGrowKartGroup(CpuContext* ctx) {
     return true;
 }
 
-// For eight_view_picks.cpp: players 5-8's vehicles from this page (all picked).
-bool EightViewMenuExtraVehicles(std::array<uint32_t, 4>& out) {
-    if (ExtraPlayers() == 0 || g_kart.page == 0 || !AllKartsPicked()) {
-        return false;
-    }
-    for (uint32_t i = 0; i < 4; ++i) {
-        const KartPlayer& kp = g_kart.player[i];
-        out[i] = kp.count > 0 ? static_cast<uint32_t>(kp.karts[kp.index]) : 0u;
-    }
-    return true;
-}
-
 // Menu::LoadNextPageWithDelayById from the vehicle select: held while players 5-8 are still picking.
 bool EightViewMenuHoldKartNext(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_kart.page || page == 0 || Memory::Read32(page + 4) != 129 || AllKartsPicked()) {
+    if (ExtraPlayers() == 0 || page != g_kart.page || !IsPage(page, mkw::page::kMultiKartSelect) || AllKartsPicked()) {
         return false;
     }
-    g_kart.holding = true;
-    g_kart.heldNext = ctx->gpr[4];
-    g_kart.heldDelay = ctx->fpr[1].d;
+    HoldNext(g_kart.next, ctx, HeldKind::kWithDelay);
     RT_LOGF("eight-view", "menu: players 1-4 have picked vehicles; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
     return true;
 }
@@ -748,9 +685,7 @@ bool EightViewMenuHoldKartNext(CpuContext* ctx) {
 // Pages::MultiKartSelect::OnInit(page) (USA 0x8082C7CC).
 extern "C" void MultiKartSelect_OnInit_808496a4(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    const std::array<int32_t, 4> last = g_kart.lastKart;
     g_kart = {};
-    g_kart.lastKart = last;
     // On unless MKW_EIGHT_VIEW_SHARED_KARTS=0 (then players 5-8 pick their vehicles and drift in a round
     // of their own, eight_view_picks.cpp).
     static const bool s_shared = std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
@@ -771,7 +706,8 @@ extern "C" void MultiKartSelect_OnActivate_80849c24(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80849C24)(ctx);
     if (page == g_kart.page && page != 0 && !EightViewPicksRoundActive()) {
-        g_kart.holding = false;
+        g_kart.next = {};
+        EightViewPicksNewPass(ExtraPick::kVehicle); // everyone picks again, as players 1-4 do
         ActivateKartPlayers(ctx, page);
         LayOutKartPage(ctx, page);
     }

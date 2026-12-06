@@ -8,26 +8,13 @@
 // variant "<n>P") with two buttons ("drift_4": "ButtonAuto" = SectionParams drift 2, "ButtonManual" =
 // 1) and a NoteModelControl picture ("PadEasyModel"). The page's code is for 4 (SectionParams +356 + 4p
 // runs into the teams for p >= 4), so players 5-8 get the same controls built natively with no player
-// of the page's cursor manager and no handlers, driven from pads 5-8: any direction moves between the
-// two buttons, A picks, B un-picks. The page's way on (LoadNextPageById / ChangeSectionById, after the
+// of the page's cursor manager and no handlers, driven from pads 5-8 (menu_extra_players.part.h): any
+// direction moves between the two buttons, A picks, B un-picks. The page's way on (LoadNextPageById / ChangeSectionById, after the
 // game's own "all players picked") waits for them (eight_view_picks.cpp calls in first); with their
 // characters, vehicles and drift all picked here, their own round is skipped.
 // Layout: the vehicle select's (two columns), from each player's 4-player cell.
-void EightViewPicksSetShared(const std::array<uint32_t, 4>& characters, const std::array<uint32_t, 4>& vehicles,
-                             const std::array<uint32_t, 4>& drifts); // eight_view_picks.cpp
+bool EightViewPicksSetShared(); // eight_view_picks.cpp: the store's picks are the races' now
 namespace {
-// UIControl::PlaySound(control, sound, player) (USA 0x8060C32C), player 1-4's table for 5-8.
-void ButtonSoundOn(CpuContext* ctx, uint32_t control, uint32_t sound, uint32_t extra) {
-    if (sound == 0 || sound > 0x1000 || !IsGuestPointer(control)) {
-        return;
-    }
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = control;
-    ctx->gpr[4] = sound;
-    ctx->gpr[5] = extra & 3u;
-    MKW_GUEST_FUNC(8063D74C)(ctx);
-    *ctx = saved;
-}
 constexpr uint32_t kDriftPageBoxes = 1736, kDriftPageButtons = 72, kDriftPageModels = 992;
 constexpr uint32_t kNoteModelSize = 384, kPushButtonSize = 596;
 
@@ -36,9 +23,7 @@ struct DriftPlayer {
     std::array<uint32_t, 2> button{};
     uint32_t hover = 0;    // 0 Auto, 1 Manual
     int32_t shown = -1;    // the button last shown hovered
-    bool picked = false;
-    bool aHeld = true, bHeld = true;
-    int32_t held = -1;
+    ExtraSlot slot;        // input and whether picked
 };
 struct DriftScreen {
     uint32_t page = 0;
@@ -47,13 +32,14 @@ struct DriftScreen {
     uint32_t strings = 0;
     std::array<DriftPlayer, 4> player{};
     std::array<Place, 4> baseBox{};
-    bool holding = false;
-    uint32_t heldKind = 0; // 0 LoadNextPageById, 1 ChangeSectionById
-    uint32_t heldId = 0, heldButton = 0;
-    // Each player 5-8's last drift pick, the start next time; Manual (1) before their first, where players
-    // 1-4 start (MultiDriftSelect::OnActivate: the button for SectionParams +356, Manual by default).
-    std::array<uint32_t, 4> lastHover{1, 1, 1, 1};
+    HeldNext next; // the page's way on (LoadNextPageById or ChangeSectionById), held while 5-8 pick
 };
+
+// The button for a drift value (SectionParams: 2 the first button, 1 the second), and back.
+uint32_t DriftButton(uint32_t drift) { return drift == mkw::SectionParams::kDriftFirstButton ? 0u : 1u; }
+uint32_t DriftValue(uint32_t button) {
+    return button == 0 ? mkw::SectionParams::kDriftFirstButton : mkw::SectionParams::kDriftSecondButton;
+}
 DriftScreen g_drift;
 
 enum DriftString : uint32_t {
@@ -169,7 +155,7 @@ void BuildDriftControls(CpuContext* ctx, uint32_t page) {
 
 bool AllDriftsPicked() {
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
-        if (!g_drift.player[i].picked) {
+        if (!g_drift.player[i].slot.picked) {
             return false;
         }
     }
@@ -208,34 +194,11 @@ void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
     }
 }
 
-// Players 5-8's picks from the shared pages: no round of their own.
+// Players 5-8's picks from the shared pages are the races' now: no round of their own.
 void RecordSharedPicks() {
-    std::array<uint32_t, 4> characters{}, vehicles{}, drifts{};
-    if (EightViewMenuExtraCharacters(characters) && EightViewMenuExtraVehicles(vehicles)) {
-        for (uint32_t i = 0; i < 4; ++i) {
-            drifts[i] = g_drift.player[i].hover == 0 ? 2u : 1u;
-        }
-        EightViewPicksSetShared(characters, vehicles, drifts);
+    if (!EightViewPicksSetShared()) {
+        RT_LOGF("eight-view", "menu: players 5-8's characters or vehicles not all picked; their picks not recorded%c", 10);
     }
-}
-
-void ReleaseHeldDriftNext(CpuContext* ctx) {
-    if (!g_drift.holding) {
-        return;
-    }
-    g_drift.holding = false;
-    RecordSharedPicks();
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = g_drift.page;
-    ctx->gpr[4] = g_drift.heldId;
-    ctx->gpr[5] = g_drift.heldButton;
-    if (g_drift.heldKind == 0) {
-        MKW_GUEST_NEXT(80837720)(ctx); // Menu::LoadNextPageById, as the page asked
-    } else {
-        MKW_GUEST_NEXT(80837E40)(ctx); // Menu::ChangeSectionById
-    }
-    *ctx = saved;
-    RT_LOGF("eight-view", "menu: players 5-%u have picked their drift; on%c", 4 + ExtraPlayers(), 10);
 }
 
 void ShowDriftHover(CpuContext* ctx, uint32_t i) {
@@ -261,7 +224,7 @@ void ShowDriftHover(CpuContext* ctx, uint32_t i) {
             SetPaneColours(ctx, Memory::Read32(button + 588), single, single);
         }
         // The other button greyed while picked, as the page does (+128).
-        Memory::Write8(button + 128, dp.picked && !on ? 1 : 0);
+        Memory::Write8(button + 128, dp.slot.picked && !on ? 1 : 0);
     }
     dp.shown = static_cast<int32_t>(dp.hover);
 }
@@ -272,47 +235,34 @@ void UpdateDriftPlayers(CpuContext* ctx) {
         if (dp.button[0] == 0 || dp.button[1] == 0) {
             continue;
         }
-        PADStatus status{};
-        bool there = PAD_HLE_ExtraStatus(i, &status) && status.err == PAD_ERR_NONE;
-        const int32_t padIndex = PAD_HLE_GetExtraPadIndex(i);
-        for (uint32_t port = 0; there && padIndex >= 0 && port < 4; ++port) {
-            there = PortPadIndex(port) != padIndex;
-        }
-        const uint16_t b = there ? status.button : 0;
-        const bool a = (b & PAD_BUTTON_A) != 0, back = (b & PAD_BUTTON_B) != 0;
-        const bool dir = (b & (PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT | PAD_BUTTON_UP | PAD_BUTTON_DOWN)) != 0 ||
-                         (there && (std::abs(status.stickX) > 40 || std::abs(status.stickY) > 40));
+        const ExtraStep step = ReadExtraStep(i, dp.slot);
         bool moved = false;
-        if (!dir) {
-            dp.held = -1;
-        } else {
-            dp.held = dp.held < 0 ? 0 : dp.held + 1;
-            if (!dp.picked && (dp.held == 0 || (dp.held >= 15 && dp.held % 15 == 0))) {
-                dp.hover ^= 1u;
-                ButtonSoundOn(ctx, dp.button[dp.hover], 7, i);
-                moved = true;
-            }
+        if (step.tick && !dp.slot.picked) {
+            dp.hover ^= 1u;
+            ExtraSound(ctx, dp.button[dp.hover], 7, i);
+            moved = true;
+            ExtraMoved(dp.slot, step);
         }
-        if (!moved) {
-            if (a && !dp.aHeld && !dp.picked) {
-                dp.picked = true;
-                g_drift.lastHover[i] = dp.hover;
-                PlayGroupAnim(ctx, dp.button[dp.hover], 2, 0);
-                PlayGroupAnim(ctx, dp.button[dp.hover], 3, 0);
-                ButtonSoundOn(ctx, dp.button[dp.hover], Memory::Read32(dp.button[dp.hover] + 592), i);
-                RT_LOGF("eight-view", "menu: player %u picks drift %s%c", 5 + i, dp.hover == 0 ? "auto" : "manual", 10);
-            } else if (back && !dp.bHeld && dp.picked) {
-                dp.picked = false;
-                ButtonSoundOn(ctx, dp.button[dp.hover], 6, i);
-            }
+        const ExtraPress press = ExtraButtons(dp.slot, step, moved);
+        if (press.a && !dp.slot.picked) {
+            dp.slot.picked = true;
+            EightViewPickSet(ExtraPick::kDrift, i, DriftValue(dp.hover));
+            PlayGroupAnim(ctx, dp.button[dp.hover], 2, 0);
+            PlayGroupAnim(ctx, dp.button[dp.hover], 3, 0);
+            ExtraSound(ctx, dp.button[dp.hover], Memory::Read32(dp.button[dp.hover] + 592), i);
+            RT_LOGF("eight-view", "menu: player %u picks drift %s%c", 5 + i, dp.hover == 0 ? "auto" : "manual", 10);
+        } else if (press.b && dp.slot.picked) {
+            dp.slot.picked = false;
+            EightViewPickUndo(ExtraPick::kDrift, i);
+            ExtraSound(ctx, dp.button[dp.hover], 6, i);
         }
-        dp.aHeld = a;
-        dp.bHeld = back;
+        // (B with nothing picked does nothing, as for players 2-4: MultiDriftSelect::OnBackPress goes
+        // back a page only for player 1.)
         ShowDriftHover(ctx, i);
     }
-    if (g_drift.holding && AllDriftsPicked()) {
-        ReleaseHeldDriftNext(ctx);
-    }
+    TestLogGamePicks(ctx, g_drift.page, "drift");
+    SoloPicks(ctx, g_drift.page, false, [](uint32_t i) { return g_drift.player[i].slot.picked; });
+    UpdateHeldNext(g_drift.next, ctx, AllDriftsPicked(), "drift", [] { RecordSharedPicks(); });
 }
 } // namespace
 
@@ -331,17 +281,14 @@ bool EightViewMenuGrowDriftGroup(CpuContext* ctx) {
 // 5-8 are still picking (released by UpdateDriftPlayers).
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind) {
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_drift.page || page == 0 || Memory::Read32(page + 4) != 130) {
+    if (ExtraPlayers() == 0 || page != g_drift.page || !IsPage(page, mkw::page::kMultiDriftSelect)) {
         return false;
     }
     if (AllDriftsPicked()) {
         RecordSharedPicks(); // players 5-8 were done first: on at once (no round: EightViewMenuDriftShared)
         return false;
     }
-    g_drift.holding = true;
-    g_drift.heldKind = kind;
-    g_drift.heldId = ctx->gpr[4];
-    g_drift.heldButton = ctx->gpr[5];
+    HoldNext(g_drift.next, ctx, kind == 0 ? HeldKind::kById : HeldKind::kSection);
     RT_LOGF("eight-view", "menu: players 1-4 have picked their drift; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
     return true;
 }
@@ -355,9 +302,7 @@ bool EightViewMenuDriftShared(uint32_t page) {
 // Pages::MultiDriftSelect::OnInit(page) (USA 0x808552A8).
 extern "C" void MultiDriftSelect_OnInit_8084aac4(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    const std::array<uint32_t, 4> last = g_drift.lastHover;
     g_drift = {};
-    g_drift.lastHover = last;
     static const bool s_shared = std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
                                  std::strcmp(std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
     g_drift.building = s_shared && InFiveToEightMenus() && !EightViewPicksRoundActive();
@@ -378,14 +323,16 @@ extern "C" void MultiDriftSelect_OnActivate_8084b280(CpuContext* ctx) {
     if (page != g_drift.page || page == 0 || EightViewPicksRoundActive()) {
         return;
     }
-    g_drift.holding = false;
+    g_drift.next = {};
+    EightViewPicksNewPass(ExtraPick::kDrift); // everyone picks again, as players 1-4 do
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
         DriftPlayer& dp = g_drift.player[i];
-        dp.hover = g_drift.lastHover[i];
+        // Their last pick, else Manual, where players 1-4 start (MultiDriftSelect::OnActivate: the button
+        // for SectionParams' drift, Manual by default).
+        const int32_t last = EightViewPickLast(ExtraPick::kDrift, i);
+        dp.hover = last >= 0 ? DriftButton(static_cast<uint32_t>(last)) : 1u;
         dp.shown = -1;
-        dp.picked = false;
-        dp.aHeld = dp.bHeld = true;
-        dp.held = -1;
+        ResetExtraSlot(dp.slot);
         for (uint32_t sub = 0; sub < 2; ++sub) {
             if (IsGuestPointer(dp.button[sub])) {
                 PlaySelectAnim(ctx, dp.button[sub], 0); // Free

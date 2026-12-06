@@ -63,6 +63,7 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerSpectatorPads;    // spectator_pads: pads 5-8 drive those racers
     std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
+    std::optional<bool> eightPlayerSoloTesting;      // solo_testing: CPUs play players 2-8 (one person tests)
     std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
@@ -529,6 +530,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSpectatorPads = FindConfigValue<bool>(document, "eight_player", "spectator_pads");
     config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
     config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
+    config.eightPlayerSoloTesting = FindConfigValue<bool>(document, "eight_player", "solo_testing");
     config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
     config.debugOverlay = FindConfigValue<bool>(document, "video", "debug_overlay");
     config.debugOptions = FindConfigValue<bool>(document, "video", "debug_options");
@@ -805,6 +807,11 @@ inline bool SetEightPlayerSixScreen(bool value) {
 inline bool SetEightPlayerBattle(bool value) {
     Mutable().eightPlayerBattle = value;
     return WriteSetting("eight_player", "battle", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerSoloTesting(bool value) {
+    Mutable().eightPlayerSoloTesting = value;
+    return WriteSetting("eight_player", "solo_testing", value ? "true" : "false");
 }
 
 inline bool SetUnlockAll(bool value) {
@@ -1180,7 +1187,7 @@ inline bool ShowFps(bool fallback = true) {
 }
 
 // 8-player settings ([eight_player]). Defaults: spectator screens and their pads off (the main
-// menu's 5-8 Players buttons turn both on for that race anyway), six-screen layout on, battle off.
+// menu's 5-8 Players buttons turn both on for that race anyway), six-screen layout on, battle on.
 inline bool EightPlayerSpectatorScreens(bool fallback = false) {
     return Get().eightPlayerSpectatorScreens.value_or(fallback);
 }
@@ -1190,8 +1197,11 @@ inline bool EightPlayerSpectatorPads(bool fallback = false) {
 inline bool EightPlayerSixScreen(bool fallback = true) {
     return Get().eightPlayerSixScreen.value_or(fallback);
 }
-inline bool EightPlayerBattle(bool fallback = false) {
+inline bool EightPlayerBattle(bool fallback = true) {
     return Get().eightPlayerBattle.value_or(fallback);
+}
+inline bool EightPlayerSoloTesting(bool fallback = false) {
+    return Get().eightPlayerSoloTesting.value_or(fallback);
 }
 
 // [game] unlock_all: the game's unlock checks answer "unlocked"; the save itself is never changed

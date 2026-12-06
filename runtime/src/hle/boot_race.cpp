@@ -109,7 +109,12 @@ bool LinkIsLocal(uint32_t link) {
 
 // MKW_HUMAN_PLAYERS=N (1-3): in a race started from the menus, only the first N local players drive
 // with their controllers; the other local players are driven by the CPU (their screens stay).
+extern "C" bool PAD_HLE_SoloTesting(); // input/pad.cpp: F10's solo testing (the CPU drives players 2-8)
+extern "C" int32_t PAD_HLE_SoloPlayer(); // input/pad.cpp: MKW_SOLO_PLAYER, the one a solo tester races as
 int HumanPlayerLimit() {
+    if (PAD_HLE_SoloTesting()) {
+        return 1;
+    }
     static const int limit = [] {
         const char* v = std::getenv("MKW_HUMAN_PLAYERS");
         const int n = v != nullptr ? std::atoi(v) : 0;
@@ -138,6 +143,10 @@ bool CpuDrivesLocal(uint32_t link) {
     }
     if (g_cpuDriven) {
         return !IsHumanRacer(playerId);
+    }
+    // Solo testing as player 5-8 (MKW_SOLO_PLAYER): player 1 is CPU-driven too.
+    if (playerId == 0 && PAD_HLE_SoloPlayer() >= 5 && LinkIsLocal(link)) {
+        return true;
     }
     const int limit = HumanPlayerLimit();
     return limit > 0 && playerId >= limit && LinkIsLocal(link);
@@ -450,7 +459,9 @@ extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
         ctx->gpr[3] = 1;
         return;
     }
-    const int limit = HumanPlayerLimit();
+    // (Solo testing as player 5-8: every player counts, as without the switch, so the race waits for
+    // the solo player on screens 5-8 rather than ending when CPU-driven player 1 finishes.)
+    const int limit = PAD_HLE_SoloPlayer() >= 5 ? 0 : HumanPlayerLimit();
     if (limit <= 0) {
         // With 8 screens the race waits for the spectated racers (screens 5-8) too, like it does
         // for every local player.

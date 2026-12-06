@@ -1,0 +1,181 @@
+# Pre-playtest check: headless 8-player cases on one build folder, PASS/FAIL per case.
+#
+#   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MergePlay"
+#   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Only M8,B8     # some cases only
+#
+# Each case boots the game headless with test switches, waits for "test: ending the race" (or a timeout),
+# stops the game and reads that run's console.log:
+#   - "race screens 4 -> N" with the case's N
+#   - "test: ending the race"
+#   - none of "unmapped guest touch", "Runtime error", and no crash* file in the run's log folder
+# Before each case it waits while any WiiCompiled, ninja or cmake process runs (a build, or someone playing).
+# Problem reports that a crash put on the desktop are removed when their report.txt names this folder's exe
+# (only those); the run's log folder keeps the crash files.
+# Cases come from docs/8-player/38-race-screen-table.md section 4. Never forces a boot section that does not
+# match the racer count (team VS 0x27 with 1 racer crashes for test reasons only).
+# Exit code: 0 when every case passes, 1 otherwise. About 1.5 minutes per case.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$ExeDir,
+    [string[]]$Only = @(),
+    # seconds after GO before MKW_TEST_END_RACE ends the race
+    [int]$EndRaceAfter = 30,
+    # per-case limit, boot to end of race
+    [int]$CaseTimeout = 180
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+
+$exe = Join-Path $ExeDir 'WiiCompiled.exe'
+if (-not (Test-Path -LiteralPath $exe)) { throw "No WiiCompiled.exe in $ExeDir" }
+$exe = (Resolve-Path -LiteralPath $exe).Path
+if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
+
+$race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter" }
+$pads = @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' }
+# 0x2B is the real battle section (the menus use it for 5-8 players too); without it the boot races the battle in
+# the 1-player VS section 0x20 (VS HUD, no battle end). Builds before #7 (docs/8-player/24-battle-mode.md gap 1) fail
+# B6/B8 with an unmapped guest touch at 0x524D434D: racers 5-8's end-of-battle point lookup.
+$battle = @{ MKW_EIGHT_VIEW_BATTLE = '1'; MKW_BOOT_SECTION = '2B' }
+$raceArgs = @('--headless', '--race-players=4', '--race-cpu')
+$battleArgs = $raceArgs + '--race-battle=balloon'
+# Port 1's presses through the menus (pad reads, ~60 a second; each press lasts 6 reads).
+$ev = @(); $t = 1500; $ev += "${t}:A"
+foreach ($k in 0..3) { $t += 250; $ev += "${t}:A" }
+$t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
+foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
+$t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
+$soloScript = $ev -join ','
+
+# Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
+$cases = @(
+    @{ Name = 'M8';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23' }; Args = $raceArgs; Screens = 8 }
+    @{ Name = 'M6TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
+       Expect = @('six-screen: .*TV screens') }
+    @{ Name = 'M8TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
+    @{ Name = 'M2';   Env = $race + @{ MKW_BOOT_SECTION = '21' }; Args = @('--headless', '--race-players=2', '--race-cpu'); Screens = 4 }
+    @{ Name = 'M3';   Env = $race + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
+    @{ Name = 'B6';   Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
+       Expect = @('battle end: racer \d+ placed beside') }
+    @{ Name = 'B8';   Env = $race + $pads + $battle; Args = $battleArgs; Screens = 8 
+       Expect = @('battle end: racer \d+ placed beside') }
+    # Solo testing through the menus (8 players, VS, Luigi Circuit): port 1 scripted with MKW_EXP_PAD1_SCRIPT
+    # (MKW_TEST_PADS would turn solo testing off); the stand-ins join and pick by themselves.
+    @{ Name = 'SOLO'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
+                                       MKW_EXP_PAD1_SCRIPT = $soloScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
+       Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
+                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers') }
+)
+if ($Only.Count -gt 0) {
+    $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })
+    $cases = @($cases | Where-Object { $want -contains $_.Name.ToUpperInvariant() })
+    if ($cases.Count -eq 0) { throw "No case named $($Only -join ', ')" }
+}
+
+$logRoots = @((Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'), (Join-Path $ExeDir 'UserData\Logs'))
+$desktop = [Environment]::GetFolderPath('Desktop')
+
+function Wait-Quiet {
+    $said = $false
+    while ($true) {
+        $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('WiiCompiled', 'ninja', 'cmake') })
+        if ($busy.Count -eq 0) { return }
+        if (-not $said) {
+            Write-Host ("  waiting: {0} running" -f (($busy | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '))
+            $said = $true
+        }
+        Start-Sleep -Seconds 10
+    }
+}
+
+# The run's log folder: <product>_<unix seconds at start>_pid<Id>. Process ids get reused and folders stay 4 days,
+# so only a folder whose start time is this case's (not an older run that had the same pid) counts.
+function Find-RunFolder([int]$ProcessId, [datetime]$Since) {
+    $sinceSecs = ([DateTimeOffset]$Since).ToUnixTimeSeconds() - 5
+    foreach ($root in $logRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        $hit = Get-ChildItem -LiteralPath $root -Directory -Filter "*_pid$ProcessId" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match "_(\d+)_pid$ProcessId$" -and [long]$Matches[1] -ge $sinceSecs } |
+            Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
+    return $null
+}
+
+# Desktop problem reports made since $since whose report.txt exe line is this build; returns their names.
+function Remove-OwnReports([datetime]$since) {
+    $removed = @()
+    $reports = @(Get-ChildItem -LiteralPath $desktop -Filter 'WiiCompiled-report-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -ge $since.AddSeconds(-5) })
+    foreach ($r in $reports) {
+        $txt = if ($r.PSIsContainer) { Join-Path $r.FullName 'report.txt' } else { $null }
+        if (-not $txt -or -not (Test-Path -LiteralPath $txt)) { continue }
+        $line = Select-String -LiteralPath $txt -Pattern '^exe: (.*)$' | Select-Object -First 1
+        if (-not $line -or $line.Matches[0].Groups[1].Value.Trim() -ne $exe) { continue }
+        $zip = "$($r.FullName).zip"
+        Remove-Item -LiteralPath $r.FullName -Recurse -Force
+        if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+        $removed += $r.Name
+    }
+    return $removed
+}
+
+$results = @()
+$started = Get-Date
+Write-Host "Pre-playtest check: $exe ($($cases.Count) cases)"
+foreach ($case in $cases) {
+    Wait-Quiet
+    $t0 = Get-Date
+    $saved = @{}
+    foreach ($k in $case.Env.Keys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+        [Environment]::SetEnvironmentVariable($k, [string]$case.Env[$k], 'Process')
+    }
+    try {
+        $proc = Start-Process -FilePath $exe -ArgumentList $case.Args -PassThru -WorkingDirectory $ExeDir -WindowStyle Hidden
+    } finally {
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+    }
+    $runDir = $null; $log = $null; $endedAt = $null; $exitedEarly = $false
+    $deadline = $t0.AddSeconds($(if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }))
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        if (-not $runDir) { $runDir = Find-RunFolder $proc.Id $t0; if ($runDir) { $log = Join-Path $runDir 'console.log' } }
+        if ($proc.HasExited) { $exitedEarly = $true; break }
+        if (-not $endedAt -and $log -and (Test-Path -LiteralPath $log) -and
+            (Select-String -LiteralPath $log -SimpleMatch 'test: ending the race' -Quiet)) { $endedAt = Get-Date }
+        # a few seconds past the race end, so a crash in the results scene shows too
+        if ($endedAt -and ((Get-Date) - $endedAt).TotalSeconds -ge 8) { break }
+    }
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(15000) | Out-Null }
+    Start-Sleep -Seconds 2 # console.log and crash files land
+
+    $why = @()
+    $text = if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Raw } else { '' }
+    if (-not $text) { $why += 'no console.log' }
+    else {
+        $m = [regex]::Matches($text, 'race screens (\d+) -> (\d+)')
+        if ($m.Count -eq 0) { $why += 'no "race screens" line' }
+        elseif ([int]$m[0].Groups[2].Value -ne $case.Screens) { $why += "race screens 4 -> $($m[0].Groups[2].Value), want $($case.Screens)" }
+        if ($text -notmatch 'test: ending the race') { $why += 'race never ended' }
+        if ($text -match 'unmapped guest touch(?!es)') { $why += 'unmapped guest touch' }
+        if ($text -match 'Runtime error') { $why += 'Runtime error' }
+        if ($case.ContainsKey('Expect')) { foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } } }
+    }
+    if ($runDir -and @(Get-ChildItem -LiteralPath $runDir -Filter 'crash*' -ErrorAction SilentlyContinue).Count -gt 0) { $why += 'crash files' }
+    if ($exitedEarly -and -not $endedAt) { $why += "game exited (code $($proc.ExitCode))" }
+    $reports = @(Remove-OwnReports $t0)
+    if ($reports.Count -gt 0) { $why += "problem report removed from desktop ($($reports -join ', '))" }
+
+    $secs = [int]((Get-Date) - $t0).TotalSeconds
+    $ok = $why.Count -eq 0
+    $results += [pscustomobject]@{ Case = $case.Name; Ok = $ok }
+    if ($ok) { Write-Host ("PASS {0,-5} ({1} s)" -f $case.Name, $secs) -ForegroundColor Green }
+    else { Write-Host ("FAIL {0,-5} ({1} s): {2}`n     log: {3}" -f $case.Name, $secs, ($why -join '; '), $log) -ForegroundColor Red }
+}
+
+$failed = @($results | Where-Object { -not $_.Ok })
+Write-Host ("{0} of {1} passed in {2:N1} min" -f ($results.Count - $failed.Count), $results.Count, ((Get-Date) - $started).TotalMinutes)
+exit $(if ($failed.Count -eq 0) { 0 } else { 1 })

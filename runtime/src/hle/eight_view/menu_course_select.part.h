@@ -21,7 +21,9 @@ struct CoursePage {
     std::array<uint32_t, 4> model{};
     std::array<uint32_t, 8> pane{}; // each picture's model_null pane
 };
-std::array<CoursePage, 2> g_course; // 0 the cup select, 1 the course select
+// 0 the cup select, 1 the course select; in battle 2 the cup select (Wii / DS stages), 3 the stage select
+// (BattleCupSelect / BattleStageSelect, built alike: they showed players 1-4 only, user Dec 5 2026).
+std::array<CoursePage, 4> g_course;
 
 void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
     const uint32_t extras = std::min<uint32_t>(ExtraPlayers(), 4);
@@ -90,7 +92,7 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
         // cup select with its entrance already done (CourseSelect::BeforeEntranceAnimations), so there
         // it never would (scratchpad notes: page 111's pictures kept the 4-player places).
         // (Only there: elsewhere it would cut the slide offset SetPositionAnim adds while sliding.)
-        if (&cp == &g_course[1]) {
+        if (&cp == &g_course[1] || &cp == &g_course[3]) { // (the stage select comes over its cup select the same way)
             Memory::WriteFloat32(model + 76, Memory::ReadFloat32(model + 28));
             Memory::WriteFloat32(model + 80, Memory::ReadFloat32(model + 32));
             Memory::WriteFloat32(model + 88, Memory::ReadFloat32(model + 40));
@@ -163,6 +165,22 @@ REGISTER_NATIVE_WRAPPER_AS(0x808404A0, CourseSelect_OnActivate_808404a0, "Course
 EIGHT_VIEW_COURSE_LAYOUT(8084060C, CourseSelect_AfterControlUpdate_8084060c, 1)
 REGISTER_NATIVE_WRAPPER_AS(0x8084060C, CourseSelect_AfterControlUpdate_8084060c,
                            "CourseSelect_AfterControlUpdate_8084060c");
+// Battle: Pages::BattleCupSelect / BattleStageSelect::OnInit / OnActivate / AfterControlUpdate (cup USA
+// 0x808502C8 / 0x808503DC / 0x8085074C, stage 0x80852548 / 0x80852634 / 0x808527A8).
+EIGHT_VIEW_COURSE_INIT(80838F70, BattleCupSelect_OnInit_80838f70, 2)
+REGISTER_NATIVE_WRAPPER_AS(0x80838F70, BattleCupSelect_OnInit_80838f70, "BattleCupSelect_OnInit_80838f70");
+EIGHT_VIEW_COURSE_LAYOUT(80839084, BattleCupSelect_OnActivate_80839084, 2)
+REGISTER_NATIVE_WRAPPER_AS(0x80839084, BattleCupSelect_OnActivate_80839084, "BattleCupSelect_OnActivate_80839084");
+EIGHT_VIEW_COURSE_LAYOUT(808393F4, BattleCupSelect_AfterControlUpdate_808393f4, 2)
+REGISTER_NATIVE_WRAPPER_AS(0x808393F4, BattleCupSelect_AfterControlUpdate_808393f4,
+                           "BattleCupSelect_AfterControlUpdate_808393f4");
+EIGHT_VIEW_COURSE_INIT(8083CC68, BattleStageSelect_OnInit_8083cc68, 3)
+REGISTER_NATIVE_WRAPPER_AS(0x8083CC68, BattleStageSelect_OnInit_8083cc68, "BattleStageSelect_OnInit_8083cc68");
+EIGHT_VIEW_COURSE_LAYOUT(8083CD54, BattleStageSelect_OnActivate_8083cd54, 3)
+REGISTER_NATIVE_WRAPPER_AS(0x8083CD54, BattleStageSelect_OnActivate_8083cd54, "BattleStageSelect_OnActivate_8083cd54");
+EIGHT_VIEW_COURSE_LAYOUT(8083CEC8, BattleStageSelect_AfterControlUpdate_8083cec8, 3)
+REGISTER_NATIVE_WRAPPER_AS(0x8083CEC8, BattleStageSelect_AfterControlUpdate_8083cec8,
+                           "BattleStageSelect_AfterControlUpdate_8083cec8");
 
 bool IsExtraNoteControl(uint32_t control) {
     for (const DriftPlayer& dp : g_drift.player) {
@@ -202,24 +220,19 @@ extern "C" void NoteModelControl_OnUpdate_805f45f8(CpuContext* ctx) {
         return;
     }
     const uint32_t slot = Memory::Read8(control + 372) & 3u;
-    const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-    const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
+    const mkw::SectionParams params = mkw::SectionParams::Get();
     std::array<uint32_t, 4> characters{}, vehicles{};
-    const bool have = IsGuestPointer(params) && EightViewMenuExtraCharacters(characters) && EightViewMenuExtraVehicles(vehicles);
-    uint32_t savedCharacter = 0, savedVehicle = 0;
-    if (have) {
-        savedCharacter = Memory::Read32(params + 300 + slot * 4);
-        savedVehicle = Memory::Read32(params + 316 + slot * 4);
-        Memory::Write32(params + 300 + slot * 4, characters[slot]);
-        Memory::Write32(params + 316 + slot * 4, vehicles[slot]);
+    if (!params.Valid() || !EightViewPicksForRace(&characters, &vehicles)) {
+        EightViewMenuModelsB(true);
+        MKW_GUEST_NEXT(805F45F8)(ctx);
+        EightViewMenuModelsB(false);
+        return;
     }
+    const mkw::ScopedGuestWrite<uint32_t> character(params.Character(slot), characters[slot]);
+    const mkw::ScopedGuestWrite<uint32_t> vehicle(params.Vehicle(slot), vehicles[slot]);
     EightViewMenuModelsB(true);
     MKW_GUEST_NEXT(805F45F8)(ctx);
     EightViewMenuModelsB(false);
-    if (have) {
-        Memory::Write32(params + 300 + slot * 4, savedCharacter);
-        Memory::Write32(params + 316 + slot * 4, savedVehicle);
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805F45F8, NoteModelControl_OnUpdate_805f45f8, "NoteModelControl_OnUpdate_805f45f8");
 // SetModelPositionOnAnim moves a picture's model_null pane every frame it animates, also while its page

@@ -262,7 +262,8 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     if (thunderScreen >= 1 && thunderScreen <= 8 && ++thunderFrames >= 700 && (thunderFrames - 700) % 600 == 0) {
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const int8_t racer = IsGuestPointer(racedata)
-                                 ? static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(thunderScreen - 1)))
+                                 ? static_cast<int8_t>(ScreenRacer(static_cast<uint32_t>(thunderScreen - 1),
+                                       static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(thunderScreen - 1)))))
                                  : -1;
         if (racer >= 0) {
             const SavedRegs regs = SaveRegisters(ctx);
@@ -295,7 +296,8 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
         const int8_t racer = IsGuestPointer(racedata)
-                                 ? static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(testItem.second - 1)))
+                                 ? static_cast<int8_t>(ScreenRacer(static_cast<uint32_t>(testItem.second - 1),
+                                       static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(testItem.second - 1)))))
                                  : -1;
         const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
         if (racer >= 0 && IsGuestPointer(players)) {

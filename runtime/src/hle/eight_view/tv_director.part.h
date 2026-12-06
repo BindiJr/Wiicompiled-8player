@@ -245,7 +245,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
 
     std::array<bool, kPlayerCount> human{};
     for (uint32_t i = 0; i < players; ++i) {
-        const uint8_t racer = static_cast<uint8_t>(settings.HudPlayerId(i).Get());
+        const uint8_t racer = static_cast<uint8_t>(ScreenRacer(i, settings.HudPlayerId(i).Get()));
         if (racer < kPlayerCount) {
             human[racer] = true;
         }
@@ -815,7 +815,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
         ++s_logged;
         uint32_t playerNumber = 0;
         for (uint32_t i = 0; i < players; ++i) {
-            if (static_cast<uint8_t>(settings.HudPlayerId(i).Get()) == static_cast<uint32_t>(next.human)) {
+            if (static_cast<uint8_t>(ScreenRacer(i, settings.HudPlayerId(i).Get())) == static_cast<uint32_t>(next.human)) {
                 playerNumber = i + 1;
             }
         }
@@ -882,7 +882,7 @@ void RotateTvCamera() {
         }
         if (g_tvSteps == 0 || !DirectTvCamera(scenario, cameras, players)) {
             // Before the race stage: player 1, as the game's rotation starts.
-            WriteTvRacer(cameras, static_cast<uint8_t>(settings.HudPlayerId(0).Get()));
+            WriteTvRacer(cameras, static_cast<uint8_t>(ScreenRacer(0, settings.HudPlayerId(0).Get())));
         }
         ++g_tvSteps;
         return;
@@ -896,7 +896,7 @@ void RotateTvCamera() {
         g_tvPlayer = (g_tvPlayer + 1) % players;
     }
     ++g_tvSteps;
-    const uint8_t racer = static_cast<uint8_t>(settings.HudPlayerId(g_tvPlayer).Get());
+    const uint8_t racer = static_cast<uint8_t>(ScreenRacer(g_tvPlayer, settings.HudPlayerId(g_tvPlayer).Get()));
     WriteTvRacer(cameras, racer);
     static uint32_t s_logged = 0;
     if (s_logged < 6) {

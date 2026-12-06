@@ -126,23 +126,21 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     // Test boot with MKW_TEST_MENU_PLAYERS=2..4: a plain 2-4 player game (none of the 5-8 code runs),
     // to check those still behave as the game's own.
     if (const char* n = std::getenv("MKW_TEST_MENU_PLAYERS"); extras == 0 && n != nullptr && std::atoi(n) >= 2 && std::atoi(n) <= 4) {
-        const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-        const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
-        if (IsGuestPointer(params)) {
-            Memory::Write32(params + 292, static_cast<uint32_t>(std::atoi(n)));
+        const mkw::SectionParams params = mkw::SectionMgr::Get().Params();
+        if (params.Valid()) {
+            params.MenuPlayerCount().Set(static_cast<uint32_t>(std::atoi(n)));
         }
     }
     if (extras > 0 && std::getenv("MKW_TEST_MENU_PLAYERS") != nullptr) {
         // Test boot straight into the section (MKW_BOOT_SECTION): the main menu's 4P count.
-        const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
-        const uint32_t params = IsGuestPointer(sectionMgr) ? Memory::Read32(sectionMgr + 0x98) : 0;
-        if (IsGuestPointer(params)) {
-            Memory::Write32(params + 292, 4);
+        const mkw::SectionMgr sectionMgr = mkw::SectionMgr::Get();
+        if (sectionMgr.Params().Valid()) {
+            sectionMgr.Params().MenuPlayerCount().Set(4);
         }
         // ... and fresh from the title screen, every pad cleared (so the press-A page opens).
-        if (IsGuestPointer(sectionMgr)) {
+        if (sectionMgr.Valid()) {
             const CpuContext saved = *ctx;
-            ctx->gpr[3] = sectionMgr + 0x34;
+            ctx->gpr[3] = sectionMgr.SectionPadAddress();
             MKW_GUEST_FUNC(8061BCC8)(ctx); // SectionPad::ResetAllPads
             *ctx = saved;
         }
@@ -219,18 +217,17 @@ REGISTER_NATIVE_WRAPPER_AS(0x80602FE8, RegisteredPads_OnInit_80602fe8, "Register
 // A 2-4 player game gets the same press order for its players (g_connect.portPlayers = the count):
 // with more than four controllers connected, any of them can join, not just the first four.
 namespace {
-constexpr uint32_t kSectionPadSlotIds = 0x34 + 4; // SectionMgr: SectionPad slot i's current id at + i * 16
 
 // Which of ports 1-4 have joined (a SectionPad slot 0-3 holds their channel), and how many slots.
 uint32_t JoinedPorts(uint32_t& slotsFilled) {
     uint32_t ports = 0;
     slotsFilled = 0;
-    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-    if (!IsGuestPointer(mgr)) {
+    const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
+    if (!mgr.Valid()) {
         return 0;
     }
     for (uint32_t slot = 0; slot < 4; ++slot) {
-        const uint32_t id = Memory::Read32(mgr + kSectionPadSlotIds + slot * 16);
+        const uint32_t id = mgr.PadSlotId(slot).Get();
         if (id == 0) {
             continue;
         }
@@ -251,6 +248,32 @@ void PressOrderJoin() {
             g_connect.portHeld[p] = 0;
         } else if (g_connect.portHeld[p] > 0) {
             --g_connect.portHeld[p];
+        }
+    }
+    // Solo testing (input/pad.cpp): once player 1 is in, ports 2-4's stand-in pads press A one after
+    // another, then players 5-N join without a controller (their slots read as connected).
+    if (PAD_HLE_SoloTesting() && filled >= 1) {
+        static uint32_t s_wait = 0;
+        if (s_wait > 0) {
+            --s_wait;
+        } else if (filled < g_connect.portPlayers) {
+            for (uint32_t p = 1; p < 4; ++p) {
+                if ((joinedPorts & (1u << p)) == 0) {
+                    PAD_HLE_SoloPress(p, PAD_BUTTON_A, 6);
+                    s_wait = 40;
+                    RT_LOGF("eight-view", "menu: solo testing: port %u's stand-in presses A%c", p + 1, 10);
+                    break;
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < g_connect.extras; ++i) {
+                if (!g_connect.joined[i] && !g_connect.claimed[i]) {
+                    g_connect.claimed[i] = true;
+                    s_wait = 20;
+                    RT_LOGF("eight-view", "menu: solo testing: player %u joins%c", 5 + i, 10);
+                    break;
+                }
+            }
         }
     }
     // A presses as EightViewPads tracks them (by controller, so a hot-plug's reshuffle isn't a press).
@@ -330,10 +353,7 @@ void EightViewMenuTitlePress() {
     if (PAD_HLE_TestPadsActive()) {
         return;
     }
-    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-    const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
-    const uint32_t depth = IsGuestPointer(section) ? Memory::Read32(section + 892) : 0;
-    const uint32_t top = depth >= 1 && depth <= 10 ? Memory::Read32(section + 852 + (depth - 1) * 4) : 0;
+    const uint32_t top = mkw::SectionMgr::Get().Section().TopPage();
     const bool onTitle = IsGuestPointer(top) && Memory::Read32(top + 4) == kPageIdTitle;
     const bool entered = onTitle && !s_onTitle;
     s_onTitle = onTitle;
@@ -375,6 +395,30 @@ void EightViewMenuTitlePress() {
 // pad (a GameCube controller while one is there) and light up when it presses A.
 void TestJumpFromConfirmPads(CpuContext* ctx); // below
 void TestJumpFromCharacterSelect(CpuContext* ctx, uint32_t page); // below
+// The join sound's note in a 5-8 player game: the game writes the sound's variable 0 = the player
+// index (0-3, a semitone each, player 5-8 then +1..+4 from here before); every join instead takes the
+// next note of MenuNotePattern (eight_view_menu.cpp) by the order of joining on this page, as the select
+// pages' pick sound does (menu_team_select.part.h). The sound transposes itself by VAR0 - 3, so VAR0 =
+// the pattern's step keeps player 1's own note first.
+namespace {
+void JoinSoundNote(CpuContext* ctx, uint32_t player) {
+    const uint32_t handle = MKW_GADDR(809C282C); // the menu sound player's SoundHandle
+    const uint32_t sound = Memory::Read32(handle);
+    if (!IsGuestPointer(sound) || Memory::Read32(sound + 0x90) != 32) {
+        return; // (it didn't start)
+    }
+    const uint32_t step = g_connect.joinNotes++;
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = handle;
+    ctx->gpr[4] = static_cast<uint32_t>(static_cast<int32_t>(MenuNote(step))); // value
+    ctx->gpr[5] = 0;                                                          // variable 0
+    MKW_GUEST_FUNC(80717C48)(ctx); // Audio::Manager::WriteSeqVariable
+    *ctx = saved;
+    RT_LOGF("eight-view", "menu: player %u joins %u. on the page: note %+d (%s)%c", player + 1, step + 1, MenuNote(step),
+            MenuNotePattern().name, 10);
+}
+} // namespace
+
 extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80603258)(ctx);
@@ -414,19 +458,15 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
         if (joining) {
             ctx->gpr[3] = box;
             MKW_GUEST_FUNC(8060156C)(ctx); // PadControl::RegisterPad
-            // The join sound (SE_UI_CTRL_ON, a sequence transposed by its variable 0: players 1-4 are
-            // 0-3, a semitone each). Player -1 (no Wii Remote speaker; the game's table has 4), then
-            // variable 0 = 4 + i, so players 5-8 keep rising, as Audio::Manager::WriteSeqVariable does
-            // it for players 1-4 right after the start (scratchpad study_join_sound.md).
+            // The join sound (SE_UI_CTRL_ON, a sequence transposed by its variable 0). Player -1 (no Wii
+            // Remote speaker; the game's table has 4), then the note by the order of joining, as for
+            // players 1-4 (JoinSoundNote, menu_team_select.part.h; scratchpad study_join_sound.md).
             ctx->gpr[3] = page;
             ctx->gpr[4] = 32;
             ctx->gpr[5] = 0xFFFFFFFFu;
             MKW_GUEST_FUNC(80602CF8)(ctx); // Page::PlaySound
             if (ctx->gpr[3] == 1) {
-                ctx->gpr[3] = MKW_GADDR(809C282C); // the menu sound player's SoundHandle
-                ctx->gpr[4] = 4 + i;               // value
-                ctx->gpr[5] = 0;                   // variable 0
-                MKW_GUEST_FUNC(80717C48)(ctx);     // Audio::Manager::WriteSeqVariable
+                JoinSoundNote(ctx, 4 + i);
             }
             RT_LOGF("eight-view", "menu: player %u joined (pad %u)%c", 5 + i, 5 + i, 10);
         }
@@ -454,9 +494,7 @@ void TestJumpFromConfirmPads(CpuContext* ctx) {
     if (g_testJumpPage == 0 || PAD_HLE_TestPadsActive()) { // (MKW_TEST_PADS presses OK itself)
         return;
     }
-    const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-    const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
-    const uint32_t confirm = IsGuestPointer(section) ? Memory::Read32(section + 8 + 100 * 4) : 0;
+    const uint32_t confirm = mkw::SectionMgr::Get().Section().Page(mkw::page::kConfirmPads);
     if (!IsGuestPointer(confirm) || Memory::Read32(confirm + kPageState) != 4 || Memory::Read8(confirm + 12) != 0) {
         return;
     }
@@ -497,9 +535,7 @@ extern "C" void RegisterPad_OnActivate_80603b90(CpuContext* ctx) {
     static bool s_jumped = false;
     if (s_jump != 0 && !s_jumped) {
         s_jumped = true;
-        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38));
-        const uint32_t section = IsGuestPointer(mgr) ? Memory::Read32(mgr) : 0;
-        const uint32_t target = IsGuestPointer(section) ? Memory::Read32(section + 8 + s_jump * 4) : 0;
+        const uint32_t target = mkw::SectionMgr::Get().Section().Page(s_jump);
         if (IsGuestPointer(target)) {
             g_testJumpPage = s_jump; // once the page is up (RegisterPad_AfterControlUpdate)
             g_testJumped = true;     // (the wait for players 5-8 to press A would hold it)
@@ -513,6 +549,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80603B90, RegisterPad_OnActivate_80603b90, "Registe
 // SectionPad::ResetAllPads(sectionPad) (USA 0x805EBC8C): every controller id cleared (the title screen,
 // ConfirmPads' Reset): players 5-8 have to join again too.
 extern "C" void SectionPad_ResetAllPads_8061bcc8(CpuContext* ctx) {
+    EightViewPicksReset("every pad reset"); // their picks too, as the players may be other people now
     g_extrasRegistered = {};
     g_connect.joined = {};
     g_connect.claimed = {};

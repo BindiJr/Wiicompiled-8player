@@ -85,6 +85,11 @@ placement code; each one is its own crash risk. **Look:** closest to "the game, 
 
 ### B. Second round of the same pages (what note 15 built for picks)
 
+> **Superseded (Dec 2–3, 2026).** The user chose 8 at once (§7): players 5–8 now pick on the same
+> character, team, vehicle and drift pages as players 1–4. The round below is kept only behind
+> `MKW_EIGHT_VIEW_SHARED_KARTS=0` ([15](15-player-picks.md)). The recommendation and steps that follow
+> are the plan of the time.
+
 Players 1–4 do a page, then players 5–8 do it with bank 1 (count N − 4, SectionPad slots 0–3 =
 pads 5–8, picks swapped), using the game's own 2P/4P layouts unchanged.
 
@@ -230,9 +235,11 @@ for 5–8). The character select has 8 cursors on the shared roster:
     model bank".
   - Studies: `study_models.md` and `study_cursors.md` in the session scratchpad. The findings
     are summarised here.
-- **Still to do:** vehicle and drift for 8 at once. The banked second round handles 5–8 there.
-  Vehicles need 4 more `ArchiveMgr` kart loaders of 900 KB each from heap `+3220`, so measure
-  that heap first.
+- **Vehicle, drift and team for 8 at once** followed (parts `menu_kart_select`, `menu_drift_select`,
+  `menu_team_select`). Since Dec 5, 2026, all four pages read pads 5–8 the same way and keep their
+  picks in one store (`menu_extra_players.part.h`, `eight_view_picks.h`; rules in
+  [15](15-player-picks.md)). The banked second round is only used with
+  `MKW_EIGHT_VIEW_SHARED_KARTS=0`.
 
 ## 8. One layout system for 5–8 (eight_view_layout.cpp)
 

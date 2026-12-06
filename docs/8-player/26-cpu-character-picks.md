@@ -40,7 +40,7 @@ The idea is to give the game consistent data and let its own code run. Once play
 2. It calls the game's character picker, then its vehicle picker. The vehicles must be picked again because they depend on the new characters' weight classes.
 3. It sets the count back to 4.
 
-The CPUs then avoid every player's character, with weight classes even over all 12 racers, exactly as the game does for 4 players. It runs only at menu time, while the VS menu section is current, so the vehicle picker sees the karts/bikes setting:
+The CPUs then avoid every player's character, with weight classes even over all 12 racers, exactly as the game does for 4 players. It runs only at menu time, while the menu section is current, so the vehicle picker sees the karts/bikes setting. It runs in VS, team VS and offline battle (until Dec 5, 2026 only in VS without teams, so in team VS and battle a CPU could keep a player 5–8's character). In team VS and battle it also runs when the team page records players 5–8's characters. It runs:
 
 - at the end of players 5-8's own round (`FinishRound`)
 - when the shared pages record their picks (`EightViewPicksSetShared`)

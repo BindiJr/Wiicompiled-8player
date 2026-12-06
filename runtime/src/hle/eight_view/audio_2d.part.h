@@ -120,10 +120,12 @@ float g_panRight = 1.0f;  // learned from a screen 1 sound
 bool IsScreenPannedSound(uint32_t id) { return id == 116 || id == 218 || (id >= 227 && id <= 230); }
 } // namespace
 
+void EightViewMenuSoundPlayed(CpuContext* ctx, uint32_t soundId, int32_t player); // menu_texts.part.h: join notes
 extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
     const uint32_t soundId = ctx->gpr[4];
     const uint32_t screen = ctx->gpr[5];
     MKW_GUEST_NEXT(8071497C)(ctx);
+    EightViewMenuSoundPlayed(ctx, soundId, static_cast<int32_t>(screen)); // (the third argument is a player in the menus)
     if (!g_state.active || g_state.screens <= 4 || !IsScreenPannedSound(soundId) || screen >= g_state.screens) {
         return;
     }
