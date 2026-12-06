@@ -174,6 +174,25 @@ bool IsSpectated(uint32_t player) {
 }
 } // namespace
 
+// Scratch storage for draw hooks that run every frame (audit C4): the hook's vector keeps its capacity
+// between calls instead of allocating each time. A nested or interleaved call of the same hook (none
+// is expected; guest code can switch fibers) gets a vector of its own. Tag: a type local to the hook.
+template <typename T, typename Tag>
+class ScratchVector {
+public:
+    ScratchVector() : m_nested(s_depth++ > 0) { Get().clear(); }
+    ~ScratchVector() { --s_depth; }
+    ScratchVector(const ScratchVector&) = delete;
+    ScratchVector& operator=(const ScratchVector&) = delete;
+    std::vector<T>& Get() { return m_nested ? m_own : s_shared; }
+
+private:
+    static inline thread_local std::vector<T> s_shared;
+    static inline thread_local int s_depth = 0;
+    bool m_nested;
+    std::vector<T> m_own;
+};
+
 // The rest of the 8-player mode, split by topic on Dec 3, 2026 (docs/8-player/README.md, "Code layout").
 // The parts are compiled here, in this order, as one translation unit: they share this file's state
 // and helpers, and later parts use what earlier ones define.

@@ -15,6 +15,8 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,12 +25,16 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace {
 EightViewLayoutTuning g_tuning;
 std::filesystem::file_time_type g_tuningStamp{};
 bool g_tuningRead = false;
-uint32_t g_tuningCheck = 0;
+bool g_tuningWatched = false;
+// Bumped by the watcher thread when the file's time changes; never destroyed (the thread is detached).
+std::atomic<uint32_t>& g_tuningChanges = *new std::atomic<uint32_t>{0};
+uint32_t g_tuningChangesSeen = 0;
 
 std::filesystem::path TuningPath() {
     return RuntimeConfigFile::ApplicationDataDirectory() / "eight_view_layout.txt";
@@ -70,11 +76,39 @@ void ReadTuning() {
     RT_LOGF("eight-view", "layout: tuning read (band %.0f..%.0f, model x%.2f, name x%.2f, gap %.0f)%c", t.bandTop,
             t.bandBottom, t.modelScale, t.nameScale, t.modelGap, 10);
 }
+
+// Looks at the tuning file's time about once a second, off the game thread (audit C4: this used to
+// be a file system call on the game thread every 60th layout).
+void StartTuningWatcher() {
+    std::thread([path = TuningPath()] {
+        std::filesystem::file_time_type last{};
+        bool existed = false;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            std::error_code error;
+            const auto stamp = std::filesystem::last_write_time(path, error);
+            const bool exists = !error;
+            if (exists != existed || (exists && stamp != last)) {
+                existed = exists;
+                last = stamp;
+                g_tuningChanges.fetch_add(1, std::memory_order_release);
+            }
+        }
+    }).detach();
+}
 } // namespace
 
-// The tuning, its file looked at about once a second.
+// The tuning: read on first use, then again whenever the watcher sees its file change.
 const EightViewLayoutTuning& EightViewLayoutTuningNow() {
-    if (g_tuningCheck++ % 60 == 0) {
+    if (!g_tuningWatched) {
+        g_tuningWatched = true;
+        ReadTuning();
+        if (!TuningPath().empty()) {
+            StartTuningWatcher();
+        }
+    } else if (const uint32_t changes = g_tuningChanges.load(std::memory_order_acquire);
+               changes != g_tuningChangesSeen) {
+        g_tuningChangesSeen = changes;
         ReadTuning();
     }
     return g_tuning;

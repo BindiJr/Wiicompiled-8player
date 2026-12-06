@@ -15,6 +15,9 @@ param(
     [int]$CaseTimeout = 150
 )
 $ErrorActionPreference = 'Stop'
+# Two cases run windowed (menu checks): test switches such as MKW_TEST_PADS only take effect there with
+# MKW_ALLOW_TEST_SWITCHES=1 (runtime env_switches.h; --headless runs don't need it).
+$env:MKW_ALLOW_TEST_SWITCHES = '1'
 Set-StrictMode -Version 3.0
 
 $exe = (Resolve-Path -LiteralPath (Join-Path $ExeDir 'WiiCompiled.exe')).Path

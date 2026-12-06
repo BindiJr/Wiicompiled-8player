@@ -151,24 +151,44 @@ std::string Describe(uint64_t begin) {
     return buffer;
 }
 
-// One sample: suspend, read the context, unwind into `frames` (function begin addresses, leaf
-// first), resume. Nothing here allocates: the suspended thread may hold the heap lock.
+// The sampled thread's stack, copied while it is suspended (only the sampler thread uses it).
+constexpr uint64_t kStackCopyBytes = 512 * 1024;
+alignas(16) uint8_t g_stackCopy[kStackCopyBytes];
+
+// One sample: suspend, read the context and copy the stack above RSP, resume, then unwind the copy
+// into `frames` (function begin addresses, leaf first). Only the suspend window must avoid locks:
+// the suspended thread may hold the heap or loader lock, and RtlLookupFunctionEntry can take the
+// latter (audit B5), so the unwinding runs after ResumeThread against the copy.
 int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
     if (SuspendThread(thread) == static_cast<DWORD>(-1)) {
         return -1;
     }
     CONTEXT context{};
     context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-    int count = 0;
-    if (GetThreadContext(thread, &context)) {
-        *leafRip = context.Rip;
+    const bool haveContext = GetThreadContext(thread, &context) != 0;
+    uint64_t stackLow = context.Rsp;
+    uint64_t stackHigh = stackLow;
+    if (haveContext) {
         MEMORY_BASIC_INFORMATION stack{};
-        uint64_t stackLow = context.Rsp;
-        uint64_t stackHigh = 0;
         if (VirtualQuery(reinterpret_cast<void*>(context.Rsp), &stack, sizeof(stack)) == sizeof(stack) &&
             stack.State == MEM_COMMIT) {
-            stackHigh = reinterpret_cast<uint64_t>(stack.BaseAddress) + stack.RegionSize;
+            const uint64_t regionEnd = reinterpret_cast<uint64_t>(stack.BaseAddress) + stack.RegionSize;
+            if (regionEnd > stackLow) {
+                stackHigh = std::min(regionEnd, stackLow + kStackCopyBytes);
+                std::memcpy(g_stackCopy, reinterpret_cast<const void*>(stackLow), stackHigh - stackLow);
+            }
         }
+    }
+    ResumeThread(thread);
+    if (!haveContext) {
+        return -1;
+    }
+    *leafRip = context.Rip;
+    // Stack addresses are read through the copy: address + delta. The walk keeps `context` in the
+    // thread's real addresses and shifts RSP (and the frame register) only around RtlVirtualUnwind.
+    const uint64_t delta = reinterpret_cast<uint64_t>(g_stackCopy) - stackLow;
+    int count = 0;
+    {
         for (int i = 0; i < kMaxFrames && context.Rip != 0; ++i) {
             // RtlVirtualUnwind reads the frame's saved registers and return address above RSP. Near
             // the top of a stack (guest threads are fibers, each with its own) the entry frames'
@@ -183,7 +203,7 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
             if (entry == nullptr) {
                 // A leaf function without unwind data: the return address is on top of the stack.
                 frames[count++] = context.Rip;
-                context.Rip = *reinterpret_cast<const DWORD64*>(context.Rsp);
+                context.Rip = *reinterpret_cast<const DWORD64*>(context.Rsp + delta);
                 context.Rsp += 8;
                 continue;
             }
@@ -231,7 +251,11 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
                 const auto* chained = reinterpret_cast<const RUNTIME_FUNCTION*>(unwindInfo + 4 + ((codes + 1u) & ~1u) * 2u);
                 unwindInfo = reinterpret_cast<const uint8_t*>(imageBase + chained->UnwindData);
             }
+            if (frameRegister == 4) { // RSP is never a frame register; the unwind data is garbage
+                break;
+            }
             uint64_t frameBase = context.Rsp;
+            DWORD64 realFrame = 0;
             if (frameRegister != 0) {
                 const DWORD64 registers[16] = {context.Rax, context.Rcx, context.Rdx, context.Rbx,
                                                context.Rsp, context.Rbp, context.Rsi, context.Rdi,
@@ -242,19 +266,30 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
                     break;
                 }
                 frameBase = std::max<uint64_t>(frameBase, frame - uint64_t{frameOffset} * 16);
+                realFrame = frame;
             }
             if (frameBase + frameSize + 8 > stackHigh) {
                 break;
             }
+            // CONTEXT keeps Rax..R15 contiguous in unwind register order.
+            CONTEXT shifted = context;
+            shifted.Rsp += delta;
+            if (frameRegister != 0) {
+                (&shifted.Rax)[frameRegister] = realFrame + delta;
+            }
             void* handlerData = nullptr;
             DWORD64 establisher = 0;
-            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, entry, &context, &handlerData, &establisher,
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, entry, &shifted, &handlerData, &establisher,
                              nullptr);
+            shifted.Rsp -= delta;
+            // Registers the unwind popped hold the thread's real values; one it left alone keeps the
+            // shifted address, so put the real one back.
+            if (frameRegister != 0 && (&shifted.Rax)[frameRegister] == realFrame + delta) {
+                (&shifted.Rax)[frameRegister] = realFrame;
+            }
+            context = shifted;
         }
-    } else {
-        count = -1;
     }
-    ResumeThread(thread);
     return count;
 }
 
@@ -441,6 +476,8 @@ void LogWindow(double seconds) {
 void AttachNamedThread();
 
 void SamplerMain() {
+    // Above the game threads, so the sampler is not preempted while a sampled thread is suspended.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     const int hz = SampleHz();
     const auto period = std::chrono::nanoseconds(1000000000LL / hz);
     const double delay = EnvInt("MKW_PERF_SAMPLE_DELAY", 40);

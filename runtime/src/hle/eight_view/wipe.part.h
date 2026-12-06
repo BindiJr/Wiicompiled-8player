@@ -385,9 +385,14 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
     const float bx = kGrow * (cellX - CellScale() * quadX) + (1.0f - kGrow) * cx;
     const float by = kGrow * (cellTop - quadTop) + (1.0f - kGrow) * cy;
 
-    std::vector<uint32_t> panes;
+    struct PanesTag;
+    ScratchVector<uint32_t, PanesTag> panesScratch;
+    std::vector<uint32_t>& panes = panesScratch.Get();
     CollectPanes(root, 0, panes);
-    std::vector<std::array<uint32_t, 12>> saved(panes.size());
+    struct SavedTag;
+    ScratchVector<std::array<uint32_t, 12>, SavedTag> savedScratch;
+    std::vector<std::array<uint32_t, 12>>& saved = savedScratch.Get();
+    saved.resize(panes.size());
     for (size_t i = 0; i < panes.size(); ++i) {
         const uint32_t m = panes[i] + kPaneGlobalMtx;
         for (uint32_t k = 0; k < 12; ++k) {

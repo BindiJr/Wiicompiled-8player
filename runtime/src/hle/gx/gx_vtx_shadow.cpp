@@ -16,6 +16,11 @@
 #include <unordered_map>
 
 namespace GxVtxShadow {
+// Named here so the file also builds outside a unity build (mkw_gx_vtx_shadow_tests).
+using GxStream::DirectAttrByteSize;
+using GxStream::IsDrawOpcode;
+using GxStream::NormalIndexCount;
+
 namespace {
 
 enum class Mode { Off, On, Check };
@@ -111,9 +116,11 @@ void Follow(F&& apply) {
     apply();
 }
 
-// Same sizing as CalcDLVertexSize (gx_dl.cpp), on the copy.
-uint64_t VertexSize(uint32_t vf) {
-    uint64_t size = 0;
+// Same sizing as CalcDLVertexSize (gx_dl.cpp), on the copy. False when an attribute has a type
+// outside GX_NONE..GX_INDEX16: the worker's parser skips such an attribute without finishing the
+// vertex, so its primitive outlives any size the copy could compute (audit C2).
+bool VertexSize(uint32_t vf, uint64_t& size) {
+    size = 0;
     for (uint32_t attr = 0; attr < kAttrs; ++attr) {
         const GXAttrType type = g_shadow.desc[attr];
         if (type == GX_NONE) {
@@ -127,9 +134,22 @@ uint64_t VertexSize(uint32_t vf) {
         } else if (type == GX_DIRECT) {
             size += DirectAttrByteSize(static_cast<GXAttr>(attr), f, /*matrixAttrIsOneByte=*/true,
                                        /*fallbackComps=*/0u);
+        } else {
+            return false;
         }
     }
-    return size;
+    return true;
+}
+
+// The open primitive's payload: `count` vertices of format `vf`, or a drop when the copy can't size it.
+void StartPrimitive(uint32_t vf, uint32_t count) {
+    uint64_t size = 0;
+    if (!VertexSize(vf, size)) {
+        Drop(kDropBadFormat);
+        return;
+    }
+    g_primitiveBytesLeft = size * count;
+    g_inPrimitive = g_primitiveBytesLeft != 0;
 }
 
 void Refill() {
@@ -182,7 +202,7 @@ void CountQuery(bool hit) {
             static const char* const kNames[kDropReasonCount] = {
                 "other", "inline scope", "setter not recorded", "fifo outside begin", "fifo past begin",
                 "fifo inline", "dl not followed", "dl walk failed", "dl inline", "begin in dl", "sphere",
-                "bad format", "worker mid-command"};
+                "bad format", "worker mid-command", "partial vertex at end"};
             char text[512];
             int at = 0;
             for (int i = 0; i < kDropReasonCount; ++i) {
@@ -258,15 +278,21 @@ void OnBegin(uint32_t vf, uint32_t vertexCount) {
             Drop(kDropFifoOutsideBegin);
             return;
         }
-        g_primitiveBytesLeft = VertexSize(vf) * vertexCount;
-        g_inPrimitive = g_primitiveBytesLeft != 0;
+        StartPrimitive(vf, vertexCount);
     });
 }
 
 void OnEnd() {
-    if (!GxWorker::OnWorker()) {
-        g_inPrimitive = false;
+    if (GxWorker::OnWorker()) {
+        return;
     }
+    // GXEnd with part of the payload still expected: the worker's GX__End keeps the partial vertex
+    // bytes (fifoByteCount) and parses them as commands, so the copy can't follow it (audit C2).
+    if (g_inPrimitive && g_primitiveBytesLeft != 0) {
+        Drop(kDropPartialEnd);
+        return;
+    }
+    g_inPrimitive = false;
 }
 
 bool WholeCommandsEnabled() {
@@ -382,8 +408,7 @@ void FeedFifo(const uint8_t* p, uint32_t n) {
             }
         } else if (c != GxCmd::GX_NOP_CMD && IsDrawOpcode(opcode)) {
             const uint32_t count = (uint32_t{cmd[1]} << 8) | cmd[2];
-            g_primitiveBytesLeft = VertexSize(c & GxCmd::GX_VAT_MASK_CMD) * count;
-            g_inPrimitive = g_primitiveBytesLeft != 0;
+            StartPrimitive(c & GxCmd::GX_VAT_MASK_CMD, count);
         }
     }
 }
@@ -456,7 +481,13 @@ void ApplyDisplayListCpWrite(uint8_t reg, uint32_t value) {
     GxCpDecode::DecodeVtxCpRegWrite(g_shadow.desc, g_shadow.fmt, reg, value);
 }
 
-uint32_t DisplayListVertexSize(uint32_t vf) { return vf < 8 ? static_cast<uint32_t>(VertexSize(vf)) : 0u; }
+uint32_t DisplayListVertexSize(uint32_t vf) {
+    uint64_t size = 0;
+    if (vf >= 8 || !VertexSize(vf, size)) {
+        return kInvalidVertexSize;
+    }
+    return static_cast<uint32_t>(size);
+}
 
 bool TryGetVtxDesc(uint32_t a, GXAttrType& type) {
     if (GetMode() != Mode::On || !Recording() || !UsableHere()) {

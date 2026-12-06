@@ -15,7 +15,8 @@ namespace ProblemReport {
 // openIssue: once the report is saved, also open the GitHub bug form (OpenIssuePage).
 void RequestAsync(std::string_view reason, bool openIssue = false);
 
-// Builds the report now, without zipping (for fatal paths: no child process). Never throws.
+// For fatal paths: writes a report folder with only report.txt, which lists where this run's and the
+// previous runs' logs are (no copying or zipping in a crashing process). Never throws.
 std::filesystem::path SaveNow(std::string_view reason) noexcept;
 
 // The report this process last saved (folder or zip), empty before the first.
@@ -31,6 +32,11 @@ void OpenIssuePage(IssueKind kind, std::string_view summary, const std::filesyst
 // For the fatal-error popup's "Yes": the crash report (saved now if the crash path didn't yet),
 // zipped, then OpenIssuePage(Crash).
 void ReportCrashOnGitHub(std::string_view category) noexcept;
+
+// Test runs (--headless, or any MKW_TEST_* / MKW_ALLOW_TEST_SWITCHES switch set): reports go to the
+// Logs folder instead of the desktop, OpenIssuePage does nothing and the fatal popup asks nothing.
+void SetHeadless(bool headless);
+bool IsTestRun();
 
 // "Saving problem report...", "Problem report saved: <path>" or a failure; empty before the first.
 std::string LastStatus();

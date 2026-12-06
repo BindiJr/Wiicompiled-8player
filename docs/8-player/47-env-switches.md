@@ -1,0 +1,195 @@
+# 47. Environment switches: inventory and registry design (Dec 6, 2026)
+
+Part of the [8-player research notes](README.md). Audit finding D6 and backlog item P2-7 in
+[note 44](44-technical-audit.md).
+
+## Why
+
+The runtime reads **111 `MKW_*` environment switches** (plus 9 `AURORA_*` in the renderer). Each is
+read on its own with `getenv`, mostly into a function static, and nothing lists what is set. Some change
+the race itself:
+- the end-race timer
+- forced items and POWs
+- human-player limits
+- unlocking everything
+- solo testing
+- deterministic seeds
+
+A test shell that leaks one of these into an event night changes the race, and nobody would see why.
+`EnvOrSetting` also lets the environment silently override saved F10 settings.
+
+## Tiers
+
+Every switch belongs to one of five tiers. The full list is below.
+
+| Tier | Meaning | In normal play |
+| --- | --- | --- |
+| **setting** | Overrides a saved F10 setting for a run (`MKW_EIGHT_VIEW`, `MKW_SOLO_TESTING`, `MKW_FRAMERATE`, ...) | Allowed, logged |
+| **kill** | Turns off a default-on fix or optimisation (`=0`), for comparisons and bisecting | Allowed, logged, a warning line |
+| **opt-in** | Turns on an experimental path (`MKW_DRAW_REPLAY`, `MKW_LOD_*`, ...) | Allowed, logged, a warning line |
+| **test** | Changes the race for a test: boot section, CPU-driven humans, forced items, test pads, end-race timer, determinism, race files | **Ignored unless `MKW_ALLOW_TEST_SWITCHES=1`** (see below) |
+| **diagnostic** | Logging, traces, profiling and checks only | Allowed, logged |
+
+## Design
+
+1. **One registry.** A new header, `runtime/include/env_switches.h`, holds a table of
+   `{name, tier, one-line description}` for every switch. Reads go through
+   `EnvSwitch::Get("MKW_...")` / `EnvSwitch::On(...)`, which read the value once and cache it. A name
+   that isn't in the table fails a debug assert, so a new switch can't be added without being listed.
+2. **One startup line per set switch,** for example `[env] MKW_TEST_END_RACE=30 (test)`, and also any
+   `MKW_*` variable in the environment that is **not** in the table (a typo or a stale switch). A
+   playtest log then always says what was in effect.
+3. **Test switches need a key.** Test-tier switches take effect only when `MKW_ALLOW_TEST_SWITCHES=1` is
+   also set. Otherwise they are logged as ignored. The headless scripts set the key:
+   - `Pre-Playtest-Check.ps1`
+   - `Test-SimDiff.ps1`
+   - the other `Test-*.ps1`
+   - the benchmark scripts
+
+   This is safer than having the Launcher strip variables: the game is often started from a shortcut
+   or a Play-*.cmd, which no Launcher step sees.
+4. **On-screen warning.** While any kill, opt-in or test switch is in effect, a small top-left line
+   lists them, like the solo-testing banner (`settings_overlay.cpp`). Setting overrides and diagnostics
+   stay silent apart from the log.
+5. **Problem reports** include the list of set switches (`problem_report.cpp` already collects the
+   run's log).
+
+## Order of work
+
+1. Add the registry with the table below, and route `EnvOrSetting` and the 4 setting overrides through
+   it. No behaviour change.
+2. Move the test-tier reads behind `MKW_ALLOW_TEST_SWITCHES`, and add the key to the Launcher test
+   scripts in the same change.
+3. Add the banner and the startup log.
+4. Convert the remaining direct `getenv` reads file by file. This is mechanical, and best done right
+   after a commit, when the tree is quiet.
+
+Step 4 touches about 40 files that other sessions edit, so it waits for a quiet tree. Steps 1-3 touch
+about 6 files.
+
+## Switch inventory (Dec 6, 2026)
+
+The tier is taken from the name where it is clear (`MKW_TEST_*`, `MKW_EXP_*`, `*LOG`, `*TRACE`, ...),
+otherwise assigned by hand from where the switch is read. "Read at" is the first place that reads it.
+
+| Tier | Count |
+| --- | --- |
+| setting | 11 |
+| kill | 22 |
+| opt-in | 7 |
+| test | 42 |
+| diagnostic | 29 |
+
+| Switch | Tier | Used by Launcher scripts | Read at |
+| --- | --- | --- | --- |
+| `MKW_CORE_PLACEMENT` | setting |  | `runtime/src/core_placement.cpp:488` |
+| `MKW_EIGHT_VIEW` | setting | yes | `runtime/src/hle/eight_view_mode.cpp:79` |
+| `MKW_EIGHT_VIEW_BATTLE` | setting | yes | `runtime/src/settings_overlay.cpp:1601` |
+| `MKW_EIGHT_VIEW_PADS` | setting | yes | `runtime/src/hle/eight_view/pads.part.h:61` |
+| `MKW_EIGHT_VIEW_SIX` | setting |  | `runtime/src/settings_overlay.cpp:1597` |
+| `MKW_FRAMERATE` | setting | yes | `runtime/src/hle/split_screen_experiment.cpp:103` |
+| `MKW_PROCESS_PRIORITY` | setting |  | `runtime/src/main.cpp:166` |
+| `MKW_SOLO_PLAYER` | setting |  | `runtime/src/settings_overlay.cpp:1634` |
+| `MKW_SOLO_TESTING` | setting | yes | `runtime/src/settings_overlay.cpp:1607` |
+| `MKW_TRIGGER_CLICK` | setting | yes | `runtime/src/hle/input/trigger_feel.cpp:64` |
+| `MKW_AX_PB_PREFETCH` | kill |  | `runtime/src/hle/audio/audio.cpp:30` |
+| `MKW_DRAW_REPLAY_BYREF` | kill |  | `runtime/src/hle/draw_replay.cpp:484` |
+| `MKW_EIGHT_VIEW_COINMATRIX` | kill | yes | `runtime/src/hle/eight_view/coin_matrix.part.h:40` |
+| `MKW_EIGHT_VIEW_CULL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:235` |
+| `MKW_EIGHT_VIEW_DRIVER_NEAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:491` |
+| `MKW_EIGHT_VIEW_DRIVER_RINGS` | kill | yes | `runtime/src/hle/eight_view/detail_culling.part.h:1028` |
+| `MKW_EIGHT_VIEW_ITEM_SOUND_BANK` | kill |  | `runtime/src/hle/eight_view/race_input.part.h:43` |
+| `MKW_EIGHT_VIEW_SHARED_KARTS` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h:306` |
+| `MKW_EIGHT_VIEW_SHARED_TEAMS` | kill |  | `runtime/src/hle/eight_view/menu_team_select.part.h:53` |
+| `MKW_EIGHT_VIEW_SPECTATOR_DETAIL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:18` |
+| `MKW_EIGHT_VIEW_TV_DIRECTOR` | kill |  | `runtime/src/hle/eight_view/tv_director.part.h:23` |
+| `MKW_EIGHT_VIEW_TV_TOWER` | kill |  | `runtime/src/hle/eight_view/tv_tower_rows.part.h:47` |
+| `MKW_FRAME_INTERPOLATION` | kill |  | `runtime/src/settings_overlay.cpp:117` |
+| `MKW_GX_FIFO_FAST` | kill |  | `runtime/src/hle/gx/gx_stubs.cpp:34` |
+| `MKW_GX_LAYOUT_HASH` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:554` |
+| `MKW_GX_VTX_SHADOW` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:25` |
+| `MKW_GX_VTX_SHADOW_DL` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:449` |
+| `MKW_GX_VTX_SHADOW_DLCACHE` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:948` |
+| `MKW_GX_VTX_SHADOW_FAST` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:274` |
+| `MKW_GX_VTX_SHADOW_INLINE` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:392` |
+| `MKW_HUD_GROUP_NATIVE` | kill |  | `runtime/src/hle/hud_control_group.cpp:37` |
+| `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
+| `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
+| `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
+| `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
+| `MKW_LOD_KART_FAR` | opt-in |  | `runtime/src/hle/lod_study.cpp:337` |
+| `MKW_LOD_SCALE` | opt-in |  | `runtime/src/hle/lod_study.cpp:75` |
+| `MKW_LOD_SCALE_CULL` | opt-in |  | `runtime/src/hle/lod_study.cpp:90` |
+| `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
+| `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |
+| `MKW_EIGHT_VIEW_PADS_CPU` | test | yes | `runtime/src/hle/eight_view/pads.part.h:78` |
+| `MKW_EIGHT_VIEW_SPECTATE` | test |  | `runtime/src/hle/eight_view/screens.part.h:203` |
+| `MKW_EXP_BOOT_BIKES` | test |  | `runtime/src/hle/boot_race.cpp:189` |
+| `MKW_EXP_GIVE` | test |  | `runtime/src/hle/eight_view/items.part.h:349` |
+| `MKW_EXP_ITEM` | test |  | `runtime/src/hle/eight_view/items.part.h:304` |
+| `MKW_EXP_KART_FLAGS` | test |  | `runtime/src/hle/kart_flags_probe.cpp:31` |
+| `MKW_EXP_LOGIC_RATE` | test |  | `runtime/src/hle/split_screen_experiment.cpp:454` |
+| `MKW_EXP_PAD1_SCRIPT` | test | yes | `runtime/src/hle/input/pad.cpp:437` |
+| `MKW_EXP_PAD5_HOLD` | test |  | `runtime/src/hle/eight_view/items.part.h:364` |
+| `MKW_EXP_PAD_HOLD_A` | test |  | `runtime/src/hle/input/pad.cpp:424` |
+| `MKW_EXP_POW_FRAME` | test |  | `runtime/src/hle/eight_view/items.part.h:263` |
+| `MKW_EXP_RUMBLE_LOG` | test |  | `runtime/src/hle/input/pad.cpp:698` |
+| `MKW_EXP_SLOW_FROM` | test |  | `runtime/src/hle/split_screen_experiment.cpp:354` |
+| `MKW_EXP_SLOW_MS` | test |  | `runtime/src/hle/split_screen_experiment.cpp:368` |
+| `MKW_EXP_SLOW_TO` | test |  | `runtime/src/hle/split_screen_experiment.cpp:358` |
+| `MKW_EXP_SWAP_PAD1_PAD5` | test |  | `runtime/src/hle/input/pad.cpp:623` |
+| `MKW_EXP_THUNDER_SCREEN` | test |  | `runtime/src/hle/eight_view/items.part.h:279` |
+| `MKW_EXP_WIPE_FRAME` | test |  | `runtime/src/hle/eight_view/wipe.part.h:49` |
+| `MKW_EXP_WIPE_SCREEN` | test |  | `runtime/src/hle/eight_view/wipe.part.h:54` |
+| `MKW_EXTRA_PADS_FROM_PORT1` | test |  | `runtime/src/hle/input/pad.cpp:739` |
+| `MKW_HUMAN_PLAYERS` | test |  | `runtime/src/hle/boot_race.cpp:120` |
+| `MKW_RACE_DETERMINISTIC` | test | yes | `runtime/src/hle/deterministic_clock.cpp:27` |
+| `MKW_RACE_PLAY` | test |  | `runtime/src/hle/race_determinism.cpp:297` |
+| `MKW_RACE_RECORD` | test |  | `runtime/src/hle/race_determinism.cpp:290` |
+| `MKW_RACE_REWIND` | test |  | `runtime/src/hle/race_determinism.cpp:474` |
+| `MKW_TEST_END_RACE` | test | yes | `runtime/src/hle/eight_view/items.part.h:399` |
+| `MKW_TEST_HEAP_OVERRUN` | test |  | `runtime/src/hle/eight_view/heap_check.part.h:189` |
+| `MKW_TEST_HOLD` | test | yes | `runtime/src/hle/input/trigger_feel.cpp:90` |
+| `MKW_TEST_JUMP_PAGE` | test |  | `runtime/src/hle/eight_view/menu_kart_select.part.h:410` |
+| `MKW_TEST_KART_DIFF` | test |  | `runtime/src/hle/eight_view/menu_kart_select.part.h:724` |
+| `MKW_TEST_MENU_PLAYERS` | test | yes | `runtime/src/hle/eight_view_mode.cpp:104` |
+| `MKW_TEST_NATIVE_CRASH` | test |  | `runtime/src/main.cpp:1235` |
+| `MKW_TEST_NO_POSE` | test |  | `runtime/src/hle/eight_view/menu_character_select.part.h:475` |
+| `MKW_TEST_NO_VOICE` | test |  | `runtime/src/hle/eight_view/menu_character_select.part.h:456` |
+| `MKW_TEST_PADS` | test | yes | `runtime/src/hle/eight_view_cpu_picks.cpp:113` |
+| `MKW_TEST_PAD_DROP` | test |  | `runtime/src/hle/eight_view/race_input.part.h:272` |
+| `MKW_TEST_PAD_START` | test |  | `runtime/src/hle/eight_view/race_input.part.h:280` |
+| `MKW_TEST_ROUND_FROM_CHARS` | test |  | `runtime/src/hle/eight_view_picks.cpp:316` |
+| `MKW_TEST_SOUNDLOG` | test |  | `runtime/src/hle/eight_view/menu_team_select.part.h:591` |
+| `MKW_TEST_STALE_VIEW` | test | yes | `runtime/src/hle/eight_view/detail_culling.part.h:852` |
+| `MKW_TEST_TRIGGER_LOG` | test | yes | `runtime/src/hle/input/trigger_feel.cpp:205` |
+| `MKW_UNLOCK_ALL` | setting |  | `runtime/src/settings_overlay.cpp:1672` |
+| `MKW_AUDIO_STATS` | diagnostic |  | `runtime/src/hle/eight_view/results_music.part.h:325` |
+| `MKW_CAPTURE_DIR` | diagnostic | yes | `runtime/src/frame_capture.cpp:52` |
+| `MKW_CAPTURE_STEPS` | diagnostic | yes | `runtime/src/frame_capture.cpp:33` |
+| `MKW_DRAW_REPLAY_PROFILE` | diagnostic |  | `runtime/src/hle/draw_replay.cpp:277` |
+| `MKW_DRAW_REPLAY_STUDY` | diagnostic |  | `runtime/src/hle/draw_replay_study.cpp:45` |
+| `MKW_DUMP_FST` | diagnostic |  | `runtime/src/hle/storage/dvd.cpp:743` |
+| `MKW_EIGHT_VIEW_ALERTLOG` | diagnostic |  | `runtime/src/hle/eight_view/divider.part.h:203` |
+| `MKW_EIGHT_VIEW_AUDIOLOG` | diagnostic |  | `runtime/src/hle/eight_view/audio_2d.part.h:194` |
+| `MKW_EIGHT_VIEW_HUDLOG` | diagnostic |  | `runtime/src/hle/eight_view/hud.part.h:703` |
+| `MKW_EIGHT_VIEW_LAKITULOG` | diagnostic |  | `runtime/src/hle/eight_view/lakitu.part.h:235` |
+| `MKW_EIGHT_VIEW_NOTES` | diagnostic |  | `runtime/src/hle/eight_view_menu.cpp:141` |
+| `MKW_EIGHT_VIEW_TABLECHECK` | diagnostic |  | `runtime/src/hle/eight_view/race_table.part.h:152` |
+| `MKW_FRAME_TRACE` | diagnostic |  | `runtime/src/perf_stats.cpp:142` |
+| `MKW_GUEST_HEAP_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/heap_check.part.h:38` |
+| `MKW_LOD_STUDY` | diagnostic |  | `runtime/src/hle/lod_study.cpp:62` |
+| `MKW_LOD_STUDY_DIR` | diagnostic |  | `runtime/src/hle/lod_study.cpp:98` |
+| `MKW_PERF_SAMPLE` | diagnostic |  | `runtime/src/perf_sampler.cpp:78` |
+| `MKW_PERF_SAMPLE_DELAY` | diagnostic |  | `runtime/src/perf_sampler.cpp:446` |
+| `MKW_PERF_SAMPLE_FOCUS` | diagnostic |  | `runtime/src/perf_sampler.cpp:273` |
+| `MKW_PERF_SAMPLE_FUNC` | diagnostic |  | `runtime/src/perf_sampler.cpp:63` |
+| `MKW_PERF_SAMPLE_THREAD` | diagnostic |  | `runtime/src/perf_sampler.cpp:494` |
+| `MKW_PERF_SAMPLE_TOP` | diagnostic |  | `runtime/src/perf_sampler.cpp:387` |
+| `MKW_PERF_SAMPLE_WINDOW` | diagnostic |  | `runtime/src/perf_sampler.cpp:447` |
+| `MKW_PERF_STATS` | diagnostic | yes | `runtime/src/perf_stats.cpp:84` |
+| `MKW_RACE_MEMDIFF` | diagnostic |  | `runtime/src/hle/race_determinism.cpp:420` |
+| `MKW_RACE_STATE_TRACE` | diagnostic | yes | `runtime/src/hle/race_determinism.cpp:74` |
+| `MKW_RACE_TRACE` | diagnostic |  | `runtime/src/hle/eight_view/tv_director.part.h:809` |
+| `MKW_TIMEBASE_TRACE` | diagnostic |  | `runtime/src/timebase_trace.cpp:22` |
+| `MKW_VIEW_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/detail_culling.part.h:833` |

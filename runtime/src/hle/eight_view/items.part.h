@@ -242,6 +242,20 @@ extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807A8F04, Item_GessoMgr_CreateInstance_807a8f04, "Item_GessoMgr_CreateInstance_807a8f04");
 
+// The test switches' step counters below and in race_input.part.h, cleared at each race exit
+// (ResetPerRaceState): "at update n" means n updates into each race, not only the first race of the run
+// (audit D10).
+namespace {
+struct TestSwitchSteps {
+    long pow = 0;
+    long thunder = 0;
+    long item = 0;
+    long give = 0;
+    bool padStartDone = false;
+};
+TestSwitchSteps g_testSwitchSteps;
+} // namespace
+
 // Test switch: MKW_EXP_POW_FRAME=<n> deploys a POW from racer 1 at PowMgr update n, then every 600
 // updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
 extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
@@ -249,7 +263,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         const char* v = std::getenv("MKW_EXP_POW_FRAME");
         return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
     }();
-    static long frames = 0;
+    long& frames = g_testSwitchSteps.pow;
     if (at > 0 && ++frames >= at && (frames - at) % 600 == 0) {
         const SavedRegs regs = SaveRegisters(ctx);
         const uint32_t mgr = ctx->gpr[3];
@@ -265,7 +279,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         const char* v = std::getenv("MKW_EXP_THUNDER_SCREEN");
         return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
     }();
-    static long thunderFrames = 0;
+    long& thunderFrames = g_testSwitchSteps.thunder;
     if (thunderScreen >= 1 && thunderScreen <= 8 && ++thunderFrames >= 700 && (thunderFrames - 700) % 600 == 0) {
         const mkw::Racedata racedata = mkw::Racedata::Get();
         const uint32_t slot = static_cast<uint32_t>(thunderScreen - 1);
@@ -297,7 +311,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         const long screen = colon != std::string::npos ? std::strtol(text.c_str() + colon + 1, nullptr, 10) : 0;
         return std::pair<int, long>{kind == "bullet" ? 1 : kind == "blooper" ? 2 : kind == "mega" ? 3 : 0, screen};
     }();
-    static long itemFrames = 0;
+    long& itemFrames = g_testSwitchSteps.item;
     if (testItem.first != 0 && testItem.second >= 1 && testItem.second <= 8 && ++itemFrames >= 1000 &&
         (itemFrames - 1000) % 600 == 0) {
         const mkw::Racedata racedata = mkw::Racedata::Get();
@@ -340,7 +354,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         }
         return items;
     }();
-    static long giveFrames = 0;
+    long& giveFrames = g_testSwitchSteps.give;
     if (!giveItems.empty() && ++giveFrames >= 900 && (giveFrames - 900) % 300 == 0) {
         const long item = giveItems[static_cast<size_t>((giveFrames - 900) / 300) % giveItems.size()];
         const mkw::item::Manager items = mkw::item::Manager::Get();

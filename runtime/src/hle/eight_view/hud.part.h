@@ -369,7 +369,9 @@ void DrawSharedHud(CpuContext* ctx) {
         }
     }
 
-    std::vector<Saved> saved;
+    struct SavedTag;
+    ScratchVector<Saved, SavedTag> savedScratch;
+    std::vector<Saved>& saved = savedScratch.Get();
     saved.reserve(g_hudControls.size());
     for (const HudControl& c : g_hudControls) {
         if (UIControl(c.ctrl).Pass().Get() != pass) {
@@ -584,7 +586,10 @@ void DrawSharedHud(CpuContext* ctx) {
     const float vh = g_viewportState[3];
     g_efbFrame = {vx, vy, vw, vh};
     const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
-    std::vector<uint8_t> hidden(g_hudControls.size());
+    struct HiddenTag;
+    ScratchVector<uint8_t, HiddenTag> hiddenScratch;
+    std::vector<uint8_t>& hidden = hiddenScratch.Get();
+    hidden.resize(g_hudControls.size());
     for (size_t i = 0; i < g_hudControls.size(); ++i) {
         hidden[i] = UIControl(g_hudControls[i].ctrl).Hidden().Get();
     }

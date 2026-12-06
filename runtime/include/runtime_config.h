@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -624,7 +625,17 @@ inline const RuntimeUserConfig& Get() {
     return config;
 }
 
+// Bumped whenever the settings change: on Mutable(), and again once a setter has written the file.
+// Hot readers (once per race step or frame) cache what they derive from the settings and look again
+// only when it moves (audit C4).
+inline std::atomic<uint32_t>& SettingsGenerationCounter() {
+    static std::atomic<uint32_t> counter{1};
+    return counter;
+}
+inline uint32_t SettingsGeneration() { return SettingsGenerationCounter().load(std::memory_order_acquire); }
+
 inline RuntimeUserConfig& Mutable() {
+    SettingsGenerationCounter().fetch_add(1, std::memory_order_acq_rel);
     return const_cast<RuntimeUserConfig&>(Get());
 }
 
@@ -704,7 +715,9 @@ inline bool WriteSettingFile(const std::filesystem::path& path, std::string_view
 }
 
 inline bool WriteSetting(std::string_view section, std::string_view key, std::string_view value) {
-    return WriteSettingFile(ResolveConfigPath(), section, key, value);
+    const bool written = WriteSettingFile(ResolveConfigPath(), section, key, value);
+    SettingsGenerationCounter().fetch_add(1, std::memory_order_acq_rel);
+    return written;
 }
 
 inline std::string FormatString(std::string_view value) {

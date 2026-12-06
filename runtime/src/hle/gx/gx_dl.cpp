@@ -919,19 +919,43 @@ struct DlVtxShadowVisitor {
         const uint32_t vf = static_cast<uint32_t>(vtxfmt) & 7u;
         usedFormats |= static_cast<uint8_t>(1u << vf);
         sizes[vf] = size;
+        // An attribute type out of range: the worker's vertex framing differs, so the walk fails
+        // (in OnDraw, which the walker calls next; audit C2).
+        if (size == GxVtxShadow::kInvalidVertexSize) {
+            badVertexSize = true;
+            return 0;
+        }
         return size;
     }
-    bool OnDraw(const uint8_t*, uint8_t, GXVtxFmt, uint16_t, const uint8_t*, uint32_t&) { return true; }
+    bool OnDraw(const uint8_t*, uint8_t, GXVtxFmt, uint16_t, const uint8_t*, uint32_t&) { return !badVertexSize; }
+    bool badVertexSize = false;
 };
 
+// MKW_GX_DL_DIGEST: how far both display-list caches (the worker's scan cache and the copy's cache
+// below) trust a list's memory write generation. Default: the list's bytes are hashed on every
+// call; "generation": an unchanged generation is accepted without hashing; "check": hash anyway
+// and count the calls where the generation alone would have accepted changed bytes.
+static GxDisplayListScanCache::SourceDigestMode DlDigestMode() {
+    static const GxDisplayListScanCache::SourceDigestMode mode = [] {
+        const char* v = std::getenv("MKW_GX_DL_DIGEST");
+        return v == nullptr                         ? GxDisplayListScanCache::kDigestAlways
+               : std::strcmp(v, "generation") == 0 ? GxDisplayListScanCache::kDigestGeneration
+               : std::strcmp(v, "check") == 0      ? GxDisplayListScanCache::kDigestCheck
+                                                   : GxDisplayListScanCache::kDigestAlways;
+    }();
+    return mode;
+}
+
 // Game-thread cache of each display list's effect on the copy: its CP writes in order (or that
-// the walk failed). Reused while the list's memory write generation is unchanged (the signal the
-// worker's own display-list cache trusts) and the formats its draws use still have the vertex
-// sizes the walk saw. Lists that load vertex registers before drawing, or call nested lists, are
-// walked every time. MKW_GX_VTX_SHADOW_DLCACHE=0 turns the cache off.
+// the walk failed). Reused while the list's memory write generation is unchanged, its bytes still
+// hash to the digest the walk saw (skipped under MKW_GX_DL_DIGEST=generation, the same trust policy
+// as the worker's cache; audit C3), and the formats its draws use still have the vertex sizes the
+// walk saw. Lists that load vertex registers before drawing, or call nested lists, are walked every
+// time. MKW_GX_VTX_SHADOW_DLCACHE=0 turns the cache off.
 struct VtxShadowDlEntry {
     uint32_t nbytes = 0;
     uint64_t generation = 0;
+    uint64_t digest = 0; // XXH3 of the list's bytes when it was walked
     bool ok = false;
     uint8_t usedFormats = 0;
     uint32_t sizes[8] = {};
@@ -958,10 +982,31 @@ static void FollowDisplayListInVtxShadow(uint32_t listAddr, uint32_t nbytes) {
     }
     const bool useCache = VtxShadowDlCacheEnabled();
     const uint64_t generation = useCache ? GxGuestWrite::GenerationForRange(listAddr, nbytes) : GxGuestWrite::kUntracked;
+    const auto* list = static_cast<const uint8_t*>(GuestToHostPtr(listAddr, nbytes));
+    const GxDisplayListScanCache::SourceDigestMode digestMode = DlDigestMode();
+    // The list's digest, hashed at most once per call (a hit that trusts the generation needs none).
+    std::optional<uint64_t> digest;
+    const auto listDigest = [&] {
+        if (!digest) {
+            digest = XXH3_64bits(list, nbytes);
+        }
+        return *digest;
+    };
     auto& cache = VtxShadowDlCache();
-    if (generation != GxGuestWrite::kUntracked) {
+    if (generation != GxGuestWrite::kUntracked && list != nullptr) {
         const auto it = cache.find(listAddr);
-        if (it != cache.end() && it->second.nbytes == nbytes && it->second.generation == generation) {
+        bool bytesMatch = it != cache.end() && it->second.nbytes == nbytes && it->second.generation == generation;
+        if (bytesMatch && digestMode != GxDisplayListScanCache::kDigestGeneration) {
+            bytesMatch = listDigest() == it->second.digest;
+            if (!bytesMatch && digestMode == GxDisplayListScanCache::kDigestCheck) {
+                static uint64_t s_staleSkips = 0;
+                if (++s_staleSkips <= 8 || s_staleSkips % 1000 == 0) {
+                    RT_LOGF(RT_TAG_GX, "vertex state copy: list 0x%08X changed under an unchanged write generation (%llu)\n",
+                            listAddr, static_cast<unsigned long long>(s_staleSkips));
+                }
+            }
+        }
+        if (bytesMatch) {
             const VtxShadowDlEntry& entry = it->second;
             bool sizesMatch = true;
             for (uint32_t vf = 0; vf < 8 && sizesMatch; ++vf) {
@@ -982,7 +1027,6 @@ static void FollowDisplayListInVtxShadow(uint32_t listAddr, uint32_t nbytes) {
             }
         }
     }
-    const auto* list = static_cast<const uint8_t*>(GuestToHostPtr(listAddr, nbytes));
     std::vector<std::pair<uint8_t, uint32_t>> writes;
     DlVtxShadowVisitor visitor;
     visitor.record = generation != GxGuestWrite::kUntracked;
@@ -998,6 +1042,7 @@ static void FollowDisplayListInVtxShadow(uint32_t listAddr, uint32_t nbytes) {
         VtxShadowDlEntry& entry = cache[listAddr];
         entry.nbytes = nbytes;
         entry.generation = generation;
+        entry.digest = digestMode == GxDisplayListScanCache::kDigestGeneration ? 0 : listDigest();
         entry.ok = ok;
         entry.usedFormats = visitor.usedFormats;
         std::copy(std::begin(visitor.sizes), std::end(visitor.sizes), std::begin(entry.sizes));
@@ -1466,13 +1511,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         // MKW_GX_DL_DIGEST=generation: a cached list whose memory write generation is unchanged is
         // accepted without hashing its bytes again (off by default; =check also hashes and counts
         // any call where that would have accepted changed bytes; docs/8-player/33-draw-replay.md).
-        static const GxDisplayListScanCache::SourceDigestMode s_digestMode = [] {
-            const char* v = std::getenv("MKW_GX_DL_DIGEST");
-            return v == nullptr                         ? GxDisplayListScanCache::kDigestAlways
-                   : std::strcmp(v, "generation") == 0 ? GxDisplayListScanCache::kDigestGeneration
-                   : std::strcmp(v, "check") == 0      ? GxDisplayListScanCache::kDigestCheck
-                                                       : GxDisplayListScanCache::kDigestAlways;
-        }();
+        static const GxDisplayListScanCache::SourceDigestMode s_digestMode = DlDigestMode();
         static uint64_t s_staleSkips = 0;
         const DlScanCacheRecord* cached =
             allowScanCache ? GxDisplayListScanCache::Probe(DlScanCache(), bytes, listAddr, nbytes,

@@ -464,7 +464,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x807414B8, AI_RaceTables_Add_807414B8, "AI_RaceTable
 
 // AI::Manager::Init (PAL 0x80739328): one line per race start with the AI race
 // sub-object's table counts and the helper at +360 (USA vtable 0x808C5E10 when intact), to check the
-// IsCPU fix above on the menu route. Logs only; needs LocalBuild.ps1.
+// IsCPU fix above on the menu route. Logs only; needs LocalBuild.ps1. The intact/OVERWRITTEN verdict is
+// given on the USA game only: the vtable's address in the other regions isn't in the region tables, so
+// there the line just shows the value (it said OVERWRITTEN on every PAL run; audit D8).
 extern "C" void AI_Manager_Init_80739328(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
     if (g_state.active && IsGuestPointer(manager)) {
@@ -472,9 +474,12 @@ extern "C" void AI_Manager_Init_80739328(CpuContext* ctx) {
         if (IsGuestPointer(race)) {
             const uint32_t helper = Memory::Read32(race + 360);
             const uint32_t vtable = IsGuestPointer(helper) ? Memory::Read32(helper) : 0;
+            constexpr uint32_t kHelperVtableUsa = 0x808C5E10u;
+            const bool usa = GuestRegion::Current() == GuestRegion::Id::NtscU;
             RT_LOGF("eight-view", "AI init: cpu table %u, local table %u, helper +360 vtable %08X (%s)%c",
                     Memory::Read32(race + 376), Memory::Read32(race + 380), vtable,
-                    vtable == 0x808C5E10u ? "intact" : "OVERWRITTEN", 10);
+                    !usa ? "not checked outside the USA game" : vtable == kHelperVtableUsa ? "intact" : "OVERWRITTEN",
+                    10);
         }
     }
     MKW_GUEST_NEXT(80739328)(ctx);
