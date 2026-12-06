@@ -17,17 +17,37 @@
 // view (no read happens). Reading a field of an invalid view is NOT guarded: check Valid() first,
 // as the existing code does with IsGuestPointer.
 //
-// C++17. Header-only; guest_types_check.cpp next to it only holds compile-time checks.
+// C++17. Header-only, apart from CheckIndex's report (guest_types_check.cpp, next to the compile-time checks).
+//
+// Indexed accessors into the game's fixed-size arrays (12 racers, 4 controller channels, 15 item holders, ...)
+// call CheckIndex (audit A8): an index past the array logs once per accessor, and a debug build stops
+// there. A release build then reads as before, so the check never changes what a race does. ClipInfo's
+// slots and RaceCameraMgr's cameras have no check: 8-view uses their slots 4-7 on purpose.
 
 #pragma once
 
 #include "guest_abi/guest_region.h"
 #include "memory.h"
 
+#include <cassert>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+
+namespace mkw {
+namespace detail {
+// Logs "index out of range" (first time per accessor); a debug build then asserts. guest_types_check.cpp.
+void ReportIndexOutOfRange(const char* what, uint32_t index, uint32_t bound) noexcept;
+} // namespace detail
+
+// A8: index must be below bound (the game array's size). Costs one compare; the report is out of line.
+inline void CheckIndex(uint32_t index, uint32_t bound, const char* what) noexcept {
+    if (__builtin_expect(index >= bound, 0)) {
+        detail::ReportIndexOutOfRange(what, index, bound);
+    }
+}
+} // namespace mkw
 
 namespace mkw {
 
@@ -360,6 +380,7 @@ public:
     GuestRef<uint8_t> LocalCount() const noexcept { return Field<uint8_t>(0x6); }
 
     ScenarioPlayer Player(uint32_t racer) const noexcept {
+        CheckIndex(racer, kRacerCount, "RaceScenario::Player");
         return ScenarioPlayer(Embedded(kPlayersOffset + racer * ScenarioPlayer::kSize));
     }
     mkw::Settings Settings() const noexcept { return mkw::Settings(Embedded(kSettingsOffset)); }
@@ -505,6 +526,7 @@ public:
     // RaceinfoPlayer*[12] array pointer (eight_view_mode.cpp, boot_race.cpp "raceinfo + 0xC").
     uint32_t PlayersArray() const { return PointerAt(0xC); }
     RaceinfoPlayer Player(uint32_t racer) const {
+        CheckIndex(racer, kRacerCount, "Raceinfo::Player");
         const uint32_t array = PlayersArray();
         if (array == 0) {
             return RaceinfoPlayer();
@@ -681,6 +703,7 @@ public:
     // KartObject*[] at +0x20 (eight_view_mode.cpp kKartObjectManager comment / KartFlagsAddress).
     uint32_t KartsArray() const { return PointerAt(0x20); }
     KartProxy Kart(uint32_t racer) const {
+        CheckIndex(racer, kRacerCount, "KartObjectManager::Kart");
         const uint32_t array = KartsArray();
         if (array == 0) {
             return KartProxy();
@@ -929,8 +952,14 @@ public:
     static constexpr uint32_t kSize = 0x28;
     static constexpr uint32_t kMaxPlayers = 4;
     // Lakitu::Player*[4] at +0x14..+0x20 (eight_view_mode.cpp kLakituPlayers).
-    GuestRef<uint32_t> PlayerPointer(uint32_t index) const noexcept { return Field<uint32_t>(0x14 + index * 4); }
-    Player PlayerAt(uint32_t index) const { return Player(PointerAt(0x14 + index * 4)); }
+    GuestRef<uint32_t> PlayerPointer(uint32_t index) const noexcept {
+        CheckIndex(index, kMaxPlayers, "lakitu::Manager::PlayerPointer");
+        return Field<uint32_t>(0x14 + index * 4);
+    }
+    Player PlayerAt(uint32_t index) const {
+        CheckIndex(index, kMaxPlayers, "lakitu::Manager::PlayerAt");
+        return Player(PointerAt(0x14 + index * 4));
+    }
     // u32 player count (eight_view_mode.cpp kLakituCount).
     GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(0x24); }
 };
@@ -1021,19 +1050,28 @@ public:
 
     // RealControllerHolder[4] at +4, one per channel 0-3.
     RealControllerHolder RealHolder(uint32_t channel) const noexcept {
+        CheckIndex(channel, kRealHolders, "input::Manager::RealHolder");
         return RealControllerHolder(Embedded(4 + channel * RealControllerHolder::kSize));
     }
     // AIControllerHolder[12] at +948, one per racer (docs/8-player/08; eight_view_mode.cpp
     // AiHolderFor; 09-audit C "keep it as a named helper").
-    uint32_t AiHolder(uint32_t racer) const noexcept { return Embedded(948 + racer * kAiHolderSize); }
+    uint32_t AiHolder(uint32_t racer) const noexcept {
+        CheckIndex(racer, kRacerCount, "input::Manager::AiHolder");
+        return Embedded(948 + racer * kAiHolderSize);
+    }
     // Wii controllers at +5920, 2336 bytes each (docs/8-player/08).
-    uint32_t WiiController(uint32_t index) const noexcept { return Embedded(5920 + index * kWiiControllerSize); }
+    uint32_t WiiController(uint32_t index) const noexcept {
+        CheckIndex(index, kRealHolders, "input::Manager::WiiController");
+        return Embedded(5920 + index * kWiiControllerSize);
+    }
     // GCNController[4] at +15264 = 0x3BA0 (docs/8-player/08; boot_race.cpp kGcnControllers).
     GcnController GameCubeController(uint32_t channel) const noexcept {
+        CheckIndex(channel, kRealHolders, "input::Manager::GameCubeController");
         return GcnController(Embedded(15264 + channel * GcnController::kSize));
     }
     // PADStatus[4] at +16672 (docs/8-player/08).
     PadStatus Status(uint32_t channel) const noexcept {
+        CheckIndex(channel, kRealHolders, "input::Manager::Status");
         return PadStatus(Embedded(16672 + channel * PadStatus::kSize));
     }
     // Flag byte passed to each holder's update (eight_view_mode.cpp "the manager's flag byte +0x4154").
@@ -1160,9 +1198,13 @@ public:
     static uint32_t InstanceAddress() { return MKW_GADDR(809C3618); }
     static Manager Get() { return FromGlobalPointer<Manager>(InstanceAddress()); }
     // ObjHolder[15] at +72.
-    ObjHolder Holder(uint32_t index) const noexcept { return ObjHolder(Embedded(72 + index * ObjHolder::kSize)); }
+    ObjHolder Holder(uint32_t index) const noexcept {
+        CheckIndex(index, kHolderCount, "item::Manager::Holder");
+        return ObjHolder(Embedded(72 + index * ObjHolder::kSize));
+    }
     // Item::Player[12] at the pointer +0x14.
     Player PlayerFor(uint32_t racer) const {
+        CheckIndex(racer, kRacerCount, "item::Manager::PlayerFor");
         const uint32_t array = PointerAt(0x14);
         return Player(array != 0 ? array + racer * Player::kSize : 0);
     }

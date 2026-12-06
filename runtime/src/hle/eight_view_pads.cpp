@@ -65,7 +65,10 @@ void Tick() {
         }
     }
     const uint32_t count = PAD_HLE_TestPadsActive() ? 8u : std::min<uint32_t>(PADCount(), kMaxControllers);
-    std::unordered_map<uint64_t, bool> held;
+    // Rebuilt from the controllers present now, so reconnects (new SDL instance ids) don't pile up (audit B5);
+    // the scratch map is kept so this doesn't allocate every update.
+    static std::unordered_map<uint64_t, bool> held;
+    held.clear();
     for (uint32_t c = 0; c < kMaxControllers; ++c) {
         g_pressedA[c] = false;
         if (c >= count) {
@@ -82,7 +85,7 @@ void Tick() {
         g_pressedA[c] = a && was != g_aHeld.end() && !was->second;
         held[key] = a;
     }
-    g_aHeld = std::move(held);
+    g_aHeld.swap(held);
 }
 
 bool Present(uint32_t extra) {
