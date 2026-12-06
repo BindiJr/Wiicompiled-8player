@@ -677,7 +677,16 @@ In rough order of value for the cost.
     - (c) **GX:** run `MKW_GX_VTX_SHADOW=check` with `DLCACHE=0` and with `DLCACHE=1` across every course in the
       headless set, and fail on any mismatch line (C2, C3).
 12. **Region-address table test:** a host test that loads the USA↔PAL pairs and checks each constant used in code
-    against the generated binary's symbol map (D8).
+    against the generated binary's symbol map (D8). **Done, Dec 6:** `mkw_region_address_tests`
+    (`runtime/tests/region_address_tests.cpp`, a platform test, so CI's host-platform ctest runs it; no disc
+    needed, about 3.5 s). It covers PAL, NTSC-U and NTSC-J, using the three function maps in `projects/` (the
+    NTSC ones validated against those regions' binaries). It checks that:
+    - every hook and guest-call address (779 today) converts to each region and is a function start there (one
+      deliberate mid-function hook is listed);
+    - every raw `0x80/0x81xxxxxx` literal that differs by region goes through `MKW_GADDR`/`Translate`/`Is`, or
+      is listed with its reason (9 today, the D8 vtable among them; a stale entry fails);
+    - every comment of the form "PAL 0x… USA 0x…" agrees with the conversion.
+    Planted cases (a hook off a function start, a raw USA vtable, a wrong comment pair) all fail it.
 
 ### Sim diff status (Dec 6, 2026, evening; the overnight task continues it)
 
