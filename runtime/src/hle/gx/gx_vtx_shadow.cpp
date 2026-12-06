@@ -1,5 +1,6 @@
 // gx_vtx_shadow.cpp - game-thread copy of the vertex descriptor/formats (see gx_vtx_shadow.h).
 #include "gx_vtx_shadow.h"
+#include "env_switches.h"
 
 #include "gx_cp_decode.h"
 #include "gx_stream_common.h"
@@ -27,7 +28,7 @@ enum class Mode { Off, On, Check };
 
 Mode GetMode() {
     static const Mode mode = [] {
-        const char* v = std::getenv("MKW_GX_VTX_SHADOW");
+        const char* v = EnvSwitches::Get("MKW_GX_VTX_SHADOW");
         if (v != nullptr && std::strcmp(v, "0") == 0) {
             return Mode::Off;
         }
@@ -297,7 +298,7 @@ void OnEnd() {
 
 bool WholeCommandsEnabled() {
     static const bool enabled = [] {
-        const char* v = std::getenv("MKW_GX_VTX_SHADOW_FAST");
+        const char* v = EnvSwitches::Get("MKW_GX_VTX_SHADOW_FAST");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return enabled;
@@ -414,7 +415,7 @@ void FeedFifo(const uint8_t* p, uint32_t n) {
 }
 
 bool InlineVertexSkipEnabled() {
-    const char* v = std::getenv("MKW_GX_VTX_SHADOW_INLINE");
+    const char* v = EnvSwitches::Get("MKW_GX_VTX_SHADOW_INLINE");
     return v == nullptr || std::strcmp(v, "0") != 0;
 }
 
@@ -471,7 +472,7 @@ void Invalidate(int reason) {
 // MKW_GX_VTX_SHADOW_DL=0 turns it off. Check mode always follows them, to test it.
 bool CanFollowDisplayList() {
     static const bool enabled = [] {
-        const char* v = std::getenv("MKW_GX_VTX_SHADOW_DL");
+        const char* v = EnvSwitches::Get("MKW_GX_VTX_SHADOW_DL");
         return GetMode() == Mode::Check || v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return enabled && !GxWorker::OnWorker() && Recording() && UsableHere();

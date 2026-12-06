@@ -4,6 +4,7 @@
 // race differs between two runs of the same deterministic race.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "runtime_log.h"
 
 #include <chrono>
@@ -19,7 +20,7 @@
 namespace {
 bool Enabled() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_TIMEBASE_TRACE");
+        const char* v = EnvSwitches::Get("MKW_TIMEBASE_TRACE");
         return v != nullptr && *v != 0 && *v != '0';
     }();
     return on;

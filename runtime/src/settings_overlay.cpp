@@ -111,13 +111,7 @@ bool g_audioMuted = RuntimeConfigFile::AudioMuted(false);
 int32_t g_muteHotkey = RuntimeConfigFile::MuteHotkey(SDL_SCANCODE_BACKSLASH);
 bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
 bool g_attenuateMusicWhenMediaPlays = RuntimeConfigFile::AttenuateMusicWhenMediaPlays(false);
-int g_frameInterpolationMode = [] {
-    // MKW_FRAME_INTERPOLATION=0|120|180 overrides the saved choice for this run (test switch). The
-    // 30 -> 60 interpolation of split-screen races is the split-screen frame rate setting instead.
-    uint32_t fps = RuntimeConfigFile::FrameInterpolationFps(0);
-    if (const char* text = std::getenv("MKW_FRAME_INTERPOLATION")) {
-        fps = static_cast<uint32_t>(std::strtoul(text, nullptr, 10));
-    }
+int FrameInterpolationModeFor(uint32_t fps) {
     switch (fps) {
     case 120:
         return 1;
@@ -132,7 +126,11 @@ int g_frameInterpolationMode = [] {
     default:
         return 0;
     }
-}();
+}
+// The saved choice; MKW_FRAME_INTERPOLATION=0|120|180|... overrides it for the run, applied in
+// InitializeRuntimeSettings (after EnvSwitches::Apply: this initializer runs before main). The 30 -> 60
+// interpolation of split-screen races is the split-screen frame rate setting instead.
+int g_frameInterpolationMode = FrameInterpolationModeFor(RuntimeConfigFile::FrameInterpolationFps(0));
 // Set by the split-screen frame rate controller (split_screen_experiment.cpp) for the current race:
 // -1 the user's interpolation choice, 0 off, 60 at least 60 (the game runs at 30 there).
 int g_raceInterpolationOverride = -1;
@@ -1585,7 +1583,7 @@ void DrawEightPlayerSettings() {
         }
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
         ImGui::TextDisabled("%s", help);
-        const char* set = std::getenv(env);
+        const char* set = EnvSwitches::Get(env);
         if (set != nullptr && *set != 0) {
             ImGui::TextDisabled("Overridden this run by %s=%s.", env, set);
         }
@@ -1605,7 +1603,7 @@ void DrawEightPlayerSettings() {
         // MKW_SOLO_PLAYER sets it for this run they are locked, so a run's override is never saved to
         // Config.toml (conductor, Dec 5, 2026). Unchecking turns solo off at once on the menus (the pads read
         // the setting live); a race keeps the player it started with.
-        const char* soloEnv = std::getenv("MKW_SOLO_TESTING");
+        const char* soloEnv = EnvSwitches::Get("MKW_SOLO_TESTING");
         const bool soloLocked = soloEnv != nullptr && *soloEnv != 0;
         bool solo = PAD_HLE_SoloTestingSetting();
         ImGui::BeginDisabled(soloLocked || PAD_HLE_TestPadsActive());
@@ -1632,7 +1630,7 @@ void DrawEightPlayerSettings() {
         // Which player the solo tester races as (with solo testing on): any of 1-8 (2-4 in a 2-4 player
         // game, 5-8 in a 5-8 player game).
         ImGui::Indent();
-        const char* playerEnv = std::getenv("MKW_SOLO_PLAYER");
+        const char* playerEnv = EnvSwitches::Get("MKW_SOLO_PLAYER");
         const bool playerLocked = playerEnv != nullptr && *playerEnv != 0;
         ImGui::BeginDisabled(!solo || playerLocked);
         static const uint32_t kPlayers[] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -2659,6 +2657,9 @@ void ApplyInputBlockState() {
 } // namespace
 
 void InitializeRuntimeSettings() noexcept {
+    if (const char* text = EnvSwitches::Get("MKW_FRAME_INTERPOLATION")) {
+        g_frameInterpolationMode = FrameInterpolationModeFor(static_cast<uint32_t>(std::strtoul(text, nullptr, 10)));
+    }
     PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
     InputBindings::Reload();
     controller_mapping_wizard::LoadPersistedMappings();

@@ -260,7 +260,7 @@ TestSwitchSteps g_testSwitchSteps;
 // updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
 extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     static const long at = [] {
-        const char* v = std::getenv("MKW_EXP_POW_FRAME");
+        const char* v = EnvSwitches::Get("MKW_EXP_POW_FRAME");
         return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
     }();
     long& frames = g_testSwitchSteps.pow;
@@ -276,7 +276,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     // Test switch: MKW_EXP_THUNDER_SCREEN=<1-8> makes the racer on that screen strike lightning
     // (Item::ObjThunder::ApplyToPlayers, USA 0x807A91C0) at update 700, then every 600 updates.
     static const long thunderScreen = [] {
-        const char* v = std::getenv("MKW_EXP_THUNDER_SCREEN");
+        const char* v = EnvSwitches::Get("MKW_EXP_THUNDER_SCREEN");
         return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
     }();
     long& thunderFrames = g_testSwitchSteps.thunder;
@@ -301,7 +301,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     // 0x807D68BC; UseBlooper, USA 0x807D4F74; Item::Player = ItemDirector +0x14 [racer], 0x248
     // bytes each). The item count (+0x88 +8) is set to 1 first, as the use takes one away.
     static const std::pair<int, long> testItem = [] {
-        const char* v = std::getenv("MKW_EXP_ITEM");
+        const char* v = EnvSwitches::Get("MKW_EXP_ITEM");
         if (v == nullptr) {
             return std::pair<int, long>{0, 0};
         }
@@ -346,7 +346,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     // bananas); the CPUs use them themselves.
     static const std::vector<long> giveItems = [] {
         std::vector<long> items;
-        const char* v = std::getenv("MKW_EXP_GIVE");
+        const char* v = EnvSwitches::Get("MKW_EXP_GIVE");
         while (v != nullptr && *v != 0) {
             char* end = nullptr;
             items.push_back(std::strtol(v, &end, 10));
@@ -361,7 +361,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         if (items.PlayerFor(0).Valid()) {
             // A count of 1 for every item: a triple then holds one shell or banana. Giving triples their
             // real count (3, or through Item::PlayerInventory::SetItem, USA 0x807ADEE0) froze the game.
-            static const bool s_pad5Hold = std::getenv("MKW_EXP_PAD5_HOLD") != nullptr;
+            static const bool s_pad5Hold = EnvSwitches::Get("MKW_EXP_PAD5_HOLD") != nullptr;
             // Only as many as the game itself would hand out: the roulette's own check,
             // Item::Manager::IsThereCapacityForItem(item) (USA 0x80790BDC), counts the objects out plus the
             // items already held (so each give here is seen by the next). Past it, firing one makes
@@ -396,7 +396,7 @@ namespace {
 std::atomic<bool> g_endRaceRequested{false};
 
 const char* TestEndRaceSetting() {
-    static const char* v = std::getenv("MKW_TEST_END_RACE");
+    static const char* v = EnvSwitches::Get("MKW_TEST_END_RACE");
     return (v != nullptr && std::strcmp(v, "0") != 0) ? v : nullptr;
 }
 } // namespace

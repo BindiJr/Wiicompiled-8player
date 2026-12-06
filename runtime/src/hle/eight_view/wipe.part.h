@@ -46,12 +46,12 @@ void CollectPanes(uint32_t pane, int depth, std::vector<uint32_t>& out) {
 // Test switch MKW_EXP_WIPE_FRAME=<0-1> shows every screen's wipe (or MKW_EXP_WIPE_SCREEN's) at that progress, for checking where it is drawn without falling off.
 void RunWipeUpdate(CpuContext* ctx) {
     static const float s_frame = [] {
-        const char* v = std::getenv("MKW_EXP_WIPE_FRAME");
+        const char* v = EnvSwitches::Get("MKW_EXP_WIPE_FRAME");
         return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : -1.0f;
     }();
     // MKW_EXP_WIPE_SCREEN=<1-8> limits it to that screen's racer, like a real fall.
     static const long s_only = [] {
-        const char* v = std::getenv("MKW_EXP_WIPE_SCREEN");
+        const char* v = EnvSwitches::Get("MKW_EXP_WIPE_SCREEN");
         return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
     }();
     uint32_t link = 0;

@@ -17,6 +17,7 @@
 // Addresses: USA in comments, PAL in hooks (MKW_GADDR / REGISTER_* take PAL).
 
 #include "eight_view_picks.h"
+#include "env_switches.h"
 
 #include "abi_bridge.h"
 #include "eight_view_pads.h"
@@ -313,7 +314,7 @@ void StartRound(CpuContext* ctx) {
     // Characters already picked on the shared character select: straight to the vehicles, with
     // those characters where the kart select reads them (SectionParams, menu racers 0..).
     std::array<uint32_t, 4> chars{};
-    if (std::getenv("MKW_TEST_ROUND_FROM_CHARS") == nullptr && EightViewPicksAllDone(ExtraPick::kCharacter, &chars)) {
+    if (EnvSwitches::Get("MKW_TEST_ROUND_FROM_CHARS") == nullptr && EightViewPicksAllDone(ExtraPick::kCharacter, &chars)) {
         for (uint32_t i = 0; i < g_round.count; ++i) {
             sp.Character(i).Set(chars[i]);
             MenuRacer(g_round.racedata, i).CharacterId().Set(chars[i]);
@@ -708,7 +709,7 @@ extern "C" void Menu_LoadNextPageById_80837720(CpuContext* ctx) {
     if (EightViewMenuHoldDriftNext(ctx, 0)) {
         return; // players 5-8 are still picking their drift on this page (eight_view_menu.cpp)
     }
-    if (std::getenv("MKW_TEST_PADS") != nullptr) {
+    if (EnvSwitches::Get("MKW_TEST_PADS") != nullptr) {
         RT_LOGF("eight-view", "test: Menu_LoadNextPageById_80837720 from page %u to %u (round %d)%c", PageId(page), ctx->gpr[4],
                 g_round.active ? 1 : 0, 10);
     }
@@ -731,7 +732,7 @@ extern "C" void Menu_ChangeSectionById_80837e40(CpuContext* ctx) {
     if (EightViewMenuHoldDriftNext(ctx, 1)) {
         return; // players 5-8 are still picking their drift on this page (eight_view_menu.cpp)
     }
-    if (std::getenv("MKW_TEST_PADS") != nullptr) {
+    if (EnvSwitches::Get("MKW_TEST_PADS") != nullptr) {
         RT_LOGF("eight-view", "test: Menu_ChangeSectionById_80837e40 from page %u to %u (round %d)%c", PageId(page), ctx->gpr[4],
                 g_round.active ? 1 : 0, 10);
     }

@@ -20,7 +20,7 @@ constexpr float kTvMargin = 0.5f;         // a new racer must beat the current o
 
 bool TvDirectorOn() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_DIRECTOR");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_TV_DIRECTOR");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return on;
@@ -806,7 +806,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
     }
     WriteTvRacer(cameras, static_cast<uint32_t>(next.racer));
     static uint32_t s_logged = 0;
-    static const uint32_t s_logLimit = std::getenv("MKW_RACE_TRACE") != nullptr ? 100000u : 80u;
+    static const uint32_t s_logLimit = EnvSwitches::Get("MKW_RACE_TRACE") != nullptr ? 100000u : 80u;
     if (s_logged < s_logLimit) {
         ++s_logged;
         uint32_t playerNumber = 0;

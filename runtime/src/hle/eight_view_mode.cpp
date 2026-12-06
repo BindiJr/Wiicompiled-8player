@@ -8,6 +8,7 @@
 // players; see the docs for the evidence behind each one, and 09-audit.md for what is still open.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "eight_view_pads.h"
 #include "eight_view_race_table.h"
 #include "eight_view_tv_board.h"
@@ -62,7 +63,7 @@ namespace {
 // An 8-player switch: its MKW_EIGHT_VIEW* environment variable when set (test runs; "0" is off),
 // else the saved setting (Config.toml [eight_player], the F10 bar's "8 players" menu).
 bool EnvOrSetting(const char* name, bool setting) {
-    const char* v = std::getenv(name);
+    const char* v = EnvSwitches::Get(name);
     return v != nullptr && *v != 0 ? std::strcmp(v, "0") != 0 : setting;
 }
 
@@ -101,7 +102,7 @@ uint32_t EightViewMenuPlayers() {
     // Test switch MKW_TEST_MENU_PLAYERS=5..8: the menus behave as after that pick (for booting
     // straight into a menu section with MKW_BOOT_SECTION).
     static const uint32_t s_test = [] {
-        const char* v = std::getenv("MKW_TEST_MENU_PLAYERS");
+        const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
         const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
         return n >= 5 && n <= 8 ? n : 0u;
     }();

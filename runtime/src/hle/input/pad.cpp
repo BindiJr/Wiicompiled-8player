@@ -1,4 +1,5 @@
 #include "hle_stubs.h"
+#include "env_switches.h"
 #include "memory.h"
 #include "hle/controller_status_contract.h"
 #include "hle/eight_view_counts.h"
@@ -188,7 +189,7 @@ struct TestPadEvent {
 const std::vector<TestPadEvent>& TestPadEvents() {
     static const std::vector<TestPadEvent> s_events = [] {
         std::vector<TestPadEvent> events;
-        const char* text = std::getenv("MKW_TEST_PADS");
+        const char* text = EnvSwitches::Get("MKW_TEST_PADS");
         for (const char* p = text; p != nullptr && *p != 0;) {
             char* end = nullptr;
             TestPadEvent e;
@@ -262,7 +263,7 @@ extern "C" bool PAD_HLE_TestPadsUnplug() {
     return false;
 }
 
-extern "C" bool PAD_HLE_TestPadsActive() { return std::getenv("MKW_TEST_PADS") != nullptr; }
+extern "C" bool PAD_HLE_TestPadsActive() { return EnvSwitches::Get("MKW_TEST_PADS") != nullptr; }
 
 // Solo testing (F10 "8 players" > "Solo testing", Config.toml [eight_player] solo_testing; MKW_SOLO_TESTING
 // =1/0 wins for a run): one person tests the multiplayer menus and races. Ports 2-4 and players 5-8's
@@ -275,12 +276,12 @@ bool EightViewRaceActive(); // eight_view_mode.cpp
 static bool SoloRaceRunning(); // below
 // Solo testing as set now (F10 or MKW_SOLO_TESTING), before a race's latch.
 extern "C" bool PAD_HLE_SoloTestingSetting() {
-    static const bool s_testPads = std::getenv("MKW_TEST_PADS") != nullptr;
+    static const bool s_testPads = EnvSwitches::Get("MKW_TEST_PADS") != nullptr;
     if (s_testPads) {
         return false;
     }
     static const int s_env = [] {
-        const char* v = std::getenv("MKW_SOLO_TESTING");
+        const char* v = EnvSwitches::Get("MKW_SOLO_TESTING");
         return v == nullptr || *v == 0 ? -1 : (std::strcmp(v, "0") == 0 ? 0 : 1);
     }();
     return s_env >= 0 ? s_env == 1 : EightPlayerSettingSoloTesting();
@@ -303,7 +304,7 @@ extern "C" bool PAD_HLE_SoloTesting() {
     // testing was in effect and where from.
     static std::atomic<int> s_logged{-1};
     if (s_logged.exchange(on ? 1 : 0, std::memory_order_relaxed) != (on ? 1 : 0)) {
-        const char* env = std::getenv("MKW_SOLO_TESTING");
+        const char* env = EnvSwitches::Get("MKW_SOLO_TESTING");
         std::fprintf(stderr, "[pad] solo testing %s (%s)\n", on ? "on" : "off",
             env != nullptr && *env != 0 ? "MKW_SOLO_TESTING" : "F10 setting");
     }
@@ -331,7 +332,7 @@ extern "C" int32_t PAD_HLE_SoloPlayer() {
         return 1;
     }
     static const int s_env = [] {
-        const char* v = std::getenv("MKW_SOLO_PLAYER");
+        const char* v = EnvSwitches::Get("MKW_SOLO_PLAYER");
         return v != nullptr && *v != 0 ? std::atoi(v) : 0;
     }();
     const int wanted = s_env != 0 ? s_env : static_cast<int>(EightPlayerSettingSoloPlayer());
@@ -422,7 +423,7 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     }
     // MKW_EXP_PAD_HOLD_A=1 (testing): port 1 is connected, taps A for the first 600 reads (so prompts
     // that want a fresh press see one), then holds it, to check the input path without a controller.
-    static const bool s_holdA = std::getenv("MKW_EXP_PAD_HOLD_A") != nullptr;
+    static const bool s_holdA = EnvSwitches::Get("MKW_EXP_PAD_HOLD_A") != nullptr;
     static uint32_t s_reads = 0;
     if (s_holdA) {
         ++s_reads;
@@ -435,7 +436,7 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     // MKW_EXP_PAD1_SCRIPT=<read>:<button>,... (testing): port 1 presses each button for 6 reads
     // starting at that read count, to drive the menus without a controller. Buttons: A B START UP
     // DOWN LEFT RIGHT.
-    static const char* s_script = std::getenv("MKW_EXP_PAD1_SCRIPT");
+    static const char* s_script = EnvSwitches::Get("MKW_EXP_PAD1_SCRIPT");
     static uint32_t s_scriptReads = 0;
     if (s_script != nullptr) {
         ++s_scriptReads;
@@ -621,7 +622,7 @@ void KeepSlotStatuses(const PADStatus* statuses) {
 
 bool SwapPad1Pad5() {
     static const bool on = [] {
-        const bool v = std::getenv("MKW_EXP_SWAP_PAD1_PAD5") != nullptr;
+        const bool v = EnvSwitches::Get("MKW_EXP_SWAP_PAD1_PAD5") != nullptr;
         if (v) {
             std::fputs("[pad] MKW_EXP_SWAP_PAD1_PAD5: player 1 and player 5 swap controllers", stderr);
             std::fputc(10, stderr);
@@ -702,7 +703,7 @@ void PadExtraControlMotor(uint32_t extra, uint32_t command) {
         }
         g_extraMotorPad[extra] = command == PAD_MOTOR_RUMBLE ? id : 0;
     }
-    static const bool s_log = std::getenv("MKW_EXP_RUMBLE_LOG") != nullptr;
+    static const bool s_log = EnvSwitches::Get("MKW_EXP_RUMBLE_LOG") != nullptr;
     if (s_log) {
         std::fprintf(stderr, "[pad] motor %s %u cmd %u -> controller %d%s\n", extra == 4 ? "port" : "player",
                      extra == 4 ? 1u : extra + 5u, command, index, gamepad != nullptr ? "" : " (none)");
@@ -730,7 +731,7 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
     }
     // Test switch: MKW_EXP_PAD5_HOLD=1 gives player 5 a pad that always holds A (accelerate) and L
     // (item), so a held item trails behind the kart, without a controller.
-    static const bool s_hold = std::getenv("MKW_EXP_PAD5_HOLD") != nullptr;
+    static const bool s_hold = EnvSwitches::Get("MKW_EXP_PAD5_HOLD") != nullptr;
     if (s_hold && extra == 0) {
         // L is released for half a second every 4 s, so each new item is picked up by a fresh press
         // and then held.
@@ -743,7 +744,7 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
         return true;
     }
     static const bool s_fromPort1 = [] {
-        const char* v = std::getenv("MKW_EXTRA_PADS_FROM_PORT1");
+        const char* v = EnvSwitches::Get("MKW_EXTRA_PADS_FROM_PORT1");
         return v != nullptr && std::strcmp(v, "0") != 0;
     }();
     if (s_fromPort1) {

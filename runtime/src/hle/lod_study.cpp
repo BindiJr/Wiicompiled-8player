@@ -33,6 +33,7 @@
 // and move only the detail switches (the far distance given to ClipInfo::Init is divided by k).
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_function_imports.h"
 #include "memory.h"
 #include "mkw/guest_types.h"
@@ -59,7 +60,7 @@ namespace {
 
 int StudyMode() {
     static const int mode = [] {
-        const char* v = std::getenv("MKW_LOD_STUDY");
+        const char* v = EnvSwitches::Get("MKW_LOD_STUDY");
         if (v == nullptr || *v == 0 || std::strcmp(v, "0") == 0) {
             return 0;
         }
@@ -72,7 +73,7 @@ int StudyMode() {
 
 float LodScale() {
     static const float scale = [] {
-        const char* v = std::getenv("MKW_LOD_SCALE");
+        const char* v = EnvSwitches::Get("MKW_LOD_SCALE");
         float k = v != nullptr ? static_cast<float>(std::atof(v)) : 1.0f;
         if (!(k > 0.0f) || k > 64.0f) {
             k = 1.0f;
@@ -87,7 +88,7 @@ float LodScale() {
 
 bool ScaleCull() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_LOD_SCALE_CULL");
+        const char* v = EnvSwitches::Get("MKW_LOD_SCALE_CULL");
         return !(v != nullptr && std::strcmp(v, "0") == 0);
     }();
     return on;
@@ -95,7 +96,7 @@ bool ScaleCull() {
 
 FILE* Csv() {
     static FILE* file = [] {
-        const char* dir = std::getenv("MKW_LOD_STUDY_DIR");
+        const char* dir = EnvSwitches::Get("MKW_LOD_STUDY_DIR");
         std::filesystem::path path = dir != nullptr && *dir ? std::filesystem::path(dir) : std::filesystem::path(".");
         std::error_code ec;
         std::filesystem::create_directories(path, ec);
@@ -334,7 +335,7 @@ void Trace(uint32_t scnMgr) {
 // low-detail karts stay), is in eight_view/detail_culling.part.h.
 bool HideMode() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_LOD_KART_FAR");
+        const char* v = EnvSwitches::Get("MKW_LOD_KART_FAR");
         const bool hide = v != nullptr && std::strcmp(v, "hide") == 0;
         if (hide) {
             RT_LOGF("lod-study", "far karts: driver hidden with its kart%c", 10);

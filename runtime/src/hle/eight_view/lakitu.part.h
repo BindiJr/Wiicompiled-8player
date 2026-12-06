@@ -232,7 +232,7 @@ extern "C" void LakituManager_DoEnableRespawnAction_8071e734(CpuContext* ctx) {
     const uint32_t playerId = ctx->gpr[4];
     EightViewTvEvent(kTvFall, static_cast<int32_t>(playerId), -1);
     AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E734)(c); });
-    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_LAKITULOG") != nullptr;
+    static const bool s_log = EnvSwitches::Get("MKW_EIGHT_VIEW_LAKITULOG") != nullptr;
     if (!s_log || g_lakituHolder == 0) {
         return;
     }

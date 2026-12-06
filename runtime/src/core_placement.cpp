@@ -19,6 +19,7 @@
 #if defined(_WIN32)
 
 #include <windows.h>
+#include "env_switches.h"
 #include <tlhelp32.h>
 #include <intrin.h>
 
@@ -485,7 +486,7 @@ void Watch() {
 } // namespace
 
 void StartCorePlacement() {
-    const char* s = std::getenv("MKW_CORE_PLACEMENT");
+    const char* s = EnvSwitches::Get("MKW_CORE_PLACEMENT");
     if (s != nullptr && std::strcmp(s, "0") == 0) return;
     g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0 ||
                              std::strcmp(s, "rankedlog") == 0 || std::strcmp(s, "grouplog") == 0);

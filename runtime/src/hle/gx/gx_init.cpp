@@ -26,6 +26,7 @@ extern "C" GXFifoObj* GXInit(void* base, u32 size);
 extern "C" uint32_t GX__Init_8016b850(uint32_t fifoBase, uint32_t fifoSize)
 {
     GX_SYNC_INLINE();
+    GxVtxShadow::g_inlineVertexSkip = GxVtxShadow::InlineVertexSkipEnabled(); // MKW_GX_VTX_SHADOW_INLINE
     const uint32_t kFifoObjAddr = MKW_GADDR(80343740);
     const uint32_t kGXDataAddr = MKW_GADDR(803437C0);
     constexpr uint32_t kGXDataSize = 0x600u;

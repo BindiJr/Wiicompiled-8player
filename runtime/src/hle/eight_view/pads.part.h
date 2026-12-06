@@ -75,7 +75,7 @@ bool EightViewPadDriven(uint32_t racer) {
     // Test switch: MKW_EIGHT_VIEW_PADS_CPU=1 lets the CPU-driving test modes drive racers 5-8 too
     // (still local players), so items and the like can be checked without pads.
     // (F10's solo testing too: the CPU drives players 2-8.)
-    static const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
+    static const bool s_cpu = EnvSwitches::Get("MKW_EIGHT_VIEW_PADS_CPU") != nullptr;
     if (!g_state.active || !PadsForSpectators() || s_cpu) {
         return false;
     }

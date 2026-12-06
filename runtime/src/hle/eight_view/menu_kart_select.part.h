@@ -407,7 +407,7 @@ void KartBoxSelected(CpuContext* ctx, uint32_t updown) {
 void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
     std::array<uint32_t, 4> characters{};
     if (!EightViewPicksAllDone(ExtraPick::kCharacter, &characters)) {
-        if (std::getenv("MKW_TEST_JUMP_PAGE") == nullptr) {
+        if (EnvSwitches::Get("MKW_TEST_JUMP_PAGE") == nullptr) {
             RT_LOGF("eight-view", "menu: vehicle select without players 5-8's characters%c", 10);
             return;
         }
@@ -688,8 +688,8 @@ extern "C" void MultiKartSelect_OnInit_808496a4(CpuContext* ctx) {
     g_kart = {};
     // On unless MKW_EIGHT_VIEW_SHARED_KARTS=0 (then players 5-8 pick their vehicles and drift in a round
     // of their own, eight_view_picks.cpp).
-    static const bool s_shared = std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
-                                 std::strcmp(std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
+    static const bool s_shared = EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
+                                 std::strcmp(EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
     g_kart.building = s_shared && InFiveToEightMenus() && !EightViewPicksRoundActive();
     MKW_GUEST_NEXT(808496A4)(ctx);
     const bool build = g_kart.building;
@@ -721,7 +721,7 @@ extern "C" void MultiKartSelect_AfterControlUpdate_80849d80(CpuContext* ctx) {
     if (page == g_kart.page && page != 0 && !EightViewPicksRoundActive()) {
         LayOutKartPage(ctx, page);
         UpdateKartPlayers(ctx);
-        if (std::getenv("MKW_TEST_KART_DIFF") != nullptr && g_kart.player[0].updown != 0) {
+        if (EnvSwitches::Get("MKW_TEST_KART_DIFF") != nullptr && g_kart.player[0].updown != 0) {
             // (test: player 1's vehicle box against player 5's, the fields that differ, once)
             static uint32_t s_frames = 0;
             if (++s_frames == 60) {

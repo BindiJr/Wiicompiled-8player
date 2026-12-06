@@ -40,7 +40,7 @@ public:
         // Test switch MKW_EIGHT_VIEW_ITEM_SOUND_BANK=0: no banking (Launcher/Test-SimDiff.ps1, to tell
         // whether it changes the race: racers 5-8's +564 is the game's -1 throughout).
         static const bool s_off = [] {
-            const char* v = std::getenv("MKW_EIGHT_VIEW_ITEM_SOUND_BANK");
+            const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_ITEM_SOUND_BANK");
             return v != nullptr && std::strcmp(v, "0") == 0;
         }();
         if (s_off || !g_state.active || g_state.screens <= kNativeLocals || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
@@ -205,7 +205,7 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     // racer still becomes a local player.
     // (F10's solo testing too: the CPU drives players 2-8.)
     // (Solo testing: all but the solo player's own kart, MKW_SOLO_PLAYER 5-8.)
-    const bool s_cpu = std::getenv("MKW_EIGHT_VIEW_PADS_CPU") != nullptr ||
+    const bool s_cpu = EnvSwitches::Get("MKW_EIGHT_VIEW_PADS_CPU") != nullptr ||
                        (PAD_HLE_SoloTesting() && slot != PAD_HLE_SoloPlayer() - 5);
     if (!s_cpu) {
         mkw::RaceinfoPlayer(info).ControllerHolder().Set(holder);
@@ -269,7 +269,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80524628, InputManager_CopyStatus_80524628, "InputM
 // unplugging a pad (and without one: a headless run may have none).
 bool TestPadDropped(uint32_t pad);
 bool TestPadThere(uint32_t pad, bool there) {
-    static const bool s_on = std::getenv("MKW_TEST_PAD_DROP") != nullptr;
+    static const bool s_on = EnvSwitches::Get("MKW_TEST_PAD_DROP") != nullptr;
     return s_on && pad == 0 ? !TestPadDropped(pad) : there;
 }
 
@@ -277,7 +277,7 @@ bool TestPadThere(uint32_t pad, bool there) {
 // menu player 5).
 bool TestPadStart(uint32_t pad) {
     static const uint32_t s_after = [] {
-        const char* v = std::getenv("MKW_TEST_PAD_START");
+        const char* v = EnvSwitches::Get("MKW_TEST_PAD_START");
         return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
     }();
     bool& s_done = g_testSwitchSteps.padStartDone; // once per race (items.part.h)
@@ -291,7 +291,7 @@ bool TestPadStart(uint32_t pad) {
 
 bool TestPadDropped(uint32_t pad) {
     static const uint32_t s_after = [] {
-        const char* v = std::getenv("MKW_TEST_PAD_DROP");
+        const char* v = EnvSwitches::Get("MKW_TEST_PAD_DROP");
         return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
     }();
     static std::chrono::steady_clock::time_point s_since{};

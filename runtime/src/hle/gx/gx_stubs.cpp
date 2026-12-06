@@ -1,4 +1,5 @@
 #include "gx_internal.h"
+#include "env_switches.h"
 #include "gx_vtx_shadow.h"
 #include "runtime_log.h"
 #include "gx_record.h"
@@ -31,7 +32,7 @@ static void FifoWrite(u32 val, uint32_t sizeBytes) {
         // the copy is valid, and the append is a pointer bump below the flush threshold; each falls
         // back to the full call otherwise. The worker receives the same bytes either way.
         static const bool s_fast = [] {
-            const char* v = std::getenv("MKW_GX_FIFO_FAST");
+            const char* v = EnvSwitches::Get("MKW_GX_FIFO_FAST");
             return v == nullptr || std::strcmp(v, "0") != 0;
         }();
         if (s_fast) {

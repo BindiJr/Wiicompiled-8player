@@ -1,4 +1,5 @@
 #include "perf_sampler.h"
+#include "env_switches.h"
 
 #include "abi_bridge.h"
 #include "runtime_log.h"
@@ -60,7 +61,7 @@ struct ThreadStats {
 // the samples land (offset from its start), to line up with a disassembly of the executable.
 const std::string& HistTag() {
     static const std::string tag = [] {
-        const char* text = std::getenv("MKW_PERF_SAMPLE_FUNC");
+        const char* text = EnvSwitches::Get("MKW_PERF_SAMPLE_FUNC");
         return text != nullptr && *text != 0 ? "[" + std::string(text) + "]" : std::string();
     }();
     return tag;
@@ -75,7 +76,7 @@ std::array<ThreadStats, kMaxThreads>& g_stats = *new std::array<ThreadStats, kMa
 
 int SampleHz() {
     static const int hz = [] {
-        const char* text = std::getenv("MKW_PERF_SAMPLE");
+        const char* text = EnvSwitches::Get("MKW_PERF_SAMPLE");
         if (text == nullptr || std::strcmp(text, "0") == 0) {
             return 0;
         }
@@ -86,7 +87,7 @@ int SampleHz() {
 }
 
 int EnvInt(const char* name, int fallback) {
-    const char* text = std::getenv(name);
+    const char* text = EnvSwitches::Get(name);
     return text != nullptr ? std::atoi(text) : fallback;
 }
 
@@ -305,7 +306,7 @@ void LoadFocusNames() {
         return;
     }
     loaded = true;
-    const char* v = std::getenv("MKW_PERF_SAMPLE_FOCUS");
+    const char* v = EnvSwitches::Get("MKW_PERF_SAMPLE_FOCUS");
     if (v == nullptr) {
         return;
     }
@@ -528,7 +529,7 @@ void SamplerMain() {
 // MKW_PERF_SAMPLE_THREAD=<text>: also sample the first thread of the process whose description
 // contains the text (e.g. "Aurora FIFO processor"), for threads that never call NoteCurrentThread.
 void AttachNamedThread() {
-    const char* want = std::getenv("MKW_PERF_SAMPLE_THREAD");
+    const char* want = EnvSwitches::Get("MKW_PERF_SAMPLE_THREAD");
     if (want == nullptr || *want == 0) {
         return;
     }

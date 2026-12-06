@@ -20,6 +20,7 @@
 // Recording costs time itself, so the times are inflated; the shares are what matter.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_function_imports.h"
 #include "gx_record.h"
 #include "gx_worker.h"
@@ -42,7 +43,7 @@ namespace {
 // aren't inflated; a call is "first" or a repeat by its key alone, and every repeat counts as "other").
 int Mode() {
     static const int mode = [] {
-        const char* v = std::getenv("MKW_DRAW_REPLAY_STUDY");
+        const char* v = EnvSwitches::Get("MKW_DRAW_REPLAY_STUDY");
         const int m = v == nullptr || *v == 0 || std::strcmp(v, "0") == 0 ? 0 : std::strcmp(v, "time") == 0 ? 2 : 1;
         if (m != 0) {
             RT_LOGF("draw-study", "draw-replay study on (measurement only%s)\n", m == 2 ? ", time only" : "");

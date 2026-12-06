@@ -45,7 +45,9 @@ inline uint64_t g_primitiveBytesLeft = 0;
 // vertex data of the open primitive. Returns false (nothing changed) when OnFifoWrite must run.
 // MKW_GX_VTX_SHADOW_INLINE=0 always returns false.
 bool InlineVertexSkipEnabled();
-inline const bool g_inlineVertexSkip = InlineVertexSkipEnabled();
+// Set from InlineVertexSkipEnabled() by GX__Init (gx_init.cpp), after EnvSwitches::Apply: as a static
+// initializer it read its switch before main, ahead of the registry.
+inline bool g_inlineVertexSkip = true;
 inline bool TrySkipVertexWrite(uint32_t sizeBytes) noexcept {
     const uint32_t count = sizeBytes == 0 || sizeBytes > 4 ? 4u : sizeBytes;
     if (g_inlineVertexSkip && g_inPrimitive && count <= g_primitiveBytesLeft) {

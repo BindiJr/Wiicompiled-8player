@@ -44,7 +44,7 @@ uint32_t LiveVtable() {
 
 bool TowerSwitch() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_TV_TOWER");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_TV_TOWER");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return on;

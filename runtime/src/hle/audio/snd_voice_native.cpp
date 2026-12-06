@@ -26,6 +26,7 @@
 // busy 14.07 -> 13.08 ms per frame (3 interleaved runs each, docs/8-player/25-performance-roadmap.md).
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_function_imports.h"
 #include "memory.h"
 #include "runtime_log.h"
@@ -51,7 +52,7 @@ enum class Mode { Translated, Native, Check };
 
 Mode GetMode() {
     static const Mode mode = [] {
-        const char* v = std::getenv("MKW_SND_NATIVE_VOICE");
+        const char* v = EnvSwitches::Get("MKW_SND_NATIVE_VOICE");
         Mode m = Mode::Native;
         if (v != nullptr && std::strcmp(v, "0") == 0) {
             m = Mode::Translated;

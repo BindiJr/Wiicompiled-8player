@@ -1,4 +1,5 @@
 #include "gx_internal.h"
+#include "env_switches.h"
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
 #include "gx_vtx_shadow.h"
@@ -551,7 +552,7 @@ static uint64_t HashScanLayoutState() {
     }
     // 0 by parts, 1 full, 2 check
     static const int s_mode = [] {
-        const char* v = std::getenv("MKW_GX_LAYOUT_HASH");
+        const char* v = EnvSwitches::Get("MKW_GX_LAYOUT_HASH");
         return v == nullptr ? 0 : std::strcmp(v, "full") == 0 ? 1 : std::strcmp(v, "check") == 0 ? 2 : 0;
     }();
     static ScanLayoutHashParts s_parts;
@@ -937,7 +938,7 @@ struct DlVtxShadowVisitor {
 // and count the calls where the generation alone would have accepted changed bytes.
 static GxDisplayListScanCache::SourceDigestMode DlDigestMode() {
     static const GxDisplayListScanCache::SourceDigestMode mode = [] {
-        const char* v = std::getenv("MKW_GX_DL_DIGEST");
+        const char* v = EnvSwitches::Get("MKW_GX_DL_DIGEST");
         return v == nullptr                         ? GxDisplayListScanCache::kDigestAlways
                : std::strcmp(v, "generation") == 0 ? GxDisplayListScanCache::kDigestGeneration
                : std::strcmp(v, "check") == 0      ? GxDisplayListScanCache::kDigestCheck
@@ -969,7 +970,7 @@ static std::unordered_map<uint32_t, VtxShadowDlEntry>& VtxShadowDlCache() {
 
 static bool VtxShadowDlCacheEnabled() {
     static const bool enabled = [] {
-        const char* v = std::getenv("MKW_GX_VTX_SHADOW_DLCACHE");
+        const char* v = EnvSwitches::Get("MKW_GX_VTX_SHADOW_DLCACHE");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return enabled;
