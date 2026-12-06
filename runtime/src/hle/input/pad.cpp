@@ -645,16 +645,21 @@ void SwapPad1WithPad5(PADStatus* statuses) {
 // MKW_EXP_RUMBLE_LOG=1 logs every motor command for channels 4-7 (for headless tests).
 namespace {
 std::mutex g_extraMotorMutex;
-std::array<SDL_Gamepad*, 5> g_extraMotorPad{}; // players 5-8, then [4] = player 1 swapped onto pad 5
+// Players 5-8, then [4] = player 1 swapped onto pad 5; 0 = none. By SDL instance id, not SDL_Gamepad*:
+// a pad that went and was closed may have its address taken by the next pad opened, which would then be
+// stopped in its place (audit B2/B5, docs/8-player/44-technical-audit.md).
+std::array<SDL_JoystickID, 5> g_extraMotorPad{};
+
+SDL_JoystickID IdOf(SDL_Gamepad* gamepad) { return gamepad != nullptr ? aurora_GetGamepadID(gamepad) : 0; }
 
 // The aurora index of an open controller now (indices shift as controllers come and go), or -1.
-int32_t IndexOfGamepad(SDL_Gamepad* gamepad) {
-    for (u32 i = 0; gamepad != nullptr && i < 64; ++i) {
+int32_t IndexOfGamepad(SDL_JoystickID id) {
+    for (u32 i = 0; id != 0 && i < 64; ++i) {
         SDL_Gamepad* at = PADGetSDLGamepadForIndex(i);
         if (at == nullptr) {
             break;
         }
-        if (at == gamepad) {
+        if (IdOf(at) == id) {
             return static_cast<int32_t>(i);
         }
     }
@@ -666,7 +671,7 @@ void StopMotorLocked(size_t slot) {
     if (index >= 0) {
         PADControlMotorForIndex(static_cast<u32>(index), PAD_MOTOR_STOP_HARD);
     }
-    g_extraMotorPad[slot] = nullptr;
+    g_extraMotorPad[slot] = 0;
 }
 } // namespace
 
@@ -685,15 +690,16 @@ void PadExtraControlMotor(uint32_t extra, uint32_t command) {
         index = ExtraPadIndex(extra);
     }
     SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
+    const SDL_JoystickID id = IdOf(gamepad);
     {
         std::lock_guard lock(g_extraMotorMutex);
-        if (g_extraMotorPad[extra] != nullptr && g_extraMotorPad[extra] != gamepad) {
+        if (g_extraMotorPad[extra] != 0 && g_extraMotorPad[extra] != id) {
             StopMotorLocked(extra); // the player's controller changed while it was rumbling
         }
         if (gamepad != nullptr) {
             PADControlMotorForIndex(static_cast<u32>(index), command);
         }
-        g_extraMotorPad[extra] = command == PAD_MOTOR_RUMBLE ? gamepad : nullptr;
+        g_extraMotorPad[extra] = command == PAD_MOTOR_RUMBLE ? id : 0;
     }
     static const bool s_log = std::getenv("MKW_EXP_RUMBLE_LOG") != nullptr;
     if (s_log) {
@@ -707,7 +713,7 @@ extern "C" void PAD_HLE_StopExtraMotors()
 {
     std::lock_guard lock(g_extraMotorMutex);
     for (size_t slot = 0; slot < g_extraMotorPad.size(); ++slot) {
-        if (g_extraMotorPad[slot] != nullptr) {
+        if (g_extraMotorPad[slot] != 0) {
             StopMotorLocked(slot);
         }
     }

@@ -37,6 +37,8 @@ void ResetPerRaceState() {
     // cards after this race still read them.
     g_tvSteps = 0;
     g_tvPlayer = 0;
+    g_testSwitchSteps = {};
+    g_driverAnimationRandom = 0; // detail_culling.part.h: started again from the next race's seed
     g_booModels.clear();
     CoinMatrixReset();
     ResetCoinPiles();

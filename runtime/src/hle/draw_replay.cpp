@@ -34,6 +34,7 @@
 #include "abi_bridge.h"
 #include "guest_function_imports.h"
 #include "gx_record.h"
+#include "gx/gx_vtx_shadow.h"
 #include "gx_worker.h"
 #include "memory.h"
 #include "runtime_log.h"
@@ -384,6 +385,9 @@ void SendClosure(const uint32_t* c, bool dry) {
     if (dry) {
         GxRecord::TapeClosure(c[0], run, c + kTapeClosureHeaderWords, c[1], true);
     } else {
+        // A recorded GX call (GXSetVtxDesc, GXBegin, ...) reaches the worker without passing the
+        // setter hooks, so the game thread's vertex-state copy can't follow it (audit C4).
+        GxVtxShadow::Invalidate();
         GxWorker::SubmitRecorded(run, c + kTapeClosureHeaderWords, c[1]);
     }
 }

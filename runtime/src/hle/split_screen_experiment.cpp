@@ -112,17 +112,32 @@ FrameRateMode GetFrameRateMode() {
     if (s_env) {
         return *s_env;
     }
-    if (const auto saved = RuntimeConfigFile::SplitScreenFrameRate()) {
-        FrameRateMode mode{};
-        if (ParseFrameRateMode(saved->c_str(), mode)) {
-            return mode;
+    // Called every race step: the settings are read again only when they change (audit C4), and the
+    // environment is fixed once EnvSwitches::Apply has run at startup.
+    static const std::optional<bool> s_eightViewEnv = []() -> std::optional<bool> {
+        const char* text = std::getenv("MKW_EIGHT_VIEW");
+        return text != nullptr && *text != 0 ? std::optional<bool>(std::strcmp(text, "0") != 0) : std::nullopt;
+    }();
+    thread_local uint32_t s_generation = 0;
+    thread_local std::optional<FrameRateMode> s_saved;
+    thread_local bool s_spectatorSetting = false;
+    if (const uint32_t generation = RuntimeConfigFile::SettingsGeneration(); generation != s_generation) {
+        s_generation = generation;
+        s_saved.reset();
+        if (const auto saved = RuntimeConfigFile::SplitScreenFrameRate()) {
+            FrameRateMode mode{};
+            if (ParseFrameRateMode(saved->c_str(), mode)) {
+                s_saved = mode;
+            }
         }
+        s_spectatorSetting = RuntimeConfigFile::EightPlayerSpectatorScreens();
+    }
+    if (s_saved) {
+        return *s_saved;
     }
     // 8-view races (spectator screens: MKW_EIGHT_VIEW or [eight_player] spectator_screens, or a 5-8
     // player menu pick) default to auto.
-    const char* text = std::getenv("MKW_EIGHT_VIEW");
-    const bool spectatorScreens = text != nullptr && *text != 0 ? std::strcmp(text, "0") != 0
-                                                                : RuntimeConfigFile::EightPlayerSpectatorScreens();
+    const bool spectatorScreens = s_eightViewEnv.value_or(s_spectatorSetting);
     return spectatorScreens || EightViewMenuPicked() ? FrameRateMode::Auto : FrameRateMode::Plain30;
 }
 

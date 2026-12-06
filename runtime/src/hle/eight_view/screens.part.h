@@ -122,8 +122,11 @@ void ResetPerRaceState();  // at the end of the file: per-race globals pointing 
 void RestoreRacerTypes();  // with the pads 5-8 code below
 namespace {
 
-// Called when a race is set up and when the race scene exits: everything this file attached to the
-// race scenario is put back. (Per-race globals are cleared by ResetPerRaceState at scene exit.)
+// Called when a race is set up and when the race scene exits: the cup id and the spectated racers'
+// screens go back. The race scenario's screen count is left at the race's (6 or 8) on purpose: the
+// race scene's teardown, which runs after this at scene exit, then still frees every screen's objects
+// (cameras, per-screen managers) the race built; the next Racedata::InitRace copies the menu scenario's
+// count over it (audit A8, reviewed Dec 6). (Per-race globals are cleared by ResetPerRaceState.)
 void Deactivate(const char* why) {
     RestoreRacerTypes();
     ClearExtraPads();

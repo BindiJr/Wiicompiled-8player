@@ -37,7 +37,13 @@ bool g_itemSoundBank = false;
 class ItemSoundBankScope {
 public:
     explicit ItemSoundBankScope(uint32_t itemPlayer) {
-        if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
+        // Test switch MKW_EIGHT_VIEW_ITEM_SOUND_BANK=0: no banking (Launcher/Test-SimDiff.ps1, to tell
+        // whether it changes the race: racers 5-8's +564 is the game's -1 throughout).
+        static const bool s_off = [] {
+            const char* v = std::getenv("MKW_EIGHT_VIEW_ITEM_SOUND_BANK");
+            return v != nullptr && std::strcmp(v, "0") == 0;
+        }();
+        if (s_off || !g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
             return;
         }
         const uint32_t scenario = RaceScenario();
@@ -274,7 +280,7 @@ bool TestPadStart(uint32_t pad) {
         const char* v = std::getenv("MKW_TEST_PAD_START");
         return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
     }();
-    static bool s_done = false;
+    bool& s_done = g_testSwitchSteps.padStartDone; // once per race (items.part.h)
     if (s_after == 0 || pad != 0 || s_done || g_countdownSteps < s_after * 60) {
         return false;
     }

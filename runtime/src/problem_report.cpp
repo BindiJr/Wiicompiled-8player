@@ -11,11 +11,17 @@
 #include <atomic>
 #include <cstdlib>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <unistd.h>
+extern char** environ;
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -25,6 +31,34 @@
 namespace ProblemReport {
 namespace {
 
+std::atomic_bool g_headlessRun{false};
+
+// Test switches still set after EnvSwitches::Apply (which drops them outside --headless unless
+// MKW_ALLOW_TEST_SWITCHES=1): any MKW_TEST_* or MKW_ALLOW_TEST_SWITCHES with a value.
+bool TestSwitchesSet() {
+    static const bool set = [] {
+#ifdef _WIN32
+        char** env = _environ;
+#else
+        char** env = environ;
+#endif
+        for (; env != nullptr && *env != nullptr; ++env) {
+            const std::string_view entry(*env);
+            const auto equals = entry.find('=');
+            if (equals == std::string_view::npos || equals + 1 == entry.size()) {
+                continue;
+            }
+            const std::string_view name = entry.substr(0, equals);
+            if (name.rfind("MKW_TEST_", 0) == 0 ||
+                (name == "MKW_ALLOW_TEST_SWITCHES" && entry.substr(equals + 1) != "0")) {
+                return true;
+            }
+        }
+        return false;
+    }();
+    return set;
+}
+
 // Never destroyed: the report worker is detached and may still run while static destructors run at
 // std::exit.
 std::mutex& g_statusMutex = *new std::mutex;
@@ -32,6 +66,9 @@ std::string& g_status = *new std::string;
 std::chrono::steady_clock::time_point g_statusTime{};
 std::atomic_bool g_busy{false};
 std::filesystem::path& g_lastSaved = *new std::filesystem::path;
+// Whether g_lastSaved holds the logs themselves (false: the crash path's report.txt with links only).
+bool g_lastSavedFull = false;
+std::string& g_lastReason = *new std::string;
 
 constexpr std::string_view kIssueBase = "https://github.com/BindiJr/Wiicompiled-8player/issues/new";
 // GitHub refuses (414) much past 8 KB of URL; the form fields stay well under it.
@@ -43,21 +80,42 @@ void SetStatus(std::string text) {
     g_statusTime = std::chrono::steady_clock::now();
 }
 
+// Local time to the millisecond: 20261206-142501-123.
 std::string Timestamp() {
-    const std::time_t now = std::time(nullptr);
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(now);
+    const auto millis =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
     std::tm local{};
 #ifdef _WIN32
-    localtime_s(&local, &now);
+    localtime_s(&local, &seconds);
 #else
-    localtime_r(&now, &local);
+    localtime_r(&seconds, &local);
 #endif
     char buffer[32];
     std::strftime(buffer, sizeof(buffer), "%Y%m%d-%H%M%S", &local);
-    return buffer;
+    char withMillis[48];
+    std::snprintf(withMillis, sizeof(withMillis), "%s-%03d", buffer, static_cast<int>(millis));
+    return withMillis;
 }
 
-// The desktop, or the Logs folder when there is none (Linux without XDG desktop, sandboxed runs).
+// A report folder's name: the time to the millisecond and the process id, so an F8 report and a
+// crash report in the same second (or two game instances) never share a folder (audit B5).
+std::string FolderName() {
+#ifdef _WIN32
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+    return "WiiCompiled-report-" + Timestamp() + "-p" + std::to_string(pid);
+}
+
+// The desktop, or the Logs folder when there is none (Linux without XDG desktop, sandboxed runs) or
+// in a test run (IsTestRun: automated runs leave nothing on the player's desktop).
 std::filesystem::path ReportRoot() {
+    if (IsTestRun()) {
+        return RuntimeConfigFile::ApplicationDataDirectory() / "Logs";
+    }
 #ifdef _WIN32
     PWSTR rawPath = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &rawPath)) && rawPath) {
@@ -108,8 +166,33 @@ void CopyRunFolder(const std::filesystem::path& from, const std::filesystem::pat
     }
 }
 
+// The three newest other runs, newest first.
+std::vector<std::filesystem::path> PreviousRuns(const std::filesystem::path& runDirectory) {
+    std::error_code ec;
+    std::vector<std::filesystem::directory_entry> runs;
+    for (const auto& entry : std::filesystem::directory_iterator(runDirectory.parent_path(), ec)) {
+        if (entry.is_directory(ec) && entry.path() != runDirectory) {
+            runs.push_back(entry);
+        }
+    }
+    std::sort(runs.begin(), runs.end(), [](const auto& a, const auto& b) {
+        std::error_code e1, e2;
+        return a.last_write_time(e1) > b.last_write_time(e2);
+    });
+    std::vector<std::filesystem::path> newest;
+    for (size_t i = 0; i < runs.size() && i < 3; ++i) {
+        newest.push_back(runs[i].path());
+    }
+    return newest;
+}
+
+std::filesystem::path ConfigPath() { return RuntimeConfigFile::ApplicationDataDirectory() / "Config.toml"; }
+
+// copied: the logs are in the folder (run-0.., Config.toml). Otherwise (the crash handler's report)
+// it lists where they are instead.
 void WriteSummary(const std::filesystem::path& folder, std::string_view reason,
-                  const std::filesystem::path& runDirectory) {
+                  const std::filesystem::path& runDirectory, const std::vector<std::filesystem::path>& previous,
+                  bool copied) {
     std::ofstream out(folder / "report.txt", std::ios::out | std::ios::trunc);
     out << "WiiCompiled problem report\n";
     out << "reason: " << reason << "\n";
@@ -127,45 +210,59 @@ void WriteSummary(const std::filesystem::path& folder, std::string_view reason,
         out << "RAM: " << (memory.ullTotalPhys >> 20) << " MB, " << (memory.ullAvailPhys >> 20) << " MB free\n";
     }
 #endif
-    out << "\nFolders: run-0 is this run (every file except the guest memory snapshots), run-1.. are the "
-           "previous runs (console.log and crash files). The GPU, controllers and settings are in each "
-           "run's console.log; Config.toml is the settings file at the time of the report.\n";
+    if (copied) {
+        out << "\nFolders: run-0 is this run (every file except the guest memory snapshots), run-1.. are the "
+               "previous runs (console.log and crash files). The GPU, controllers and settings are in each "
+               "run's console.log; Config.toml is the settings file at the time of the report.\n";
+        return;
+    }
+    // Written from the crash handler: copying the logs there could take long on a crashing process,
+    // so the report points at them instead. Reporting the crash on GitHub copies them in.
+    out << "\nThe logs were not copied into this folder (it was written while the game was crashing). They "
+           "are here; copy these folders along with this file:\n";
+    out << "this run: " << RuntimeConfigFile::PathToUtf8(runDirectory) << "\n";
+    for (size_t i = 0; i < previous.size(); ++i) {
+        out << "previous run " << (i + 1) << ": " << RuntimeConfigFile::PathToUtf8(previous[i]) << "\n";
+    }
+    out << "settings: " << RuntimeConfigFile::PathToUtf8(ConfigPath()) << "\n";
 }
 
-void RememberSaved(const std::filesystem::path& path) {
+void RememberSaved(const std::filesystem::path& path, bool full, std::string_view reason) {
     std::lock_guard lock{g_statusMutex};
     g_lastSaved = path;
+    g_lastSavedFull = full;
+    g_lastReason = reason;
 }
 
-std::filesystem::path Build(std::string_view reason) {
+// Copies the logs into `folder` and (re)writes its report.txt.
+void FillFolder(const std::filesystem::path& folder, std::string_view reason) {
     const std::filesystem::path runDirectory = RuntimeCrash::RunLogDirectory();
-    const std::filesystem::path folder = ReportRoot() / ("WiiCompiled-report-" + Timestamp());
+    const auto previous = PreviousRuns(runDirectory);
+    CopyRunFolder(runDirectory, folder / "run-0", true);
+    for (size_t i = 0; i < previous.size(); ++i) {
+        CopyRunFolder(previous[i], folder / ("run-" + std::to_string(i + 1)), false);
+    }
+    std::error_code ec;
+    std::filesystem::copy_file(ConfigPath(), folder / "Config.toml", std::filesystem::copy_options::overwrite_existing,
+                               ec);
+    WriteSummary(folder, reason, runDirectory, previous, true);
+}
+
+// copyLogs false: report.txt only, with the paths of the logs (for the crash handler).
+std::filesystem::path Build(std::string_view reason, bool copyLogs) {
+    const std::filesystem::path folder = ReportRoot() / FolderName();
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     if (ec) {
         return {};
     }
-    CopyRunFolder(runDirectory, folder / "run-0", true);
-
-    // The three newest other runs, newest first.
-    std::vector<std::filesystem::directory_entry> runs;
-    for (const auto& entry : std::filesystem::directory_iterator(runDirectory.parent_path(), ec)) {
-        if (entry.is_directory(ec) && entry.path() != runDirectory) {
-            runs.push_back(entry);
-        }
+    if (copyLogs) {
+        FillFolder(folder, reason);
+    } else {
+        const std::filesystem::path runDirectory = RuntimeCrash::RunLogDirectory();
+        WriteSummary(folder, reason, runDirectory, PreviousRuns(runDirectory), false);
     }
-    std::sort(runs.begin(), runs.end(), [](const auto& a, const auto& b) {
-        std::error_code e1, e2;
-        return a.last_write_time(e1) > b.last_write_time(e2);
-    });
-    for (size_t i = 0; i < runs.size() && i < 3; ++i) {
-        CopyRunFolder(runs[i].path(), folder / ("run-" + std::to_string(i + 1)), false);
-    }
-
-    const auto config = RuntimeConfigFile::ApplicationDataDirectory() / "Config.toml";
-    std::filesystem::copy_file(config, folder / "Config.toml", std::filesystem::copy_options::overwrite_existing, ec);
-    WriteSummary(folder, reason, runDirectory);
-    RememberSaved(folder);
+    RememberSaved(folder, copyLogs, reason);
     return folder;
 }
 
@@ -183,7 +280,15 @@ bool Zip(const std::filesystem::path& folder) {
     }
     const DWORD wait = WaitForSingleObject(process.hProcess, 60'000);
     DWORD code = 1;
-    GetExitCodeProcess(process.hProcess, &code);
+    if (wait == WAIT_OBJECT_0) {
+        GetExitCodeProcess(process.hProcess, &code);
+    } else {
+        // Timed out (audit B5): stop tar and drop its half-written zip; the folder is still there.
+        TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, 5'000);
+        std::error_code ec;
+        std::filesystem::remove(folder.parent_path() / (folder.filename().wstring() + L".zip"), ec);
+    }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return wait == WAIT_OBJECT_0 && code == 0;
@@ -408,6 +513,10 @@ bool RunDetached(std::wstring command) {
 
 } // namespace
 
+void SetHeadless(bool headless) { g_headlessRun.store(headless, std::memory_order_relaxed); }
+
+bool IsTestRun() { return g_headlessRun.load(std::memory_order_relaxed) || TestSwitchesSet(); }
+
 void RequestAsync(std::string_view reason, bool openIssue) {
     if (g_busy.exchange(true)) {
         return;
@@ -420,7 +529,7 @@ void RequestAsync(std::string_view reason, bool openIssue) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         std::string status;
         try {
-            const auto folder = Build(reasonText);
+            const auto folder = Build(reasonText, true);
             if (folder.empty()) {
                 status = "Problem report failed: could not create the folder";
             } else {
@@ -430,7 +539,7 @@ void RequestAsync(std::string_view reason, bool openIssue) {
                     shown = folder.parent_path() / (folder.filename().string() + ".zip");
                 }
 #endif
-                RememberSaved(shown);
+                RememberSaved(shown, true, reasonText);
                 status = "Problem report saved: " + RuntimeConfigFile::PathToUtf8(shown);
                 RT_LOGF("report", "%s%c", status.c_str(), 10);
                 if (openIssue) {
@@ -448,7 +557,7 @@ void RequestAsync(std::string_view reason, bool openIssue) {
 
 std::filesystem::path SaveNow(std::string_view reason) noexcept {
     try {
-        return Build(reason);
+        return Build(reason, false);
     } catch (...) {
         return {};
     }
@@ -461,6 +570,10 @@ std::filesystem::path LastSaved() {
 
 void OpenIssuePage(IssueKind kind, std::string_view summary, const std::filesystem::path& report) noexcept {
     try {
+        if (IsTestRun()) {
+            RT_LOGF("report", "test run: the GitHub issue form is not opened%c", 10);
+            return;
+        }
         const std::string url = BuildIssueUrl(kind, summary, report);
         RT_LOGF("report", "opening the GitHub issue form: %s%c", url.c_str(), 10);
 #ifdef _WIN32
@@ -481,9 +594,21 @@ void OpenIssuePage(IssueKind kind, std::string_view summary, const std::filesyst
 
 void ReportCrashOnGitHub(std::string_view category) noexcept {
     try {
-        std::filesystem::path report = LastSaved();
+        std::filesystem::path report;
+        bool full = false;
+        std::string reason;
+        {
+            std::lock_guard lock{g_statusMutex};
+            report = g_lastSaved;
+            full = g_lastSavedFull;
+            reason = g_lastReason;
+        }
+        // The player asked for it: copy the logs in now (the crash handler only wrote report.txt).
         if (report.empty()) {
-            report = SaveNow(std::string("crash: ") + std::string(category));
+            report = Build(std::string("crash: ") + std::string(category), true);
+        } else if (!full) {
+            FillFolder(report, reason);
+            RememberSaved(report, true, reason);
         }
 #ifdef _WIN32
         if (!report.empty() && report.extension() != ".zip" && Zip(report)) {

@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -52,25 +53,78 @@ void Reseed(uint32_t random, const char* what) {
     }
 }
 
+// For MKW_RACE_STATE_TRACE (below): every time-seeded generator, named by who made it (the return
+// address of its Random::__ct call) and how many that caller had made before, so the same generator
+// has the same name in two runs even when one run allocates more (8-view's extra objects shift
+// addresses and the seed counter's order).
+struct TracedRandom {
+    uint32_t address = 0;
+    uint32_t caller = 0;
+    uint32_t ordinal = 0;
+    uint32_t high = 0, low = 0; // state at the last trace line
+    bool fresh = true;          // not yet in a trace line
+    uint32_t seedIndex = 0;     // MKW_RACE_DETERMINISTIC's counter when it was (re)seeded: its seed's number
+    uint32_t seedLow = 0;       // its state right after seeding
+};
+std::vector<TracedRandom>& TracedRandoms() {
+    static auto& list = *new std::vector<TracedRandom>;
+    return list;
+}
+bool StateTraceOn() {
+    static const bool on = [] {
+        const char* path = std::getenv("MKW_RACE_STATE_TRACE");
+        return path != nullptr && path[0] != 0;
+    }();
+    return on;
+}
+void TraceRandom(uint32_t random, uint32_t caller, bool constructed) {
+    if (!StateTraceOn()) {
+        return;
+    }
+    auto& list = TracedRandoms();
+    for (TracedRandom& t : list) {
+        if (t.address == random) {
+            if (constructed) { // a new generator where an old one was: a new name
+                break;
+            }
+            t.fresh = true; // reseeded (Random::Reset): shown again
+            t.seedIndex = s_seedCount;
+            t.seedLow = mkw::Random(random).StateLow().Get();
+            return;
+        }
+    }
+    static auto& ordinals = *new std::unordered_map<uint32_t, uint32_t>;
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const TracedRandom& t) { return t.address == random; }),
+               list.end());
+    TracedRandom added{random, caller, ordinals[caller]++};
+    added.seedIndex = s_seedCount;
+    added.seedLow = mkw::Random(random).StateLow().Get();
+    list.push_back(added);
+}
+
 } // namespace
 
 // Random::__ct (no seed): seeds from the time base.
 extern "C" void Random_Ct_80555464(CpuContext* ctx) {
     const uint32_t random = ctx->gpr[3];
+    const uint32_t caller = ctx->lr;
     MKW_GUEST_FUNC(80555464)(ctx);
     if (Deterministic()) {
         Reseed(random, "Random::__ct");
     }
+    TraceRandom(random, caller, true);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80555464, Random_Ct_80555464, "Random_Ct_80555464");
 
 // Random::Reset: seeds again from the time base (GameScene::enter, every race start).
 extern "C" void Random_Reset_805554d0(CpuContext* ctx) {
     const uint32_t random = ctx->gpr[3];
+    const uint32_t caller = ctx->lr;
     MKW_GUEST_FUNC(805554D0)(ctx);
     if (Deterministic()) {
         Reseed(random, "Random::Reset");
     }
+    TraceRandom(random, caller, false);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x805554D0, Random_Reset_805554d0, "Random_Reset_805554d0");
 
@@ -559,11 +613,109 @@ bool RaceReplayPadThere(uint32_t racer, bool live) {
     return mask == 0xFFFFFFFFu ? live : (mask & (1u << racer)) != 0;
 }
 
+// MKW_RACE_STATE_TRACE=<file>: one text line per input tick of every race, for comparing two runs of the
+// same race step by step (Launcher/Test-SimDiff.ps1: the same seeded race with 8-view on and off, which
+// must simulate identically, as 8-view only adds screens; docs/8-player/44-technical-audit.md section 3).
+// Line: "<race> <tick> <stage>", then per racer " <completion f32 bits>/<place>/<20 input bytes>" (the
+// input its kart read this tick, from whatever holder: a CPU's is the AI's decision, so a diverging AI
+// shows on the tick it happens), then " |" and every time-seeded random generator that drew (or was made
+// or reseeded) since the last line, as " <caller>.<n>=<state high><state low>" sorted by name (see
+// TracedRandom). Two runs whose racers part ways can then be told apart: did the random draws differ
+// first (an extra draw somewhere, e.g. cosmetic code for the extra screens), or did a decision differ
+// with the same draws (a logic difference). Written with the inputs as they stand after the update, players 5-8's
+// included, and after playback has written a race file's inputs.
+std::FILE* StateTrace() {
+    static std::FILE* const file = [] {
+        const char* path = std::getenv("MKW_RACE_STATE_TRACE");
+        std::FILE* f = path != nullptr && path[0] != 0 ? std::fopen(path, "w") : nullptr;
+        if (path != nullptr && path[0] != 0) {
+            RT_LOGF("race-inputs", "state trace to %s%s%c", path, f != nullptr ? "" : " (cannot open)", 10);
+        }
+        return f;
+    }();
+    return file;
+}
+
+void WriteStateTrace(const InputTape& tape, int32_t stage, const mkw::Raceinfo& raceinfo) {
+    std::FILE* out = StateTrace();
+    if (out == nullptr) {
+        return;
+    }
+    std::fprintf(out, "%d %u %d", tape.race, tape.tick, stage);
+    for (uint32_t i = 0; i < kMaxRacers; ++i) {
+        const mkw::RaceinfoPlayer player = raceinfo.Player(i);
+        if (!player) {
+            break;
+        }
+        const uint32_t completion = Memory::Read32(player.Completion().Address());
+        std::fprintf(out, " %08X/%u/", completion, player.Position().Get());
+        const mkw::input::ControllerHolder holder(player.ControllerHolder().Get());
+        const mkw::input::RaceInputState state = holder ? holder.CurrentInput() : mkw::input::RaceInputState();
+        if (!state) {
+            std::fputc('-', out);
+            continue;
+        }
+        const std::array<uint8_t, kStateBytes> bytes = ReadInput(state);
+        for (const uint8_t b : bytes) {
+            std::fprintf(out, "%02X", b);
+        }
+    }
+    std::fputs(" |", out);
+    struct Drew {
+        uint64_t name, state;
+        bool fresh;
+        uint32_t seedIndex, seedLow;
+        bool operator<(const Drew& o) const { return name < o.name; }
+    };
+    std::vector<Drew> drew;
+    for (TracedRandom& t : TracedRandoms()) {
+        const mkw::Random r(t.address);
+        const uint32_t high = r.StateHigh().Get();
+        const uint32_t low = r.StateLow().Get();
+        if (t.fresh || high != t.high || low != t.low) {
+            drew.push_back(Drew{(static_cast<uint64_t>(t.caller) << 32) | t.ordinal,
+                                (static_cast<uint64_t>(high) << 32) | low, t.fresh, t.seedIndex, t.seedLow});
+            t.fresh = false;
+            t.high = high;
+            t.low = low;
+        }
+    }
+    // Raceinfo's own two generators, seeded from the race settings' Seed1 and Seed2 (Raceinfo::__ct, USA
+    // 0x8052DC58: Random* at +4 and +8, built with the explicit-seed constructor, so not in the list above):
+    // the race's gameplay randomness. Shown as RI1 / RI2 when they drew.
+    static std::array<uint64_t, 2> s_raceRandom{};
+    for (uint32_t k = 0; k < 2; ++k) {
+        const uint32_t p = Memory::Read32(raceinfo.Address() + 4 + 4 * k);
+        if (!mkw::IsGuestPointer(p)) {
+            continue;
+        }
+        const mkw::Random r(p);
+        const uint64_t state = (static_cast<uint64_t>(r.StateHigh().Get()) << 32) | r.StateLow().Get();
+        if (tape.tick == 0 || state != s_raceRandom[k]) {
+            std::fprintf(out, " RI%u=%016llX", k + 1, static_cast<unsigned long long>(state));
+            s_raceRandom[k] = state;
+        }
+    }
+    std::sort(drew.begin(), drew.end());
+    for (const Drew& d : drew) {
+        // A generator's first appearance (or after a reseed) also gives its seed: "@<seed number>:<seed>".
+        std::fprintf(out, " %08X.%u=%016llX", static_cast<uint32_t>(d.name >> 32), static_cast<uint32_t>(d.name),
+                     static_cast<unsigned long long>(d.state));
+        if (d.fresh) {
+            std::fprintf(out, "@%u:%08X", d.seedIndex, d.seedLow);
+        }
+    }
+    std::fputc(10, out);
+    if (tape.tick % 60 == 0) {
+        std::fflush(out);
+    }
+}
+
 void RaceInputsAfterInputUpdate(uint32_t manager) {
     const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
     RunMemDiffProbe(raceinfo ? static_cast<int32_t>(raceinfo.RaceStage().Get()) : -1);
     InputTape& tape = Tape();
-    if (tape.out == nullptr && !tape.loaded && RewindState().mode == 0) {
+    if (tape.out == nullptr && !tape.loaded && RewindState().mode == 0 && StateTrace() == nullptr) {
         return;
     }
     const mkw::input::Manager input(manager);
@@ -633,6 +785,7 @@ void RaceInputsAfterInputUpdate(uint32_t manager) {
                     tape.tick, humans, want, 10);
         }
     }
+    WriteStateTrace(tape, stage, raceinfo);
     RunRewind(tape, stage, humans, raceinfo, realHolderVtable);
     if (tape.out != nullptr && tape.tick % 60 == 0) {
         std::fflush(tape.out);

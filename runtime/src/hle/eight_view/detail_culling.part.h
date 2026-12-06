@@ -11,7 +11,15 @@
 //   - DriverMgr::IsPlayerComputer answers "full detail" for them;
 //   - the full-detail driver's model pair is made into one model drawn everywhere.
 namespace {
-bool SpectatorDetail() { return g_state.active; }
+// Test switch MKW_EIGHT_VIEW_SPECTATOR_DETAIL=0: spectated racers keep the low-detail drivers the game
+// gave them (Launcher/Test-SimDiff.ps1: whether their full-detail, animated drivers change the race).
+bool SpectatorDetail() {
+    static const bool s_off = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_SPECTATOR_DETAIL");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    return g_state.active && !s_off;
+}
 
 // Low-detail driver models of spectated racers, kept hidden on every screen.
 std::vector<uint32_t> g_hiddenDriverModels;
@@ -477,7 +485,13 @@ extern "C" void Driver_NearestCameraDistance_80787d18(CpuContext* ctx) {
     const uint32_t clip = ctx->gpr[3];
     const uint32_t driver = ctx->gpr[31];
     MKW_GUEST_NEXT(80787D18)(ctx);
-    if (!g_state.active) {
+    // Test switch MKW_EIGHT_VIEW_DRIVER_NEAR=0: the game's own answer, screens 1-4's cameras only
+    // (Launcher/Test-SimDiff.ps1, to tell whether this changes the race).
+    static const bool s_off = [] {
+        const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_NEAR");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    if (!g_state.active || s_off) {
         return;
     }
     const mkw::DriverController drv(driver);
@@ -509,6 +523,86 @@ extern "C" void Driver_NearestCameraDistance_80787d18(CpuContext* ctx) {
     ctx->fpr[1].d = nearest;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80787D18, Driver_NearestCameraDistance_80787d18, "Driver_NearestCameraDistance_80787d18");
+
+// ---- Driver animation randomness kept off the race's dice -------------------------------------------
+// Two DriverController updates of full-detail drivers draw from Raceinfo's second random generator (the
+// one seeded from the race settings' Seed2, Raceinfo +8): USA 0x807BCAD0 (called from 0x807BC900 only
+// for a driver whose low-detail byte +168 is clear) and 0x807B7FE4 (called from 0x807BD714 with the
+// driver's +708 sub-object). That generator also rolls item boxes and item drops, so how many drivers
+// animate decided item luck: how many are full detail, and which count as near a camera. 8-view changes
+// both (the spectated racers' full-detail drivers, the extra cameras and culling passes), and the race
+// went another way than the 4-player game (Launcher/Test-SimDiff.ps1, Dec 6, 2026: about 100 extra draws
+// in 28 s, racer 6 got a different item at tick 1690; docs/8-player/44-technical-audit.md section 3).
+// The base game has the same coupling (its 1- and 4-player races differ the same way). So while one of
+// these runs for any driver, in any race, the generator holds a private state of ours instead (swapped
+// in and out of the game's own Random object, so nothing is allocated): driver animation never moves the
+// item dice, whatever the screens and cameras. Item luck then differs from the original game's sequence,
+// which is random anyway. Kill switch MKW_EIGHT_VIEW_DRIVER_RANDOM=0 (the game's sharing).
+namespace {
+uint64_t g_driverAnimationRandom = 0; // the private state, 0 = not started this race (ResetPerRaceState)
+bool g_inDriverAnimationRandom = false;
+
+class DriverAnimationRandomScope {
+public:
+    explicit DriverAnimationRandomScope(uint32_t driver) {
+        static const bool s_off = [] {
+            const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_RANDOM");
+            return v != nullptr && std::strcmp(v, "0") == 0;
+        }();
+        if (s_off || g_inDriverAnimationRandom || !mkw::DriverController(driver).Valid()) {
+            return;
+        }
+        const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+        const uint32_t random = raceinfo.Valid() ? Memory::Read32(raceinfo.Address() + 8) : 0;
+        if (!IsGuestPointer(random)) {
+            return;
+        }
+        const mkw::Random r(random);
+        saved_ = (static_cast<uint64_t>(r.StateHigh().Get()) << 32) | r.StateLow().Get();
+        if (g_driverAnimationRandom == 0) { // from the race's own seed: the same every run of the race
+            g_driverAnimationRandom =
+                ((static_cast<uint64_t>(r.SeedHigh().Get()) << 32) | r.SeedLow().Get()) ^ 0x9E3779B97F4A7C15ull;
+        }
+        r.StateHigh().Set(static_cast<uint32_t>(g_driverAnimationRandom >> 32));
+        r.StateLow().Set(static_cast<uint32_t>(g_driverAnimationRandom));
+        random_ = random;
+        g_inDriverAnimationRandom = true;
+    }
+    ~DriverAnimationRandomScope() {
+        if (random_ == 0) {
+            return;
+        }
+        try {
+            const mkw::Random r(random_);
+            g_driverAnimationRandom = (static_cast<uint64_t>(r.StateHigh().Get()) << 32) | r.StateLow().Get();
+            r.StateHigh().Set(static_cast<uint32_t>(saved_ >> 32));
+            r.StateLow().Set(static_cast<uint32_t>(saved_));
+        } catch (...) {
+        }
+        g_inDriverAnimationRandom = false;
+    }
+    DriverAnimationRandomScope(const DriverAnimationRandomScope&) = delete;
+    DriverAnimationRandomScope& operator=(const DriverAnimationRandomScope&) = delete;
+
+private:
+    uint32_t random_ = 0;
+    uint64_t saved_ = 0;
+};
+} // namespace
+
+// USA 0x807BCAD0 (PAL 0x807CB530): r3 = the DriverController. Every driver, 8-view or not.
+extern "C" void Driver_AnimationRandom_807cb530(CpuContext* ctx) {
+    const DriverAnimationRandomScope scope(ctx->gpr[3]);
+    MKW_GUEST_NEXT(807CB530)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807CB530, Driver_AnimationRandom_807cb530, "Driver_AnimationRandom_807cb530");
+
+// USA 0x807BD714 (PAL 0x807CC174): r3 = the DriverController; it calls USA 0x807B7FE4, which draws.
+extern "C" void Driver_AnimationUpdate_807cc174(CpuContext* ctx) {
+    const DriverAnimationRandomScope scope(ctx->gpr[3]);
+    MKW_GUEST_NEXT(807CC174)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807CC174, Driver_AnimationUpdate_807cc174, "Driver_AnimationUpdate_807cc174");
 
 // Runs a ClipInfo-driven visibility call for a hidden spectator driver model with the model
 // marked culled on every screen, so the game switches it off like any model out of view.
@@ -976,9 +1070,22 @@ bool GrowViewRing(CpuContext* ctx, uint32_t scn, uint32_t want) {
         }
     }
     const CpuContext saved = *ctx;
+    // The heap the model itself lives in (EGG::Heap::FindContainHeap, PAL 0x80229ADC), so the new arrays
+    // go away with the model. "The current heap" (0) was assumed to be that heap; if it ever wasn't, the
+    // model kept arrays from a heap freed before it, which the GX worker reads every frame (audit A8).
+    ctx->gpr[3] = scn;
+    MKW_GUEST_FUNC(80229ADC)(ctx);
+    const uint32_t heap = IsGuestPointer(ctx->gpr[3]) ? ctx->gpr[3] : 0u;
+    if (heap == 0) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            RT_LOGF("eight-view", "driver rings: no heap found for model %08X; using the current heap%c", scn, 10);
+        }
+    }
     ctx->gpr[3] = total;
-    ctx->gpr[4] = 32; // alignment
-    ctx->gpr[5] = 0;  // the current heap (the race scene's, as for the model itself)
+    ctx->gpr[4] = 32;   // alignment
+    ctx->gpr[5] = heap; // 0: the current heap
     MKW_GUEST_FUNC(80229814)(ctx); // EGG::Heap::alloc(size, align, heap)
     const uint32_t block = ctx->gpr[3];
     *ctx = saved;
@@ -1360,8 +1467,9 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         uint32_t flags;
         uint16_t culled;
     };
-    std::vector<Saved> saved;
-    saved.reserve(160);
+    struct SavedTag;
+    ScratchVector<Saved, SavedTag> savedScratch;
+    std::vector<Saved>& saved = savedScratch.Get();
     uint32_t obj = Memory::Read32(mgr + 0x14);
     for (uint32_t k = 0; IsGuestPointer(obj) && k < 512; ++k) {
         const uint32_t flags = Memory::Read32(obj + 4);

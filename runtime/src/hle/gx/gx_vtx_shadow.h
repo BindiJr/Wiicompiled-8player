@@ -73,6 +73,7 @@ enum DropReason : int {
     kDropSphere,
     kDropBadFormat,
     kDropWorkerMidCommand,  // after a sync the worker was inside a primitive or command: no refill
+    kDropPartialEnd,        // GXEnd with part of a vertex still expected (the worker keeps those bytes)
     kDropReasonCount,
 };
 
@@ -89,7 +90,9 @@ void NoteInlineCaller(void* returnAddress);
 // stream order", so the copy applies the same writes, decoded by the same GxCpDecode functions.
 bool CanFollowDisplayList();
 void ApplyDisplayListCpWrite(uint8_t reg, uint32_t value);
-// Bytes per vertex in format `vf` for the copy's current state (CalcDLVertexSize's sizing).
+// Bytes per vertex in format `vf` for the copy's current state (CalcDLVertexSize's sizing), or
+// kInvalidVertexSize when an attribute's type is out of range (the walk must then fail).
+inline constexpr uint32_t kInvalidVertexSize = 0xFFFFFFFFu;
 uint32_t DisplayListVertexSize(uint32_t vf);
 // Follows one display list (gx_dl.cpp): walks it and applies its vertex register loads, or drops
 // the copy. Used for GXCallDisplayList and for call-list commands in the gather pipe.

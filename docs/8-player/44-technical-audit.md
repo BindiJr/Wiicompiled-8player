@@ -613,6 +613,27 @@ In rough order of value for the cost.
 12. **Region-address table test:** a host test that loads the USA↔PAL pairs and checks each constant used in code
     against the generated binary's symbol map (D8).
 
+### Sim diff status (Dec 6, 2026, evening; the overnight task continues it)
+
+`Launcher/Test-SimDiff.ps1` races the same seeded, all-CPU race with 8-view on (twice, as the control) and
+off, and compares a per-tick trace (`MKW_RACE_STATE_TRACE`).
+
+- **The control is deterministic.** On = on2, every run.
+- **The first difference.** On and off match exactly for 1,690 ticks. Then racer 6 (a CPU on a spectator
+  screen with 8-view on) presses the item button only with 8-view on.
+- **First cause, fixed.** Driver animations (USA 0x807BCAD0 and 0x807B7FE4) roll Raceinfo's Seed2 generator,
+  which also rolls item boxes and drops. 8-view animates more drivers, so it rolled about 100 extra times.
+  The fix is `DriverAnimationRandomScope` (`detail_culling.part.h`): every driver's animation rolls now go to
+  a private state. Probabilities are unchanged. Kill switch `MKW_EIGHT_VIEW_DRIVER_RANDOM=0`.
+- **Still open.** Even with that fix the divergence remains:
+  - The Seed2 generator still differs from tick 713, and the 8-view-off race now draws more (207 distinct
+    states against 175 by the end of the race).
+  - The third Raceinfo generator, the clock-seeded one created at USA 0x8052DE88 (`Raceinfo::__ct`),
+    gets a different 32-bit value written into it during race setup.
+  - A scan of the translated code found NO function that writes that generator's state (Raceinfo
+    +48/+52/+56/+60) through `Raceinfo::sInstance`. The writer therefore uses `this` (r3) in a Raceinfo
+    member function, or receives the Random* (Raceinfo+40) as an argument.
+
 ## 4. Prioritized remediation backlog
 
 | # | Item | Findings | Effort | Why now |
@@ -653,6 +674,31 @@ In rough order of value for the cost.
   or freed.
 - **Check:** ninja build, then a headless `M8` race (PASS). Its log shows `POW`, `Blooper` and `item warnings`:
   "room for 8 screens", and no `ERROR` lines.
+
+### Status of the GX fixes (P1-5, P2-2, C4 draw replay; Dec 6, 2026)
+
+- **C2:** `GxVtxShadow::OnEnd` drops the copy when part of a vertex is still expected (new drop reason
+  "partial vertex at end"). `VertexSize` now reports an attribute type outside `GX_NONE..GX_INDEX16`, and the copy is
+  dropped where a size is needed: `OnBegin`, a draw command in the gather pipe, and a draw in a display list
+  (`DisplayListVertexSize` returns `kInvalidVertexSize`, and `DlVtxShadowVisitor` fails the walk).
+- **C1:** `runtime/tests/gx_vtx_shadow_tests.cpp` (`mkw_gx_vtx_shadow_tests`) links `gx_vtx_shadow.cpp` and
+  `gx_dl.cpp` unchanged and drives the `GxVtxShadow::On*` hooks. Upstream's cases are ported, including
+  `BpOpcodeOnlyCountsWhereTheParserIsIdle` and `AttributeWithAnInvalidTypeNeverEndsThePayloadEarly`. New cases cover
+  nested lists (including a self-call that hits the depth limit), the list cache (replay, a rewrite under an unchanged
+  generation, a changed vertex size, a failed walk, load-before-draw lists) and lists outside recording.
+  - Differs from upstream: there is no FIFO parser in the test. Each case states the worker's tables, decoded with
+    the same `GxCpDecode` functions the worker uses.
+  - It builds in every configuration, the dependency-free `MKW_PLATFORM_TESTS_ONLY` one included, so CI's host-test
+    step runs it. `tests/gx_vtx_shadow_support/` stands in for xxHash and the SDL3-only `aurora_events.h`.
+  - Temporarily undoing the C2 and C3 fixes fails 7 checks in 3 cases. All 17 cases pass with them.
+  - Also fixed: `gx_vtx_shadow.cpp` only compiled inside the unity build (it used `GxStream` helpers unqualified).
+- **C3:** both display-list caches now follow `MKW_GX_DL_DIGEST`. Each `VtxShadowDlEntry` stores an XXH3 digest of
+  the list's bytes. A hit with an unchanged write generation must also match the digest, unless
+  `MKW_GX_DL_DIGEST=generation`. With `=check`, a list changed under an unchanged generation is logged. Not changed:
+  the `cache.clear()` at 32,768 entries.
+- **C4, draw replay:** every recorded closure that `draw_replay.cpp` sends to the worker invalidates the copy first.
+- **Check:** `ctest` on a `MKW_PLATFORM_TESTS_ONLY` build (31 of 31 pass), then a ninja build and a headless `M8`
+  race (PASS, 55 s, no `ERROR` lines in its log).
 
 ## 5. Limitations
 

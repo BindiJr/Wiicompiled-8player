@@ -228,6 +228,26 @@ if(TARGET gx_fifo_tests)
     add_test(NAME mkw_gx_dl_cache_tests COMMAND mkw_gx_dl_cache_tests)
 endif()
 
+# The game thread's vertex-state copy (gx_vtx_shadow.cpp) and its display-list following and cache
+# (gx_dl.cpp), linked unchanged. Built in every configuration, the dependency-free one included:
+# gx_vtx_shadow_support stands in for xxHash and the SDL3-only runtime header, and the test file and
+# its stubs provide the rest of the runtime the two sources reach.
+add_executable(mkw_gx_vtx_shadow_tests
+    "${MKW_TEST_RUNTIME_DIR}/tests/gx_vtx_shadow_tests.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/tests/gx_vtx_shadow_support/gx_vtx_shadow_test_stubs.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/hle/gx/gx_vtx_shadow.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/hle/gx/gx_dl.cpp")
+target_include_directories(mkw_gx_vtx_shadow_tests BEFORE PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/tests/gx_vtx_shadow_support")
+target_include_directories(mkw_gx_vtx_shadow_tests PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/include"
+    "${MKW_TEST_RUNTIME_DIR}/third_party/toml11"
+    "$<IF:$<BOOL:${MKW_AURORA_DIR}>,${MKW_AURORA_DIR},${MKW_TEST_RUNTIME_DIR}/../aurora-main>/include")
+target_compile_features(mkw_gx_vtx_shadow_tests PRIVATE cxx_std_20)
+target_compile_definitions(mkw_gx_vtx_shadow_tests PRIVATE AURORA TARGET_PC=1 NOMINMAX)
+set_target_properties(mkw_gx_vtx_shadow_tests PROPERTIES UNITY_BUILD OFF)
+add_test(NAME mkw_gx_vtx_shadow_tests COMMAND mkw_gx_vtx_shadow_tests)
+
 function(mkw_add_ax_mix_test target)
     add_executable(${target} "${MKW_TEST_RUNTIME_DIR}/tests/ax_mix_kernels_tests.cpp")
     target_include_directories(${target} PRIVATE

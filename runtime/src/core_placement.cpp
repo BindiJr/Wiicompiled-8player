@@ -10,6 +10,10 @@
 // its own (both hyper-threads of it). If other work shows up on such a core, the thread is moved
 // to a core that was idle. A thread that stops being busy gets the whole process mask back.
 //
+// Only the runtime's own busy threads are placed: the game thread (the one that starts this) and the
+// threads named in kPlacedThreads. Others of the process (GPU driver, audio, SDL and HID threads) keep
+// the whole process mask whatever they use (docs/8-player/44-technical-audit.md B4).
+//
 // It changes where threads run, never what they compute. On by default; MKW_CORE_PLACEMENT=0
 // turns it off, MKW_CORE_PLACEMENT=log also logs every move.
 #if defined(_WIN32)
@@ -19,10 +23,12 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -32,6 +38,10 @@
 namespace {
 
 constexpr int kMaxHot = 4; // game thread, GX worker, aurora's FIFO processor and render worker
+// Thread names (SetThreadDescription) of the runtime's threads that may be placed, besides the game
+// thread: gx_worker.cpp, and aurora's thread.cpp names (gx/fifo.cpp, gfx/render_worker.cpp, aurora.cpp).
+constexpr const wchar_t* kPlacedThreads[] = {L"GX worker", L"Aurora FIFO processor", L"Aurora render worker",
+                                             L"Main thread"};
 constexpr double kHotShare = 0.25;      // of one logical CPU, to be given a core
 constexpr double kColdShare = 0.10;     // below this for kColdTicks: mask given back
 constexpr int kColdTicks = 3;
@@ -58,6 +68,7 @@ struct ThreadInfo {
     int domain = -1; // group mode: the cache group it is limited to, -1 = none
     int coldTicks = 0;
     bool seen = false;
+    bool ours = false; // the game thread or one named in kPlacedThreads: may be placed
 };
 
 bool g_log = false;
@@ -78,6 +89,9 @@ constexpr int kGroupBadTicks = 3;    // seconds of too little room before the gr
 using SetThreadCpuSetsFn = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
 SetThreadCpuSetsFn g_setThreadCpuSets = nullptr;
 DWORD_PTR g_processMask = 0;
+DWORD g_gameThread = 0;              // the thread that started placement (main: the game's fibers run on it)
+std::atomic<bool> g_stop{false};     // set at exit: the watcher stops at its next wake
+bool g_releaseFailLogged = false;
 // Never destroyed: the watcher thread is detached and still runs while static destructors run at
 // std::exit (OSResetSystem, the game's exit), so its state must outlive them.
 std::vector<Core>& g_cores = *new std::vector<Core>;
@@ -138,6 +152,22 @@ bool BuildCores() {
     return g_cores.size() >= static_cast<size_t>(kMaxHot) + 1;
 }
 
+bool IsOurs(DWORD id, HANDLE h) {
+    if (id == g_gameThread) {
+        return true;
+    }
+    PWSTR wide = nullptr;
+    if (FAILED(::GetThreadDescription(h, &wide)) || wide == nullptr) {
+        return false;
+    }
+    bool ours = false;
+    for (const wchar_t* name : kPlacedThreads) {
+        ours = ours || std::wcscmp(wide, name) == 0;
+    }
+    ::LocalFree(wide);
+    return ours;
+}
+
 void RescanThreads() {
     const DWORD pid = ::GetCurrentProcessId();
     const DWORD self = ::GetCurrentThreadId();
@@ -152,6 +182,9 @@ void RescanThreads() {
             auto it = g_threads.find(te.th32ThreadID);
             if (it != g_threads.end()) {
                 it->second.seen = true;
+                if (!it->second.ours) {
+                    it->second.ours = IsOurs(te.th32ThreadID, it->second.handle); // a name may come later
+                }
                 continue;
             }
             HANDLE h = ::OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
@@ -159,6 +192,7 @@ void RescanThreads() {
             ThreadInfo t{};
             t.handle = h;
             t.seen = true;
+            t.ours = IsOurs(te.th32ThreadID, h);
             ::QueryThreadCycleTime(h, &t.cycles);
             g_threads.emplace(te.th32ThreadID, t);
         } while (::Thread32Next(snap, &te));
@@ -282,7 +316,15 @@ void GroupTick(int tick, const std::vector<std::pair<double, DWORD>>& hot) {
 
 void Release(DWORD id, ThreadInfo& t) {
     if (t.core < 0) return;
-    ::SetThreadAffinityMask(t.handle, g_processMask);
+    if (::SetThreadAffinityMask(t.handle, g_processMask) == 0) {
+        // Not given back (the process mask may have changed under us): the thread still sits on the
+        // core, so the core stays taken rather than be handed to another thread as well.
+        if (!g_releaseFailLogged) {
+            g_releaseFailLogged = true;
+            RT_LOGF(RT_TAG_RUNTIME, "core placement: could not release thread %lu (error %lu)\n", id, ::GetLastError());
+        }
+        return;
+    }
     g_cores[t.core].owner = 0;
     if (g_log) RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu released\n", id);
     t.core = -1;
@@ -303,7 +345,7 @@ int FindFreeCore() {
     int best = -1;
     for (int i = 0; i < static_cast<int>(g_cores.size()); ++i) {
         const Core& c = g_cores[i];
-        if (c.owner != 0 || c.busy >= kIdleCore) continue;
+        if (c.owner != 0 || c.busy >= kIdleCore || (c.mask & g_processMask) != c.mask) continue;
         if (best < 0) {
             best = i;
             continue;
@@ -337,6 +379,18 @@ void Watch() {
     bool settle = false; // the tick after a move measures a mix of old and new places
     for (int tick = 1;; ++tick) {
         ::Sleep(kTickMs);
+        if (g_stop.load(std::memory_order_acquire)) return;
+        // The process mask can change while we run (Task Manager, a launcher): threads placed on a core
+        // outside the new mask get the new mask, and such cores are not used until they are back.
+        DWORD_PTR processMask = 0, systemMask = 0;
+        if (::GetProcessAffinityMask(::GetCurrentProcess(), &processMask, &systemMask) && processMask != g_processMask) {
+            RT_LOGF(RT_TAG_RUNTIME, "core placement: process mask 0x%llx -> 0x%llx\n",
+                    static_cast<unsigned long long>(g_processMask), static_cast<unsigned long long>(processMask));
+            g_processMask = processMask;
+            for (auto& [id, t] : g_threads) {
+                if (t.core >= 0 && (g_cores[t.core].mask & g_processMask) != g_cores[t.core].mask) Release(id, t);
+            }
+        }
         if (tick % kRescanTicks == 0) RescanThreads();
         bytes = cpuCount * sizeof(ULONG64);
         if (!::QueryIdleProcessorCycleTime(&bytes, idleNow.data())) continue;
@@ -360,7 +414,7 @@ void Watch() {
             if (!::QueryThreadCycleTime(t.handle, &c)) continue;
             t.share = static_cast<double>(c - t.cycles) / span;
             t.cycles = c;
-            if (t.share >= kHotShare) hot.emplace_back(t.share, id);
+            if (t.share >= kHotShare && t.ours) hot.emplace_back(t.share, id);
         }
         if (g_log && tick % 10 == 0) {
             // Every busy thread of the process, with its name where it has one.
@@ -437,6 +491,7 @@ void StartCorePlacement() {
                              std::strcmp(s, "rankedlog") == 0 || std::strcmp(s, "grouplog") == 0);
     g_group = s != nullptr && (std::strcmp(s, "group") == 0 || std::strcmp(s, "grouplog") == 0);
     g_ranked = s != nullptr && (std::strcmp(s, "ranked") == 0 || std::strcmp(s, "rankedlog") == 0);
+    g_gameThread = ::GetCurrentThreadId();
     if (!BuildCores()) {
         RT_LOGF(RT_TAG_RUNTIME, "core placement: off (needs %d or more hyper-threaded cores in one group)\n",
                 kMaxHot + 1);
@@ -458,6 +513,9 @@ void StartCorePlacement() {
                     static_cast<unsigned long long>(c.mask), c.rank, c.cache);
         }
     }
+    // The watcher is detached; at exit it stops at its next wake instead of moving threads while the
+    // process ends (its state is never destroyed, see g_cores).
+    std::atexit([] { g_stop.store(true, std::memory_order_release); });
     std::thread(Watch).detach();
 }
 

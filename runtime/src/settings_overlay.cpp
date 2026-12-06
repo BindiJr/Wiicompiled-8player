@@ -1,4 +1,5 @@
 #include "settings_overlay.h"
+#include "env_switches.h"
 #include "gx_worker.h"
 #include "audio_backend.h"
 #include "aurora_events.h"
@@ -1897,7 +1898,11 @@ void DrawGraphicsSettings() {
 // While solo testing is in effect, a small banner at the top left, so a setting left on from testing is
 // seen before an event's race (otherwise players 2-8 drive nothing: the CPU has their karts).
 void DrawSoloTestingBanner() {
-    if (!PAD_HLE_SoloTesting()) {
+    // Also the environment switches that change what the game does (kill, opt-in and test switches,
+    // env_switches.h), so one left set from testing is seen before an event's race.
+    const std::vector<std::string>& switches = EnvSwitches::InEffect();
+    const bool solo = PAD_HLE_SoloTesting();
+    if (!solo && switches.empty()) {
         return;
     }
     ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
@@ -1907,7 +1912,16 @@ void DrawSoloTestingBanner() {
                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
                                         ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("Solo testing banner", nullptr, kFlags)) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Solo testing: the CPU drives players 2-8 (F10 > 8 players)");
+        if (solo) {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Solo testing: the CPU drives players 2-8 (F10 > 8 players)");
+        }
+        if (!switches.empty()) {
+            std::string line = "Test switches: ";
+            for (size_t i = 0; i < switches.size(); ++i) {
+                line += (i == 0 ? "" : ", ") + switches[i];
+            }
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", line.c_str());
+        }
     }
     ImGui::End();
 }

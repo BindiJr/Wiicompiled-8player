@@ -60,6 +60,7 @@
 #include "abi_bridge.h"
 #include "audio_backend.h"
 #include "boot_race.h"
+#include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_flat_memory.h"
 #include "gx_guest_write.h"
@@ -791,8 +792,8 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     RT_LOG(RT_TAG_RUNTIME) << "crash artifacts written to "
                            << RuntimeConfigFile::PathToUtf8(runDirectory) << std::endl;
 
-    // A problem report on the desktop too (problem_report.h), once per process: the logs of a crash
-    // on another PC (a TV PC) are then one folder to copy.
+    // A problem report on the desktop too (problem_report.h), once per process: report.txt only, with
+    // the log folders' paths; copying the logs waits for the player's "Report on GitHub" (audit B5).
     static std::atomic_bool s_reportWritten{false};
     if (!s_reportWritten.exchange(true, std::memory_order_acq_rel)) {
         const auto report = ProblemReport::SaveNow(std::string("crash: ") + std::string(reason));
@@ -864,6 +865,12 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
 #if defined(_WIN32)
         // Yes: a filled-in GitHub issue form in the browser and the report in Explorer
         // (problem_report.h). The player still reads and submits it; the game sends nothing.
+        // Test runs only show the error: automated runs must not open browser tabs.
+        if (ProblemReport::IsTestRun()) {
+            ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
+                          MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
+            return;
+        }
         message.append("\n\nReport this crash on GitHub? Yes opens a filled-in report in your browser and "
                        "shows the report file to drag into it.");
         const int choice = ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
@@ -1465,6 +1472,10 @@ int RuntimeMain(int argc, char** argv) {
     InstallPosixMemoryFaultHandler();
 #endif
     InitializeProcessTranscript(argc, argv);
+    // Every MKW_* switch that is set, in the log; test switches dropped outside --headless unless
+    // MKW_ALLOW_TEST_SWITCHES=1 (env_switches.h). Before anything else reads a switch.
+    EnvSwitches::Apply(std::any_of(argv + 1, argv + argc,
+                                   [](const char* arg) { return std::string_view(arg) == "--headless"; }));
 #if defined(_WIN32)
     RaiseWindowsProcessPriority(); // after the transcript so its line is in the log
     StartCorePlacement();
@@ -1479,6 +1490,7 @@ int RuntimeMain(int argc, char** argv) {
     // `--headless`: with a boot race, run without a window, sound or dialogs.
     g_headless = std::any_of(argv + 1, argv + argc,
                              [](const char* arg) { return std::string_view(arg) == "--headless"; });
+    ProblemReport::SetHeadless(g_headless);
 
     try {
         for (int i = 1; i < argc; ++i) {
