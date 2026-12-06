@@ -41,7 +41,7 @@ void NoteResultRow(uint32_t row, uint32_t racer) {
     }
     const uint32_t scenario = RaceScenario();
     const int8_t screen = scenario != 0 ? mkw::RaceScenario(scenario).Player(racer).Screen().Get() : -1;
-    if (screen >= 0 && screen < 4) {
+    if (screen >= 0 && screen < static_cast<int32_t>(kNativeLocals)) {
         g_humanRows[static_cast<size_t>(screen)] = row;
     }
 }
@@ -128,10 +128,10 @@ extern "C" void AwardDemoResultItem_SetValues_805bbbd0(CpuContext* ctx) {
     const uint32_t slot = ctx->gpr[4];
     const bool teams = ctx->gpr[5] != 0;
     MKW_GUEST_NEXT(805BBBD0)(ctx);
-    if (slot < 8 && !teams) {
+    if (slot < kMaxLocals && !teams) {
         NoteAwardRow(item, slot);
         static bool s_logged = false;
-        if (slot >= 4 && !s_logged) {
+        if (slot >= kNativeLocals && !s_logged) {
             s_logged = true;
             RT_LOGF("eight-view", "awards: rows 5-8 of the end-of-cup results get players 5-8's colours%c", 10);
         }
@@ -149,7 +149,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805BBBD0, AwardDemoResultItem_SetValues_805bbbd0, "
 extern "C" void Audio_RaceMgr_ResultJingle_807121c0(CpuContext* ctx) {
     const uint32_t raceMgr = ctx->gpr[3];
     const uint32_t hudScreens = RaceTableLive().active ? RaceTableLive().hudSlots : 0u;
-    if (!g_state.active || hudScreens <= 4 || !TeamsOn() || !IsGuestPointer(raceMgr) ||
+    if (!g_state.active || hudScreens <= kNativeLocals || !TeamsOn() || !IsGuestPointer(raceMgr) ||
         Memory::Read8(raceMgr + 76) != 4) {
         MKW_GUEST_NEXT(807121C0)(ctx);
         return;
@@ -448,7 +448,7 @@ constexpr uint32_t kKartSoundsExtra = 4;
 uint32_t g_kartSoundsPlayer = 0; // the SoundPlayer whose count is raised, 0 when it isn't
 
 void UpdateKartSoundPlayer(uint32_t archivePlayer) {
-    const bool want = g_state.active && g_state.screens > 4;
+    const bool want = g_state.active && g_state.screens > kNativeLocals;
     if (want == (g_kartSoundsPlayer != 0)) {
         return;
     }
@@ -511,7 +511,7 @@ extern "C" void SoundArchivePlayer_SetupSoundImpl_800a1820(CpuContext* ctx) {
         std::vector<std::pair<uint32_t, uint32_t>> ids(g_soundStats.failedById.begin(), g_soundStats.failedById.end());
         std::sort(ids.begin(), ids.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
         std::string top;
-        for (size_t i = 0; i < ids.size() && i < 8; ++i) {
+        for (size_t i = 0; i < ids.size() && i < kMaxLocals; ++i) {
             top += " " + std::to_string(ids[i].first) + "x" + std::to_string(ids[i].second);
         }
         RT_LOGF("audio-stats", "%s: %u started, %u failed (%s ) top failed ids:%s%c", g_state.active ? "8-view" : "normal",

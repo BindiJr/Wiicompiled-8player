@@ -34,14 +34,14 @@ struct ExtraPad {
     bool pauseAsked = false;     // paused with the pause menu (no SectionPad slot to borrow)
     uint32_t flagsBeforeCpu = 0; // the kart's flags before it was made a CPU, put back if a pad turns up
 };
-std::array<ExtraPad, 4> g_extraPads{};
+std::array<ExtraPad, kExtraLocals> g_extraPads{};
 } // namespace
 
 // Players 5-8's extra character voice banks (finish lines) are loaded by the game itself: they are
 // local players from the race build on (docs/8-player/20-local-parity.md).
 
 namespace {
-std::array<bool, 4> g_extraStartHeld{};    // pad 5-8's Start was down last update
+std::array<bool, kExtraLocals> g_extraStartHeld{};    // pad 5-8's Start was down last update
 int g_extraPausePending = 0; // updates left for the HUD to pause after a pad 5-8 Start press (expires while paused)
 int32_t g_extraPausePad = -1; // the pad 5-8 whose Start press it was
 int32_t g_extraPadUpdating = -1; // extra pad whose controller is being updated
@@ -59,14 +59,14 @@ bool PadsForSpectators() {
     // MKW_EIGHT_VIEW_PADS or [eight_player] spectator_pads; a 5-8 player menu pick turns them on too.
     static bool s_kept = false;
     const bool on = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW_PADS", false)); // test switch; 5-8 picks below
-    return on || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
+    return on || g_menuPlayers > kNativeLocals || EightViewMenuPlayers() > kNativeLocals;
 }
 
 // How many of the spectated screens get a pad: players 5-N for a menu pick of N, else all four.
 uint32_t PadSlotCount() {
     // The menu pick, or the test pick MKW_TEST_MENU_PLAYERS=5..8 (EightViewMenuPlayers answers both).
     const uint32_t players = EightViewMenuPlayers();
-    return players > 4 ? players - 4 : 4u;
+    return players > kNativeLocals ? players - kNativeLocals : kExtraLocals;
 }
 } // namespace
 
@@ -81,7 +81,7 @@ bool EightViewPadDriven(uint32_t racer) {
     }
     // The racer's pad slot from the race table (pad players only).
     const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
-    if (e == nullptr || e->padSlot < 0 || e->padSlot >= 4 ||
+    if (e == nullptr || e->padSlot < 0 || e->padSlot >= static_cast<int32_t>(kExtraLocals) ||
         !IsGuestPointer(g_extraPads[static_cast<size_t>(e->padSlot)].holder)) {
         return false;
     }

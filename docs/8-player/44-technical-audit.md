@@ -48,6 +48,73 @@ them as anchors and search for the quoted code.
 
 ---
 
+## 0b. Status overview (Dec 6, 2026, evening; updated after 896b382)
+
+Where every finding stands. The sections below keep the original findings as written, with corrections
+inline.
+
+**Key:**
+- **237dd57 / 837bc5a / 896b382:** committed and pushed (`237dd57`: P0 and batch 2; `837bc5a`: round 3;
+  `896b382`, with aurora `22002e9`: rounds 4 and 5, the A8 view rings, the env registry, the sim-diff
+  tooling, driver dice, and the input, diagnostics and GX sessions' work).
+- **pending:** written and tested, waiting for the next combined build: the A7 distance scratch, and the A5
+  wipe and HUD scopes.
+- **reviewed:** looked at; no change needed (the reason is given).
+- **wrong:** the finding itself was mistaken.
+- **open:** not done yet.
+
+### Findings
+
+| ID | What | Status |
+| --- | --- | --- |
+| A1 | Grown managers fail open | **237dd57**: every allocation of the size is grown and checked, misses log ERROR. The heap check (**837bc5a**) catches an overrun in headless runs |
+| A2 | Racers 5-8 local vs LocalCount 4 | **837bc5a**: inventory [note 46](46-localcount-inventory.md), 32 functions, no new overflow. The one vtable-only getter was judged not worth a hook. The hook-check part was **wrong**: upstream already refuses a stale dispatch table |
+| A3 | hudPlayerIds over the cup id | **237dd57**: bounded (throws past slot 8). Keeping screens 4+ in host state only is **open**, together with D7 |
+| A4 | Shadow SoundMgr pointer | **837bc5a**: full-size zeroed shadow, RAII swaps |
+| A5 | Hand-written restores, throwing destructor | **837bc5a**: RAII sweep, `ScopedValue`, `RestoreMask`. **pending**: the wipe and HUD pane restores |
+| A6 | Reconnect glyph restored after free | **237dd57**: restored at every section exit |
+| A7 | ClipInfo out-of-bounds writes in ScreenCheck | **pending**: the read is redirected to a word of ours, no write past the ClipInfo |
+| A8 | Smaller memory items | View rings from the model's heap: **896b382**. ScreenCount kept for teardown and award racers local: **reviewed** (intended; the next InitRace resets both). Unchecked indexed accessors: **open** (debug asserts) |
+| B1 | Joinable threads at `std::exit` | **237dd57** |
+| B2 | Gamepad name pointer dangles | **237dd57** |
+| B3 | SDL event queue can drop hot-plug | **896b382** (input session) |
+| B4 | Core placement pins any thread | **896b382** (round 4) |
+| B5 | Sampler, problem report, lights thread, LED, containers | Sampler and problem report: **896b382** (diagnostics session). Lights thread and LED: **896b382** (input session). Containers growing per reconnect (`g_aHeld`): **open**, low |
+| C1 | Vertex-copy tests dropped in the merge | **896b382**: `mkw_gx_vtx_shadow_tests`, 17 cases (GX session; see its status section below) |
+| C2 | Vertex copy at GXEnd and with invalid types | **896b382** (GX session) |
+| C3 | Two display-list caches, two trust policies | **896b382** (GX session) |
+| C4 | Draw replay, staging buffers, pipeline reuse, quick_check, allocations | Draw-replay invalidation: **896b382** (GX). Per-frame allocations: **896b382** (diagnostics). Staging buffer count, `drawsBlocking` reuse, the `quick_check` on every start, layout shadows, GXGetVtx always syncing: **open**, low |
+| D1 | TV director state across races | **837bc5a** |
+| D2 | Item::Player +564 rewritten | **837bc5a**: restored after each hooked call |
+| D3 | Mode flags without scope guards | **837bc5a** |
+| D4 | Replays don't record who is human | **837bc5a**: race files v3 |
+| D5 | Solo testing saved and read live | **237dd57**: latched per race, banner. Not keeping it across launches is **open** (the user's call) |
+| D6 | 102+ environment switches unchecked | Registry, log, test-switch key and banner (steps 1-3, [note 47](47-env-switches.md)): **896b382**. Converting the remaining direct reads (step 4): **open**, after a commit |
+| D7 | No central player-count constant | **pending**, first pass: `runtime/src/hle/eight_view_counts.h` (`kNativeLocals`, `kMaxLocals`, `kExtraLocals`, `kMaxScreens`), used in the pad, race-input, race-table, reconnect, results, screens and picks code and in `input/pad.cpp`. Menus, HUD, TV and culling still have literals: **open**, convert when next touched |
+| D8 | USA vtable constant on PAL | **896b382** (round 5) |
+| D9 | Frame-counted pause wait | **reviewed**: it counts while the race is paused, so a race-step count would never time out. Kept |
+| D10 | Never-reset statics | **896b382** (round 5): the test-switch counters reset per race |
+| E1 | `.part.h` units, no seams for tests | **open** (maintainability) |
+
+### Backlog items that turned out differently
+
+- **P0-3, hook self-test:** **wrong.** Upstream already validates the dispatch table at startup.
+- **P1-6, CI on the fork branch:** **wrong.** `package.yml` already runs the Windows tests on every push.
+
+### Verification ideas (section 3)
+
+| Item | Status |
+| --- | --- |
+| 2. Port upstream's vertex-copy tests | **896b382** (C1) |
+| 4. Guest heap check | **837bc5a** (`MKW_GUEST_HEAP_CHECK`) |
+| 5. ERROR lines fail the pre-playtest check | **837bc5a** |
+| 10. Deterministic replay in the headless set | Partly: race files v3 (**837bc5a**) and the per-tick trace (**896b382**) |
+| 11a. Simulation diff, 8-view on vs off | Tool **896b382** (`Launcher/Test-SimDiff.ps1`). It matches for 28 s. Driver animation dice fix **896b382** (all drivers' animation rolls on a private state). The rest of the hunt is scheduled overnight (Dec 7, 04:15); see "Sim diff status" in section 3 |
+| 6, 7, 8. ASan, UBSan, TSan | **open** |
+| 9. Static analysis | **open** |
+| 11b, 11c. Golden images; the GX check mode across courses | **open** |
+| 12. Region address table test | **open** |
+
 ## 1. Findings
 
 ### A. Memory safety and undefined behaviour

@@ -43,7 +43,7 @@ public:
             const char* v = std::getenv("MKW_EIGHT_VIEW_ITEM_SOUND_BANK");
             return v != nullptr && std::strcmp(v, "0") == 0;
         }();
-        if (s_off || !g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
+        if (s_off || !g_state.active || g_state.screens <= kNativeLocals || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
             return;
         }
         const uint32_t scenario = RaceScenario();
@@ -52,10 +52,10 @@ public:
         }
         const uint8_t screen = static_cast<uint8_t>(
             mkw::RaceScenario(scenario).Player(Memory::Read8(itemPlayer + 24)).Screen().Get());
-        if (screen < 4 || screen > 7) {
+        if (screen < kNativeLocals || screen >= kMaxScreens) {
             return;
         }
-        slot_.emplace(mkw::GuestRef<uint32_t>(itemPlayer + 564), screen - 4u);
+        slot_.emplace(mkw::GuestRef<uint32_t>(itemPlayer + 564), screen - kNativeLocals);
         bank_.emplace(g_itemSoundBank, true);
     }
 
@@ -127,7 +127,7 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
         const uint32_t scenario = RaceScenario();
         // (Every local player but the solo player: player 1 too when the solo tester drives another.)
         const uint32_t own = static_cast<uint32_t>(PAD_HLE_SoloPlayer() - 1);
-        if (racer != own && racer < 4 && scenario != 0 && mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
+        if (racer != own && racer < kNativeLocals && scenario != 0 && mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
             const uint32_t ai = AiHolderFor(racer);
             if (IsGuestPointer(ai)) {
                 mkw::RaceinfoPlayer(info).ControllerHolder().Set(ai);
@@ -316,7 +316,7 @@ bool TestPadDropped(uint32_t pad) {
 // Returns the PAD error of the status read (-1: no pad).
 int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint32_t controller, uint32_t holder,
                                        uint32_t manager) {
-    if (!IsGuestPointer(controller) || !IsGuestPointer(holder) || padIndex >= 4) {
+    if (!IsGuestPointer(controller) || !IsGuestPointer(holder) || padIndex >= kExtraLocals) {
         return -1;
     }
     const CpuContext saved = *ctx;
@@ -402,7 +402,7 @@ void InputManagerUpdateBody(CpuContext* ctx) {
     const bool flyover = !g_state.active;
     if (flyover) {
         const CpuContext saved = *ctx;
-        for (uint32_t i = 0; i < 4; ++i) {
+        for (uint32_t i = 0; i < kExtraLocals; ++i) {
             const ExtraPad& pad = g_extraPads[i];
             if (IsGuestPointer(pad.controller) && IsGuestPointer(pad.holder)) {
                 UpdateExtraPadInput(ctx, manager, i);
@@ -419,7 +419,7 @@ void InputManagerUpdateBody(CpuContext* ctx) {
         --g_extraPausePending;
     }
     const CpuContext saved = *ctx;
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < kExtraLocals; ++i) {
         const ExtraPad& pad = g_extraPads[i];
         if (!IsGuestPointer(pad.controller) || !IsGuestPointer(pad.holder)) {
             continue;

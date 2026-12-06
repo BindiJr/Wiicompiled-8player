@@ -1,6 +1,7 @@
 #include "hle_stubs.h"
 #include "memory.h"
 #include "hle/controller_status_contract.h"
+#include "hle/eight_view_counts.h"
 #include "input_bindings.h"
 #include "motion_trick.h"
 #include "runtime_config.h"
@@ -335,7 +336,7 @@ extern "C" int32_t PAD_HLE_SoloPlayer() {
     }();
     const int wanted = s_env != 0 ? s_env : static_cast<int>(EightPlayerSettingSoloPlayer());
     // (A player the race doesn't have as a local racer, say 3 in a 2 player race: player 1.)
-    const int32_t now = wanted >= 2 && wanted <= 8 && EightViewRacePlayerLocal(wanted) ? wanted : 1;
+    const int32_t now = wanted >= 2 && wanted <= static_cast<int>(kMaxLocals) && EightViewRacePlayerLocal(wanted) ? wanted : 1;
     static std::atomic<int32_t> s_race{0}; // the race's (0: not racing)
     if (!SoloRaceRunning() && !EightViewRaceActive()) {
         s_race.store(0, std::memory_order_relaxed);
@@ -537,8 +538,8 @@ extern "C" void PAD__ControlMotor_HLE(int32_t chan, uint32_t command)
     // Players 5-8's controllers have channels 4-7 (eight_view_mode.cpp keeps them at GCNController
     // +0x9C), and the game's own rumble code ends here with that channel, as for ports 1-4. aurora only
     // knows ports 0-3, so channels 4-7 go to players 5-8's pads (docs/8-player/19-rumble.md).
-    if (chan >= 4 && chan < 8) {
-        PadExtraControlMotor(static_cast<uint32_t>(chan - 4), command);
+    if (chan >= static_cast<int32_t>(kNativeLocals) && chan < static_cast<int32_t>(kMaxLocals)) {
+        PadExtraControlMotor(static_cast<uint32_t>(chan) - kNativeLocals, command);
         return;
     }
     if (chan == 0 && SwapPad1Pad5()) {
@@ -604,7 +605,7 @@ PADStatus SlotStatus(uint32_t slot) {
 // Aurora controller index of player 5-8's controller (extra = 0-3): the one on slot 5+extra, or -1
 // (MKW_TEST_PADS: the virtual pad there).
 int32_t ExtraPadIndex(uint32_t extra) {
-    if (extra >= 4) {
+    if (extra >= kExtraLocals) {
         return -1;
     }
     return PAD_HLE_TestPadsActive() ? PAD_HLE_TestPortPad(PAD_CHANMAX + extra) : PADGetIndexForPort(PAD_CHANMAX + extra);
@@ -678,7 +679,7 @@ void StopMotorLocked(size_t slot) {
 // extra = 0-3 for players 5-8 (motor channels 4-7); 4 = port 1's motor while MKW_EXP_SWAP_PAD1_PAD5
 // gives player 1 pad 5's controller.
 void PadExtraControlMotor(uint32_t extra, uint32_t command) {
-    if (extra > 4) {
+    if (extra > kExtraLocals) /* kExtraLocals itself: port 1's motor in the swap test */ {
         return;
     }
     int32_t index = -1;
@@ -724,7 +725,7 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
 {
     *status = {};
     status->err = PAD_ERR_NO_CONTROLLER;
-    if (extra >= 4) {
+    if (extra >= kExtraLocals) {
         return false;
     }
     // Test switch: MKW_EXP_PAD5_HOLD=1 gives player 5 a pad that always holds A (accelerate) and L
@@ -758,7 +759,11 @@ extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status)
     *status = SlotStatus(PAD_CHANMAX + extra);
     if (!PAD_HLE_TestPadsActive()) {
         const int32_t index = ExtraPadIndex(extra);
-        static std::array<int32_t, 4> s_logged = {-2, -2, -2, -2};
+        static std::array<int32_t, kExtraLocals> s_logged = [] {
+            std::array<int32_t, kExtraLocals> a{};
+            a.fill(-2);
+            return a;
+        }();
         if (s_logged[extra] != index) {
             s_logged[extra] = index;
             const char* name = index >= 0 ? PADGetNameForControllerIndex(static_cast<u32>(index)) : nullptr;
@@ -808,7 +813,7 @@ extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus
 // chosen one's old port. -2 leaves the player with none (PADClearPort).
 extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice)
 {
-    if (extra >= 4) {
+    if (extra >= kExtraLocals) {
         return;
     }
     if (PAD_HLE_TestPadsActive()) {

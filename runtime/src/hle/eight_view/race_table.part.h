@@ -94,13 +94,13 @@ void BuildRaceTable(const State& s, uint32_t tvFirst) {
     t.tvFirst = static_cast<uint8_t>(std::min<uint32_t>(tvFirst, 0xFF));
     t.padSlots = PadsForSpectators() ? static_cast<uint8_t>(std::min(PadSlotCount(), s.spectatedCount)) : 0;
     t.screenOfRacer.fill(-1);
-    const bool spectatorHud = s.screens > 4 && s.spectatedCount > 0; // today's HudForSpectators
+    const bool spectatorHud = s.screens > kNativeLocals && s.spectatedCount > 0; // today's HudForSpectators
     for (uint32_t sc = 0; sc < t.screens; ++sc) {
         EightViewScreenInfo e;
         e.screen = static_cast<uint8_t>(sc);
-        e.bank = sc >= 4 ? static_cast<int8_t>(sc - 4) : -1;
+        e.bank = sc >= kNativeLocals ? static_cast<int8_t>(sc - kNativeLocals) : -1;
         if (sc < s.nativeScreens) {
-            e.racer = sc < 4 ? race.Settings().HudPlayerId(sc).Get() : -1;
+            e.racer = sc < kNativeLocals ? race.Settings().HudPlayerId(sc).Get() : -1;
             e.kind = e.racer >= 0 && e.racer < static_cast<int8_t>(kPlayerCount) &&
                              race.Player(static_cast<uint32_t>(e.racer)).IsLocal()
                          ? EightViewScreenKind::kNativePlayer
@@ -204,7 +204,7 @@ bool TvRacer(const RaceTable& t, uint32_t racer) {
     return e != nullptr && e->kind == EightViewScreenKind::kTv;
 }
 // Players 5-8 have HUDs (the old HudForSpectators): more than 4 screens, some past the native ones.
-bool SpectatorHud(const RaceTable& t) { return t.active && t.screens > 4 && t.screens > t.nativeScreens; }
+bool SpectatorHud(const RaceTable& t) { return t.active && t.screens > kNativeLocals && t.screens > t.nativeScreens; }
 
 // The racer on a screen, from the table: what hudPlayerIds[screen] holds once the spectated racers
 // have their screens, -1 for a screen 4-7 entry before that (it still holds the cup id then) and

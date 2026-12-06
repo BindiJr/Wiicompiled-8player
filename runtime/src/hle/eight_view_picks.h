@@ -12,6 +12,8 @@
 // picked (after the shared drift select, or the round).
 #pragma once
 
+#include "eight_view_counts.h"
+
 #include <array>
 #include <cstdint>
 
@@ -28,7 +30,7 @@ int32_t EightViewPickLast(ExtraPick what, uint32_t i);
 // Whether player 5+i has picked `what` on this pass.
 bool EightViewPickDone(ExtraPick what, uint32_t i);
 // Whether every player 5-N has picked `what` on this pass; `out` (if given) gets their picks.
-bool EightViewPicksAllDone(ExtraPick what, std::array<uint32_t, 4>* out = nullptr);
+bool EightViewPicksAllDone(ExtraPick what, std::array<uint32_t, kExtraLocals>* out = nullptr);
 // Player 5+i picks `value` (A) / takes the pick back (B, the value stays their start).
 void EightViewPickSet(ExtraPick what, uint32_t i, uint32_t value);
 void EightViewPickUndo(ExtraPick what, uint32_t i);
@@ -38,4 +40,4 @@ void EightViewPicksNewPass(ExtraPick what);
 void EightViewPicksReset(const char* why);
 // Racers 5-N's characters and vehicles (either may be null), once players 5-N have picked all three
 // for a race: for the menus between races, which don't show the select pages.
-bool EightViewPicksForRace(std::array<uint32_t, 4>* characters, std::array<uint32_t, 4>* vehicles);
+bool EightViewPicksForRace(std::array<uint32_t, kExtraLocals>* characters, std::array<uint32_t, kExtraLocals>* vehicles);

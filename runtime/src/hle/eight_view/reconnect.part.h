@@ -125,9 +125,9 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
             }
         }
     }
-    for (uint32_t player = 0; player < 8; ++player) {
-        const std::vector<Texel>& top = player < 4 ? lit[player] : unlit;
-        const std::vector<Texel>& bottom = player >= 4 ? lit[player - 4] : unlit;
+    for (uint32_t player = 0; player < kMaxLocals; ++player) {
+        const std::vector<Texel>& top = player < kNativeLocals ? lit[player] : unlit;
+        const std::vector<Texel>& bottom = player >= kNativeLocals ? lit[player - kNativeLocals] : unlit;
         for (uint32_t y = 0; y < kFontCellH; ++y) {
             // Rows 0-23: the bar's rows 1-24 (top line and cells); rows 24-49: its rows 5-30 (cells,
             // bottom line and shadow), so the halves share one middle line.
@@ -193,7 +193,7 @@ namespace {
 // holding slot 4 (eight_view_picks.cpp, EightViewMenuLockPad), gets their grid, as on the connect
 // screen's boxes.
 bool ReconnectGridsWanted() {
-    return g_state.active ? g_state.screens > 4 : EightViewMenuPlayers() > 4;
+    return g_state.active ? g_state.screens > kNativeLocals : EightViewMenuPlayers() > kNativeLocals;
 }
 void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
     if (!ReconnectGridsWanted() || !IsGuestPointer(page)) {

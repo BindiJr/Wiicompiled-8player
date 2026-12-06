@@ -184,15 +184,27 @@ void MakeSpectatorDriverSingle(uint32_t ctrl) {
 // The same check switches full and low detail by camera distance, read from the model's ClipInfo
 // at +0x0C + 4 * screen: four floats, so for screens 4-7 it read the culling flags or the next
 // ClipInfo, and a model's full and low-detail versions could both be drawn there. For those screens
-// the distance from the spectator culling pass is put in that spot for the call.
+// the distance from the spectator culling pass is given for the call. The check reads nothing else of the
+// ClipInfo (USA 0x80558F74: one float at clip +0x0C + 4 * screen) and calls nothing, so for the call the
+// model's ClipInfo pointer (ModelDirector +0x44) is aimed at a word of our own holding the distance
+// (g_distanceScratch, made at Kart::Manager::__ct), instead of writing the distance past the ClipInfo's 4
+// floats: over its own flags, the next ClipInfo's position pointer, or past the pool's end (audit A7).
+// Without that word (allocation failed) the old way is kept.
+uint32_t g_distanceScratch = 0; // 4 guest bytes for the spectator distance, per race (ResetPerRaceState)
 extern "C" void ModelDirector_ScreenCheck_8055d2f4(CpuContext* ctx) {
     const uint32_t md = ctx->gpr[3];
     const uint32_t screen = ctx->gpr[4];
     uint32_t distanceAddr = 0;
     uint32_t distance = 0;
     std::optional<mkw::ScopedGuestWrite<uint32_t>> spectatorDistance;
+    std::optional<mkw::ScopedGuestWrite<uint32_t>> clipRedirect;
     if (g_state.active && screen >= 4 && screen < 8 && SpectatorDistance(md, screen, distanceAddr, distance)) {
-        spectatorDistance.emplace(mkw::GuestRef<uint32_t>(distanceAddr), distance);
+        if (IsGuestPointer(g_distanceScratch)) {
+            Memory::Write32(g_distanceScratch, distance);
+            clipRedirect.emplace(mkw::ModelDirector(md).ClipPointer(), g_distanceScratch - 0x0Cu - 4u * screen);
+        } else {
+            spectatorDistance.emplace(mkw::GuestRef<uint32_t>(distanceAddr), distance);
+        }
     }
     // Owner bits: no model is owned by screens 4-7 (their "0x10000 << screen" bits are default
     // flags 0x00B00000), so for those screens, and for a hidden spectator driver model on any

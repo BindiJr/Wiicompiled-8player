@@ -406,6 +406,25 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
         Memory::WriteFloat32(m + 28, Memory::ReadFloat32(m + 28) + by); // row 1 translation
     }
     const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
+    // The panes' matrices and the scissor go back when this scope ends, also if the draw throws: a pane
+    // left scaled into one cell would be drawn that way on every later frame (audit A5).
+    struct RestoreAfterDraw {
+        const std::vector<uint32_t>& panes;
+        const std::vector<std::array<uint32_t, 12>>& saved;
+        int32_t sl, st, sw, sh;
+        ~RestoreAfterDraw() {
+            try {
+                GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st),
+                                        static_cast<uint32_t>(sw), static_cast<uint32_t>(sh));
+                for (size_t i = 0; i < panes.size(); ++i) {
+                    for (uint32_t k = 0; k < 12; ++k) {
+                        Memory::Write32(panes[i] + kPaneGlobalMtx + k * 4, saved[i][k]);
+                    }
+                }
+            } catch (...) {
+            }
+        }
+    } restore{panes, saved, sl, st, sw, sh};
     const float cw = g_viewportState[2] / static_cast<float>(GridColumns());
     const float ch = g_viewportState[3] / 2.0f;
     const float cl = CellEdge(g_viewportState[0], g_viewportState[2], GridColumn(target));
@@ -414,13 +433,6 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
                             static_cast<uint32_t>(CellEdge(g_viewportState[0], g_viewportState[2], GridColumn(target) + 1) - cl + 0.5f),
                             static_cast<uint32_t>(ch + 0.5f));
     MKW_GUEST_NEXT(805E9268)(ctx);
-    GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
-                            static_cast<uint32_t>(sh));
-    for (size_t i = 0; i < panes.size(); ++i) {
-        for (uint32_t k = 0; k < 12; ++k) {
-            Memory::Write32(panes[i] + kPaneGlobalMtx + k * 4, saved[i][k]);
-        }
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805E9268, MainLayout_Draw_805e9268, "MainLayout_Draw_805e9268");
 

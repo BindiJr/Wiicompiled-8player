@@ -14,6 +14,7 @@ void ResetPerRaceState() {
     EightViewAudioReset();
     g_spectatorClipValid = false;
     g_clipPool = 0;
+    g_distanceScratch = 0; // detail_culling.part.h: in the race heap
     g_spectatorClip.clear();
     g_spectatorDistance.clear();
     g_slot0Unculled.clear();
@@ -45,4 +46,23 @@ void ResetPerRaceState() {
     ResetExtraCoinStacks();
     // (Not g_archiveKind: it describes what ArchiveMgr loaded, which a menu race keeps across its
     // scene restart; wiping it here made the restarted race build T-posed drivers.)
+}
+
+// Kart::Manager::__ct (screens.part.h), while the race heap takes allocations: g_distanceScratch
+// (detail_culling.part.h, audit A7). Here, after lakitu.part.h, which defines SaveRegisters.
+void AllocateDistanceScratch(CpuContext* ctx) {
+    g_distanceScratch = 0;
+    if (!g_state.active || g_state.screens <= 4) {
+        return;
+    }
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = 16;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+    const uint32_t block = ctx->gpr[3];
+    RestoreRegisters(ctx, regs);
+    if (IsGuestPointer(block)) {
+        g_distanceScratch = block;
+    } else {
+        RT_LOGF("eight-view", "culling: no scratch word for screens 5-8's model distances (old method kept)%c", 10);
+    }
 }
