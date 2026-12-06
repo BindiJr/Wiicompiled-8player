@@ -46,6 +46,8 @@ struct Core {
     DWORD owner = 0;   // thread id placed here, 0 = none
     int rank = 0;      // Windows' scheduling class: higher = a faster (preferred) core
     int cache = 0;     // which last-level cache the core shares
+    ULONG cpuSetIds[8] = {}; // Windows CPU set ids of its logical CPUs (group mode)
+    int cpuSetCount = 0;
 };
 
 struct ThreadInfo {
@@ -53,12 +55,28 @@ struct ThreadInfo {
     ULONG64 cycles = 0;
     double share = 0.0;
     int core = -1; // index into cores, -1 = not placed
+    int domain = -1; // group mode: the cache group it is limited to, -1 = none
     int coldTicks = 0;
     bool seen = false;
 };
 
 bool g_log = false;
-bool g_ranked = true; // MKW_CORE_PLACEMENT=flat: the emptiest core, whatever its speed or cache
+// The emptiest free core is the default. MKW_CORE_PLACEMENT=ranked (or rankedlog) prefers cores by
+// Windows' rank and cache instead; as written that rule can leave the four threads split over a
+// processor's two cache groups, which measured about 3 ms per frame slower at 8 screens on a
+// Ryzen 9 5900X (20 of 24 quiet runs, Dec 6, 2026; docs/8-player/33), so it is opt-in.
+bool g_ranked = false;
+// MKW_CORE_PLACEMENT=group (or grouplog): the busy threads are kept under ONE last-level cache, chosen
+// together after start-up, with Windows CPU sets instead of one fixed core each, so the scheduler
+// still spreads them inside that cache. Opt-in until measured. On a processor with a single
+// last-level cache there is nothing to choose and the default rule runs.
+bool g_group = false;
+int g_groupCache = -1;  // the cache the group is on, -1 = not decided yet
+int g_groupBadTicks = 0;
+constexpr int kGroupSettleTicks = 6; // seconds after start before the first decision
+constexpr int kGroupBadTicks = 3;    // seconds of too little room before the group moves
+using SetThreadCpuSetsFn = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
+SetThreadCpuSetsFn g_setThreadCpuSets = nullptr;
 DWORD_PTR g_processMask = 0;
 std::vector<Core> g_cores;
 std::unordered_map<DWORD, ThreadInfo> g_threads;
@@ -111,6 +129,7 @@ bool BuildCores() {
                 if ((c.mask & bit) == 0) continue;
                 c.rank = (std::max)(c.rank, static_cast<int>(e->CpuSet.SchedulingClass));
                 c.cache = e->CpuSet.LastLevelCacheIndex;
+                if (c.cpuSetCount < 8) c.cpuSetIds[c.cpuSetCount++] = e->CpuSet.Id;
             }
         }
     }
@@ -151,6 +170,111 @@ void RescanThreads() {
         if (it->second.core >= 0) g_cores[it->second.core].owner = 0;
         ::CloseHandle(it->second.handle);
         it = g_threads.erase(it);
+    }
+}
+
+// ---- group mode ----
+
+int DistinctCaches() {
+    std::vector<int> seen;
+    for (const Core& c : g_cores) {
+        if (std::find(seen.begin(), seen.end(), c.cache) == seen.end()) seen.push_back(c.cache);
+    }
+    return static_cast<int>(seen.size());
+}
+
+// How many physical cores of a cache other work leaves free. `ownCores` is what the group itself
+// uses there (0 for a cache it is not on).
+double FreeCoresIn(int cache, double ownCores) {
+    double cores = 0.0, occupied = 0.0;
+    for (const Core& c : g_cores) {
+        if (c.cache != cache) continue;
+        cores += 1.0;
+        occupied += (std::min)(1.0, c.busy);
+    }
+    return cores - (std::max)(0.0, occupied - ownCores);
+}
+
+int RankSumOf(int cache) {
+    int sum = 0;
+    for (const Core& c : g_cores) {
+        if (c.cache == cache) sum += c.rank;
+    }
+    return sum;
+}
+
+bool LimitThreadToCache(ThreadInfo& t, int cache) {
+    ULONG ids[64];
+    ULONG count = 0;
+    for (const Core& c : g_cores) {
+        if (c.cache != cache) continue;
+        for (int i = 0; i < c.cpuSetCount && count < 64; ++i) ids[count++] = c.cpuSetIds[i];
+    }
+    if (count == 0 || g_setThreadCpuSets == nullptr || !g_setThreadCpuSets(t.handle, ids, count)) return false;
+    t.domain = cache;
+    return true;
+}
+
+void UnlimitThread(DWORD id, ThreadInfo& t) {
+    if (t.domain < 0) return;
+    g_setThreadCpuSets(t.handle, nullptr, 0);
+    t.domain = -1;
+    if (g_log) RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu released\n", id);
+}
+
+// One tick of group mode. `hot` is sorted, at most kMaxHot long.
+void GroupTick(int tick, const std::vector<std::pair<double, DWORD>>& hot) {
+    for (auto& [id, t] : g_threads) {
+        if (t.domain < 0) continue;
+        const DWORD tid = id;
+        const bool inTop = std::any_of(hot.begin(), hot.end(), [tid](const auto& h) { return h.second == tid; });
+        t.coldTicks = (t.share < kColdShare) ? t.coldTicks + 1 : 0;
+        if (t.coldTicks >= kColdTicks || (!inTop && hot.size() == static_cast<size_t>(kMaxHot))) UnlimitThread(id, t);
+    }
+    if (tick < kGroupSettleTicks || hot.empty()) return;
+    std::vector<int> caches;
+    for (const Core& c : g_cores) {
+        if (std::find(caches.begin(), caches.end(), c.cache) == caches.end()) caches.push_back(c.cache);
+    }
+    double own = 0.0; // cores' worth of work the group does on its cache
+    for (const auto& [share, id] : hot) {
+        if (g_threads[id].domain == g_groupCache && g_groupCache >= 0) own += (std::min)(1.0, share);
+    }
+    int want = g_groupCache;
+    if (g_groupCache < 0) {
+        // First decision: the cache with the faster cores. Where our own threads happen to run right
+        // now cannot be told apart from other work, so room is judged from the next tick on.
+        for (int cache : caches) {
+            if (want < 0 || RankSumOf(cache) > RankSumOf(want)) want = cache;
+        }
+    } else {
+        const double room = FreeCoresIn(g_groupCache, own);
+        g_groupBadTicks = room < static_cast<double>(hot.size()) + 0.5 ? g_groupBadTicks + 1 : 0;
+        if (g_groupBadTicks >= kGroupBadTicks) {
+            for (int cache : caches) {
+                if (cache != g_groupCache && FreeCoresIn(cache, 0.0) >= room + 1.0 &&
+                    (want == g_groupCache || FreeCoresIn(cache, 0.0) > FreeCoresIn(want, 0.0))) {
+                    want = cache;
+                }
+            }
+            g_groupBadTicks = 0;
+        }
+    }
+    if (want != g_groupCache) {
+        RT_LOGF(RT_TAG_RUNTIME, "core placement: group %s cache %d (rank sum %d, %.1f cores free there)\n",
+                g_groupCache < 0 ? "starts on" : "moves to", want, RankSumOf(want), FreeCoresIn(want, 0.0));
+        g_groupCache = want;
+    }
+    for (const auto& [share, id] : hot) {
+        ThreadInfo& t = g_threads[id];
+        if (t.domain == g_groupCache) continue;
+        if (LimitThreadToCache(t, g_groupCache)) {
+            t.coldTicks = 0;
+            if (g_log) {
+                RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu (%.0f%%) to cache %d\n", id, share * 100.0,
+                        g_groupCache);
+            }
+        }
     }
 }
 
@@ -250,8 +374,11 @@ void Watch() {
                     ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof(name) - 1, nullptr, nullptr);
                     ::LocalFree(wide);
                 }
+                const ThreadInfo& listed = g_threads[all[i].second];
+                char where[32] = "";
+                if (listed.domain >= 0) std::snprintf(where, sizeof(where), " (cache %d)", listed.domain);
                 RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu '%s' %.0f%% of a CPU%s\n", all[i].second, name,
-                        all[i].first * 100.0, g_threads[all[i].second].core >= 0 ? " (placed)" : "");
+                        all[i].first * 100.0, listed.domain >= 0 ? where : listed.core >= 0 ? " (placed)" : "");
             }
         }
         if (settle) {
@@ -260,6 +387,10 @@ void Watch() {
         }
         std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         if (hot.size() > static_cast<size_t>(kMaxHot)) hot.resize(kMaxHot);
+        if (g_group) {
+            GroupTick(tick, hot);
+            continue;
+        }
         // Give masks back: threads that went quiet, and placed threads pushed out of the top set.
         for (auto& [id, t] : g_threads) {
             if (t.core < 0) continue;
@@ -300,15 +431,25 @@ void Watch() {
 void StartCorePlacement() {
     const char* s = std::getenv("MKW_CORE_PLACEMENT");
     if (s != nullptr && std::strcmp(s, "0") == 0) return;
-    g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0);
-    g_ranked = !(s != nullptr && (std::strcmp(s, "flat") == 0 || std::strcmp(s, "flatlog") == 0));
+    g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0 ||
+                             std::strcmp(s, "rankedlog") == 0 || std::strcmp(s, "grouplog") == 0);
+    g_group = s != nullptr && (std::strcmp(s, "group") == 0 || std::strcmp(s, "grouplog") == 0);
+    g_ranked = s != nullptr && (std::strcmp(s, "ranked") == 0 || std::strcmp(s, "rankedlog") == 0);
     if (!BuildCores()) {
         RT_LOGF(RT_TAG_RUNTIME, "core placement: off (needs %d or more hyper-threaded cores in one group)\n",
                 kMaxHot + 1);
         return;
     }
+    if (g_group) {
+        g_setThreadCpuSets = reinterpret_cast<SetThreadCpuSetsFn>(reinterpret_cast<void*>(
+            ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "SetThreadSelectedCpuSets")));
+        if (g_setThreadCpuSets == nullptr || DistinctCaches() < 2) {
+            g_group = false; // nothing to choose between: the default rule
+        }
+    }
     RT_LOGF(RT_TAG_RUNTIME, "core placement: on, %zu cores%s\n", g_cores.size(),
-            g_ranked ? "" : " (flat: emptiest core first)");
+            g_group ? " (group: all busy threads under one cache)"
+                    : g_ranked ? " (ranked: fastest free core under one cache first)" : "");
     if (g_log) {
         for (const Core& c : g_cores) {
             RT_LOGF(RT_TAG_RUNTIME, "core placement: core mask 0x%llx rank %d cache %d\n",
