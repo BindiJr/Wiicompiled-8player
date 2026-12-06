@@ -12,6 +12,7 @@
 // name_scale, model_gap (a model picture's middle above its name, at the game's own size), name_half.
 
 #include "eight_view_layout.h"
+#include "eight_view_counts.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
@@ -117,7 +118,7 @@ const EightViewLayoutTuning& EightViewLayoutTuningNow() {
 // Player p's (0-based) row of `players`, in the column whose 4-player x is `columnX` (player p's own
 // side: left for even p). False when p isn't playing.
 bool EightViewColumnRow(uint32_t players, uint32_t p, float leftX, float rightX, EightViewRow& out) {
-    if (p >= players || players > 8) {
+    if (p >= players || players > kMaxLocals) {
         return false;
     }
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();

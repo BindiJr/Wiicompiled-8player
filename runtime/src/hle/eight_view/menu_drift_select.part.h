@@ -30,8 +30,8 @@ struct DriftScreen {
     bool building = false, grown = false;
     uint32_t groupCount = 0;
     uint32_t strings = 0;
-    std::array<DriftPlayer, 4> player{};
-    std::array<Place, 4> baseBox{};
+    std::array<DriftPlayer, kExtraLocals> player{};
+    std::array<Place, kNativeLocals> baseBox{};
     HeldNext next; // the page's way on (LoadNextPageById or ChangeSectionById), held while 5-8 pick
 };
 
@@ -123,7 +123,7 @@ void BuildDriftControls(CpuContext* ctx, uint32_t page) {
             ctx->gpr[8] = 0;
             ctx->gpr[9] = 0;
             MKW_GUEST_FUNC(805BD518)(ctx); // PushButton::Load
-            Memory::Write32(button + 576, 4 * 2 + i * 2 + sub); // (its index, past players 1-4's)
+            Memory::Write32(button + 576, kNativeLocals * 2 + i * 2 + sub); // (its index, past players 1-4's)
             dp.button[sub] = button;
         }
         {
@@ -145,12 +145,12 @@ void BuildDriftControls(CpuContext* ctx, uint32_t page) {
     }
     *ctx = saved;
     const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
-    for (uint32_t p = 0; p < 4 && IsGuestPointer(boxes); ++p) {
+    for (uint32_t p = 0; p < kNativeLocals && IsGuestPointer(boxes); ++p) {
         g_drift.baseBox[p] = ReadPlace(boxes + p * kKartBoxSize);
         RT_LOGF("eight-view", "menu: drift box %u at %.1f,%.1f x%.2f%c", p + 1, g_drift.baseBox[p].x, g_drift.baseBox[p].y,
                 g_drift.baseBox[p].sx, 10);
     }
-    RT_LOGF("eight-view", "menu: drift boxes for players 5-%u%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: drift boxes for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
 bool AllDriftsPicked() {
@@ -167,27 +167,27 @@ bool AllDriftsPicked() {
 void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
     (void)ctx;
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    const uint32_t players = 4 + ExtraPlayers();
+    const uint32_t players = kNativeLocals + ExtraPlayers();
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f;
     const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
     const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
     const uint32_t models = Memory::Read32(page + kDriftPageModels);
-    for (uint32_t p = 0; p < players && p < 8; ++p) {
-        const Place& base = g_drift.baseBox[p & 3u];
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+        const Place& base = g_drift.baseBox[p % kNativeLocals];
         if (!base.set) {
             continue;
         }
         // Two columns, each player's box and picture together as in the game's own cells.
         const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * t.kartColumnStep;
         const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
-        const uint32_t box = p < 4 ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - 4].box;
+        const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             SetPos(box, nx, ny, k * base.sx, k * base.sy);
             PlaceChildren(box);
         }
-        const uint32_t model = p < 4 ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - 4].model;
+        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
         if (IsGuestPointer(model)) {
             SetPos(model, nx - k * base.x, ny - k * base.y, k, k);
         }
@@ -218,7 +218,7 @@ void ShowDriftHover(CpuContext* ctx, uint32_t i) {
             // As PushButton::Update colours a hovered button for players 1-4: the frame (+584) in the
             // player's two colours, the inside (+588) in their single colour (see-through).
             int16_t a[4], b[4];
-            EightViewSlotColours(4 + i, a, b);
+            EightViewSlotColours(kNativeLocals + i, a, b);
             const int16_t single[4] = {a[0], a[1], a[2], static_cast<int16_t>(Memory::Read16(MKW_GADDR(80895CC0) + 24 + 16 + 6))};
             SetPaneColours(ctx, Memory::Read32(button + kButtonFramePane), a, b);
             SetPaneColours(ctx, Memory::Read32(button + 588), single, single);
@@ -289,7 +289,7 @@ bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind) {
         return false;
     }
     HoldNext(g_drift.next, ctx, kind == 0 ? HeldKind::kById : HeldKind::kSection);
-    RT_LOGF("eight-view", "menu: players 1-4 have picked their drift; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
+    RT_LOGF("eight-view", "menu: players 1-4 have picked their drift; waiting for players 5-%u%c", kNativeLocals + ExtraPlayers(), 10);
     return true;
 }
 

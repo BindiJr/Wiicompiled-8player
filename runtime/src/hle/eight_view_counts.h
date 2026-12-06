@@ -9,6 +9,7 @@
 // the 4 PADRead statuses, ClipInfo's 4 distances; those have their own names in mkw/guest_types.h),
 // bytes per word, vectors of 4 floats, and so on.
 
+#include <array>
 #include <cstdint>
 
 // The game's own local players and screens (players 1-4, screens 0-3).
@@ -19,3 +20,17 @@ inline constexpr uint32_t kMaxLocals = 8;
 inline constexpr uint32_t kExtraLocals = kMaxLocals - kNativeLocals;
 // The screens 8-view can show (screens 0-7).
 inline constexpr uint32_t kMaxScreens = 8;
+// Screens 4-7: the screens past the game's own 4 (index = screen - kNativeLocals). Not the same as
+// kExtraLocals: a screen past the 4th can show a spectated CPU, not only player 5-8.
+inline constexpr uint32_t kExtraScreens = kMaxScreens - kNativeLocals;
+
+// An array with every entry set to value: for per-player arrays that start at -1, where a {-1, -1, -1, -1}
+// initializer would leave the entries past the 4th at 0 once the array grows.
+template <typename T, uint32_t N>
+constexpr std::array<T, N> FilledArray(T value) {
+    std::array<T, N> a{};
+    for (auto& x : a) {
+        x = value;
+    }
+    return a;
+}

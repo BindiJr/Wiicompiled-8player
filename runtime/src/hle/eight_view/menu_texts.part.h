@@ -50,8 +50,9 @@ uint32_t CustomMessage(uint32_t styleMessage, const char* text) {
 }
 
 const char* Ordinal(uint32_t player) {
-    static const char* const kNames[8] = {"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"};
-    return player >= 1 && player <= 8 ? kNames[player - 1] : "next";
+    static const char* const kNames[] = {"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"};
+    static_assert(std::size(kNames) == kMaxLocals, "one ordinal name per player");
+    return player >= 1 && player <= kMaxLocals ? kNames[player - 1] : "next";
 }
 } // namespace
 
@@ -96,8 +97,8 @@ extern "C" void Page_InitControlGroup_8060245c(CpuContext* ctx) {
         MKW_GUEST_NEXT(8060245C)(ctx);
         return;
     }
-    if (g_buildingConnect && ctx->gpr[4] == 4) {
-        ctx->gpr[4] = 4 + ExtraPlayers();
+    if (g_buildingConnect && ctx->gpr[4] == kNativeLocals) {
+        ctx->gpr[4] = kNativeLocals + ExtraPlayers();
     }
     MKW_GUEST_NEXT(8060245C)(ctx);
 }
@@ -125,7 +126,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     g_connect = {};
     // Test boot with MKW_TEST_MENU_PLAYERS=2..4: a plain 2-4 player game (none of the 5-8 code runs),
     // to check those still behave as the game's own.
-    if (const char* n = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS"); extras == 0 && n != nullptr && std::atoi(n) >= 2 && std::atoi(n) <= 4) {
+    if (const char* n = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS"); extras == 0 && n != nullptr && std::atoi(n) >= 2 && std::atoi(n) <= kNativeLocals) {
         const mkw::SectionParams params = mkw::SectionMgr::Get().Params();
         if (params.Valid()) {
             params.MenuPlayerCount().Set(static_cast<uint32_t>(std::atoi(n)));
@@ -135,7 +136,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         // Test boot straight into the section (MKW_BOOT_SECTION): the main menu's 4P count.
         const mkw::SectionMgr sectionMgr = mkw::SectionMgr::Get();
         if (sectionMgr.Params().Valid()) {
-            sectionMgr.Params().MenuPlayerCount().Set(4);
+            sectionMgr.Params().MenuPlayerCount().Set(kNativeLocals);
         }
         // ... and fresh from the title screen, every pad cleared (so the press-A page opens).
         if (sectionMgr.Valid()) {
@@ -153,16 +154,16 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         // A 2-4 player game: no boxes to add, but any controller can join, not just the first four
         // (PressOrderJoin moves one off ports 1-4 onto a free port when it presses A).
         const uint32_t count = Memory::Read32(page + 1636);
-        if (count >= 2 && count <= 4) {
+        if (count >= 2 && count <= kNativeLocals) {
             g_connect.page = page;
             g_connect.portPlayers = count;
         }
         return;
     }
-    g_connect.portPlayers = 4;
+    g_connect.portPlayers = kNativeLocals;
     g_connect.joined = g_extrasRegistered; // still registered from before, as players 1-4 are
-    if (!g_connect.loadSeen || Memory::Read32(page + 1636) != 4) {
-        RT_LOGF("eight-view", "menu: connect screen for %u players not built (count %u)%c", 4 + extras,
+    if (!g_connect.loadSeen || Memory::Read32(page + 1636) != kNativeLocals) {
+        RT_LOGF("eight-view", "menu: connect screen for %u players not built (count %u)%c", kNativeLocals + extras,
                 Memory::Read32(page + 1636), 10);
         return;
     }
@@ -179,7 +180,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         ctx->gpr[3] = box;
         MKW_GUEST_FUNC(806012BC)(ctx); // PadControl::__ct
         ctx->gpr[3] = page;
-        ctx->gpr[4] = 4 + i;
+        ctx->gpr[4] = kNativeLocals + i;
         ctx->gpr[5] = box;
         ctx->gpr[6] = 0;
         MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
@@ -204,7 +205,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     *ctx = saved;
     g_connect.page = page;
     PlaceGrid(page);
-    RT_LOGF("eight-view", "menu: connect screen with %u boxes%c", 4 + g_connect.extras, 10);
+    RT_LOGF("eight-view", "menu: connect screen with %u boxes%c", kNativeLocals + g_connect.extras, 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80602FE8, RegisteredPads_OnInit_80602fe8, "RegisteredPads_OnInit_80602fe8");
 
@@ -227,14 +228,14 @@ uint32_t JoinedPorts(uint32_t& slotsFilled) {
     if (!mgr.Valid()) {
         return 0;
     }
-    for (uint32_t slot = 0; slot < 4; ++slot) {
+    for (uint32_t slot = 0; slot < kNativeLocals; ++slot) {
         const uint32_t id = mgr.PadSlotId(slot).Get();
         if (id == 0) {
             continue;
         }
         ++slotsFilled;
         const uint32_t channel = ((id >> 8) & 0xFu) - 1u;
-        if (channel < 4) {
+        if (channel < kNativeLocals) {
             ports |= 1u << channel;
         }
     }
@@ -257,8 +258,11 @@ uint32_t g_titleIgnore = 0;  // pad reads to leave alone as the title comes up (
 bool g_titleTaken = false;   // player 1 has pressed on this title screen: no more trades till it's left
 
 // Whether the controller on port p (0-7) is a joined player (joined: ports 1-4 in SectionPad).
+// Callers pass every pad port (up to PAD_MAX_CONTROLLERS); ports past kMaxLocals would index past the
+// extra-player tables below.
+static_assert(PAD_MAX_CONTROLLERS <= kMaxLocals, "PortIsPlayer indexes per-player tables by pad port");
 bool PortIsPlayer(uint32_t p, uint32_t joined) {
-    return p < 4 ? (joined & (1u << p)) != 0 : g_extrasRegistered[p - 4] || g_connect.claimed[p - 4];
+    return p < kNativeLocals ? (joined & (1u << p)) != 0 : g_extrasRegistered[p - kNativeLocals] || g_connect.claimed[p - kNativeLocals];
 }
 
 void TradeInRead(PADStatus* statuses, std::array<bool, PAD_MAX_CONTROLLERS>& a, uint32_t p, uint32_t to) {
@@ -328,7 +332,7 @@ void EightViewRouteRead(PADStatus* statuses) {
         --g_connect.routeReads;
     }
     const uint32_t target = filled;
-    if (joining && filled < g_connect.portPlayers && target < 4 && (joined & (1u << target)) == 0 &&
+    if (joining && filled < g_connect.portPlayers && target < kNativeLocals && (joined & (1u << target)) == 0 &&
         g_connect.portHeld[target] == 0 && !a[target]) {
         for (uint32_t p = 0; p < PAD_MAX_CONTROLLERS; ++p) {
             if (p == target || !pressed[p] || PortIsPlayer(p, joined)) {
@@ -348,7 +352,7 @@ namespace {
 void PressOrderJoin() {
     uint32_t filled = 0;
     const uint32_t joinedPorts = JoinedPorts(filled);
-    for (uint32_t p = 0; p < 4; ++p) {
+    for (uint32_t p = 0; p < kNativeLocals; ++p) {
         if ((joinedPorts & (1u << p)) != 0) {
             g_connect.portHeld[p] = 0;
         } else if (g_connect.portHeld[p] > 0) {
@@ -362,7 +366,7 @@ void PressOrderJoin() {
         if (s_wait > 0) {
             --s_wait;
         } else if (filled < g_connect.portPlayers) {
-            for (uint32_t p = 1; p < 4; ++p) {
+            for (uint32_t p = 1; p < kNativeLocals; ++p) {
                 if ((joinedPorts & (1u << p)) == 0) {
                     PAD_HLE_SoloPress(p, PAD_BUTTON_A, 6);
                     s_wait = 40;
@@ -388,7 +392,7 @@ void PressOrderJoin() {
             continue;
         }
         int32_t port = -1;
-        for (uint32_t p = 0; p < 4; ++p) {
+        for (uint32_t p = 0; p < kNativeLocals; ++p) {
             if (PortPadIndex(p) == static_cast<int32_t>(c)) {
                 port = static_cast<int32_t>(p);
             }
@@ -408,7 +412,7 @@ void PressOrderJoin() {
             // joining player's own port N, a swap (never one another controller was just moved to and is
             // still being taken by the game: portHeld).
             int32_t free = -1;
-            if (filled < 4 && (joinedPorts & (1u << filled)) == 0 && g_connect.portHeld[filled] == 0) {
+            if (filled < kNativeLocals && (joinedPorts & (1u << filled)) == 0 && g_connect.portHeld[filled] == 0) {
                 free = static_cast<int32_t>(filled);
             }
             if (free >= 0) {
@@ -446,20 +450,20 @@ namespace {
 // Logs the game's players 1-4 and their ports when they change: the rules want player N on port N
 // (checked by Launcher/Test-ControllerRules.ps1; "OFF RULE" marks a player on another port).
 void LogPlayerPorts() {
-    static std::array<uint32_t, 4> s_ids{};
+    static std::array<uint32_t, kNativeLocals> s_ids{};
     const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
     if (!mgr.Valid()) {
         return;
     }
-    std::array<uint32_t, 4> ids{};
-    for (uint32_t slot = 0; slot < 4; ++slot) {
+    std::array<uint32_t, kNativeLocals> ids{};
+    for (uint32_t slot = 0; slot < kNativeLocals; ++slot) {
         ids[slot] = mgr.PadSlotId(slot).Get();
     }
     if (ids == s_ids) {
         return;
     }
     s_ids = ids;
-    for (uint32_t slot = 0; slot < 4; ++slot) {
+    for (uint32_t slot = 0; slot < kNativeLocals; ++slot) {
         if (ids[slot] == 0) {
             continue;
         }
@@ -500,7 +504,7 @@ void SpareWithoutNumberTakesOver() {
                 continue; // (numbered spares: EightViewRouteRead)
             }
             PADSetPortForIndex(c, j);
-            if (j < 4) {
+            if (j < kNativeLocals) {
                 PAD_HLE_MaskAButton(j, 5);
             }
             RT_LOGF("eight-view", "pads: controller %u (no number) pressed A; it takes over player %u%c", c + 1, j + 1, 10);
@@ -542,10 +546,10 @@ void EightViewMenuTitlePress() {
             continue;
         }
         bool onPort = false;
-        for (uint32_t p = 0; p < 4; ++p) {
+        for (uint32_t p = 0; p < kNativeLocals; ++p) {
             onPort |= PortPadIndex(p) == static_cast<int32_t>(c);
         }
-        for (uint32_t p = 4; p < PAD_MAX_CONTROLLERS; ++p) {
+        for (uint32_t p = kNativeLocals; p < PAD_MAX_CONTROLLERS; ++p) {
             onPort |= PortPadIndex(p) == static_cast<int32_t>(c);
         }
         if (onPort) {
@@ -638,7 +642,7 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
             ctx->gpr[5] = 0xFFFFFFFFu;
             MKW_GUEST_FUNC(80602CF8)(ctx); // Page::PlaySound
             if (ctx->gpr[3] == 1) {
-                JoinSoundNote(ctx, 4 + i);
+                JoinSoundNote(ctx, kNativeLocals + i);
             }
             RT_LOGF("eight-view", "menu: player %u joined (pad %u)%c", 5 + i, 5 + i, 10);
         }
@@ -749,7 +753,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806039A4, RegisterPad_OnInit_806039a4, "RegisterPad
 // For eight_view_picks.cpp's menu reconnect screen: whether player 5+i has joined (and so is waited
 // for when their pad goes away).
 bool EightViewMenuExtraJoined(uint32_t i) {
-    return i < 4 && g_extrasRegistered[i];
+    return i < kExtraLocals && g_extrasRegistered[i];
 }
 
 // Coming back to the connect screen (from the player-count page) with players 1-4's controllers still
@@ -819,7 +823,7 @@ extern "C" void Page_AddPageLayer_806025b0(CpuContext* ctx) {
     if (g_registeredPadsActivating && ctx->gpr[4] == mkw::page::kConfirmPads && ExtrasMissing()) {
         ctx->gpr[4] = kRegisterPadPage;
         RT_LOGF("eight-view", "menu: a player 5-%u hasn't joined; the join screen instead of Continue/Revise%c",
-                4 + g_connect.extras, 10);
+                kNativeLocals + g_connect.extras, 10);
     }
     MKW_GUEST_NEXT(806025B0)(ctx);
 }
@@ -846,7 +850,7 @@ extern "C" void ConfirmPads_OnOkButtonClick_80605260(CpuContext* ctx) {
         all &= g_connect.joined[i];
     }
     if (!all && IsGuestPointer(g_connect.page)) {
-        RT_LOGF("eight-view", "menu: OK waits for players 5-%u to press A%c", 4 + g_connect.extras, 10);
+        RT_LOGF("eight-view", "menu: OK waits for players 5-%u to press A%c", kNativeLocals + g_connect.extras, 10);
         return;
     }
     MKW_GUEST_NEXT(80605260)(ctx);
@@ -910,7 +914,7 @@ extern "C" void RegisterPad_AfterControlUpdate_80603ba4(CpuContext* ctx) {
         static bool s_logged = false;
         if (!s_logged) {
             s_logged = true;
-            RT_LOGF("eight-view", "menu: players 1-4 are in; waiting for players 5-%u%c", 4 + g_connect.extras, 10);
+            RT_LOGF("eight-view", "menu: players 1-4 are in; waiting for players 5-%u%c", kNativeLocals + g_connect.extras, 10);
         }
     }
 }

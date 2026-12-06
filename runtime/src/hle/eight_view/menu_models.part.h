@@ -46,13 +46,14 @@ struct ModelBank {
     bool karts = false;
     std::array<uint8_t, kKartRecordBytes> kart{};
     std::array<uint8_t, kKartLoaderBytes> loader{};
-    std::array<uint32_t, 4> kartHeap{};
+    std::array<uint32_t, kExtraLocals> kartHeap{};
     uint32_t kartBuffer = 0;
-    std::array<int32_t, 4> kartCharacter{-1, -1, -1, -1}; // in holder 4+i
-    std::array<uint32_t, 4> kartType{};
+    std::array<int32_t, kExtraLocals> kartCharacter = FilledArray<int32_t, kExtraLocals>(-1); // in holder 4+i
+    std::array<uint32_t, kExtraLocals> kartType{};
     bool loadingKarts = false; // bank 1's MenuKartModelMgr::Update: kart holder p is 4+p
     bool picksPut = false;     // players 5-8's earlier picks put in this bank (PutEarlierPicks)
 };
+static_assert(kExtraLocals <= kNativeLocals, "players 5-8's bank copies the game's 4 model slots; more extra players need a redesign");
 ModelBank g_bank;
 bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character); // Part 3: player 5+i's kart archive
 
@@ -162,7 +163,7 @@ void InitExtraKarts(CpuContext* ctx, uint32_t mgr, uint32_t extras) {
     };
     g_bank.kartBuffer = create(kKartBufferHeapSize);
     bool ok = g_bank.kartBuffer != 0;
-    for (uint32_t i = 0; ok && i < extras && i < 4; ++i) {
+    for (uint32_t i = 0; ok && i < extras && i < kExtraLocals; ++i) {
         g_bank.kartHeap[i] = create(kKartHeapSize);
         ok = g_bank.kartHeap[i] != 0;
     }
@@ -186,7 +187,7 @@ void InitExtraKarts(CpuContext* ctx, uint32_t mgr, uint32_t extras) {
     for (uint32_t k = 0; k < kKartLoaderBytes; ++k) {
         g_bank.loader[k] = Memory::Read8(archives + kKartLoaders + k); // (+0, the vtable, kept)
     }
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < kNativeLocals; ++i) {
         uint8_t* l = g_bank.loader.data() + i * 24;
         PutBE32(l + 4, g_bank.kartHeap[i]);
         PutBE32(l + 8, g_bank.kartHeap[i] != 0 ? g_bank.kartBuffer : 0);
@@ -195,7 +196,7 @@ void InitExtraKarts(CpuContext* ctx, uint32_t mgr, uint32_t extras) {
         PutBE32(l + 20, 0);
     }
     g_bank.karts = true;
-    RT_LOGF("eight-view", "menu: kart heaps for players 5-%u%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: kart heaps for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
 // Bank 1's MenuKartModelMgr::Update, after the game's (MenuModelMgr::Update): Load builds a record's 12
@@ -237,8 +238,8 @@ void FreeExtraKarts(CpuContext* ctx) {
     }
     const uint32_t archives = Memory::Read32(kArchiveMgrPtr);
     const CpuContext saved = *ctx;
-    for (uint32_t i = 0; i < 4 && IsGuestPointer(archives); ++i) {
-        const uint32_t holder = archives + kKartHolders + kKartHolderSize * (4 + i);
+    for (uint32_t i = 0; i < kExtraLocals && IsGuestPointer(archives); ++i) {
+        const uint32_t holder = archives + kKartHolders + kKartHolderSize * (kNativeLocals + i);
         ctx->gpr[3] = holder;
         MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives
         const bool has = (ctx->gpr[3] & 0xFF) != 0;
@@ -261,12 +262,12 @@ void FreeExtraKarts(CpuContext* ctx) {
 // MenuDriverModel::SetPlayerCharacter, what RequestDriverModel ends in) and the kart archive.
 void PutEarlierPicks(CpuContext* ctx) {
     g_bank.picksPut = true;
-    std::array<uint32_t, 4> characters{};
+    std::array<uint32_t, kExtraLocals> characters{};
     if (!EightViewPicksForRace(&characters, nullptr)) {
         return; // (none picked yet: the character select fills the slots)
     }
     const uint32_t drivers = DriverModels();
-    for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
+    for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
         const uint32_t character = characters[i];
         if (character >= kFirstMiiCharacter || !IsGuestPointer(drivers)) {
             continue;
@@ -313,7 +314,7 @@ void EightViewMenuModelsB(bool on) {
             // Players 5-8's characters in their renderer blocks (+0 of each), whenever the blocks were
             // first copied (from players 1-4's, if the renderer page came later than their picks): later
             // pages' pictures (NoteModelControl) ask the block which character to show.
-            for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
+            for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
                 if (g_names.modelCharacter[i] >= 0) {
                     Memory::Write32(g_bank.inRenderer + kRendererBlocks + i * 12, static_cast<uint32_t>(g_names.modelCharacter[i]));
                 }
@@ -347,7 +348,7 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     g_bank = {};
     const uint32_t extras = ExtraPlayers();
     if (extras == 0 || !InFiveToEightMenus() || mgr != Memory::Read32(kMenuModelMgrPtr) ||
-        Memory::Read8(mgr + 33) != 4) {
+        Memory::Read8(mgr + 33) != kNativeLocals) {
         return;
     }
     const uint32_t drivers = Memory::Read32(mgr + 20);
@@ -357,7 +358,7 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     }
     const CpuContext saved = *ctx;
     ctx->gpr[1] = ((ctx->gpr[1] - 0x100u) & ~0xFu) - 0x100u;
-    ctx->gpr[3] = 8 * 4;
+    ctx->gpr[3] = kMaxLocals * 4;
     MKW_GUEST_FUNC(80229DF0)(ctx); // new[]
     const uint32_t textures = ctx->gpr[3];
     bool ok = IsGuestPointer(textures);
@@ -375,7 +376,7 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
         ctx->gpr[6] = 5;
         ctx->gpr[7] = 0;
         MKW_GUEST_FUNC(80563CE4)(ctx); // TextureHolder::__ct
-        Memory::Write32(textures + (4 + i) * 4, holder);
+        Memory::Write32(textures + (kNativeLocals + i) * 4, holder);
     }
     *ctx = saved;
     if (!ok) {
@@ -388,7 +389,7 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     for (uint32_t k = 0; k < kBankBytes; ++k) {
         g_bank.driver[k] = Memory::Read8(drivers + kDriverSlots + k);
     }
-    RT_LOGF("eight-view", "menu: models for players 5-%u in a second bank of model slots%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: models for players 5-%u in a second bank of model slots%c", kNativeLocals + extras, 10);
     InitExtraKarts(ctx, mgr, extras);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8059E250, MenuModelMgr_Init_8059e250, "MenuModelMgr_Init_8059e250");
@@ -408,7 +409,7 @@ extern "C" void MenuModelMgr_Update_8059e4a8(CpuContext* ctx) {
     const uint32_t drivers = DriverModels();
     const CpuContext saved = *ctx;
     SwapDriverSlots();
-    for (uint32_t s = 0; s < ExtraPlayers() && s < 4; ++s) {
+    for (uint32_t s = 0; s < ExtraPlayers() && s < kExtraLocals; ++s) {
         const uint32_t slot = drivers + kDriverSlots + s * 12;
         const uint32_t character = Memory::Read32(slot);
         const uint32_t model = Memory::Read32(slot + 8);
@@ -447,7 +448,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059E4A8, MenuModelMgr_Update_8059e4a8, "MenuModelM
 extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
     const uint32_t index = ctx->gpr[4];
-    if (index >= 8 || mgr != g_bank.mgr || g_bank.in || !BankReady() || Memory::Read8(mgr + 32) == 0) {
+    if (index >= kMaxLocals || mgr != g_bank.mgr || g_bank.in || !BankReady() || Memory::Read8(mgr + 32) == 0) {
         MKW_GUEST_NEXT(8059E4FC)(ctx);
         return;
     }
@@ -458,7 +459,7 @@ extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
         MKW_GUEST_FUNC(808331C4)(ctx); // MenuKartModelMgr::Draw (0xFF: none)
     };
     const CpuContext saved = *ctx;
-    if (index < 4) {
+    if (index < kNativeLocals) {
         if (g_bank.karts && IsGuestPointer(karts)) {
             SwapKartRecords();
             drawKarts(0xFF);
@@ -470,7 +471,7 @@ extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
     }
     const uint32_t drivers = DriverModels();
     SwapDriverSlots();
-    const uint32_t s = index - 4;
+    const uint32_t s = index - kNativeLocals;
     if (IsGuestPointer(Memory::Read32(drivers + kDriverSlots + s * 12 + 8))) {
         ctx->gpr[3] = drivers;
         ctx->gpr[4] = s;
@@ -498,7 +499,7 @@ extern "C" void RendererMenu_DrawModels_8059ed68(CpuContext* ctx) {
     const uint32_t mgr = g_bank.mgr;
     const uint8_t count = Memory::Read8(mgr + 33);
     Memory::Write32(mgr + 36, g_bank.textures);
-    Memory::Write8(mgr + 33, static_cast<uint8_t>(4 + std::min<uint32_t>(ExtraPlayers(), 4)));
+    Memory::Write8(mgr + 33, static_cast<uint8_t>(kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals)));
     MKW_GUEST_NEXT(8059ED68)(ctx);
     Memory::Write8(mgr + 33, count);
     Memory::Write32(mgr + 36, g_bank.gameTextures);

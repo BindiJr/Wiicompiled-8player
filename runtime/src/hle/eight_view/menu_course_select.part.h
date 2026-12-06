@@ -18,15 +18,15 @@ struct CoursePage {
     uint32_t page = 0;
     bool building = false, grown = false;
     uint32_t groupCount = 0;
-    std::array<uint32_t, 4> model{};
-    std::array<uint32_t, 8> pane{}; // each picture's model_null pane
+    std::array<uint32_t, kExtraLocals> model{};
+    std::array<uint32_t, kMaxLocals> pane{}; // each picture's model_null pane
 };
 // 0 the cup select, 1 the course select; in battle 2 the cup select (Wii / DS stages), 3 the stage select
 // (BattleCupSelect / BattleStageSelect, built alike: they showed players 1-4 only, user Dec 5 2026).
 std::array<CoursePage, 4> g_course;
 
 void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
-    const uint32_t extras = std::min<uint32_t>(ExtraPlayers(), 4);
+    const uint32_t extras = std::min<uint32_t>(ExtraPlayers(), kExtraLocals);
     const CpuContext saved = *ctx;
     ctx->gpr[3] = 16;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new (while the page is built)
@@ -55,7 +55,7 @@ void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
         cp.model[i] = model;
     }
     *ctx = saved;
-    RT_LOGF("eight-view", "menu: page %u has pictures for players 5-%u%c", Memory::Read32(cp.page + 4), 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: page %u has pictures for players 5-%u%c", Memory::Read32(cp.page + 4), kNativeLocals + extras, 10);
 }
 
 // The drift select's rows (LayOutDriftPage: ceil(N/2) rows in the band, scale min(kart_scale, pitch /
@@ -63,7 +63,7 @@ void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
 // place + control scale * model_null's place, so the control goes to (wanted - k * pane place) at scale k.
 void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    const uint32_t players = 4 + std::min<uint32_t>(ExtraPlayers(), 4);
+    const uint32_t players = kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals);
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f; // the game's two rows (pictures at 95 and -60)
@@ -72,7 +72,7 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
     const uint32_t count = Memory::Read32(cp.page + kMenuModelCount);
     for (uint32_t p = 0; p < players; ++p) {
         const uint32_t model =
-            p < 4 ? (IsGuestPointer(models) && p < count ? models + p * kNoteModelSize : 0) : cp.model[p - 4];
+            p < kNativeLocals ? (IsGuestPointer(models) && p < count ? models + p * kNoteModelSize : 0) : cp.model[p - kNativeLocals];
         if (!IsGuestPointer(model)) {
             continue;
         }
@@ -91,7 +91,7 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
             // slot), so the picture is in its place from the first frame. Placing it against (0, 0) put it
             // elsewhere for a frame or two on entering the page (user playtest, Dec 5, 2026: "a little
             // flicker" of the pictures the first time in).
-            const uint32_t slot = p & 3u;
+            const uint32_t slot = p % kNativeLocals;
             paneX = (slot % 2 == 0) ? -240.0f : 240.0f;
             paneY = slot < 2 ? 95.0f : -60.0f;
         }
@@ -127,12 +127,12 @@ bool EightViewMenuGrowCourseGroup(CpuContext* ctx) {
             continue;
         }
         // (Menu::OnInit has the model count by now; the page's OnInit has set +989.)
-        if (Memory::Read8(cp.page + kMenuHasModels) == 0 || Memory::Read32(cp.page + kMenuModelCount) != 4) {
+        if (Memory::Read8(cp.page + kMenuHasModels) == 0 || Memory::Read32(cp.page + kMenuModelCount) != kNativeLocals) {
             return false;
         }
         cp.grown = true;
         cp.groupCount = ctx->gpr[4];
-        ctx->gpr[4] += std::min<uint32_t>(ExtraPlayers(), 4);
+        ctx->gpr[4] += std::min<uint32_t>(ExtraPlayers(), kExtraLocals);
         return true;
     }
     return false;
@@ -231,7 +231,7 @@ extern "C" void NoteModelControl_OnUpdate_805f45f8(CpuContext* ctx) {
     }
     const uint32_t slot = Memory::Read8(control + 372) & 3u;
     const mkw::SectionParams params = mkw::SectionParams::Get();
-    std::array<uint32_t, 4> characters{}, vehicles{};
+    std::array<uint32_t, kExtraLocals> characters{}, vehicles{};
     if (!params.Valid() || !EightViewPicksForRace(&characters, &vehicles)) {
         EightViewMenuModelsB(true);
         MKW_GUEST_NEXT(805F45F8)(ctx);
@@ -275,14 +275,14 @@ extern "C" void NoteModelControl_SetModelPositionOnAnim_805f4e4c(CpuContext* ctx
         }
         const uint32_t models = Memory::Read32(cp.page + kMenuModels);
         const bool mine = std::find(cp.model.begin(), cp.model.end(), control) != cp.model.end() ||
-                          (IsGuestPointer(models) && control >= models && control < models + 4 * kNoteModelSize);
+                          (IsGuestPointer(models) && control >= models && control < models + kNativeLocals * kNoteModelSize);
         if (mine) {
             LayOutCoursePage(ctx, cp);
         }
     }
     if (g_drift.page != 0) {
         const uint32_t models = Memory::Read32(g_drift.page + kDriftPageModels);
-        bool mine = IsGuestPointer(models) && control >= models && control < models + 4 * kNoteModelSize;
+        bool mine = IsGuestPointer(models) && control >= models && control < models + kNativeLocals * kNoteModelSize;
         for (const DriftPlayer& dp : g_drift.player) {
             mine = mine || (dp.model != 0 && dp.model == control);
         }

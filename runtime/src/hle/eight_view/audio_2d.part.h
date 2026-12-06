@@ -18,7 +18,7 @@ namespace {
 constexpr uint32_t kItemWarnings = 0x14;
 constexpr uint32_t kItemWarningSize = 12;
 constexpr uint32_t kItemWarningMgrSize = 68; // what CreateInstance allocates: 4 warnings
-constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + 8 * kItemWarningSize;
+constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + kMaxScreens * kItemWarningSize;
 bool g_growItemWarningMgr = false;
 uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
 
@@ -75,7 +75,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229d
 
 // Audio::ItemWarningMgr::CreateInstance (USA 0x80714148): returns the instance, made on first call.
 extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
-    const bool grow = g_state.active && g_state.screens > 4;
+    const bool grow = g_state.active && g_state.screens > kNativeLocals;
     g_itemWarningGrown = {};
     {
         const mkw::ScopedValue<bool> growing(g_growItemWarningMgr, grow); // off again even if the call throws
@@ -92,7 +92,7 @@ extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
     if (!grown || !IsGuestPointer(mgr)) {
         return;
     }
-    for (uint32_t i = 4; i < 8; ++i) {
+    for (uint32_t i = kNativeLocals; i < kMaxScreens; ++i) {
         const uint32_t warning = mgr + kItemWarnings + i * kItemWarningSize;
         Memory::Write8(warning, 0xFF);
         Memory::Write32(warning + 8, 0);
@@ -111,7 +111,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
 extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
     if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8) {
         uint32_t count = 0;
-        for (uint32_t s = 0; s < g_state.screens && s < 8; ++s) {
+        for (uint32_t s = 0; s < g_state.screens && s < kMaxScreens; ++s) {
             if (RaceTableLive().Has(s, kEvPlayerAudio)) {
                 count = s + 1;
             }
@@ -131,7 +131,7 @@ extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
     if (mgr != 0 && mgr == g_itemWarningMgr8) {
         g_itemWarningMgr8 = 0;
         const SavedRegs regs = SaveRegisters(ctx);
-        for (uint32_t i = 4; i < 8; ++i) {
+        for (uint32_t i = kNativeLocals; i < kMaxScreens; ++i) {
             ctx->gpr[3] = mgr + kItemWarnings + i * kItemWarningSize;
             ctx->gpr[4] = 0; // destroy only, no delete
             MKW_GUEST_FUNC(806F7F70)(ctx); // ItemWarning::~ItemWarning (detaches its sound)
@@ -168,7 +168,7 @@ extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[5];
     MKW_GUEST_NEXT(8071497C)(ctx);
     EightViewMenuSoundPlayed(ctx, soundId, static_cast<int32_t>(screen)); // (the third argument is a player in the menus)
-    if (!g_state.active || g_state.screens <= 4 || !IsScreenPannedSound(soundId) || screen >= g_state.screens) {
+    if (!g_state.active || g_state.screens <= kNativeLocals || !IsScreenPannedSound(soundId) || screen >= g_state.screens) {
         return;
     }
     const uint32_t sound = Memory::Read32(kRsarPlayer + 0xC);

@@ -21,11 +21,11 @@ struct CharacterNames {
     bool groupGrown = false;
     uint32_t groupCount = 0; // the page's own control count (extras go after it)
     uint32_t loadDir = 0, loadFile = 0;
-    std::array<uint32_t, 4> tag{};
-    std::array<int32_t, 4> shownCharacter{-1, -1, -1, -1};
+    std::array<uint32_t, kExtraLocals> tag{};
+    std::array<int32_t, kExtraLocals> shownCharacter = FilledArray<int32_t, kExtraLocals>(-1);
     uint32_t modelName = 0;              // DriverModelControl::Load's control name, captured
-    std::array<uint32_t, 4> model{};     // players 5-8's 3D model controls
-    std::array<int32_t, 4> modelCharacter{-1, -1, -1, -1};
+    std::array<uint32_t, kExtraLocals> model{};     // players 5-8's 3D model controls
+    std::array<int32_t, kExtraLocals> modelCharacter = FilledArray<int32_t, kExtraLocals>(-1);
 };
 CharacterNames g_names;
 
@@ -116,7 +116,7 @@ void BuildExtraModels(CpuContext* ctx, uint32_t page) {
         g_names.model[i] = control;
     }
     *ctx = saved;
-    RT_LOGF("eight-view", "menu: models for players 5-%u%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: models for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
 void SetModel(CpuContext* ctx, uint32_t i, uint32_t character) {
@@ -156,7 +156,7 @@ void BuildExtraNameTags(CpuContext* ctx, uint32_t page) {
         }
         ctx->gpr[3] = tag;
         MKW_GUEST_FUNC(8083D840)(ctx); // CharaName::__ct
-        Memory::Write32(tag + kCharaNamePlayer, 4 + i);
+        Memory::Write32(tag + kCharaNamePlayer, kNativeLocals + i);
         ctx->gpr[3] = page;
         ctx->gpr[4] = g_names.groupCount + i;
         ctx->gpr[5] = tag;
@@ -187,7 +187,7 @@ void BuildExtraNameTags(CpuContext* ctx, uint32_t page) {
     }
     *ctx = saved;
     g_names.page = page;
-    RT_LOGF("eight-view", "menu: name tags for players 5-%u%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: name tags for players 5-%u%c", kNativeLocals + extras, 10);
 }
 } // namespace
 
@@ -206,8 +206,8 @@ struct Place {
 };
 struct EightLayout {
     uint32_t page = 0;
-    std::array<Place, 4> baseTag{}; // players 1-4's name tags as built
-    std::array<uint32_t, 8> modelPane{}; // each model control's model_null pane
+    std::array<Place, kNativeLocals> baseTag{}; // players 1-4's name tags as built
+    std::array<uint32_t, kMaxLocals> modelPane{}; // each model control's model_null pane
     bool ready = false;
 };
 EightLayout g_layout;
@@ -226,18 +226,18 @@ Place ReadPlace(uint32_t control) {
 }
 
 uint32_t TagControl(uint32_t page, uint32_t p) {
-    if (p < 4) {
+    if (p < kNativeLocals) {
         const uint32_t names = Memory::Read32(page + kCharSelectNames);
         return IsGuestPointer(names) ? names + p * kCharaNameSize : 0;
     }
-    return g_names.tag[p - 4];
+    return g_names.tag[p - kNativeLocals];
 }
 uint32_t ModelControl(uint32_t page, uint32_t p) {
-    if (p < 4) {
+    if (p < kNativeLocals) {
         const uint32_t models = Memory::Read32(page + kCharSelectModels);
         return IsGuestPointer(models) ? models + p * kDriverModelSize : 0;
     }
-    return g_names.model[p - 4];
+    return g_names.model[p - kNativeLocals];
 }
 
 // MainLayout::GetPaneByName(control +168, "model_null") (USA 0x805D1C7C), as SetModelPositionOnAnim.
@@ -264,7 +264,7 @@ uint32_t ModelNullPane(CpuContext* ctx, uint32_t control) {
 void SnapshotBaseLayout(uint32_t page) {
     g_layout = {};
     g_layout.page = page;
-    for (uint32_t p = 0; p < 4; ++p) {
+    for (uint32_t p = 0; p < kNativeLocals; ++p) {
         g_layout.baseTag[p] = ReadPlace(TagControl(page, p));
     }
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
@@ -274,11 +274,11 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
     }
-    const uint32_t players = 4 + ExtraPlayers();
+    const uint32_t players = kNativeLocals + ExtraPlayers();
     const EightViewLayoutTuning& tuning = EightViewLayoutTuningNow();
     const Place& left = g_layout.baseTag[0];
     const Place& right = g_layout.baseTag[1];
-    for (uint32_t p = 0; p < players && p < 8; ++p) {
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         EightViewRow row;
         if (!EightViewColumnRow(players, p, left.x, right.x, row)) {
             continue;
@@ -338,7 +338,7 @@ bool EightViewMenuGrowCharacterGroup(CpuContext* ctx) {
 // switch, gets nothing of this).
 bool InFiveToEightMenus() {
     const mkw::SectionParams params = mkw::SectionParams::Get();
-    return ExtraPlayers() > 0 && params.Valid() && params.MenuPlayerCount().Get() == 4;
+    return ExtraPlayers() > 0 && params.Valid() && params.MenuPlayerCount().Get() == kNativeLocals;
 }
 
 extern "C" void CharacterSelect_OnInit_8083d55c(CpuContext* ctx) {
@@ -387,7 +387,7 @@ struct ExtraCursor {
 struct CharacterScreen {
     uint32_t page = 0;
     uint32_t grid = 0;
-    std::array<ExtraCursor, 4> cursor{};
+    std::array<ExtraCursor, kExtraLocals> cursor{};
     HeldNext next; // the page's own "next page" call, held back while players 5-8 pick
 };
 CharacterScreen g_chars;
@@ -500,7 +500,7 @@ bool MenuPlayerOn(uint32_t button) {
     if (!IsGuestPointer(cmm)) {
         return false;
     }
-    const uint32_t players = page != 0 ? std::min<uint32_t>(Memory::Read32(page + 2308), 4u) : 4u;
+    const uint32_t players = page != 0 ? std::min<uint32_t>(Memory::Read32(page + 2308), kNativeLocals) : kNativeLocals;
     for (uint32_t p = 0; p < players; ++p) {
         if (Memory::Read32(cmm + 84 + p * 92) == button + kButtonManipulator) {
             return true;
@@ -875,7 +875,7 @@ void UpdateExtraCursors(CpuContext* ctx) {
                 MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
                 *ctx = saved;
             }
-            PlayPickVoice(ctx, c.character, i & 3u);
+            PlayPickVoice(ctx, c.character, i % kNativeLocals);
             RT_LOGF("eight-view", "menu: player %u picks character %u%c", 5 + i, c.character, 10);
         } else if (press.b && c.slot.picked) {
             c.slot.picked = false;
@@ -889,7 +889,7 @@ void UpdateExtraCursors(CpuContext* ctx) {
         const uint32_t groups = Memory::Read32(GridButton(c.button) + kButtonAnimGroups);
         const uint32_t selectAnim = IsGuestPointer(groups) ? Memory::Read32(groups + kAnimGroupSize + 56) : 2u;
         const bool reshow = c.shown != c.button || selectAnim == 0 || selectAnim == 3; // a player 1-4 left it
-        TintButton(ctx, c.button, 4 + i, c.slot.picked ? kPickedAlpha : kHoverAlpha, reshow);
+        TintButton(ctx, c.button, kNativeLocals + i, c.slot.picked ? kPickedAlpha : kHoverAlpha, reshow);
         if (c.slot.picked) {
             // As CtrlMenuCharacterSelect::OnUpdate: the OK only once the click's group 3 animation has
             // moved on to its anim 1 (the flash first); each update, as the page's OnUpdate may hide it.
@@ -920,7 +920,7 @@ bool EightViewMenuHoldCharacterNext(CpuContext* ctx) {
         return false;
     }
     HoldNext(g_chars.next, ctx, HeldKind::kWithDelay);
-    RT_LOGF("eight-view", "menu: players 1-4 have picked; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
+    RT_LOGF("eight-view", "menu: players 1-4 have picked; waiting for players 5-%u%c", kNativeLocals + ExtraPlayers(), 10);
     return true;
 }
 
@@ -947,7 +947,7 @@ extern "C" void CharacterSelect_OnActivate_8083da78(CpuContext* ctx) {
     g_chars.cursor = {};
     g_chars.next = {};
     EightViewPicksNewPass(ExtraPick::kCharacter); // everyone picks again, as players 1-4 do
-    RT_LOGF("eight-view", "menu: character select with players 5-%u on the roster (%u buttons)%c", 4 + ExtraPlayers(),
+    RT_LOGF("eight-view", "menu: character select with players 5-%u on the roster (%u buttons)%c", kNativeLocals + ExtraPlayers(),
             GridCount(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8083DA78, CharacterSelect_OnActivate_8083da78, "CharacterSelect_OnActivate_8083da78");

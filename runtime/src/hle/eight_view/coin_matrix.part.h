@@ -46,7 +46,7 @@ bool CoinMatrixOn() {
 constexpr uint32_t kCoinPileModel = 8;     // ModelDirector*
 constexpr uint32_t kCoinMgrCoins = 7954;   // u8[12]
 constexpr uint32_t kScnRootGather = 232;   // ScnObjGather*
-constexpr uint32_t kCoinMatrixScreens = 8;
+constexpr uint32_t kCoinMatrixScreens = kMaxScreens;
 
 struct CoinMatrix {
     uint32_t mgr = 0;
@@ -274,11 +274,11 @@ constexpr uint32_t kCoinStackPos = 260;          // vec3, view space
 constexpr uint32_t kCoinStackPosSet = 272;       // u8
 constexpr uint32_t kBattlePointValue = 408;      // u32, the count shown
 constexpr uint32_t kCtrlHudSlot = 0x190;         // u8
-constexpr uint32_t kHudStacks = 8;
+constexpr uint32_t kHudStacks = kMaxScreens;
 
 struct CoinHud {
     std::vector<uint32_t> stacks;                 // stack objects, as built
-    std::array<uint32_t, 8> pointCtrl{};          // count control per HUD slot (last seen updating)
+    std::array<uint32_t, kHudStacks> pointCtrl{};          // count control per HUD slot (last seen updating)
     std::array<std::array<uint8_t, kHudStacks>, kCoinMatrixScreens> curPieces{};
     std::array<std::array<uint8_t, kHudStacks>, kCoinMatrixScreens> lastPieces{};
     std::array<uint8_t, kCoinMatrixScreens> curModels{}; // bit per stack screen: its own model drawn
@@ -448,9 +448,9 @@ void CoinHudScanRoot(uint32_t root, uint32_t s) {
 void CoinHudLog() {
     CoinHud& h = g_coinHud;
     const CoinMatrix& m = g_coinMatrix;
-    char counts[8 * 10 + 1] = {};
+    char counts[kHudStacks * 10 + 1] = {};
     size_t ca = 0;
-    for (uint32_t slot = 0; slot < 8; ++slot) {
+    for (uint32_t slot = 0; slot < kHudStacks; ++slot) {
         const uint32_t ctrl = h.pointCtrl[slot];
         if (IsGuestPointer(ctrl)) {
             ca += static_cast<size_t>(std::snprintf(counts + ca, sizeof(counts) - ca, ca == 0 ? "%u %u" : " %u %u", slot + 1,
@@ -521,7 +521,7 @@ extern "C" void CtrlRaceBattlePoint_OnUpdate_807ed134(CpuContext* ctx) {
     MKW_GUEST_NEXT(807ED134)(ctx);
     if (CoinMatrixOn() && IsGuestPointer(ctrl)) {
         const uint32_t slot = Memory::Read8(ctrl + kCtrlHudSlot);
-        if (slot < 8) {
+        if (slot < kHudStacks) {
             g_coinHud.pointCtrl[slot] = ctrl;
         }
     }

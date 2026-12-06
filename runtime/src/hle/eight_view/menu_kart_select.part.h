@@ -33,8 +33,8 @@ struct KartScreen {
     bool building = false, grown = false;
     uint32_t groupCount = 0;
     uint32_t strings = 0; // a guest block with the layout names
-    std::array<KartPlayer, 4> player{};
-    std::array<Place, 4> baseBox{}; // players 1-4's boxes as built
+    std::array<KartPlayer, kExtraLocals> player{};
+    std::array<Place, kNativeLocals> baseBox{}; // players 1-4's boxes as built
     HeldNext next; // the page's way on, held while players 5-8 pick
 };
 KartScreen g_kart;
@@ -185,7 +185,7 @@ void BuildKartControls(CpuContext* ctx, uint32_t page) {
         }
     }
     *ctx = saved;
-    for (uint32_t p = 0; p < 4; ++p) {
+    for (uint32_t p = 0; p < kNativeLocals; ++p) {
         const uint32_t box = page + kKartPageBoxes + p * kKartBoxSize;
         g_kart.baseBox[p] = ReadPlace(box);
         const uint32_t updown = page + 3472 + p * kUpDownSize, text = page + 9392 + p * kTextValueSize;
@@ -193,7 +193,7 @@ void BuildKartControls(CpuContext* ctx, uint32_t page) {
                 g_kart.baseBox[p].x, g_kart.baseBox[p].y, g_kart.baseBox[p].sx, ReadPlace(updown).x, ReadPlace(updown).y,
                 ReadPlace(updown).sx, ReadPlace(text).x, ReadPlace(text).y, ReadPlace(text).sx, 10);
     }
-    RT_LOGF("eight-view", "menu: vehicle boxes for players 5-%u%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: vehicle boxes for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
 bool AllKartsPicked() {
@@ -307,7 +307,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     static const char* const kPrefix[24] = {"mr", "bpc", "wl", "kp", "bds", "ka", "bmr", "lg",
                                             "ko", "dk",  "ys", "wr", "blg", "kk", "nk",  "ds",
                                             "pc", "ca",  "dd", "kt", "jr",  "bk", "fk",  "rs"};
-    if (!g_bank.karts || g_bank.in || i >= 4 || character >= 24) {
+    if (!g_bank.karts || g_bank.in || i >= kExtraLocals || character >= 24) {
         return false;
     }
     const uint32_t archives = Memory::Read32(kArchiveMgrPtr);
@@ -340,6 +340,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     uint8_t* loader = g_bank.loader.data() + i * 24;
     PutBE32(loader + 12, 3); // loading
     g_bank.kartCharacter[i] = -1;
+    static_assert(kMaxLocals <= 8, "kart holder 4+i: check the ArchiveMgr has the holders before going past 8"); // 12 players: design change
     const uint32_t holder = archives + kKartHolders + kKartHolderSize * (4 + i);
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives
@@ -383,7 +384,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     return ok;
 }
 
-bool ExtraKartShown(uint32_t i) { return i < 4 && g_bank.karts && g_bank.kartCharacter[i] >= 0; }
+bool ExtraKartShown(uint32_t i) { return i < kExtraLocals && g_bank.karts && g_bank.kartCharacter[i] >= 0; }
 
 // Player 5+i's vehicle box in its "selected" look, as UpDownControl::HandleSelect (USA 0x8060E274) gives
 // players 1-4's when their cursor lands on it (without its sound): group 0 FreeToSelect (anim 1), group
@@ -405,7 +406,7 @@ void KartBoxSelected(CpuContext* ctx, uint32_t updown) {
 }
 
 void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
-    std::array<uint32_t, 4> characters{};
+    std::array<uint32_t, kExtraLocals> characters{};
     if (!EightViewPicksAllDone(ExtraPick::kCharacter, &characters)) {
         if (EnvSwitches::Get("MKW_TEST_JUMP_PAGE") == nullptr) {
             RT_LOGF("eight-view", "menu: vehicle select without players 5-8's characters%c", 10);
@@ -485,29 +486,29 @@ void LayOutKartPage(CpuContext* ctx, uint32_t page) {
     // For now (MVP) the drift select's two columns (left 1, 3, 5, 7; right 2, 4, 6, 8), each player's box
     // and picture together as in the game's own cells; the middle-of-the-screen grid is for later.
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    const uint32_t players = 4 + ExtraPlayers();
+    const uint32_t players = kNativeLocals + ExtraPlayers();
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f; // the game's 4-player rows (boxes at 70 and -85)
     const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
     const uint32_t models = Memory::Read32(page + kKartPageModels);
-    for (uint32_t p = 0; p < players && p < 8; ++p) {
-        const Place& base = g_kart.baseBox[p & 3u];
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+        const Place& base = g_kart.baseBox[p % kNativeLocals];
         if (!base.set) {
             continue;
         }
         const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * t.kartColumnStep;
         const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
-        const uint32_t box = p < 4 ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - 4].box;
+        const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             SetPos(box, nx, ny, k * base.sx, k * base.sy);
             PlaceChildren(box);
         }
-        const uint32_t model = p < 4 ? (IsGuestPointer(models) ? models + p * kVehicleModelSize : 0) : g_kart.player[p - 4].model;
+        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kVehicleModelSize : 0) : g_kart.player[p - kNativeLocals].model;
         if (IsGuestPointer(model)) {
             // A player 5-8 without kart models shows their driver standing: taller than a kart
             // picture, so a little smaller, about the box's middle.
-            const float km = p < 4 || ExtraKartShown(p - 4) ? k : k * 0.75f;
+            const float km = p < kNativeLocals || ExtraKartShown(p - kNativeLocals) ? k : k * 0.75f;
             SetPos(model, nx - km * base.x, ny - km * base.y + (k - km) * 40.0f, km, km);
         }
     }
@@ -624,7 +625,7 @@ void UpdateKartPlayers(CpuContext* ctx) {
             // As MultiKartSelect::OnUpDownClick for players 1-4: the character's vehicle voice
             // (USA 0x80863F58 -> 0x80864038(soundMgr, 1, character, player)) and the model's state 3
             // (the kart's spin).
-            PlayPickVoice(ctx, kp.character, i & 3u, 1);
+            PlayPickVoice(ctx, kp.character, i % kNativeLocals, 1);
             SwitchExtraModel(ctx, i, 3);
             RT_LOGF("eight-view", "menu: player %u picks vehicle %d%c", 5 + i, kp.karts[kp.index], 10);
         } else if (press.b && kp.slot.picked) {
@@ -643,7 +644,7 @@ void UpdateKartPlayers(CpuContext* ctx) {
         if (IsGuestPointer(groups) && Memory::Read32(groups + 56) == 0) {
             KartBoxSelected(ctx, kp.updown);
         }
-        ColourKartBox(ctx, kp.updown, 4 + i);
+        ColourKartBox(ctx, kp.updown, kNativeLocals + i);
     }
     TestLogGamePicks(ctx, g_kart.page, "vehicles");
     SoloPicks(ctx, g_kart.page, false, [](uint32_t i) { return g_kart.player[i].slot.picked; });
@@ -678,7 +679,7 @@ bool EightViewMenuHoldKartNext(CpuContext* ctx) {
         return false;
     }
     HoldNext(g_kart.next, ctx, HeldKind::kWithDelay);
-    RT_LOGF("eight-view", "menu: players 1-4 have picked vehicles; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
+    RT_LOGF("eight-view", "menu: players 1-4 have picked vehicles; waiting for players 5-%u%c", kNativeLocals + ExtraPlayers(), 10);
     return true;
 }
 

@@ -36,7 +36,7 @@ constexpr uint32_t kCoinMgrStackArray = 8104; // CoinStack*[4]
 constexpr uint32_t kCoinStackViewPos = 260;   // vec3
 constexpr uint32_t kCoinStackViewPosSet = 272; // u8
 constexpr uint32_t kCoinStackScale = 236;      // vec3
-std::array<uint32_t, 4> g_extraCoinStacks{};  // screens 4-7
+std::array<uint32_t, kExtraScreens> g_extraCoinStacks{};  // screens 4-7
 uint32_t g_extraCoinStackMgr = 0;              // the coin manager they were made for
 struct CoinStackSize {
     uint32_t stack;
@@ -132,15 +132,15 @@ bool CoinStackInCell(uint32_t slot, const float in[3], float out[3]) {
 extern "C" void CoinMgr_Build_8087bacc(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
     MKW_GUEST_NEXT(8087BACC)(ctx);
-    if (!g_state.active || mgr == g_extraCoinStackMgr || !RaceTableLive().active || RaceTableLive().screens <= 4 ||
-        !IsGuestPointer(mgr) || Memory::Read8(mgr + kCoinMgrStackCount) != 4 ||
+    if (!g_state.active || mgr == g_extraCoinStackMgr || !RaceTableLive().active || RaceTableLive().screens <= kNativeLocals ||
+        !IsGuestPointer(mgr) || Memory::Read8(mgr + kCoinMgrStackCount) != kNativeLocals ||
         !IsGuestPointer(Memory::Read32(mgr + kCoinMgrStackArray))) {
         return; // made already, or this race has no stacks (yet)
     }
     g_extraCoinStackMgr = mgr;
     g_extraCoinStacks = {};
     uint32_t made = 0;
-    for (uint32_t s = 4; s < RaceTableLive().screens && s < 8; ++s) {
+    for (uint32_t s = kNativeLocals; s < RaceTableLive().screens && s < kMaxScreens; ++s) {
         if (!RaceTableLive().Has(s, kEvHud)) {
             continue; // no HUD, no count (a TV screen)
         }
@@ -154,7 +154,7 @@ extern "C" void CoinMgr_Build_8087bacc(CpuContext* ctx) {
             MKW_GUEST_FUNC(80888620)(ctx); // the stack's constructor (USA 0x808841F0)
             ctx->gpr[3] = stack;
             InvokeIndirectCpu(Memory::Read32(Memory::Read32(stack) + 32), ctx); // load
-            g_extraCoinStacks[s - 4] = stack;
+            g_extraCoinStacks[s - kNativeLocals] = stack;
             CoinHudNoteStack(stack); // MKW_EIGHT_VIEW_COINMATRIX (this call doesn't pass the ctor hook)
             ++made;
         }
@@ -203,15 +203,15 @@ REGISTER_NATIVE_WRAPPER_AS(0x807ECFAC, CtrlRaceBattlePoint_SetPositionAnim_807ec
 extern "C" void CoinMgr_SetStackPosition_807ecf5c(CpuContext* ctx) {
     const int32_t slot = static_cast<int8_t>(ctx->gpr[4] & 0xFF);
     const uint32_t pos = ctx->gpr[5];
-    if (slot < 0 || slot >= 8 || !IsGuestPointer(pos)) {
+    if (slot < 0 || slot >= static_cast<int32_t>(kMaxScreens) || !IsGuestPointer(pos)) {
         MKW_GUEST_NEXT(807ECF5C)(ctx);
         return;
     }
     const float in[3] = {Memory::ReadFloat32(pos), Memory::ReadFloat32(pos + 4), Memory::ReadFloat32(pos + 8)};
     float out[3] = {in[0], in[1], in[2]};
     const bool moved = CoinStackInCell(static_cast<uint32_t>(slot), in, out);
-    if (slot >= 4) {
-        const uint32_t stack = g_extraCoinStacks[static_cast<uint32_t>(slot - 4)];
+    if (slot >= static_cast<int32_t>(kNativeLocals)) {
+        const uint32_t stack = g_extraCoinStacks[static_cast<uint32_t>(slot - static_cast<int32_t>(kNativeLocals))];
         if (IsGuestPointer(stack)) {
             for (uint32_t i = 0; i < 3; ++i) {
                 Memory::WriteFloat32(stack + kCoinStackViewPos + i * 4, out[i]);

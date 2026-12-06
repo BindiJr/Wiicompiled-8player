@@ -90,7 +90,7 @@ std::vector<HudControl> g_hudControls;
 float g_hudHalfW = 0.0f;
 float g_hudHalfH = 0.0f;
 
-bool HudForSpectators() { return g_state.active && g_state.screens > 4 && g_state.spectatedCount > 0; }
+bool HudForSpectators() { return g_state.active && g_state.screens > kNativeLocals && g_state.spectatedCount > 0; }
 
 // The human slot whose layout variant (and so quadrant) a slot's controls use.
 uint32_t QuadrantOf(uint32_t slot) {

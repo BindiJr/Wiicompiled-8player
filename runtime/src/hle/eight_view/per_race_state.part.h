@@ -52,7 +52,7 @@ void ResetPerRaceState() {
 // (detail_culling.part.h, audit A7). Here, after lakitu.part.h, which defines SaveRegisters.
 void AllocateDistanceScratch(CpuContext* ctx) {
     g_distanceScratch = 0;
-    if (!g_state.active || g_state.screens <= 4) {
+    if (!g_state.active || g_state.screens <= kNativeLocals) {
         return;
     }
     const SavedRegs regs = SaveRegisters(ctx);
