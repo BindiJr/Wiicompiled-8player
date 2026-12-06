@@ -2,6 +2,8 @@
 #
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MergePlay"
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Only M8,B8     # some cases only
+#   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Quick          # M8, B8, C8: about 3 minutes, for
+#                                                               # day-to-day work; the full set before a playtest
 #
 # Each case boots the game headless with test switches, waits for "test: ending the race" (or a timeout),
 # stops the game and reads that run's console.log:
@@ -18,6 +20,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
     [string[]]$Only = @(),
+    # M8, B8 and C8 only (8-screen VS, balloon battle, Coin Runners)
+    [switch]$Quick,
     # seconds after GO before MKW_TEST_END_RACE ends the race
     [int]$EndRaceAfter = 30,
     # per-case limit, boot to end of race
@@ -58,8 +62,13 @@ $cases = @(
     @{ Name = 'M3';   Env = $race + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
     @{ Name = 'B6';   Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
-    @{ Name = 'B8';   Env = $race + $pads + $battle; Args = $battleArgs; Screens = 8 
+    @{ Name = 'B8';   Env = $race + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
+    # Coin Runners, 8 screens (the coin manager capped to 4 screens; build #13 ran out of heap while the race
+    # loaded). Any extra per-screen coin stacks must be made once per race, not once per coin.
+    @{ Name = 'C8';   Env = $race + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
+       Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
+       Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
     # Solo testing through the menus (8 players, VS, Luigi Circuit): port 1 scripted with MKW_EXP_PAD1_SCRIPT
     # (MKW_TEST_PADS would turn solo testing off); the stand-ins join and pick by themselves.
     @{ Name = 'SOLO'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
@@ -68,6 +77,7 @@ $cases = @(
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
                   'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers') }
 )
+if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 if ($Only.Count -gt 0) {
     $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })
     $cases = @($cases | Where-Object { $want -contains $_.Name.ToUpperInvariant() })
@@ -163,6 +173,7 @@ foreach ($case in $cases) {
         if ($text -match 'unmapped guest touch(?!es)') { $why += 'unmapped guest touch' }
         if ($text -match 'Runtime error') { $why += 'Runtime error' }
         if ($case.ContainsKey('Expect')) { foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } } }
+        if ($case.ContainsKey('Forbid')) { foreach ($f in $case.Forbid) { if ($text -match $f) { $why += "matched forbidden '$f'" } } }
     }
     if ($runDir -and @(Get-ChildItem -LiteralPath $runDir -Filter 'crash*' -ErrorAction SilentlyContinue).Count -gt 0) { $why += 'crash files' }
     if ($exitedEarly -and -not $endedAt) { $why += "game exited (code $($proc.ExitCode))" }

@@ -627,8 +627,10 @@ void MenuLockAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
         // The slot goes back once the reconnect window has closed: it waits for the pad's A ("Please
         // press the A Button") and then plays its way out. Let go half a second after the pad was back,
         // the window was still up, and the slot going back under it showed the pad as gone again, the
-        // icon dark, before the window left (user playtest, Dec 5, 2026). So: half a second after that A
-        // (or 10 s after the pad came back, if no A comes).
+        // icon dark, before the window left (user playtest, Dec 5, 2026). Half a second after the A was
+        // still too soon: the window shrinks away for longer, and its icon went dark on the way out
+        // (playtest of build #12). So: two seconds after that A (or 10 s after the pad came back, if no A
+        // comes); the slot keeps saying the pad is there meanwhile.
         PADStatus status{};
         const bool a = PAD_HLE_ExtraStatus(i, &status) && (status.button & PAD_BUTTON_A) != 0;
         if (a && g_lock.sinceA == 0) {
@@ -637,7 +639,7 @@ void MenuLockAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
             ++g_lock.sinceA;
         }
         ++g_lock.backFor;
-        if ((g_lock.sinceA > 30 && g_lock.backFor > 30) || g_lock.backFor > 600) {
+        if ((g_lock.sinceA > 120 && g_lock.backFor > 30) || g_lock.backFor > 600) {
             MenuLockRelease("pad back");
         }
     } else {

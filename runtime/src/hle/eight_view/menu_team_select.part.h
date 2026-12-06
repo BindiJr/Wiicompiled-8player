@@ -654,13 +654,8 @@ extern "C" void MultiTeamSelect_OnInit_8084bb34(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8084BB34, MultiTeamSelect_OnInit_8084bb34, "MultiTeamSelect_OnInit_8084bb34");
 
-// Pages::MultiTeamSelect::OnActivate(page) (USA 0x80856C28).
-extern "C" void MultiTeamSelect_OnActivate_8084c444(CpuContext* ctx) {
-    const uint32_t page = ctx->gpr[3];
-    MKW_GUEST_NEXT(8084C444)(ctx);
-    if (page != g_team.page || page == 0 || EightViewPicksRoundActive()) {
-        return;
-    }
+// Players 5-8 start the team page over, as the game does players 1-4 in OnActivate and OnResume.
+void RestartExtraTeamPicks(CpuContext* ctx, uint32_t page) {
     g_team.next = {};
     EightViewPicksNewPass(ExtraPick::kTeam); // everyone picks again, as players 1-4 do
     std::array<uint32_t, 4> characters{};
@@ -692,7 +687,32 @@ extern "C" void MultiTeamSelect_OnActivate_8084c444(CpuContext* ctx) {
     }
     LayOutTeamPage(ctx, page);
 }
+
+// Pages::MultiTeamSelect::OnActivate(page) (USA 0x80856C28).
+extern "C" void MultiTeamSelect_OnActivate_8084c444(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(8084C444)(ctx);
+    if (page != g_team.page || page == 0 || EightViewPicksRoundActive()) {
+        return;
+    }
+    RestartExtraTeamPicks(ctx, page);
+}
 REGISTER_NATIVE_WRAPPER_AS(0x8084C444, MultiTeamSelect_OnActivate_8084c444, "MultiTeamSelect_OnActivate_8084c444");
+
+// Pages::MultiTeamSelect::OnResume(page) (USA 0x80857514): for the 4 menu players it resets the cursors,
+// sets the team back to none, stands the models up and clears the buttons' +128, so players 1-4 pick
+// again; players 5-8 kept their pick, team and pose (audit's second pass, Dec 5, 2026). They start over
+// here too.
+extern "C" void MultiTeamSelect_OnResume_8084cd30(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(8084CD30)(ctx);
+    if (page != g_team.page || page == 0 || EightViewPicksRoundActive()) {
+        return;
+    }
+    RT_LOGF("eight-view", "menu: team page resumed; players 5-%u pick their team again%c", 4 + ExtraPlayers(), 10);
+    RestartExtraTeamPicks(ctx, page);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8084CD30, MultiTeamSelect_OnResume_8084cd30, "MultiTeamSelect_OnResume_8084cd30");
 
 // Pages::MultiTeamSelect::AfterControlUpdate(page) (USA 0x80856EF8).
 extern "C" void MultiTeamSelect_AfterControlUpdate_8084c714(CpuContext* ctx) {

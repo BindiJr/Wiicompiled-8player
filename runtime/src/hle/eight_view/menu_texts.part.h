@@ -394,6 +394,7 @@ void EightViewMenuTitlePress() {
 // Pages::RegisteredPads::AfterControlUpdate(page) (USA 0x805DE978): players 5-N's boxes show their
 // pad (a GameCube controller while one is there) and light up when it presses A.
 void TestJumpFromConfirmPads(CpuContext* ctx); // below
+void ConfirmPadsBackToJoin();                    // below
 void TestJumpFromCharacterSelect(CpuContext* ctx, uint32_t page); // below
 // The join sound's note in a 5-8 player game: the game writes the sound's variable 0 = the player
 // index (0-3, a semitone each, player 5-8 then +1..+4 from here before); every join instead takes the
@@ -423,6 +424,7 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80603258)(ctx);
     TestJumpFromConfirmPads(ctx);
+    ConfirmPadsBackToJoin();
     if (page != g_connect.page || g_connect.portPlayers == 0) {
         return;
     }
@@ -576,6 +578,90 @@ REGISTER_NATIVE_WRAPPER_AS(0x806039A4, RegisterPad_OnInit_806039a4, "RegisterPad
 bool EightViewMenuExtraJoined(uint32_t i) {
     return i < 4 && g_extrasRegistered[i];
 }
+
+// Coming back to the connect screen (from the player-count page) with players 1-4's controllers still
+// registered, the game skips the join screen and shows ConfirmPads ("Continue / Revise") at once, even
+// with a player 5-N not joined: OK then waited without a word, which looked stuck (user playtest, Dec 5
+// 2026). So while a player 5-N is missing, ConfirmPads goes on to the join screen (page 98, RegisterPad)
+// as its Revise button does, but keeping every controller already in (Revise clears them all in
+// ConfirmPads::OnDeactivate when the next page is 98). The join screen then asks for the missing
+// player ("Press the A Button on the eighth player's controller") and comes back here once all are in.
+namespace {
+constexpr uint32_t kConfirmPadsNextPage = 3264; // Pages::ConfirmPads: the page it goes on to
+constexpr uint32_t kRegisterPadPage = 98;
+bool g_confirmKeepsPads = false; // the next ConfirmPads::OnDeactivate keeps the controllers
+} // namespace
+void ConfirmPadsBackToJoin() {
+    if (g_connect.extras == 0 || PAD_HLE_TestPadsActive()) {
+        return;
+    }
+    bool all = true;
+    for (uint32_t i = 0; i < g_connect.extras; ++i) {
+        all &= g_connect.joined[i];
+    }
+    if (all) {
+        return;
+    }
+    const uint32_t confirm = mkw::SectionMgr::Get().Section().Page(mkw::page::kConfirmPads);
+    if (!IsGuestPointer(confirm) || Memory::Read32(confirm + kPageState) != 4 || Memory::Read8(confirm + kPageEndRequested) != 0) {
+        return;
+    }
+    Memory::Write32(confirm + kPageNextState, 1); // as Revise: Page::EndState(1, no delay)
+    Memory::WriteFloat32(confirm + kPageEndDelay, 0.0f);
+    Memory::Write8(confirm + kPageEndRequested, 1);
+    Memory::Write32(confirm + kConfirmPadsNextPage, kRegisterPadPage);
+    g_confirmKeepsPads = true;
+    uint32_t waiting = 0;
+    while (waiting < g_connect.extras && g_connect.joined[waiting]) {
+        ++waiting;
+    }
+    RT_LOGF("eight-view", "menu: player %u hasn't joined; back to the join screen (controllers kept)%c", 5 + waiting, 10);
+}
+
+// Pages::RegisteredPads::OnActivate (USA 0x805DE7FC) picks the next page itself: ConfirmPads (100)
+// when players 1-4's slots all hold a controller, else the join screen (98), through Page::AddPageLayer
+// (vtable +36). With a player 5-N missing it now picks the join screen straight away, so ConfirmPads
+// doesn't flash up first (user playtest of build #14, Dec 5 2026). ConfirmPadsBackToJoin above stays for
+// any other way onto ConfirmPads.
+namespace {
+bool g_registeredPadsActivating = false;
+bool ExtrasMissing() {
+    for (uint32_t i = 0; i < g_connect.extras; ++i) {
+        if (!g_connect.joined[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+extern "C" void RegisteredPads_OnActivate_806030dc(CpuContext* ctx) {
+    g_registeredPadsActivating = ctx->gpr[3] == g_connect.page && g_connect.extras > 0 && !PAD_HLE_TestPadsActive();
+    MKW_GUEST_NEXT(806030DC)(ctx);
+    g_registeredPadsActivating = false;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806030DC, RegisteredPads_OnActivate_806030dc, "RegisteredPads_OnActivate_806030dc");
+
+// Page::AddPageLayer(page, pageId, animation) (USA 0x805DDCD0).
+extern "C" void Page_AddPageLayer_806025b0(CpuContext* ctx) {
+    if (g_registeredPadsActivating && ctx->gpr[4] == mkw::page::kConfirmPads && ExtrasMissing()) {
+        ctx->gpr[4] = kRegisterPadPage;
+        RT_LOGF("eight-view", "menu: a player 5-%u hasn't joined; the join screen instead of Continue/Revise%c",
+                4 + g_connect.extras, 10);
+    }
+    MKW_GUEST_NEXT(806025B0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806025B0, Page_AddPageLayer_806025b0, "Page_AddPageLayer_806025b0");
+
+// Pages::ConfirmPads::OnDeactivate (USA 0x805E0904): clears every controller when going on to the join
+// screen (Revise); not when ConfirmPadsBackToJoin sent it there.
+extern "C" void ConfirmPads_OnDeactivate_806051e4(CpuContext* ctx) {
+    if (g_confirmKeepsPads) {
+        g_confirmKeepsPads = false;
+        return;
+    }
+    MKW_GUEST_NEXT(806051E4)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806051E4, ConfirmPads_OnDeactivate_806051e4, "ConfirmPads_OnDeactivate_806051e4");
 
 // Pages::ConfirmPads' OK button handler (USA 0x805E0980; names.tsv has OK and Reset swapped, checked
 // against the page's handler table: 0x805E0924 is Reset, which clears every pad and asks again). The
