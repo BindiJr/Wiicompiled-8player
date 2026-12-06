@@ -175,6 +175,80 @@ What a next attempt can start from:
   learn which screen is being drawn. Only with that hook did a per-draw change reach the piles (Toad's own pile
   stopped showing on screen 6).
 
+### Coin Runners kart piles: fixed (Dec 6, 2026), with a reference and a test
+
+Kart piles only; the 2D per-screen coin stacks (gap 2) are still open.
+
+**The base game's rule** (measured in a plain 4-player Coin Runners, 8-player mode off, every screen × racer cell
+over ~570 samples, and checked against frame captures): screen S draws racer R's kart pile **iff R holds at least
+one coin and R is not the racer on screen S**. A racer with 0 coins has no pile anywhere; nobody sees their own.
+
+**How the game does it.** Coins: the generic object update shows or hides the pile with
+`ModelDirector::ToggleVisible` (USA `0x80558670`). That call does nothing when the visible-state bit `0x00200000`
+already matches; otherwise it attaches the model to the scene or takes it out (`0x01000000` = out), then sets or
+clears the bit. Screens: each frame the pile's update (USA `0x80883B5C`) sets ModelDirector bit `0x10000 << s` for
+every screen `s` below its `+176` (the race screen count, copied from Racedata `+37` when built) except its
+racer's, and clears its racer's. `ModelDirector::UpdateVisibility` (USA `0x8055888C`, from
+`ScnMgr::DrawModelsImpl` for each screen) turns that bit into the g3d options `0x68` (hidden: no DRAW_OPA /
+DRAW_XLU) or `0`. The pile stays in the gathered draw list on every screen; `ScnMdlSimple::G3dProc` (USA
+`0x80071410`) skips task t when option bit `1 << (t-1)` is set.
+
+**Cause of the 8-player fault.** With 8 screens the loop wrote bits 20–23, and bit 21 is the visible state. It
+was set for every racer but racer 6 (whose screen 6 is bit 21), so `ToggleVisible(show)` took their piles as
+already shown and never attached them: no pile but racer 6's was ever drawn, on any screen. Racer 6's pile was
+attached, and with bit 21 set by `ToggleVisible` it also showed on screen 6. Before the fix: 82 of the 96 cells
+were wrong.
+
+**Fix** (`detail_culling.part.h`, coin section): the pile's update runs with `+176` capped at 4, so it writes
+bits 16–19 only, as in a 4-player race; `ModelDirector::UpdateVisibility` shows a pile on screens 4–7 unless the
+screen is its racer's (`CoinPileVisibility`, beside the POW/Blooper side tables). Piles are noted when built
+(USA ctor `0x8088395C`) and dropped with the race. After the fix: 8 players PASS on all cells (two runs), and
+4 players unchanged (PASS).
+
+**The test.** `MKW_EIGHT_VIEW_COINMATRIX=1` (`coin_matrix.part.h`, off by default, read only) logs once a second,
+per screen, which piles it drew and every racer's coins. `Launcher/Test-CoinMatrix.ps1 -ExeDir <folder>` runs
+8-player Coin Runners headless in section `0x2B` and checks every cell (`-Players 4` for the base game, `-Log` to
+check a log). The case `C8M` in `Launcher/Pre-Playtest-Check.ps1` runs it. Samples after "test: ending the race"
+are not counted: the end-of-battle scene takes every pile away.
+
+### Coin Runners: each screen's own coin count and stack (Dec 6, 2026), with a reference and a test
+
+**The base game** (4-player Coin Runners, 8-player mode off; every sample): each screen shows its racer's coin
+count (`CtrlRaceBattlePoint`, value at `+408`) in its bottom outer corner, and beside it a stack of coins while the
+racer holds at least one (none at 0 coins). No screen shows another screen's stack.
+
+**How the stack is drawn.** The stack is a 3D object (USA ctor `0x808841F0`: screen `+176`, ModelDirector `+8`),
+one per screen, made by the coin manager into a four-entry array (`+8104`, count `+8100`). It is drawn in **one
+full-screen layer**, not per screen: its view-space position (`+260..+268`, z 1100) is a point of the full-screen
+HUD layout, set every frame from the count's own pane (`CtrlRaceBattlePoint::SetPanePosition` /
+`SetPositionAnim` → USA `0x807E36B0(manager, slot, position)`). Screen 1's stack sits at `(-349, 60)`, the
+count's x −350, y 60. Measured: all four stacks land at the same full-screen points on every screen, (−0.80,
+0.30), (0.80, 0.28), (−0.80, −0.70), (0.80, −0.71) in normalised device coordinates, which are the four counts.
+
+**Cause of the 8-player fault.** The manager stays capped at 4 screens and ignores the position call for slots
+4–7, so screens 5–8 had no stack. The HUD moves each count into its cell only while it draws, so the four stacks
+kept their 4-player quadrant points, which fall in cells 1, 4, 5 and 8: screen 5 showed screen 3's stack,
+screen 8 screen 4's, and none stood beside its own count (test: 10–11 failures, every screen).
+
+**Fix** (`eight_view/coin_stacks.part.h`, after `hud.part.h`): screens 5–8 get a stack each, made once per
+coin manager after the game's four (the coin builder runs once per coin, so not once per call: build #13's heap
+overrun), and driven by the manager's calls (start: vtable `+12`; per frame `+20`, `+28`). In the position call
+every slot's point is moved from its quadrant to its cell the way `PlaceOuterEdge` moves the count
+(`kPointFromSide` / `kPointFromBottom` from the cell's outer bottom corner, scaled by the cell), keeping the
+stack's offset from the count scaled by `ElementScale()`. It reads the HUD layout's extent from the last shared
+draw (`g_hudHalfW/H`, `hud.part.h`), so it follows the grid (4×2, 3×2) and the aspect ratio. The count's 4-player
+position is read from the control placing the stack (`SetPanePosition` / `SetPositionAnim`, its root pane): the stack
+sits about 32 units above the count, not on it (the first try overlapped the number; user, Dec 6). The stack is drawn
+at `ElementScale()` of its size like the count: its own scale (`+236..+244`, also its lift above its point) is set
+to the built value times that scale (z is not a depth for this layer: dividing the position by the scale moved it).
+
+**The test.** The same switch logs `coinhud` lines (each screen's stacks with where they land, and every count
+slot's value). `Launcher/Test-CoinMatrix.ps1` checks per screen: the count shows its racer's coins; its own stack
+is drawn while it has coins, in its own part of the frame, lower half, outer side; none at 0 coins; no other
+screen's stack in its part; the stacks' median size is the 4-player one times the element scale. 4 players PASS
+(unchanged), 8 players PASS after the fix (FAIL before); the user approved it in play (Dec 6). `-MenuPlayers 6`
+runs the 3×2 grid (not run yet).
+
 Not checked (needs ears or a longer run): Lakitu on screens 5–8 (no respawn was caught on them); item sounds and warnings on screens 5–8 by ear; POW and Lightning in
 battle (none came up in the runs); whether players 5–8's end-of-battle pose (gap 1's fix) looks right.
 

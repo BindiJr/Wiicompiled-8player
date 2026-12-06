@@ -58,7 +58,7 @@ uint32_t AiHolderFor(uint32_t racer) {
 bool PadsForSpectators() {
     // MKW_EIGHT_VIEW_PADS or [eight_player] spectator_pads; a 5-8 player menu pick turns them on too.
     static bool s_kept = false;
-    const bool on = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW_PADS", EightPlayerSettingSpectatorPads()));
+    const bool on = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW_PADS", false)); // test switch; 5-8 picks below
     return on || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
 }
 
@@ -79,13 +79,14 @@ bool EightViewPadDriven(uint32_t racer) {
     if (!g_state.active || !PadsForSpectators() || s_cpu) {
         return false;
     }
-    for (uint32_t i = 0; i < g_state.spectatedCount && i < 4; ++i) {
-        if (g_state.spectated[i] == racer && IsGuestPointer(g_extraPads[i].holder)) {
-            // (Solo testing: only the solo player's own, MKW_SOLO_PLAYER 5-8.)
-            return !PAD_HLE_SoloTesting() || static_cast<int32_t>(i) == PAD_HLE_SoloPlayer() - 5;
-        }
+    // The racer's pad slot from the race table (pad players only).
+    const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
+    if (e == nullptr || e->padSlot < 0 || e->padSlot >= 4 ||
+        !IsGuestPointer(g_extraPads[static_cast<size_t>(e->padSlot)].holder)) {
+        return false;
     }
-    return false;
+    // (Solo testing: only the solo player's own, MKW_SOLO_PLAYER 5-8.)
+    return !PAD_HLE_SoloTesting() || e->padSlot == PAD_HLE_SoloPlayer() - 5;
 }
 
 // Whether a pads 5-8 racer is driven by the CPU for now because its pad isn't there (see

@@ -977,6 +977,7 @@ extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
     if (page == g_chars.page && g_chars.page != 0 && GridCount() > 0) {
         UpdateExtraCursors(ctx);
     }
+    SoloPicksNoExtras(ctx, page, true);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8083DDBC, CharacterSelect_AfterControlUpdate_8083ddbc,
                            "CharacterSelect_AfterControlUpdate_8083ddbc");

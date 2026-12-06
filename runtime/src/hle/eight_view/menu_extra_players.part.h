@@ -295,6 +295,14 @@ void SoloPicks(CpuContext* ctx, uint32_t page, bool moveFirst, ExtraPicked extra
     s_wait = 20;
 }
 
+// Solo testing in the game's own 2-4 player modes (no players 5-8): players 2-4 pick the same way,
+// from each select page's update.
+void SoloPicksNoExtras(CpuContext* ctx, uint32_t page, bool moveFirst) {
+    if (ExtraPlayers() == 0) {
+        SoloPicks(ctx, page, moveFirst, [](uint32_t) { return true; });
+    }
+}
+
 // Whether `page` is a page of this id (Page +4).
 bool IsPage(uint32_t page, uint32_t id) {
     return IsGuestPointer(page) && Memory::Read32(page + 4) == id;

@@ -24,6 +24,9 @@ public:
     void SetMuted(bool muted);
     // Mutes output without touching the user's persisted mute setting.
     void SetSilenced(bool silenced);
+    // Holds output silent while the start-up cover is up (shader warm-up), so the opening
+    // movie's music doesn't play behind the black screen.
+    void SetStartupHold(bool hold);
 
 private:
     AudioBackend() = default;
@@ -47,6 +50,7 @@ private:
     float m_masterVolume = 1.0f;
     bool m_muted = false;
     bool m_silenced = false;
+    bool m_startupHold = false;
     bool m_reportedDroppedBlock = false;
     std::vector<int16_t> m_convertBuffer;
 };

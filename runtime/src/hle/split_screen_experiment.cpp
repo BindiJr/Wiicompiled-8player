@@ -446,7 +446,9 @@ uint32_t GameRetracesPerFrame() {
 }
 
 void EightViewRaceTick(CpuContext* ctx); // eight_view_mode.cpp
+extern "C" void PAD_HLE_NoteRaceTick(); // input/pad.cpp
 void FrameCaptureRaceStep();               // frame_capture.cpp
+void KartFlagsProbeStep();                 // kart_flags_probe.cpp (MKW_EXP_KART_FLAGS)
 
 extern "C" void RaceScene_OnCalc_80554e6c(CpuContext* ctx) {
     static const bool log = std::getenv("MKW_EXP_LOGIC_RATE") != nullptr;
@@ -460,7 +462,9 @@ extern "C" void RaceScene_OnCalc_80554e6c(CpuContext* ctx) {
     }
     UpdateAutoFrameRate(ctx);
     FrameCaptureRaceStep();
+    KartFlagsProbeStep();
     UpdateNotice::NoteRaceTick(); // the update toast waits for the menus
+    PAD_HLE_NoteRaceTick();       // solo testing's "a race is running" (input/pad.cpp)
     if (!log) {
         return;
     }

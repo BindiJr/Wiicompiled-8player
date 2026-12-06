@@ -58,6 +58,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 extern "C" void PAD_HLE_StopExtraMotors(); // players 5-8's pads (pad.cpp)
 // The face button playing GC A/B/X/Y on this pad, by printed label (pad.cpp).
 SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButton); // hle/input/pad.cpp
+bool PAD_HLE_IsGameCubePad(SDL_Gamepad* gamepad); // GameCube adapter / NSO GameCube pad (hle/input/trigger_feel.cpp)
 #include <dolphin/vi.h>
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
@@ -226,6 +227,8 @@ std::atomic_uint64_t g_startupDismissFrame = UINT64_MAX;
 constexpr uint64_t kStrapTransitionCoverFrames = 60;
 std::atomic_bool g_bootShadersReady = false;
 bool g_bootShaderNotice = false;
+// Game audio stays silent while the start-up cover is up (see AudioBackend::SetStartupHold).
+bool g_startupAudioHeld = false;
 Clock::time_point g_bootShaderWaitStart{};
 constexpr uint32_t kBootShaderNoticeThreshold = 100;
 constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
@@ -324,40 +327,42 @@ void SetTopBarVisible(bool visible) {
 
 // Aurora's defaults go by button position, and differ by pad: its Xbox table copies the GameCube's
 // positions (GC B sits left of A, so Xbox X is B and Xbox B is X), its Switch Pro table puts GC A on
-// the bottom button (labelled B on a Nintendo-style pad), and tricks are on the D-pad only. Players
-// 5-8 instead read the face buttons by their printed label (pad.cpp, BuildStatus). So that a pad gets
-// the same layout whichever player it lands on, a port 1-4 with nothing configured gets that same
-// layout (indexed like kControllerButtons): A accelerates, B brakes and drifts (as does RT, the GC
-// R), X looks behind, RB also does tricks (D-pad up), and Z moves to View / Minus (it shares look
-// behind with X in a race, and RB is taken). LT stays L (items). A GameCube pad (adapter, NSO
-// GameCube controller) keeps aurora's mapping, which is its real layout, and so does a single
-// Joy-Con held sideways (no RB, no letters where the face buttons sit).
+// the bottom button (labelled B on a Nintendo-style pad). Players 5-8 instead read the face buttons
+// by their printed label (pad.cpp, PAD_HLE_LabelFaceButton). So that a pad gets the same layout
+// whichever player it lands on, a port with nothing configured gets the base game's GameCube controls
+// on the buttons carrying those letters (indexed like kControllerButtons; docs/8-player/
+// 41-controller-layout.md): A accelerates, B brakes and drifts, X looks behind, RB is the GameCube Z
+// (also look behind, on the GameCube's right shoulder), LT / RT are the analog L (items) and R
+// (hop / drift; trigger_feel.cpp makes it press at the click, as on a GameCube pad), the D-pad does
+// wheelies and tricks, Start pauses. F10 > Controls > "Right bumper does tricks" ([controller]
+// right_bumper_trick) instead makes RB a second trick button and moves Z to View / Minus.
+// A GameCube pad (adapter, NSO GameCube controller) keeps aurora's mapping, which is its real
+// layout, and so does a single Joy-Con held sideways (no RB, no letters where the face buttons sit).
 // (Before Dec 3, 2026 only Xbox pads got this; an 8BitDo in Switch mode on ports 1-4 had A and B
-// swapped against the same pad on players 5-8, depending on which player it was given.)
+// swapped against the same pad on players 5-8, depending on which player it was given. From Dec 3
+// to Dec 6, 2026 RB was always the trick button and Z sat on View.)
 
 constexpr std::array<const char*, PAD_BUTTON_COUNT> kRacePreset = {
-    nullptr,   // A: by label (PAD_HLE_LabelFaceButton)
-    nullptr,   // B: by label
-    nullptr,   // X: by label
-    nullptr,   // Y: by label
-    "start",   // Start
-    "back",    // Z
-    nullptr,   // L: keep aurora's (the analog trigger)
-    nullptr,   // R: keep aurora's (the analog trigger)
+    nullptr,          // A: by label (PAD_HLE_LabelFaceButton)
+    nullptr,          // B: by label
+    nullptr,          // X: by label
+    nullptr,          // Y: by label
+    "start",          // Start
+    "right_shoulder", // Z (where the GameCube has it); "back" with right_bumper_trick
+    nullptr,          // L: keep aurora's (the analog trigger)
+    nullptr,          // R: keep aurora's (the analog trigger)
     "dpad_up", "dpad_down", "dpad_left", "dpad_right",
 };
-constexpr const char* kTrickAlt = "right_shoulder"; // second button for D-pad up
+constexpr const char* kTrickZ = "back";             // Z with right_bumper_trick
+constexpr const char* kTrickAlt = "right_shoulder"; // second button for D-pad up with right_bumper_trick
 
 bool KeepsAuroraLayout(SDL_Gamepad* gamepad) {
     switch (aurora_GetGamepadType(gamepad)) {
-    case SDL_GAMEPAD_TYPE_GAMECUBE:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
         return true;
-    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
-        return aurora_GetGamepadProduct(gamepad) == 0x2073; // NSO GameCube controller
     default:
-        return aurora_GetGamepadVendor(gamepad) == 0x057e && aurora_GetGamepadProduct(gamepad) == 0x0337; // GC adapter
+        return PAD_HLE_IsGameCubePad(gamepad);
     }
 }
 
@@ -371,6 +376,7 @@ void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
             return; // the user set up this port's buttons; leave all of them to the config
         }
     }
+    const bool rbTrick = RuntimeConfigFile::RightBumperTrick();
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
         const uint16_t padButton = kControllerButtons[i].padButton;
         const SDL_GamepadButton face = PAD_HLE_LabelFaceButton(gamepad, padButton);
@@ -378,11 +384,12 @@ void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
             PADSetButtonMapping(port, PADButtonMapping{static_cast<u32>(face), padButton});
         } else if (kRacePreset[i] == nullptr) {
             continue;
-        } else if (const NativeButtonItem* native = FindNativeButton(kRacePreset[i])) {
+        } else if (const NativeButtonItem* native =
+                       FindNativeButton(padButton == PAD_TRIGGER_Z && rbTrick ? kTrickZ : kRacePreset[i])) {
             PADSetButtonMapping(port, PADButtonMapping{native->nativeButton, padButton});
         }
         uint32_t alt = PAD_NATIVE_BUTTON_INVALID;
-        if (padButton == PAD_BUTTON_UP) {
+        if (padButton == PAD_BUTTON_UP && rbTrick) {
             if (const NativeButtonItem* native = FindNativeButton(kTrickAlt)) {
                 alt = native->nativeButton;
             }
@@ -403,7 +410,60 @@ void ApplyLabelMatchedRaceDefaults(uint32_t port, uint32_t controllerIndex) {
                           << std::hex << aurora_GetGamepadVendor(gamepad) << ", pid " << aurora_GetGamepadProduct(gamepad)
                           << std::dec << ", type " << static_cast<int>(aurora_GetGamepadType(gamepad))
                           << "), label-matched race layout: A " << position(PAD_BUTTON_A) << ", B "
-                          << position(PAD_BUTTON_B) << " (B brake/drift, X look behind, RB trick)" << std::endl;
+                          << position(PAD_BUTTON_B)
+                          << (rbTrick ? " (B brake/drift, X look behind, RB trick, View Z)"
+                                      : " (GameCube: B brake/drift, X look behind, RB Z look behind)")
+                          << std::endl;
+}
+
+// Stick dead zones by pad type (docs/8-player/45-dead-zones.md). The zone is applied radially and
+// rescaled past it (adapter.cpp, apply_radial_dead_zone), and the game's own 15-unit zone is
+// cancelled (pad.cpp, GameMainStickAxis), so this zone is the only one. The game steers in 15 steps,
+// and the first step only comes 1/14 of the remaining travel past this zone, so a kart starts to
+// steer at about zone + 6%: the values below put that at ~12% (Switch Pro), ~14% (PlayStation) and
+// ~24% (everything else, as with aurora's old 8000, Microsoft's XInput figure).
+// Only a port whose pad still has a default zone (aurora's 8000, an earlier test build's 3900, or one
+// of these) gets its type's value, so a zone the user saved in the pad's .controller file stays.
+// Triggers are not touched: trigger_feel.cpp relies on the click point.
+constexpr uint16_t kWideStickDeadZone = 5900;        // ~18%: Xbox, GameCube, Joy-Cons, unknown
+constexpr uint16_t kPreciseStickDeadZone = 2000;     // ~6%: Switch Pro, 8BitDo in Switch mode
+constexpr uint16_t kPlayStationStickDeadZone = 2600; // ~8%: DualShock 4 / DualSense
+
+uint16_t TypeStickDeadZone(SDL_Gamepad* gamepad) {
+    const uint16_t vendor = aurora_GetGamepadVendor(gamepad);
+    const uint16_t product = aurora_GetGamepadProduct(gamepad);
+    if (vendor == 0x057e && (product == 0x0337 || product == 0x2073)) {
+        return kWideStickDeadZone; // GameCube adapter / NSO GameCube pad (reports as a Switch Pro)
+    }
+    switch (aurora_GetGamepadType(gamepad)) {
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: return kPreciseStickDeadZone; // incl. 8BitDo in Switch mode
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return kPlayStationStickDeadZone;
+    default: return kWideStickDeadZone; // Xbox, Joy-Cons (drift-prone), unknown
+    }
+}
+
+bool IsDefaultStickDeadZone(uint16_t zone) {
+    return zone == 8000 || zone == 3900 || zone == kWideStickDeadZone || zone == kPreciseStickDeadZone ||
+           zone == kPlayStationStickDeadZone;
+}
+
+void ApplyTypeDeadZones(uint32_t port, uint32_t controllerIndex) {
+    SDL_Gamepad* gamepad = PADGetSDLGamepadForIndex(controllerIndex);
+    PADDeadZones* zones = gamepad != nullptr ? PADGetDeadZones(port) : nullptr;
+    if (zones == nullptr || !IsDefaultStickDeadZone(zones->stickDeadZone) ||
+        !IsDefaultStickDeadZone(zones->substickDeadZone)) {
+        return; // no pad, or the user saved their own zone for this pad
+    }
+    const uint16_t zone = TypeStickDeadZone(gamepad);
+    if (zones->stickDeadZone == zone && zones->substickDeadZone == zone) {
+        return;
+    }
+    zones->stickDeadZone = zone;
+    zones->substickDeadZone = zone;
+    RT_LOG(RT_TAG_CONFIG) << "port " << (port + 1) << ": stick dead zone " << (zone * 100 / 32767) << "% (type "
+                          << static_cast<int>(aurora_GetGamepadType(gamepad)) << ")" << std::endl;
 }
 
 void ApplyConfiguredMappings() {
@@ -416,6 +476,7 @@ void ApplyConfiguredMappings() {
         if (controllerIndex < 0) {
             continue;
         }
+        ApplyTypeDeadZones(port, static_cast<uint32_t>(controllerIndex));
         // The [controller] bindings are positional and describe whatever pad the
         // user set them up with (usually an Xbox layout: a = south), so they are
         // per-port overrides over a shared fallback. A Wii U Pro Controller has a
@@ -1101,6 +1162,21 @@ const char* TrickDirectionLabel(MotionTrick::Direction direction) {
     }
 }
 
+// "Right bumper does tricks" ([controller] right_bumper_trick, every player): off is the base game's
+// GameCube layout (RB = Z, look behind); on, RB is a second trick button and Z moves to View / Minus.
+// Ports whose buttons are set up in "Customize buttons" keep theirs.
+void DrawRightBumperSetting() {
+    bool enabled = RuntimeConfigFile::RightBumperTrick();
+    if (ImGui::Checkbox("Right bumper does tricks", &enabled) && RuntimeConfigFile::SetRightBumperTrick(enabled)) {
+        g_configuredControllerIndices.fill(std::numeric_limits<int32_t>::min()); // re-apply every port's layout
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Off (the game's own GameCube controls): RB looks behind, like the GameCube's Z.\n"
+                          "On: RB also does tricks and wheelies (like D-pad up), and View / Minus looks behind.\n"
+                          "Applies to every player whose buttons aren't customized.");
+    }
+}
+
 void DrawMotionTrickSettings(uint32_t port) {
     const MotionTrick::PortStatus status = MotionTrick::Status(port);
     const bool hasMotion = MotionTrick::PortHasMotion(port) && !status.sensorsUnavailable;
@@ -1398,6 +1474,7 @@ void DrawControllerSettings() {
     } else {
         ImGui::TextUnformatted("Ready to play.");
         DrawMotionTrickSettings(port);
+        DrawRightBumperSetting();
         if (ImGui::CollapsingHeader("Customize buttons")) {
             ImGui::Indent();
             DrawGamepadMapping(port);
@@ -1496,6 +1573,7 @@ void DrawAudioSettings() {
 // The F10 bar's "8 players" menu: the 8-player mode's saved settings (Config.toml [eight_player]).
 // They apply from the next race. An MKW_EIGHT_VIEW* environment variable, when set, wins over them.
 extern "C" bool PAD_HLE_SoloTesting();    // hle/input/pad.cpp: solo testing as in effect this run
+extern "C" bool PAD_HLE_SoloTestingSetting(); // hle/input/pad.cpp: as set now (a race keeps its own)
 extern "C" bool PAD_HLE_TestPadsActive(); // hle/input/pad.cpp: MKW_TEST_PADS virtual controllers
 
 void DrawEightPlayerSettings() {
@@ -1528,7 +1606,7 @@ void DrawEightPlayerSettings() {
         // the setting live); a race keeps the player it started with.
         const char* soloEnv = std::getenv("MKW_SOLO_TESTING");
         const bool soloLocked = soloEnv != nullptr && *soloEnv != 0;
-        bool solo = PAD_HLE_SoloTesting();
+        bool solo = PAD_HLE_SoloTestingSetting();
         ImGui::BeginDisabled(soloLocked || PAD_HLE_TestPadsActive());
         if (ImGui::Checkbox("Solo testing: CPUs play players 2-8", &solo)) {
             RuntimeConfigFile::SetEightPlayerSoloTesting(solo);
@@ -1539,6 +1617,10 @@ void DrawEightPlayerSettings() {
                             "as soon as player 1 has picked on a page, and the CPU drives them in races (they "
                             "stay players). Turning it on or off applies at once on the menus; a race under way "
                             "keeps going as it started.");
+        if (solo != PAD_HLE_SoloTesting()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "The race under way keeps solo testing %s until it ends.",
+                               solo ? "off" : "on");
+        }
         if (soloLocked) {
             ImGui::TextDisabled("Set for this run by MKW_SOLO_TESTING=%s (not saved).", soloEnv);
         } else if (PAD_HLE_TestPadsActive()) {
@@ -1546,16 +1628,17 @@ void DrawEightPlayerSettings() {
         }
         ImGui::PopTextWrapPos();
 
-        // Which player the solo tester races as (with solo testing on): 1, or 5-8 for a bottom screen.
+        // Which player the solo tester races as (with solo testing on): any of 1-8 (2-4 in a 2-4 player
+        // game, 5-8 in a 5-8 player game).
         ImGui::Indent();
         const char* playerEnv = std::getenv("MKW_SOLO_PLAYER");
         const bool playerLocked = playerEnv != nullptr && *playerEnv != 0;
         ImGui::BeginDisabled(!solo || playerLocked);
-        static const uint32_t kPlayers[] = {1, 5, 6, 7, 8};
+        static const uint32_t kPlayers[] = {1, 2, 3, 4, 5, 6, 7, 8};
         const uint32_t saved = RuntimeConfigFile::EightPlayerSoloPlayer();
         const uint32_t current = playerLocked ? static_cast<uint32_t>(std::atoi(playerEnv)) : saved;
         char preview[16];
-        std::snprintf(preview, sizeof(preview), "Player %u", current >= 5 && current <= 8 ? current : 1u);
+        std::snprintf(preview, sizeof(preview), "Player %u", current >= 1 && current <= 8 ? current : 1u);
         ImGui::SetNextItemWidth(140.0f);
         if (ImGui::BeginCombo("Drive as player", preview)) {
             for (const uint32_t p : kPlayers) {
@@ -1569,8 +1652,10 @@ void DrawEightPlayerSettings() {
         }
         ImGui::EndDisabled();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("Your controller drives this player's kart in races; the CPU drives player 1 too when "
-                            "it's 5-8. The menus stay on your controller. Applies from the next race.");
+        ImGui::TextDisabled("Your controller drives this player's kart in races, and the CPU drives every other "
+                            "player, player 1 too. Pick one the race has (2-4 in a 2-4 player game, 5-8 in a "
+                            "5-8 player game); otherwise you drive player 1. The menus stay on your controller. "
+                            "Applies from the next race.");
         if (playerLocked) {
             ImGui::TextDisabled("Set for this run by MKW_SOLO_PLAYER=%s (not saved).", playerEnv);
         }
@@ -1578,17 +1663,9 @@ void DrawEightPlayerSettings() {
         ImGui::Unindent();
     }
     ImGui::Separator();
-    row("Spectator screens in 2-4 player races", RuntimeConfigFile::EightPlayerSpectatorScreens(),
-        &RuntimeConfigFile::SetEightPlayerSpectatorScreens,
-        "2-4 player VS races get extra screens that follow CPU racers. (The main menu's 5-8 Players "
-        "buttons don't need this.)",
-        "MKW_EIGHT_VIEW");
-    row("Pads 5-8 drive the spectator screens' racers", RuntimeConfigFile::EightPlayerSpectatorPads(),
-        &RuntimeConfigFile::SetEightPlayerSpectatorPads,
-        "With spectator screens on, extra controllers take over those racers. (On by itself after a 5-8 "
-        "Players pick.)",
-        "MKW_EIGHT_VIEW_PADS");
-    ImGui::Separator();
+    // (2-4 player races always use the game's own split screen since Dec 6, 2026: the old "Spectator
+    // screens in 2-4 player races" and "Pads 5-8 drive the spectator screens' racers" rows are gone.
+    // MKW_EIGHT_VIEW / MKW_EIGHT_VIEW_PADS remain as test switches for the headless checks.)
     row("Unlock everything", RuntimeConfigFile::UnlockAll(), &RuntimeConfigFile::SetUnlockAll,
         "Every cup, course, character and vehicle can be picked. Your save isn't changed: turn this off and "
         "only what you've earned is unlocked again.",
@@ -1817,6 +1894,24 @@ void DrawGraphicsSettings() {
 }
 
 // The problem report's progress and result (problem_report.h), bottom left, for 8 seconds.
+// While solo testing is in effect, a small banner at the top left, so a setting left on from testing is
+// seen before an event's race (otherwise players 2-8 drive nothing: the CPU has their karts).
+void DrawSoloTestingBanner() {
+    if (!PAD_HLE_SoloTesting()) {
+        return;
+    }
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.6f);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("Solo testing banner", nullptr, kFlags)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Solo testing: the CPU drives players 2-8 (F10 > 8 players)");
+    }
+    ImGui::End();
+}
+
 void DrawProblemReportNotice() {
     const std::string status = ProblemReport::LastStatus();
     if (status.empty() || ProblemReport::SecondsSinceStatus() > 8.0) {
@@ -2574,6 +2669,8 @@ void InitializeRuntimeSettings() noexcept {
     g_bootShadersReady.store(false, std::memory_order_relaxed);
     g_bootShaderNotice = false;
     g_bootShaderWaitStart = {};
+    g_startupAudioHeld = true;
+    AudioBackend::Instance().SetStartupHold(true);
     PADBlockInput(false);
     InputBindings::SetInputBlocked(false);
 }
@@ -2820,12 +2917,19 @@ void Draw() noexcept {
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
     UpdateBootShaderState();
+    if (g_startupAudioHeld && !StartupScreenVisible()) {
+        g_startupAudioHeld = false;
+        AudioBackend::Instance().SetStartupHold(false);
+    }
     PipelinePopInLogTick();
     if (!StartupScreenVisible()) {
         DrawShaderCompilationStatus();
     }
     DrawTvBoard();
     DrawFpsOverlay();
+    if (!StartupScreenVisible()) {
+        DrawSoloTestingBanner();
+    }
     DrawProblemReportNotice();
     UpdateNotice::DrawToast(!StartupScreenVisible());
     DrawTopBar();

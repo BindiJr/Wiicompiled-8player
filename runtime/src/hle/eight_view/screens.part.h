@@ -61,7 +61,6 @@ float ColumnPan(uint32_t screen) {
 
 // The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
 uint32_t g_tvFirst = 0xFF;
-uint32_t g_lastRaceTvFirst = 0xFF; // g_tvFirst of the race kept in g_lastRaceState
 bool IsTvScreen(uint32_t screen) {
     const bool tv = g_state.active && screen >= g_tvFirst && screen < g_state.screens;
     if (TableCheckOn() && g_state.active) {
@@ -70,8 +69,6 @@ bool IsTvScreen(uint32_t screen) {
     }
     return tv;
 }
-// Whether a spectated racer (index into g_state.spectated) is on a TV screen.
-bool IsTvIndex(uint32_t i) { return IsTvScreen(g_state.nativeScreens + i); }
 }
 // A screen that belongs to a player (not a TV screen, within this race's screen count): for the
 // files outside the unity build (eight_view_audio.cpp), which can't see g_state.
@@ -83,22 +80,14 @@ bool EightViewIsPlayerScreen(uint32_t screen) {
     return player;
 }
 namespace {
-bool IsTvRacer(uint32_t racer) {
-    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        if (g_state.spectated[i] == racer && IsTvIndex(i)) {
-            return true;
-        }
-    }
-    return false;
-}
 // HUD slots: one per player screen (the TV screens get none, as the 3-player race's 4th screen).
+// From the race table once it is built (end of Activate); the same count from g_state before that.
 uint32_t HudSlots() {
-    const uint32_t all = g_state.nativeScreens + g_state.spectatedCount;
-    const uint32_t slots = g_tvFirst < all ? g_tvFirst : all;
-    if (TableCheckOn() && g_state.active) {
-        TableCheckValue("HudSlots", slots, RaceTableLive().hudSlots);
+    if (RaceTableLive().active) {
+        return RaceTableLive().hudSlots;
     }
-    return slots;
+    const uint32_t all = g_state.nativeScreens + g_state.spectatedCount;
+    return g_tvFirst < all ? g_tvFirst : all;
 }
 
 // Runs fn with the race screen count capped at four, for code that sizes fixed four-entry arrays
@@ -140,8 +129,6 @@ void Deactivate(const char* why) {
     ClearExtraPads();
     if (!g_state.active) {
         if (std::strcmp(why, "race scene exit") != 0) {
-            g_lastRaceState = {};
-            g_lastRaceTvFirst = 0xFF;
             g_lastRaceTable = {};
         }
         return;
@@ -154,9 +141,8 @@ void Deactivate(const char* why) {
             race.Player(g_state.spectated[i]).Screen().Set(-1);
         }
     }
-    // Kept for the screens after the race (see g_lastRaceState), dropped when the next race starts.
-    g_lastRaceState = std::strcmp(why, "race scene exit") == 0 ? g_state : State{};
-    g_lastRaceTvFirst = g_lastRaceState.active ? g_tvFirst : 0xFF; // its TV screens stay plain CPU rows
+    // The race table is kept for the screens after the race (RaceTableForResults), dropped when the
+    // next race starts.
     RetireRaceTable(why);
     g_state = {};
     g_tvFirst = 0xFF;
@@ -506,6 +492,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80566E38, GameScreen_CalcDimensions_80566e38, "Game
 namespace {
 void ClearHiddenDriverModels();                 // with the full-detail code below
 void MakeSpectatorDriverSingle(uint32_t ctrl);  // with the full-detail code below
+void GrowDriverViewRings(CpuContext* ctx, uint32_t ctrl); // with the stale-view check (detail_culling.part.h)
 bool SpectatorDetail();                         // with the full-detail code below
 bool HasFullArchive(uint32_t player);           // with the full-detail code below
 bool FullDetailDriver(uint32_t player);         // with the full-detail code below
@@ -581,6 +568,8 @@ extern "C" void DriverController_Load_807c8758(CpuContext* ctx) {
         const mkw::ScopedGuestWrite<uint32_t> fourScreens(mkw::GlobalScreenCount(), 4);
         MKW_GUEST_NEXT(807C8758)(ctx);
     }
+    // The driver's models were made with a view ring for 4 screens (backlog B9): grown for this race's.
+    GrowDriverViewRings(ctx, ctrl);
     MakeSpectatorDriverSingle(ctrl);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807C8758, DriverController_Load_807c8758, "DriverController_Load_807c8758");

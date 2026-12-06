@@ -69,6 +69,10 @@ $cases = @(
     @{ Name = 'C8';   Env = $race + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
        Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
        Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
+    # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
+    # screen but its owner's while the racer holds coins). Launcher/Test-CoinMatrix.ps1 reads the run's log. Not in -Quick.
+    @{ Name = 'C8M';  Env = $race + $pads + $battle + @{ MKW_EIGHT_VIEW_COINMATRIX = '1' }; Args = $raceArgs + '--race-battle=coin'
+       Screens = 8; CoinMatrix = $true }
     # Solo testing through the menus (8 players, VS, Luigi Circuit): port 1 scripted with MKW_EXP_PAD1_SCRIPT
     # (MKW_TEST_PADS would turn solo testing off); the stand-ins join and pick by themselves.
     @{ Name = 'SOLO'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
@@ -174,6 +178,10 @@ foreach ($case in $cases) {
         if ($text -match 'Runtime error') { $why += 'Runtime error' }
         if ($case.ContainsKey('Expect')) { foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } } }
         if ($case.ContainsKey('Forbid')) { foreach ($f in $case.Forbid) { if ($text -match $f) { $why += "matched forbidden '$f'" } } }
+    }
+    if ($case.ContainsKey('CoinMatrix') -and $text) {
+        $matrix = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CoinMatrix.ps1') -Log $log
+        if ($LASTEXITCODE -ne 0) { $why += 'coin matrix: ' + ((@($matrix) | Where-Object { $_ -match '^\s+screen \d+ |^FAIL' }) -join '; ') }
     }
     if ($runDir -and @(Get-ChildItem -LiteralPath $runDir -Filter 'crash*' -ErrorAction SilentlyContinue).Count -gt 0) { $why += 'crash files' }
     if ($exitedEarly -and -not $endedAt) { $why += "game exited (code $($proc.ExitCode))" }

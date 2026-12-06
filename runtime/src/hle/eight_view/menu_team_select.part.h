@@ -722,6 +722,7 @@ extern "C" void MultiTeamSelect_AfterControlUpdate_8084c714(CpuContext* ctx) {
         LayOutTeamPage(ctx, page);
         UpdateTeamPlayers(ctx);
     }
+    SoloPicksNoExtras(ctx, page, false);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8084C714, MultiTeamSelect_AfterControlUpdate_8084c714,
                            "MultiTeamSelect_AfterControlUpdate_8084c714");

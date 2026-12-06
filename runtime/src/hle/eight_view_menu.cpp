@@ -37,14 +37,16 @@ bool IsExtraModelControl(uint32_t control); // below: one of players 5-8's model
 void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]); // eight_view_mode.cpp: players 5-8's colours
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
 extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads);        // input/pad.cpp
-extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp (saved, as F10)
+extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp (a swap, as F10)
 extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);              // input/pad.cpp
 extern "C" bool PAD_HLE_TestPadsActive(); // input/pad.cpp: MKW_TEST_PADS virtual controllers
 extern "C" bool PAD_HLE_SoloTesting();     // input/pad.cpp: F10's solo testing (CPUs play players 2-8)
 extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
 // The controller index on port 0-3: with MKW_TEST_PADS, virtual pad 1-4 is port 1-4's.
+extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port);            // input/pad.cpp
+extern "C" void PAD_HLE_TradePorts(uint32_t from, uint32_t to);     // input/pad.cpp
 inline int32_t PortPadIndex(uint32_t port) {
-    return PAD_HLE_TestPadsActive() ? static_cast<int32_t>(port) : PADGetIndexForPort(port);
+    return PAD_HLE_TestPadsActive() ? PAD_HLE_TestPortPad(port) : PADGetIndexForPort(port);
 }
 // eight_view_mode.cpp: the results rows' recolouring tools.
 void EightViewRetint(float& r, float& g, float& b, int extraSlot);
@@ -96,6 +98,7 @@ struct ConnectScreen {
     uint32_t prompted = 0xFFFFFFFFu; // the player 5-8 the instruction line last asked for
     std::array<bool, 4> claimed{};   // a controller pressed A for this player 5-8 (joins this update)
     std::array<uint32_t, 4> portHeld{};  // updates a port stays reserved for a controller just moved there
+    uint32_t routeReads = 0;             // pad reads left in which EightViewRouteRead joins (the page is up)
     uint32_t joinNotes = 0;              // join sounds on this page so far (the next one's note step)
     // PadControl::Load arguments of the game's own boxes (dir, control file, then 3 flags).
     bool loadSeen = false;

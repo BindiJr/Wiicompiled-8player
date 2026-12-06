@@ -132,13 +132,6 @@ constexpr uint32_t kPaneMaterial = 0x28;  // nw4r::lyt::Pane: Material*
 constexpr uint32_t kMatTevColours = 0x10; // nw4r::lyt::Material: 3 x GXColorS10 (s16 RGBA)
 constexpr uint32_t kMatKColours = 0x28;   // 4 x GXColor (u8 RGBA)
 
-// HUD colours of slots 4-7 (the first of kExtraHudColours' two).
-constexpr int kSlotRgb[4][3] = {
-    {kExtraHudColours[0][0][0], kExtraHudColours[0][0][1], kExtraHudColours[0][0][2]},
-    {kExtraHudColours[1][0][0], kExtraHudColours[1][0][1], kExtraHudColours[1][0][2]},
-    {kExtraHudColours[2][0][0], kExtraHudColours[2][0][1], kExtraHudColours[2][0][2]},
-    {kExtraHudColours[3][0][0], kExtraHudColours[3][0][1], kExtraHudColours[3][0][2]},
-};
 
 void RgbToHsv(float r, float g, float b, float& h, float& sat, float& v) {
     const float mx = std::max({r, g, b});
@@ -180,8 +173,8 @@ void Retint(float& r, float& g, float& b, int slot) {
     if (sat < 0.15f) {
         return; // white, black, grey: leave
     }
-    RgbToHsv(static_cast<float>(kSlotRgb[slot][0]), static_cast<float>(kSlotRgb[slot][1]),
-             static_cast<float>(kSlotRgb[slot][2]), th, ts, tv);
+    const auto& hud = kExtraHudColours[slot][0]; // the HUD's own colour for players 5-8 (divider.part.h)
+    RgbToHsv(static_cast<float>(hud[0]), static_cast<float>(hud[1]), static_cast<float>(hud[2]), th, ts, tv);
     HsvToRgb(th, sat * ts, v * (tv / 255.0f), r, g, b);
 }
 

@@ -743,6 +743,7 @@ extern "C" void MultiKartSelect_AfterControlUpdate_80849d80(CpuContext* ctx) {
             }
         }
     }
+    SoloPicksNoExtras(ctx, page, false);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80849D80, MultiKartSelect_AfterControlUpdate_80849d80,
                            "MultiKartSelect_AfterControlUpdate_80849d80");

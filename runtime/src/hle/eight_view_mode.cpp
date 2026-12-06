@@ -43,21 +43,13 @@ bool EightPlayerSettingBattle();
 
 namespace {
 
-// Race scenario fields still read raw by parts not yet on mkw/guest_types.h (hud: kLocalCount;
-// tv_tower: kPlayerScreen, kPlayerType, kHudPlayerIds, kTypeNone). docs/8-player/27-typed-structs.md.
-constexpr uint32_t kLocalCount = 0x6;       // u8
+// Race scenario fields still read raw by coin_matrix.part.h (kPlayerScreen, kPlayerType, kTypeNone, with
+// PlayerEntry below); everything else uses mkw/guest_types.h. docs/8-player/27-typed-structs.md.
 constexpr uint32_t kPlayerScreen = 0x5;     // s8, -1 when the racer has no screen
 constexpr uint32_t kPlayerType = 0x10;      // u32: 0 local, 1 CPU, 5 none
-constexpr uint32_t kHudPlayerIds = 0xB64;   // u8[4]; [4..7] overlap settings.cupId
 constexpr uint32_t kPlayerCount = 12;
 constexpr uint32_t kGameModeVs = 1;
 constexpr uint32_t kTypeNone = 5;
-
-// ClipInfo size (mkw::ClipInfo::kSize), still read raw by tv_director.part.h.
-constexpr uint32_t kClipStride = 0x24;
-
-// ModelDirector main screen mask: bit (16 + screen) in the u32 at +4.
-constexpr uint32_t kModelScreenMask = 0x4;
 
 // Local player count picked on the main menu's Multiplayer buttons (2-8; 0 = none picked yet).
 // 5-8 come from the buttons this mode adds; they start a 4-player race with 8 screens, with
@@ -80,9 +72,11 @@ bool EnvOrSetting(const char* name, bool setting) {
 bool RaceSetting(bool& kept, bool now);
 
 bool Enabled() {
-    // Spectator screens for 2-4 player races: MKW_EIGHT_VIEW or [eight_player] spectator_screens.
+    // 2-4 player races use the game's own split screen (user, Dec 6, 2026: "no reason for 4 players to
+    // have 8 screens"). MKW_EIGHT_VIEW=1 is kept as a test switch only: the headless checks race 4
+    // players plus 4 CPU-driven "players 5-8" with it. [eight_player] spectator_screens is no longer read.
     static bool s_kept = false;
-    const bool enabled = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW", EightPlayerSettingSpectatorScreens()));
+    const bool enabled = RaceSetting(s_kept, EnvOrSetting("MKW_EIGHT_VIEW", false));
     static bool s_logged = false;
     if (enabled && !s_logged) {
         s_logged = true;
@@ -126,10 +120,6 @@ struct State {
     uint32_t spectatedCount = 0;
 };
 State g_state;
-// The last race's state, kept from the race scene's exit until the next race starts: the screens
-// after a race (the end-of-VS standings and victory screens) fill their rows after Deactivate, and
-// players 5-8's rows need it there (results_music.part.h, ResultsStateScope).
-State g_lastRaceState;
 
 bool RaceSetting(bool& kept, bool now) {
     if (!g_state.active) {
@@ -189,8 +179,10 @@ bool IsSpectated(uint32_t player) {
 // and helpers, and later parts use what earlier ones define.
 #include "eight_view/race_table.part.h"
 #include "eight_view/screens.part.h"
+#include "eight_view/coin_matrix.part.h"
 #include "eight_view/detail_culling.part.h"
 #include "eight_view/hud.part.h"
+#include "eight_view/coin_stacks.part.h"
 #include "eight_view/tv_tower_rows.part.h"
 #include "eight_view/divider.part.h"
 #include "eight_view/name_balloons.part.h"

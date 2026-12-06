@@ -20,19 +20,16 @@
 // is hidden again (UpdateModel, Init). ModelDirector::UpdateVisibility shows a screens 4-7 block
 // on its own screen only while that holds a racer.
 namespace {
-constexpr uint32_t kPowMgrSize = 40;
-constexpr uint32_t kPowScreens = 0x18;
-constexpr uint32_t kPowMgrSize8 = kPowScreens + 8 * 4;
+constexpr uint32_t kPowMgrSize8 = mkw::item::PowMgr::kScreensOffset + 8 * 4; // room for 8 PowScreen*
 bool g_growPowMgr = false;
+GrownBlocks g_powGrown;                // blocks grown during PowMgr::CreateInstance (audio_2d.part.h)
 uint32_t g_powMgr8 = 0;                // the PowMgr with room for 8 screens
 std::array<uint32_t, 4> g_powModels{};  // screens 4-7: the POW block's ModelDirector
-constexpr uint32_t kPowNoRacer = 12;    // PowScreen +8 when its block is hidden
 std::array<bool, 4> g_powDefaultBit{};  // screens 4-7: the flag bit's value before any call
 
 uint32_t PowScreenAt(uint32_t screen) {
-    return IsGuestPointer(g_powMgr8) && screen < Memory::Read32(g_powMgr8 + 4) && screen < 8
-               ? Memory::Read32(g_powMgr8 + kPowScreens + screen * 4)
-               : 0;
+    const mkw::item::PowMgr mgr(g_powMgr8);
+    return mgr.Valid() && screen < mgr.ScreenCount().Get() && screen < 8 ? mgr.ScreenPointer(screen).Get() : 0;
 }
 
 // Puts the screens 4-7 blocks' screen bits back to their default flag values (those bits are
@@ -44,23 +41,22 @@ void RestorePowSpectatorBits() {
             continue;
         }
         const uint32_t bit = 0x10000u << s;
-        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
-        Memory::Write32(md + kModelScreenMask, g_powDefaultBit[s - 4] ? (flags | bit) : (flags & ~bit));
+        const mkw::GuestRef<uint32_t> flags = mkw::ModelDirector(md).Flags();
+        flags.Set(g_powDefaultBit[s - 4] ? (flags.Get() | bit) : (flags.Get() & ~bit));
     }
 }
 
 } // namespace
 
 bool GrowPowMgrAllocation(CpuContext* ctx) {
-    if (g_growPowMgr && ctx->gpr[3] == kPowMgrSize) {
-        g_growPowMgr = false;
-        ctx->gpr[3] = kPowMgrSize8;
+    if (g_growPowMgr && ctx->gpr[3] == mkw::item::PowMgr::kSize) {
+        ctx->gpr[3] = kPowMgrSize8; // every 40-byte allocation in the call (GrownBlocks, audio_2d.part.h)
         return true;
     }
     return false;
 }
 
-void PowMgrAllocated(uint32_t mgr) { g_powMgr8 = mgr; }
+void PowMgrAllocated(uint32_t mgr) { g_powGrown.Add(mgr); }
 
 // Item::PowMgr::CreateInstance (USA 0x807D9614).
 extern "C" void Item_PowMgr_CreateInstance_807b1bc0(CpuContext* ctx) {
@@ -68,25 +64,31 @@ extern "C" void Item_PowMgr_CreateInstance_807b1bc0(CpuContext* ctx) {
     g_powModels = {};
     const bool grow = g_state.active && g_state.screens > 4;
     g_growPowMgr = grow;
+    g_powGrown = {};
     MKW_GUEST_NEXT(807B1BC0)(ctx);
     g_growPowMgr = false;
+    // The manager is the grown block whose screen count (+4) is the race's.
+    for (uint32_t i = 0; i < g_powGrown.count && g_powMgr8 == 0; ++i) {
+        if (mkw::item::PowMgr(g_powGrown.blocks[i]).ScreenCount().Get() == g_state.screens) {
+            g_powMgr8 = g_powGrown.blocks[i];
+        }
+    }
     // The grown block must be the manager: its screen count (+4) is the race's. Anything else means
     // the allocation that grew wasn't the manager's, and the manager overruns its 40 bytes.
-    if (grow && (g_powMgr8 == 0 || Memory::Read32(g_powMgr8 + 4) != g_state.screens)) {
+    if (grow && (g_powMgr8 == 0 || mkw::item::PowMgr(g_powMgr8).ScreenCount().Get() != g_state.screens)) {
         RT_LOGF("eight-view", "POW: ERROR: the manager's allocation was not grown (block %08X); screens 5-8 get no POW%c",
                 g_powMgr8, 10);
         g_powMgr8 = 0;
     }
     for (uint32_t s = 4; s < 8; ++s) {
-        const uint32_t screen = PowScreenAt(s);
-        const uint32_t md = IsGuestPointer(screen) ? Memory::Read32(screen) : 0;
-        if (IsGuestPointer(md)) {
+        const uint32_t md = mkw::item::PowScreen(PowScreenAt(s)).Model();
+        if (md != 0) {
             g_powModels[s - 4] = md;
-            g_powDefaultBit[s - 4] = (Memory::Read32(md + kModelScreenMask) & (0x10000u << s)) != 0;
+            g_powDefaultBit[s - 4] = mkw::ModelDirector(md).Flags().Has(0x10000u << s);
         }
     }
     if (g_powMgr8 != 0) {
-        RT_LOGF("eight-view", "POW: room for %u screens%c", Memory::Read32(g_powMgr8 + 4), 10);
+        RT_LOGF("eight-view", "POW: room for %u screens%c", mkw::item::PowMgr(g_powMgr8).ScreenCount().Get(), 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807B1BC0, Item_PowMgr_CreateInstance_807b1bc0, "Item_PowMgr_CreateInstance_807b1bc0");
@@ -116,8 +118,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x807B29DC, Item_PowScreen_UpdateModel_807b29dc, "Ite
 bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
     for (uint32_t s = 4; s < 8; ++s) {
         if (g_powModels[s - 4] != 0 && g_powModels[s - 4] == md) {
-            const uint32_t ps = PowScreenAt(s);
-            show = screen == s && IsGuestPointer(ps) && Memory::Read32(ps + 8) < kPowNoRacer;
+            const mkw::item::PowScreen ps(PowScreenAt(s));
+            show = screen == s && ps.Valid() && ps.Racer().Get() < mkw::item::PowScreen::kNoRacer;
             return true;
         }
     }
@@ -138,20 +140,16 @@ bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
 // ModelDirector::UpdateVisibility shows a screens 4-7 squid on its own screen while it flies for a
 // racer.
 namespace {
-constexpr uint32_t kGessoMgrSize = 84;
-constexpr uint32_t kGessoScreens = 0x44;
-constexpr uint32_t kGessoMgrSize8 = kGessoScreens + 8 * 4;
-constexpr uint32_t kGessoIdle = 3;
-constexpr uint16_t kGessoNoRacer = 12;
+constexpr uint32_t kGessoMgrSize8 = mkw::item::GessoMgr::kScreensOffset + 8 * 4; // room for 8 GessoScreen*
 bool g_growGessoMgr = false;
+GrownBlocks g_gessoGrown; // blocks grown during GessoMgr::CreateInstance (audio_2d.part.h)
 uint32_t g_gessoMgr8 = 0;
 std::array<uint32_t, 4> g_gessoModels{};  // screens 4-7: the squid's ModelDirector
 std::array<bool, 4> g_gessoDefaultBit{};  // screens 4-7: the flag bit's value when created
 
 uint32_t GessoScreenAt(uint32_t screen) {
-    return IsGuestPointer(g_gessoMgr8) && screen < Memory::Read32(g_gessoMgr8) && screen < 8
-               ? Memory::Read32(g_gessoMgr8 + kGessoScreens + screen * 4)
-               : 0;
+    const mkw::item::GessoMgr mgr(g_gessoMgr8);
+    return mgr.Valid() && screen < mgr.ScreenCount().Get() && screen < 8 ? mgr.ScreenPointer(screen).Get() : 0;
 }
 
 void RestoreGessoSpectatorBits() {
@@ -161,8 +159,8 @@ void RestoreGessoSpectatorBits() {
             continue;
         }
         const uint32_t bit = 0x10000u << s;
-        const uint32_t flags = Memory::Read32(md + kModelScreenMask);
-        Memory::Write32(md + kModelScreenMask, g_gessoDefaultBit[s - 4] ? (flags | bit) : (flags & ~bit));
+        const mkw::GuestRef<uint32_t> flags = mkw::ModelDirector(md).Flags();
+        flags.Set(g_gessoDefaultBit[s - 4] ? (flags.Get() | bit) : (flags.Get() & ~bit));
     }
 }
 } // namespace
@@ -172,11 +170,13 @@ void RestoreGessoSpectatorBits() {
 bool GessoSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
     for (uint32_t s = 4; s < 8; ++s) {
         if (g_gessoModels[s - 4] != 0 && g_gessoModels[s - 4] == md) {
-            const uint32_t gs = GessoScreenAt(s);
-            // Phase 0 (starting: the squid rises over the user, before it is sent at anyone; +0xE is
-            // still 12 then) shows too, as UseBlooper sets every screen's bit for it.
-            const uint32_t state = IsGuestPointer(gs) ? Memory::Read32(gs) : kGessoIdle;
-            show = screen == s && state != kGessoIdle && (state == 0 || Memory::Read16(gs + 0xE) < kGessoNoRacer);
+            using mkw::item::GessoScreen;
+            const GessoScreen gs(GessoScreenAt(s));
+            // Phase 0 (starting: the squid rises over the user, before it is sent at anyone; its racer
+            // is still kNoRacer then) shows too, as UseBlooper sets every screen's bit for it.
+            const uint32_t state = gs.Valid() ? gs.StateWord().Get() : GessoScreen::kIdle;
+            show = screen == s && state != GessoScreen::kIdle &&
+                   (state == GessoScreen::kStarting || gs.Racer().Get() < GessoScreen::kNoRacer);
             return true;
         }
     }
@@ -198,15 +198,14 @@ extern "C" void Item_GessoScreen_UpdateModel_807a8750(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x807A8750, Item_GessoScreen_UpdateModel_807a8750, "Item_GessoScreen_UpdateModel_807a8750");
 
 bool GrowGessoMgrAllocation(CpuContext* ctx) {
-    if (g_growGessoMgr && ctx->gpr[3] == kGessoMgrSize) {
-        g_growGessoMgr = false;
+    if (g_growGessoMgr && ctx->gpr[3] == mkw::item::GessoMgr::kSize) { // every one in the call
         ctx->gpr[3] = kGessoMgrSize8;
         return true;
     }
     return false;
 }
 
-void GessoMgrAllocated(uint32_t mgr) { g_gessoMgr8 = mgr; }
+void GessoMgrAllocated(uint32_t mgr) { g_gessoGrown.Add(mgr); }
 
 // Item::GessoMgr::CreateInstance (USA 0x807D5CC4).
 extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
@@ -214,23 +213,29 @@ extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
     const bool grow = g_state.active && g_state.screens > 4;
     g_growGessoMgr = grow;
     g_gessoModels = {};
+    g_gessoGrown = {};
     MKW_GUEST_NEXT(807A8F04)(ctx);
     g_growGessoMgr = false;
+    // The manager is the grown block whose screen count (+0) is the race's.
+    for (uint32_t i = 0; i < g_gessoGrown.count && g_gessoMgr8 == 0; ++i) {
+        if (mkw::item::GessoMgr(g_gessoGrown.blocks[i]).ScreenCount().Get() == g_state.screens) {
+            g_gessoMgr8 = g_gessoGrown.blocks[i];
+        }
+    }
     // As for the POW manager: the grown block must be the manager (screen count at +0).
-    if (grow && (g_gessoMgr8 == 0 || Memory::Read32(g_gessoMgr8) != g_state.screens)) {
+    if (grow && (g_gessoMgr8 == 0 || mkw::item::GessoMgr(g_gessoMgr8).ScreenCount().Get() != g_state.screens)) {
         RT_LOGF("eight-view", "Blooper: ERROR: the manager's allocation was not grown (block %08X)%c", g_gessoMgr8, 10);
         g_gessoMgr8 = 0;
     }
     for (uint32_t s = 4; s < 8; ++s) {
-        const uint32_t gs = GessoScreenAt(s);
-        const uint32_t md = IsGuestPointer(gs) ? Memory::Read32(gs + 4) : 0;
-        if (IsGuestPointer(md)) {
+        const uint32_t md = mkw::item::GessoScreen(GessoScreenAt(s)).Model();
+        if (md != 0) {
             g_gessoModels[s - 4] = md;
-            g_gessoDefaultBit[s - 4] = (Memory::Read32(md + kModelScreenMask) & (0x10000u << s)) != 0;
+            g_gessoDefaultBit[s - 4] = mkw::ModelDirector(md).Flags().Has(0x10000u << s);
         }
     }
     if (g_gessoMgr8 != 0) {
-        RT_LOGF("eight-view", "Blooper: room for %u screens%c", Memory::Read32(g_gessoMgr8), 10);
+        RT_LOGF("eight-view", "Blooper: room for %u screens%c", mkw::item::GessoMgr(g_gessoMgr8).ScreenCount().Get(), 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807A8F04, Item_GessoMgr_CreateInstance_807a8f04, "Item_GessoMgr_CreateInstance_807a8f04");
@@ -260,11 +265,11 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     }();
     static long thunderFrames = 0;
     if (thunderScreen >= 1 && thunderScreen <= 8 && ++thunderFrames >= 700 && (thunderFrames - 700) % 600 == 0) {
-        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-        const int8_t racer = IsGuestPointer(racedata)
-                                 ? static_cast<int8_t>(ScreenRacer(static_cast<uint32_t>(thunderScreen - 1),
-                                       static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(thunderScreen - 1)))))
-                                 : -1;
+        const mkw::Racedata racedata = mkw::Racedata::Get();
+        const uint32_t slot = static_cast<uint32_t>(thunderScreen - 1);
+        const int8_t racer = racedata.Valid() ? static_cast<int8_t>(ScreenRacer(
+                                                    slot, racedata.Race().Settings().HudPlayerId(slot).Get()))
+                                              : -1;
         if (racer >= 0) {
             const SavedRegs regs = SaveRegisters(ctx);
             const uint32_t self = ctx->gpr[3];
@@ -293,16 +298,16 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     static long itemFrames = 0;
     if (testItem.first != 0 && testItem.second >= 1 && testItem.second <= 8 && ++itemFrames >= 1000 &&
         (itemFrames - 1000) % 600 == 0) {
-        const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-        const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
-        const int8_t racer = IsGuestPointer(racedata)
-                                 ? static_cast<int8_t>(ScreenRacer(static_cast<uint32_t>(testItem.second - 1),
-                                       static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + static_cast<uint32_t>(testItem.second - 1)))))
-                                 : -1;
-        const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
-        if (racer >= 0 && IsGuestPointer(players)) {
-            const uint32_t player = players + static_cast<uint32_t>(racer) * 0x248u;
-            Memory::Write32(player + 0x88 + 8, 1);
+        const mkw::Racedata racedata = mkw::Racedata::Get();
+        const uint32_t slot = static_cast<uint32_t>(testItem.second - 1);
+        const int8_t racer = racedata.Valid() ? static_cast<int8_t>(ScreenRacer(
+                                                    slot, racedata.Race().Settings().HudPlayerId(slot).Get()))
+                                              : -1;
+        const mkw::item::Player itemPlayer =
+            racer >= 0 ? mkw::item::Manager::Get().PlayerFor(static_cast<uint32_t>(racer)) : mkw::item::Player();
+        if (racer >= 0 && itemPlayer.Valid()) {
+            const uint32_t player = itemPlayer.Address();
+            itemPlayer.ItemCount().Set(1);
             const SavedRegs regs = SaveRegisters(ctx);
             const uint32_t self = ctx->gpr[3];
             ctx->gpr[3] = player;
@@ -336,9 +341,8 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     static long giveFrames = 0;
     if (!giveItems.empty() && ++giveFrames >= 900 && (giveFrames - 900) % 300 == 0) {
         const long item = giveItems[static_cast<size_t>((giveFrames - 900) / 300) % giveItems.size()];
-        const uint32_t director = Memory::Read32(MKW_GADDR(809C3618));
-        const uint32_t players = IsGuestPointer(director) ? Memory::Read32(director + 0x14) : 0;
-        if (IsGuestPointer(players)) {
+        const mkw::item::Manager items = mkw::item::Manager::Get();
+        if (items.PlayerFor(0).Valid()) {
             // A count of 1 for every item: a triple then holds one shell or banana. Giving triples their
             // real count (3, or through Item::PlayerInventory::SetItem, USA 0x807ADEE0) froze the game.
             static const bool s_pad5Hold = std::getenv("MKW_EXP_PAD5_HOLD") != nullptr;
@@ -356,11 +360,11 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
                 return room;
             };
             for (uint32_t r = 0; r < kPlayerCount; ++r) {
-                const uint32_t inv = players + r * 0x248u + 0x88u;
+                const mkw::item::Player inv = items.PlayerFor(r);
                 // With the pad 5 test switch, racer 5's item is replaced even when it has one.
-                if ((Memory::Read32(inv + 8) == 0 || (s_pad5Hold && r == 4)) && hasRoom(item)) {
-                    Memory::Write32(inv + 4, static_cast<uint32_t>(item));
-                    Memory::Write32(inv + 8, 1u);
+                if ((inv.ItemCount().Get() == 0 || (s_pad5Hold && r == 4)) && hasRoom(item)) {
+                    inv.ItemId().Set(static_cast<uint32_t>(item));
+                    inv.ItemCount().Set(1u);
                 }
             }
         }
@@ -413,7 +417,7 @@ void KeepAudioPlayersRacing() {
         racing += info.Finished() ? 0u : 1u;
     }
     if (locals > 4) {
-        Memory::Write8(g_audioRaceMgr + 41, static_cast<uint8_t>(std::min(racing, 4u)));
+        mkw::audio::RaceMgr(g_audioRaceMgr).LocalsRacing().Set(static_cast<uint8_t>(std::min(racing, 4u)));
     }
 }
 
@@ -427,5 +431,4 @@ void KeepAudioPlayersRacing() {
 uint32_t g_tvSteps = 0;
 uint32_t g_tvPlayer = 0;
 constexpr uint32_t kTvSwitchSteps = 600;
-constexpr uint32_t kRaceCameraPlayer = 0x9C; // s8
 } // namespace

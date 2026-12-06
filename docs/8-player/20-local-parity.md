@@ -517,3 +517,51 @@ The result is 1 FIX (a menu page), 10 covered, 24 safe and 16 n/a. Notes:
 | `8083EE98` | (unnamed, CtrlMenuMRStageSelectLevel InitSelf; PAL `0x807E6F70`) | SW4 | missions | n/a | Mission-mode level buttons; 0..3 are animation groups. |
 | `80857514` | Pages::MultiTeamSelect::OnResume | TYPE (menu +3300 team) | team select, when a page laid over it closes (inferred: reconnect window) | FIX | Loops SectionParams +292 (4): un-picks players 1-4 (cursor reset 0x805D762C, menu team = 2, model back to standing) and clears the page's buttons' +128. Players 5-8 keep their pick, team and model pose (menu `OnActivate` hook does this reset for them, `OnResume` has none). Tag: menu, (inferred). |
 | `8085A5F4` | Pages::GPVSLeaderboardTotal::ComparePlayers | race scenario type +56 of both rows | total standings sort (race scene) | safe | Tie on points is broken in favour of local racers, then by +4. Players 5-8 are local in the race scene, so they get the same tie treatment as 1-4. |
+
+## Third pass (Dec 5, 2026): per-screen visibility switches
+
+`ModelDirector` shows a model on screen *s* when its bit `0x10000 << s` is set (flags at `md+4`). The setters and
+testers are `EnableScreen` `0x80558960`, `DisableScreen` `0x80558978`, `IsVisibleOnScreen` `0x80558990`,
+`EnableScreen2` `0x805589B0` and `IsVisibleOnScreen2` `0x805589C8`, called or inlined. For screens 4-7 the bit
+lands on other flags, bits 20-23. The default flags are `0x00B00000`, so bits 20, 21 and 23 are already set, and
+`0x00200000` doubles as an "on" switch. A game write to those bits can't be read back as a screen request. The mod
+answers visibility for screens 4-7 models in the `ModelDirector::UpdateVisibility` hook (`0x8055CC0C` PAL), from
+the object's own state, and puts the bits back after the game's calls. The coin-pile bug (doc 24, gap 2) is this
+mechanism.
+
+A scan of `all.txt` found 32 users (`hunt2e`). The four already in the full table keep their rows:
+`Kart::Part::CreateModelDirectors`/`Create2ndModelDirector` (covered), `0x80795380` (n/a) and
+`GessoMgr::ApplyBlooper` (covered). The rest:
+
+| USA | Function | Status | Why |
+|---|---|---|---|
+| `80556E78` | 0x80556e78 (2nd-model enable loop) | covered | Only caller is `Create2ndModelDirector`, whose screen is hidden (-1) for racers 5-8 during `Kart::Manager::__ct` (rule 2) |
+| `805ADF48` | ShadowModelsMgr::Draw | covered | `ShadowModelsMgr_Draw_805b8e70`: screens 4-7 drawn as screen 0 with their own view; owner-only shadows marked culled |
+| `805AE018` | ShadowModelsMgr::Draw2 | covered | `ShadowModelsMgr_Draw2_805b8f40`, as above |
+| `8071CC60` | Lakitu::PlayerBase::ToggleModelsScreenVisibility | covered | Spectator Lakitus live in the holder (`lakitu.part.h`); `ToggleVisible` remembers the wanted state and `UpdateVisibility` applies it |
+| `8071E0D4` | Lakitu::Player::LoadGraphics | covered | As above: the bit it sets for screens 4-7 is not used for their visibility |
+| `8071EF90` | 0x8071ef90 (from Lakitu::Player::Update) | safe | Fixed screen 3 (bit `0x80000`) on its 10 models: shows the Lakitu on screen 4 only when the camera target at `[0x809BD198]+44` is its racer (the 3-player TV screen). Never touches bits 20-23 |
+| `8076F2AC` | 0x8076f2ac (Boo start) | covered | `Obj_BTeresaBoo_Start_80752cb8` puts bits 16-23 back; `UpdateVisibility` shows each Boo on its own screen |
+| `807D4F74` | Item::Player::UseBlooper | covered | `Item_Player_UseBlooper_807a81b4` restores the screens 4-7 bits after it |
+| `807D5220` | Item::GessoScreen::__ct | safe | Loops screens 0-3 only (own bit set, the others cleared), so a screens 4-7 squid's bits 20-23 stay at their defaults, which `GessoMgr::CreateInstance`'s hook saves |
+| `807D5D98` | Item::GessoMgr::Init | covered (transient) | Clears every squid's own-screen bit outside the hooked calls. See the note below |
+| `807D5EE8` | Item::GessoMgr::DeployBlooper | covered (transient) | Calls `GessoScreen::UpdateModel` (hooked), **then** sets the bit. See the note below |
+| `807D6070` | Item::GessoMgr::Update | covered (transient) | As `DeployBlooper`; also calls `0x807D5B38` |
+| `807D53F4` `807D54B8` `807D5860` `807D5990` `807D59CC` `807D5B38` | GessoScreen state handlers (no direct callers except `0x807D5B38`, from `Update`) | covered (transient) | Go idle (clear) or start flying for a racer (set). `0x807D5860` and `0x807D59CC` set after calling `UpdateModel` |
+| `807D96FC` | Item::PowMgr::Init | covered | `Item_PowMgr_Init_807b1ca8` |
+| `807D9940` | Item::PowMgr::AnimateModel | covered | `Item_PowMgr_AnimateModel_807b1eec` |
+| `807D9F94` | Item::PowScreen::__ct | safe | Loops screens 0-3 only, as the squid's |
+| `807DA250` `807DA2BC` `807DA2D8` `807DA378` `807DA3D4` | PowScreen state handlers | covered (inferred) | No direct callers: state-table entries, run from `PowScreen::UpdateModel`'s state machine, inside the hooked call (`Item_PowScreen_UpdateModel_807b29dc` restores after it) |
+| `807DA430` | Item::PowScreen::UpdateModel | covered | `Item_PowScreen_UpdateModel_807b29dc` |
+| `80883B5C` | 0x80883b5c (kart coin piles, battle) | **FIX (open)** | Doc 24 gap 2: the screens 0-3 coin stacks carry the default bits and show on screens 5, 6 and 8. The coin-reference session is on it |
+
+**Note on the "transient" squid writes.** Whether a screens 4-7 squid shows does not depend on these bits:
+`GessoSpectatorVisibility` decides it from the GessoScreen state and racer. The bits go back to their defaults at
+the next `UseBlooper` or `GessoScreen::UpdateModel`. Between those calls they can be wrong:
+- A squid going idle on screens 5, 6 or 8 loses default bit 20, 21 or 23 ("on" for screen 6's squid). It is
+  hidden then anyway.
+- Screen 7's squid gets bit 22 (`0x00400000`, default clear, meaning unknown) from `DeployBlooper`, `Update`,
+  `0x807D5860` and `0x807D59CC` until the next `UpdateModel`.
+
+No symptom is known (inferred). If a squid on screen 7 ever draws wrongly, restore the bits after
+`GessoMgr::Update` (PAL `0x807A92B0`) and `DeployBlooper` (PAL `0x807A9128`), as the `UseBlooper` hook does.

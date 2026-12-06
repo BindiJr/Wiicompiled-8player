@@ -133,6 +133,20 @@ while the sections below are moved one at a time.
     "automatic camera" for 1-4, and the culling code checks 5 for the course flyover. The header keeps
     `GameType()` with those values and `kGameTypeCourseFlyover`, and `kCameraMode` is gone. Same reads and
     writes as before (compile-checked; no race run for this one).
+- **Last parts (Dec 5-6, 2026): `hud`, `items`, `tv_tower`, `tv_tower_rows`, `tv_director`.** New views in the
+  header: `ui::Pane` (translation, scale, size, alpha, visible flag, name, child list), `ui::ControlGroup`,
+  `ui::UIControl` (vtable, z positions, hidden byte, draw pass, sound ids, root pane, child group),
+  `ui::ResultRow` (`CtrlRaceResult`), `item::PowMgr`/`PowScreen`/`GessoMgr`/`GessoScreen`,
+  `audio::RaceMgr::LocalsRacing` (+41) and `Timer`. The pane and control reads in the HUD placement, the POW and
+  Blooper screen bits, the TV tower's standings, the trace and the test switches go through them; the save and
+  restore of the HUD's local count is a `ScopedGuestWrite`. Gone: `kLocalCount`, `kHudPlayerIds`, `kClipStride`,
+  `kModelScreenMask` (core), the `kInfo*`, `kSettingsLapCount`, `kRaceCameraPlayer`, `kResultRow*`, `kCtrlHidden`,
+  `kLiveSize`, `kPow*`, `kGesso*` and `kCtrlChildren` constants. Still raw: `kPlayerScreen`/`kPlayerType`/
+  `kTypeNone`/`PlayerEntry` (read by `coin_matrix.part.h`), and `kCtrlPass`/`kCtrlRootPane`/`kPaneTrans`/
+  `kPaneScale` (kept in `hud.part.h` for `divider`, `wipe` and `reconnect`); vtable slot reads stay raw (code
+  addresses, not fields). Built with ninja; `Pre-Playtest-Check -Quick` (M8, B8, C8) and `-Only M6TV,M8TV` pass.
+  A/B deterministic trace (Dec 6, 06:00): identical to a build without the change, default and TV mode (all 87
+  per-second traces, and the TV/tower lines, in the TV run).
 - **Code layout:** since the split (README, "Code layout") each step below lands in the part for its section, e.g.
   culling and full detail in `detail_culling.part.h`, pads in `pads.part.h` and `race_input.part.h`.
 

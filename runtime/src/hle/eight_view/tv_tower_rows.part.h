@@ -10,16 +10,10 @@
 // the standings with the game's CtrlRaceResult::Fill / FillName (as its FillRows, USA 0x8085A1C8) and
 // drawn shrunk into the TV cell. MKW_EIGHT_VIEW_TV_TOWER=0 leaves it out.
 namespace {
-constexpr uint32_t kResultRowSize = 408;   // GPVSLeaderboardUpdate::OnInit: new(408)
-constexpr uint32_t kResultRowNumber = 372; // u8, 1-based: the row's layout variant (CtrlRaceResult::Load)
-constexpr uint32_t kResultRowFlag = 380;   // u8, 0 (as OnInit)
-constexpr uint32_t kResultRowTally = 384;  // f32 points count-up (CtrlRaceResult::OnUpdate); 0: none
-constexpr uint32_t kResultRowExtra = 404;  // u32, 0 (as OnInit)
-constexpr uint32_t kCtrlHidden = 0x80;     // u8, UIControl: not drawn
+// Rows and controls: mkw::ui::ResultRow / UIControl (mkw/guest_types.h).
 uint32_t g_towerBase = 0;                  // first control index of the tower in the HUD page, 0 if none
 std::array<uint32_t, kTowerRows> g_towerRows{};
 std::array<int32_t, kTowerRows> g_towerShown{}; // racer each row was last filled with, -1 none
-constexpr uint32_t kLiveSize = 408; // RaceHUD::InitCtrlRaceBase: new(408) for CtrlRaceLive
 uint32_t g_liveVtable = 0;          // CtrlRaceLive's vtable when found (LiveVtable), else 0
 uint32_t g_towerLive = 0;           // the built CtrlRaceLive control
 constexpr uint32_t kCaptionRows = 2;         // the lower third's rows: the karts in the TV shot
@@ -36,7 +30,7 @@ const char* const kCaptionTitleKeep = "";    // FillCaption: show the title as i
 uint32_t LiveVtable() {
     const uint32_t message = MKW_GADDR(808D3CC8);
     const uint32_t live = message + 0x54;
-    const uint32_t messageInit = Memory::Read32(message + 80);
+    const uint32_t messageInit = Memory::Read32(message + 80); // vtable slot +80: initLayout
     const uint32_t liveInit = Memory::Read32(live + 80);
     const bool ok = IsGuestPointer(messageInit) && liveInit + 0x88 == messageInit;
     static bool s_logged = false;
@@ -61,14 +55,14 @@ bool TowerWanted() { return TowerSwitch() && HudForSpectators() && g_tvFirst < g
 // 0xE0, UIControl::SetSoundIds), which its animations play as the row appears; at the race start the
 // tower's rows played them off screen (user playtest Dec 2, 2026). The race HUD's controls have -1.
 void Mute(uint32_t control) {
-    Memory::Write32(control + 144, 0xFFFFFFFFu);
-    Memory::Write32(control + 148, 0xFFFFFFFFu);
+    UIControl(control).SoundId(0).Set(0xFFFFFFFFu);
+    UIControl(control).SoundId(1).Set(0xFFFFFFFFu);
 }
 
 // A results row (CtrlRaceResult) on the HUD page at index, built as GPVSLeaderboardUpdate::OnInit
 // builds one; number (1-12) picks its layout variant. 0 if it couldn't be allocated.
 uint32_t NewResultRow(CpuContext* ctx, uint32_t page, uint32_t index, uint32_t number) {
-    ctx->gpr[3] = kResultRowSize;
+    ctx->gpr[3] = mkw::ui::ResultRow::kSize;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
     const uint32_t row = ctx->gpr[3];
     if (!IsGuestPointer(row)) {
@@ -76,28 +70,29 @@ uint32_t NewResultRow(CpuContext* ctx, uint32_t page, uint32_t index, uint32_t n
     }
     ctx->gpr[3] = row;
     MKW_GUEST_FUNC(8063D798)(ctx); // LayoutUIControl::__ct
-    Memory::Write32(row, MKW_GADDR(808D3EE8)); // CtrlRaceResult vtable
-    Memory::Write8(row + kResultRowNumber, static_cast<uint8_t>(number));
-    Memory::Write8(row + kResultRowFlag, 0);
-    Memory::WriteFloat32(row + kResultRowTally, 0.0f);
-    Memory::Write32(row + kResultRowExtra, 0);
+    const mkw::ui::ResultRow result(row);
+    result.Vtable().Set(MKW_GADDR(808D3EE8)); // CtrlRaceResult vtable
+    result.Number().Set(static_cast<uint8_t>(number));
+    result.Flag380().Set(0);
+    result.Tally().Set(0.0f);
+    result.Word404().Set(0);
     ctx->gpr[3] = page;
     ctx->gpr[4] = index;
     ctx->gpr[5] = row;
     ctx->gpr[6] = 0;
     MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
-    const uint32_t load = Memory::Read32(Memory::Read32(row) + 60); // CtrlRaceResult::Load
+    const uint32_t load = Memory::Read32(result.Vtable().Get() + 60); // vtable slot +60: CtrlRaceResult::Load
     ctx->gpr[3] = row;
     ctx->gpr[12] = load;
     ctx->ctr = load;
     InvokeIndirectCpu(load, ctx);
     Mute(row);
-    Memory::Write8(row + kCtrlHidden, 1); // shown once it has a racer
+    result.Hidden().Set(1); // shown once it has a racer
     // The results screen places its rows at depth +50; the race HUD's controls sit at -150
     // (UIControl position z: current +0x0C, base +0x24, +0x54), inside the HUD camera's depth
     // range. At +50 nothing of the row was drawn.
-    for (const uint32_t z : {0x0Cu, 0x24u, 0x54u}) {
-        Memory::WriteFloat32(row + z, -150.0f);
+    for (const mkw::GuestRef<float> z : {result.CurrentZ(), result.BaseZ(), result.Z54()}) {
+        z.Set(-150.0f);
     }
     return row;
 }
@@ -107,7 +102,7 @@ uint32_t NewResultRow(CpuContext* ctx, uint32_t page, uint32_t index, uint32_t n
 // CtrlRaceLive vtable, Page::AddControl, then its initLayout (vtable +80: loads
 // game_image/Live.brctr and sets message 1337, "LIVE"). The caption's title is a second one.
 uint32_t NewLiveText(CpuContext* ctx, uint32_t page, uint32_t index) {
-    ctx->gpr[3] = kLiveSize;
+    ctx->gpr[3] = mkw::ui::kLiveControlSize;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
     const uint32_t live = ctx->gpr[3];
     if (!IsGuestPointer(live)) {
@@ -115,13 +110,13 @@ uint32_t NewLiveText(CpuContext* ctx, uint32_t page, uint32_t index) {
     }
     ctx->gpr[3] = live;
     MKW_GUEST_FUNC(8063D798)(ctx); // LayoutUIControl::__ct
-    Memory::Write32(live, g_liveVtable);
+    UIControl(live).Vtable().Set(g_liveVtable);
     ctx->gpr[3] = page;
     ctx->gpr[4] = index;
     ctx->gpr[5] = live;
     ctx->gpr[6] = 0;
     MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
-    const uint32_t init = Memory::Read32(g_liveVtable + 80);
+    const uint32_t init = Memory::Read32(g_liveVtable + 80); // vtable slot +80: initLayout
     ctx->gpr[3] = live;
     ctx->gpr[12] = init;
     ctx->ctr = init;
@@ -165,10 +160,10 @@ void BuildTower(CpuContext* ctx, uint32_t page) {
         }
         g_captionTitle = NewLiveText(ctx, page, index++);
         if (g_captionTitle != 0) {
-            Memory::Write8(g_captionTitle + kCtrlHidden, 1);
+            UIControl(g_captionTitle).Hidden().Set(1);
             // Its text box holds 10 characters (the layout sizes it for "LIVE"): room for 40, with the
             // game's own nw4r::lyt::TextBox::AllocStringBuffer(textBox, length) (PAL 0x8007C3A0).
-            const uint32_t root = Memory::Read32(g_captionTitle + kCtrlRootPane);
+            const uint32_t root = UIControl(g_captionTitle).RootPanePointer().Get();
             // Its width is set now too: the text is wrapped to the box's width when it is set, so a box
             // widened only at draw time still broke "BIGGEST COMEBACK" after 10 characters. The width is the
             // caption rows' width in the title's own units (the same value the draw-time placement writes).
@@ -176,7 +171,7 @@ void BuildTower(CpuContext* ctx, uint32_t page) {
                 ctx->gpr[3] = text;
                 ctx->gpr[4] = 40;
                 MKW_GUEST_FUNC(8007C3A0)(ctx);
-                Memory::WriteFloat32(text + 0x4C, kTitleBoxWidth);
+                Pane(text).Width().Set(kTitleBoxWidth);
             }
             g_hudControls.push_back({g_captionTitle, "title", kTowerOwner});
         }
@@ -203,7 +198,7 @@ void FillTower(CpuContext* ctx, const int32_t* racerAt, uint32_t count, bool sho
             continue;
         }
         const int32_t racer = i < count ? racerAt[i] : -1;
-        Memory::Write8(row + kCtrlHidden, show && racer >= 0 ? 0 : 1);
+        UIControl(row).Hidden().Set(show && racer >= 0 ? 0 : 1);
         if (racer >= 0 && racer == g_towerShown[i]) {
             // Keep the row in the players 5-8 recolour list (it can be cleared between fills).
             NoteTowerRow(row, static_cast<uint32_t>(racer));
@@ -242,7 +237,7 @@ void FillCaption(CpuContext* ctx, int32_t racerA, uint32_t posA, int32_t racerB,
             continue;
         }
         const int32_t racer = racers[i];
-        Memory::Write8(row + kCtrlHidden, show && racer >= 0 ? 0 : 1);
+        UIControl(row).Hidden().Set(show && racer >= 0 ? 0 : 1);
         if (racer < 0) {
             continue;
         }
@@ -261,7 +256,7 @@ void FillCaption(CpuContext* ctx, int32_t racerA, uint32_t posA, int32_t racerB,
         MKW_GUEST_FUNC(807F52F4)(ctx); // CtrlRaceResult::FillName(row, racer)
     }
     if (g_captionTitle != 0) {
-        Memory::Write8(g_captionTitle + kCtrlHidden, show && title != nullptr ? 0 : 1);
+        UIControl(g_captionTitle).Hidden().Set(show && title != nullptr ? 0 : 1);
         if (title != nullptr && title != kCaptionTitleKeep && title != g_captionTitleText) {
             g_captionTitleText = title;
             ctx->gpr[3] = g_captionTitle;
@@ -294,7 +289,7 @@ void LayoutTower(const int32_t* racerAt, uint32_t count, bool show, bool full, i
         float& fade = g_towerFade[i];
         if (!want) {
             fade = 0.0f;
-            Memory::Write8(g_towerRows[i] + kCtrlHidden, 1);
+            UIControl(g_towerRows[i]).Hidden().Set(1);
             continue;
         }
         g_towerSlot[i] = slot;

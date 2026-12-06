@@ -3,6 +3,7 @@
 #include "runtime_log.h"
 
 #include <aurora/aurora.h>
+#include <aurora/pad_cache.h>
 #include <SDL3/SDL_video.h>
 
 #include <atomic>
@@ -448,6 +449,9 @@ Handoff Deliver(State& state, bool forced, uint32_t appId, bool bounded) {
     const Handoff delivered = OpenSteamUrl("steam://forceinputappid/" + std::to_string(forced ? appId : 0), bounded);
     if (delivered != Handoff::None) {
         state.lastDelivery = Clock::now().time_since_epoch().count();
+        // Steam sets a Switch pad's player lights itself as it switches layouts: the game's go back on
+        // once it has (aurora: lights show the player number; user playtest, Dec 6, 2026).
+        aurora_ReassertPlayerLights(1500);
         if (forced) {
             RT_LOG(RT_TAG_RUNTIME) << "Steam Input: applying the controller layout of app " << appId << std::endl;
         } else {

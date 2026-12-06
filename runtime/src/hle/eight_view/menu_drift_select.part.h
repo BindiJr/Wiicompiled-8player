@@ -352,6 +352,7 @@ extern "C" void MultiDriftSelect_AfterControlUpdate_8084b388(CpuContext* ctx) {
         LayOutDriftPage(ctx, page);
         UpdateDriftPlayers(ctx);
     }
+    SoloPicksNoExtras(ctx, page, false);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8084B388, MultiDriftSelect_AfterControlUpdate_8084b388,
                            "MultiDriftSelect_AfterControlUpdate_8084b388");

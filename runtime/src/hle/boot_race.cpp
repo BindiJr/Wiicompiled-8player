@@ -7,6 +7,7 @@
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
+#include <SDL3/SDL_timer.h>
 #include <array>
 #include <charconv>
 #include <cstdlib>
@@ -130,6 +131,14 @@ int HumanPlayerLimit() {
 
 // Whether a racer is driven by the CPU although the game set it up as a local player.
 } // namespace
+// Whether player 1-8 is a local racer of the race being set up or run (Racedata's race scenario), for
+// solo testing's "Drive as player" (input/pad.cpp): a player the race doesn't have falls back to 1.
+extern "C" bool EightViewRacePlayerLocal(int32_t player) {
+    const mkw::Racedata racedata = mkw::Racedata::Get();
+    return player >= 1 && player <= 8 && racedata.Valid() &&
+           racedata.Race().Player(static_cast<uint32_t>(player - 1)).IsLocal();
+}
+
 bool EightViewPadDriven(uint32_t racer); // eight_view_mode.cpp
 bool EightViewAiDriven(uint32_t racer);  // eight_view_mode.cpp: a pads 5-8 racer with no pad
 namespace {
@@ -144,9 +153,10 @@ bool CpuDrivesLocal(uint32_t link) {
     if (g_cpuDriven) {
         return !IsHumanRacer(playerId);
     }
-    // Solo testing as player 5-8 (MKW_SOLO_PLAYER): player 1 is CPU-driven too.
-    if (playerId == 0 && PAD_HLE_SoloPlayer() >= 5 && LinkIsLocal(link)) {
-        return true;
+    // Solo testing: the one human is the solo player (F10 "Drive as player", 1-8); every other local
+    // player is driven by the CPU, player 1 too when the solo player is someone else.
+    if (PAD_HLE_SoloTesting()) {
+        return playerId >= 0 && playerId != PAD_HLE_SoloPlayer() - 1 && LinkIsLocal(link);
     }
     const int limit = HumanPlayerLimit();
     return limit > 0 && playerId >= limit && LinkIsLocal(link);
@@ -434,6 +444,26 @@ REGISTER_NATIVE_FUNCTION_AS(0x8061B9BC, SectionPad_GetFirstDeactivatedPad_8061b9
 void EightViewAfterSectionPadUpdate(CpuContext* ctx, uint32_t sectionPad); // eight_view_mode.cpp: the reconnect screen
 void EightViewPicksAfterSectionPadUpdate(uint32_t sectionPad); // eight_view_picks.cpp: players 5-8's select screens
 
+// When the game finds a controller slot fine or not (SectionPad slots 0-4 in the mask, +0x58: {current
+// id, new id, status, holder} at +4 + i*16; fine = status 0, an id, new id == current id), in ms on SDL's
+// clock like the pad logs: the reconnect screen opens for the first slot that isn't.
+void LogSectionPadSlots(uint32_t pad) {
+    static std::array<int8_t, 5> s_fine{};
+    const uint32_t mask = Memory::Read32(pad + 0x58);
+    for (uint32_t i = 0; i < s_fine.size(); ++i) {
+        const uint32_t slot = pad + 4 + i * 16;
+        const uint32_t current = Memory::Read32(slot);
+        const bool fine = Memory::Read32(slot + 8) == 0 && current != 0 && Memory::Read32(slot + 4) == current;
+        const int8_t state = (mask & (1u << i)) == 0 ? 0 : (fine ? 1 : 2);
+        if (state != s_fine[i] && (state == 2 || s_fine[i] == 2)) {
+            RT_LOGF("pads", "controller slot %u %s at %llu ms (id %08X new %08X status %u)%c", i + 1,
+                    state == 2 ? "not fine (reconnect)" : "fine again", static_cast<unsigned long long>(SDL_GetTicks()),
+                    current, Memory::Read32(slot + 4), Memory::Read32(slot + 8), 10);
+        }
+        s_fine[i] = state;
+    }
+}
+
 // SectionPad::Update; see AttachFirstGcnController.
 extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
     const uint32_t pad = ctx->gpr[3];
@@ -441,6 +471,7 @@ extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
         AttachFirstGcnController(ctx);
     }
     MKW_GUEST_FUNC(8061AF20)(ctx);
+    LogSectionPadSlots(pad);
     EightViewAfterSectionPadUpdate(ctx, pad);
     EightViewPicksAfterSectionPadUpdate(pad);
 }
@@ -459,9 +490,12 @@ extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
         ctx->gpr[3] = 1;
         return;
     }
-    // (Solo testing as player 5-8: every player counts, as without the switch, so the race waits for
-    // the solo player on screens 5-8 rather than ending when CPU-driven player 1 finishes.)
-    const int limit = PAD_HLE_SoloPlayer() >= 5 ? 0 : HumanPlayerLimit();
+    // The race ends once its humans have finished: with solo testing the solo player (HUD slot = player
+    // number - 1 for players 1-4; as player 5-8 every player counts, as without the switch, so the race
+    // waits for the solo player on screens 5-8), with MKW_HUMAN_PLAYERS=N the first N.
+    const int soloPlayer = PAD_HLE_SoloTesting() ? PAD_HLE_SoloPlayer() : 0;
+    const int firstHuman = soloPlayer >= 1 && soloPlayer <= 4 ? soloPlayer - 1 : 0;
+    const int limit = soloPlayer >= 5 ? 0 : soloPlayer >= 1 ? soloPlayer : HumanPlayerLimit();
     if (limit <= 0) {
         // With 8 screens the race waits for the spectated racers (screens 5-8) too, like it does
         // for every local player.
@@ -479,7 +513,7 @@ extern "C" void GMDataVS_CanRaceEnd_80536054(CpuContext* ctx) {
         return;
     }
     const mkw::Settings settings = racedata.Race().Settings();
-    for (int slot = 0; slot < limit; ++slot) {
+    for (int slot = firstHuman; slot < limit; ++slot) {
         const int8_t racer = settings.HudPlayerId(static_cast<uint32_t>(slot)).Get();
         if (racer < 0) {
             continue;

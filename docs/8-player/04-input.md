@@ -96,14 +96,14 @@ Aurora's default Xbox mapping copies the GameCube's button positions (GC B sits 
 | --- | --- | --- |
 | A | A | Accelerate |
 | B | B | Brake / drift |
-| RT | R | Brake / drift |
-| LT | L | Item |
+| RT (at the click since Dec 6) | R | Brake / drift |
+| LT (at the click since Dec 6) | L | Item |
 | X | X | Look behind |
-| View | Z | Look behind |
-| RB, D-pad up | Up | Trick |
+| RB (View, Dec 3-6) | Z | Look behind |
+| D-pad up (and RB, Dec 3-6) | Up | Trick |
 | Y | Y | (nothing in a race) |
 
-Any binding set in the F10 menu (`[controller]` in the config) for that port replaces the whole layout. The log says `port N: <name> (vid, pid, type), label-matched race layout: A right, B bottom` (for a Switch-style pad; `A bottom, B right` for Xbox) when it applies.
+Since Dec 6, 2026 the default is the base game's layout (Z on RB, triggers press at the click) and RB tricks are an option: see [41-controller-layout.md](41-controller-layout.md). Any binding set in the F10 menu (`[controller]` in the config) for that port replaces the whole layout. The log says `port N: <name> (vid, pid, type), label-matched race layout: A right, B bottom` (for a Switch-style pad; `A bottom, B right` for Xbox) when it applies.
 
 ### Switch-style pads (8BitDo in Switch mode), Dec 3, 2026
 

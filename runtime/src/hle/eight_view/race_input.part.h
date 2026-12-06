@@ -121,9 +121,9 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     if (PAD_HLE_SoloTesting() && IsGuestPointer(info)) {
         const uint32_t racer = Memory::Read8(info + 8);
         const uint32_t scenario = RaceScenario();
-        // (Player 1 too when the solo tester races as player 5-8, MKW_SOLO_PLAYER.)
-        const uint32_t first = PAD_HLE_SoloPlayer() >= 5 ? 0u : 1u;
-        if (racer >= first && racer < 4 && scenario != 0 && mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
+        // (Every local player but the solo player: player 1 too when the solo tester drives another.)
+        const uint32_t own = static_cast<uint32_t>(PAD_HLE_SoloPlayer() - 1);
+        if (racer != own && racer < 4 && scenario != 0 && mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
             const uint32_t ai = AiHolderFor(racer);
             if (IsGuestPointer(ai)) {
                 mkw::RaceinfoPlayer(info).ControllerHolder().Set(ai);
@@ -144,10 +144,10 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     if (flyover) {
         slot = FlyoverPadSlot(racer);
     }
-    for (uint32_t i = 0; !flyover && i < g_state.spectatedCount && i < 4; ++i) {
-        if (g_state.spectated[i] == racer) {
-            slot = static_cast<int32_t>(i);
-        }
+    if (!flyover) {
+        // The racer's pad slot from the race table (set for the pad players, -1 for everyone else).
+        const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
+        slot = e != nullptr ? e->padSlot : -1;
     }
     if (slot < 0 || static_cast<uint32_t>(slot) >= PadSlotCount()) {
         return;

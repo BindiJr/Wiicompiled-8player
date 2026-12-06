@@ -19,6 +19,7 @@
 #include <string>
 
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_timer.h>
 #include <aurora/pad_cache.h>
 #include <dolphin/pad.h>
 
@@ -80,13 +81,42 @@ void FillTriggersHeldByButtons(PADStatus* statuses) {
     }
 }
 
+// The game's own stick handling (docs/8-player/45-dead-zones.md). After PADRead, Input::Manager runs
+// the SDK's PAD::Clamp (USA 0x801AE73C) in circle mode: per axis, anything under 15 reads 0 and 15 is
+// taken off the rest, then the stick is held to a circle of radius 62 (the C stick: 15 and 50).
+// GCNController::UpdateImpl (USA 0x8051BD3C) then turns each main-stick axis into one of 15 steps,
+// trunc((62 + v) * 14 / 124), and steers by (step - 7) / 7. So the game wants about ±77 at full tilt,
+// not aurora's ±127 (full lock came at 61% of the travel), its 15 stacks on top of our dead zone, and
+// the truncation steps left one unit past centre but right only 9 units past it.
+// Aurora's stick here has our dead zone and outer edge already applied (adapter.cpp), so this sends
+// each main-stick axis as the middle of the step nearest its position: 7 + round(7 u), the same on
+// both sides, full lock at 13/14 of the travel past our dead zone. The C stick is only rescaled.
+int8_t GameMainStickAxis(int8_t value) {
+    const float u = std::clamp(static_cast<float>(value) / 127.f, -1.f, 1.f);
+    const long step = std::clamp(7L + std::lround(7.f * u), 0L, 14L);
+    if (step == 7) {
+        return 0;
+    }
+    // Middle of the step's range of v; step 14 starts at 62, the circle's edge.
+    const long v = step == 14 ? 62L : std::lround(124.f * (static_cast<float>(step) + 0.5f) / 14.f - 62.f);
+    return static_cast<int8_t>(v > 0 ? v + 15 : v - 15);
+}
+
+int8_t GameSubstickAxis(int8_t value) {
+    if (value == 0) {
+        return 0;
+    }
+    const long v = std::lround(std::min(std::fabs(static_cast<float>(value)) / 127.f, 1.f) * 50.f);
+    return static_cast<int8_t>(value > 0 ? 15 + v : -15 - v);
+}
+
 void WritePadStatus(uint32_t base, const PADStatus& status) {
     const auto guestStatus = PadStatusContract::Encode({
         status.button,
-        status.stickX,
-        status.stickY,
-        status.substickX,
-        status.substickY,
+        GameMainStickAxis(status.stickX),
+        GameMainStickAxis(status.stickY),
+        GameSubstickAxis(status.substickX),
+        GameSubstickAxis(status.substickY),
         status.triggerL,
         status.triggerR,
         status.analogA,
@@ -202,6 +232,9 @@ uint16_t TestPadButtons(uint32_t pad) { // pad 0-7
     }
     return buttons & static_cast<uint16_t>(~(kTestPadOff | kTestPadOn));
 }
+// Which virtual pad is on port (player) 0-7 (MKW_TEST_PADS): pad i on port i until two trade ports
+// (PAD_HLE_TradePorts), as real controllers do (docs/8-player/39-controller-rules.md).
+std::array<uint32_t, PAD_MAX_CONTROLLERS> g_testPortPad{0, 1, 2, 3, 4, 5, 6, 7};
 // Whether test pad 0-7 is unplugged now (its last OFF / ON event so far was OFF).
 bool TestPadUnplugged(uint32_t pad) {
     const uint32_t reads = g_testPadReads.load(std::memory_order_relaxed);
@@ -237,32 +270,61 @@ extern "C" bool PAD_HLE_TestPadsActive() { return std::getenv("MKW_TEST_PADS") !
 // eight_view_menu.cpp); in races the CPU drives players 2-8 (boot_race.cpp, eight_view_mode.cpp). Port 1
 // stays the real controller. Off while MKW_TEST_PADS scripts every pad.
 bool EightPlayerSettingSoloTesting(); // split_screen_experiment.cpp
-extern "C" bool PAD_HLE_SoloTesting() {
-    if (PAD_HLE_TestPadsActive()) {
+bool EightViewRaceActive(); // eight_view_mode.cpp
+static bool SoloRaceRunning(); // below
+// Solo testing as set now (F10 or MKW_SOLO_TESTING), before a race's latch.
+extern "C" bool PAD_HLE_SoloTestingSetting() {
+    static const bool s_testPads = std::getenv("MKW_TEST_PADS") != nullptr;
+    if (s_testPads) {
         return false;
     }
     static const int s_env = [] {
         const char* v = std::getenv("MKW_SOLO_TESTING");
         return v == nullptr || *v == 0 ? -1 : (std::strcmp(v, "0") == 0 ? 0 : 1);
     }();
-    const bool on = s_env >= 0 ? s_env == 1 : EightPlayerSettingSoloTesting();
+    return s_env >= 0 ? s_env == 1 : EightPlayerSettingSoloTesting();
+}
+// In effect: a race keeps what it started with (the IsCPU hooks ask on every logic step, so turning it
+// off or on in F10 mid-race would hand human karts to the CPU, or the CPU's to nobody, on the spot;
+// docs/8-player/44-technical-audit.md D5). The menus follow the setting at once.
+extern "C" bool PAD_HLE_SoloTesting() {
+    static std::atomic<int> s_race{-1}; // the race's (-1: not racing)
+    const bool setting = PAD_HLE_SoloTestingSetting();
+    bool on = setting;
+    if (!SoloRaceRunning() && !EightViewRaceActive()) {
+        s_race.store(-1, std::memory_order_relaxed);
+    } else {
+        int expected = -1;
+        s_race.compare_exchange_strong(expected, setting ? 1 : 0, std::memory_order_relaxed);
+        on = s_race.load(std::memory_order_relaxed) == 1;
+    }
     // One line whenever it turns on or off (and the first answer), so a playtest log says whether solo
     // testing was in effect and where from.
     static std::atomic<int> s_logged{-1};
     if (s_logged.exchange(on ? 1 : 0, std::memory_order_relaxed) != (on ? 1 : 0)) {
+        const char* env = std::getenv("MKW_SOLO_TESTING");
         std::fprintf(stderr, "[pad] solo testing %s (%s)\n", on ? "on" : "off",
-            s_env >= 0 ? "MKW_SOLO_TESTING" : "F10 setting");
+            env != nullptr && *env != 0 ? "MKW_SOLO_TESTING" : "F10 setting");
     }
     return on;
 }
-// Solo testing's own player (MKW_SOLO_PLAYER=5..8, else 1): in races the real controller (port 1) drives
-// that player's kart and the CPU drives player 1's, so one person can race as a player 5-8 (user, Dec 5,
-// 2026: to win a cup as a bottom-screen player). The menus stay on port 1.
+// Solo testing's own player (MKW_SOLO_PLAYER=1..8, else 1): in races the real controller (port 1) drives
+// that player's kart and the CPU drives player 1's, so one person can race as any player (user, Dec 5,
+// 2026: to win a cup as a bottom-screen player; Dec 6: players 2-4 in the game's own 2-4 player modes).
+// The menus stay on port 1.
 // F10 "Drive as player" ([eight_player] solo_player) chooses it; MKW_SOLO_PLAYER wins for a run. Taken
 // when a race starts and kept for it: the race's karts get their holders then (a change applies from
 // the next race).
 uint32_t EightPlayerSettingSoloPlayer(); // split_screen_experiment.cpp
-bool EightViewRaceActive(); // eight_view_mode.cpp
+extern "C" bool EightViewRacePlayerLocal(int32_t player); // boot_race.cpp
+// A race is running (any race, 8-view or not): RaceScene::OnCalc ran in the last quarter second
+// (PAD_HLE_NoteRaceTick, split_screen_experiment.cpp).
+static std::atomic<uint64_t> g_soloRaceTickMs{0};
+extern "C" void PAD_HLE_NoteRaceTick() { g_soloRaceTickMs.store(SDL_GetTicks(), std::memory_order_relaxed); }
+static bool SoloRaceRunning() {
+    const uint64_t last = g_soloRaceTickMs.load(std::memory_order_relaxed);
+    return last != 0 && SDL_GetTicks() - last < 250;
+}
 extern "C" int32_t PAD_HLE_SoloPlayer() {
     if (!PAD_HLE_SoloTesting()) {
         return 1;
@@ -272,9 +334,10 @@ extern "C" int32_t PAD_HLE_SoloPlayer() {
         return v != nullptr && *v != 0 ? std::atoi(v) : 0;
     }();
     const int wanted = s_env != 0 ? s_env : static_cast<int>(EightPlayerSettingSoloPlayer());
-    const int32_t now = wanted >= 5 && wanted <= 8 ? wanted : 1;
+    // (A player the race doesn't have as a local racer, say 3 in a 2 player race: player 1.)
+    const int32_t now = wanted >= 2 && wanted <= 8 && EightViewRacePlayerLocal(wanted) ? wanted : 1;
     static std::atomic<int32_t> s_race{0}; // the race's (0: not racing)
-    if (!EightViewRaceActive()) {
+    if (!SoloRaceRunning() && !EightViewRaceActive()) {
         s_race.store(0, std::memory_order_relaxed);
         return now;
     }
@@ -294,6 +357,40 @@ extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t read
     g_soloButtons[slot].store(buttons, std::memory_order_relaxed);
     g_soloReads[slot].store(reads, std::memory_order_relaxed);
 }
+
+// Ports (players) `from` and `to` (0-7) trade controllers: the one on `from` goes to `to` and the one on
+// `to`, if any, to `from` (with MKW_TEST_PADS, the virtual pads trade). The one way the game moves a
+// controller (controller rules, docs/8-player/39-controller-rules.md); lights follow.
+extern "C" void PAD_HLE_TradePorts(uint32_t from, uint32_t to)
+{
+    if (from >= PAD_MAX_CONTROLLERS || to >= PAD_MAX_CONTROLLERS || from == to) {
+        return;
+    }
+    if (PAD_HLE_TestPadsActive()) {
+        std::swap(g_testPortPad[from], g_testPortPad[to]);
+        // (Logged for the headless tests, Launcher/Test-ControllerRules.ps1: which test pad is on ports 1-8.)
+        std::fprintf(stderr, "[pad] test pads on ports 1-8: %u %u %u %u %u %u %u %u\n", g_testPortPad[0] + 1,
+                     g_testPortPad[1] + 1, g_testPortPad[2] + 1, g_testPortPad[3] + 1, g_testPortPad[4] + 1,
+                     g_testPortPad[5] + 1, g_testPortPad[6] + 1, g_testPortPad[7] + 1);
+        return;
+    }
+    const s32 moving = PADGetIndexForPort(from);
+    const s32 other = PADGetIndexForPort(to);
+    if (moving >= 0) {
+        PADSetPortForIndex(static_cast<u32>(moving), to); // (a swap: `other` goes to `from`)
+    } else if (other >= 0) {
+        PADSetPortForIndex(static_cast<u32>(other), from);
+    }
+}
+
+// The virtual pad on port 0-7 (MKW_TEST_PADS), for the menus' PortPadIndex.
+extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port)
+{
+    return port < PAD_MAX_CONTROLLERS ? static_cast<int32_t>(g_testPortPad[port]) : -1;
+}
+
+void EightViewRouteRead(PADStatus* statuses); // eight_view_menu.cpp (menu_texts.part.h)
+void PAD_HLE_TriggerFeel(PADStatus* statuses); // trigger_feel.cpp
 
 extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 {
@@ -369,13 +466,15 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
         g_testPadReads.fetch_add(1, std::memory_order_relaxed);
         for (uint32_t i = 0; i < PAD_MAX_CONTROLLERS; ++i) {
             statuses[i] = {};
-            statuses[i].err = TestPadUnplugged(i) ? PAD_ERR_NO_CONTROLLER : PAD_ERR_NONE;
-            statuses[i].button = TestPadUnplugged(i) ? 0 : TestPadButtons(i);
+            const uint32_t pad = g_testPortPad[i];
+            statuses[i].err = TestPadUnplugged(pad) ? PAD_ERR_NO_CONTROLLER : PAD_ERR_NONE;
+            statuses[i].button = TestPadUnplugged(pad) ? 0 : TestPadButtons(pad);
         }
     }
     if (PAD_HLE_SoloTesting()) {
         const uint32_t own = static_cast<uint32_t>(PAD_HLE_SoloPlayer() - 1);
-        const bool racing = own >= PAD_CHANMAX && EightViewRaceActive();
+        // (Players 5-8 are pads only in an 8-view race; players 2-4 are ports in any race.)
+        const bool racing = own >= 1 && (own >= PAD_CHANMAX ? EightViewRaceActive() : SoloRaceRunning());
         for (uint32_t i = 1; i < PAD_MAX_CONTROLLERS; ++i) {
             if (racing && i == own) {
                 statuses[i] = statuses[0]; // the real controller drives the solo player's kart
@@ -390,6 +489,19 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
             }
         }
     }
+    PAD_HLE_TriggerFeel(statuses); // L / R press at the click, as on a GameCube pad (trigger_feel.cpp)
+    // When each port's pad comes and goes, in ms on SDL's clock (aurora logs the removal on the same one),
+    // to see where the time goes between a pad turning off and the reconnect screen.
+    static std::array<int8_t, PAD_MAX_CONTROLLERS> s_present{};
+    for (uint32_t i = 0; i < PAD_MAX_CONTROLLERS; ++i) {
+        const int8_t present = statuses[i].err == PAD_ERR_NO_CONTROLLER ? 1 : 2;
+        if (s_present[i] != 0 && s_present[i] != present) {
+            std::fprintf(stderr, "[pad] port %u: pad %s at %llu ms\n", i + 1, present == 2 ? "present" : "gone",
+                         static_cast<unsigned long long>(SDL_GetTicks()));
+        }
+        s_present[i] = present;
+    }
+    EightViewRouteRead(statuses); // title / join / take-over presses onto their player's port (eight_view_menu.cpp)
     g_port1Status = statuses[0]; // for MKW_EXTRA_PADS_FROM_PORT1
     KeepSlotStatuses(statuses);
     try {
@@ -439,8 +551,8 @@ PPC_NATIVE_OVERRIDE_VOID(801AF908, PAD__ControlMotor_HLE, (int32_t chan, uint32_
 
 // ---- Players 5-8 (8-player mode) ---------------------------------------------------------------
 // Players 5-8 are aurora's player slots 5-8 (PAD_MAX_CONTROLLERS is 8; slots 1-4 are the console's
-// ports): the same controller memory (controller_ports.dat, by identity, sticky while connected), the
-// same F10 mappings, dead zones, keyboard bindings, expressions and motion tricks as players 1-4.
+// ports): the same controller rules (a controller's port is its player number, docs/8-player/
+// 39-controller-rules.md), the same F10 mappings, dead zones, keyboard bindings, expressions and motion tricks as players 1-4.
 // PADRead reads the 4 ports; PAD__Read_HLE reads slots 5-8 in the same pass (PADReadSlots), runs all
 // 8 through the same steps and keeps them (g_slotStatus) for the 8-player code (PAD_HLE_ExtraStatus).
 // The guest's PADRead buffer still gets ports 1-4 only.
@@ -489,9 +601,13 @@ PADStatus SlotStatus(uint32_t slot) {
     return g_slotStatus[slot];
 }
 
-// Aurora controller index of player 5-8's controller (extra = 0-3): the one on slot 5+extra, or -1.
+// Aurora controller index of player 5-8's controller (extra = 0-3): the one on slot 5+extra, or -1
+// (MKW_TEST_PADS: the virtual pad there).
 int32_t ExtraPadIndex(uint32_t extra) {
-    return extra < 4 ? PADGetIndexForPort(PAD_CHANMAX + extra) : -1;
+    if (extra >= 4) {
+        return -1;
+    }
+    return PAD_HLE_TestPadsActive() ? PAD_HLE_TestPortPad(PAD_CHANMAX + extra) : PADGetIndexForPort(PAD_CHANMAX + extra);
 }
 } // namespace
 
@@ -682,11 +798,20 @@ extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus
 }
 
 // Puts controller <index> on player 5-8's slot (extra = 0-3), as F10's player rows and the connect
-// screen's joining do for ports 1-4 (PADSetPortForIndex: remembered by the controller's identity);
-// -2 leaves the player with none (PADClearPort).
+// screen's joining do for ports 1-4: a swap (PADSetPortForIndex), the slot's controller goes to the
+// chosen one's old port. -2 leaves the player with none (PADClearPort).
 extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice)
 {
     if (extra >= 4) {
+        return;
+    }
+    if (PAD_HLE_TestPadsActive()) {
+        for (uint32_t port = 0; choice >= 0 && port < PAD_MAX_CONTROLLERS; ++port) {
+            if (g_testPortPad[port] == static_cast<uint32_t>(choice)) {
+                PAD_HLE_TradePorts(port, PAD_CHANMAX + extra);
+                break;
+            }
+        }
         return;
     }
     if (choice >= 0) {

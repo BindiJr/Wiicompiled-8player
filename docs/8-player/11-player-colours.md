@@ -25,7 +25,7 @@ The game's values (A / B):
 | 4 | 0, 186, 0 | 76, 255, 130 |
 | (other slots) | the table's default entry | |
 
-**Players 5–8 have their colours in two places:** `kColours` (GetHudSlotIdColor, two colours each) and `kSlotRgb` (the results-row recolouring, the A colour only). Change both together. Making `kSlotRgb` read from `kColours` would remove the duplicate; that's a to-do.
+**Players 5–8 have their colours in one place:** `kExtraHudColours` (`divider.part.h`: GetHudSlotIdColor, two colours each). The results-row recolouring (`Retint`, `wipe.part.h`) and the menus (`EightViewSlotColours`) read it directly (the separate `kSlotRgb` copy was removed Dec 5, 2026).
 
 ## 1. Through `ControlManipulator::GetHudSlotIdColor` (PAL `0x805F0440`, USA `0x805D596C`)
 
@@ -46,7 +46,7 @@ Changing `kColours` changes all of the race ones at once.
 
 | What | Where | 8-view handling |
 |---|---|---|
-| Results rows | `result/anim/position_12players_{1..4}p_color.brlan` (Race.szs). Note: these are *not* the HUD table: P1 is orange (255,100,0 / 255,180,0) | rows of players 5–8 run player 1's animation, then every highlight colour is recoloured with `kSlotRgb` (`RecolourField`, `Retint`) |
+| Results rows | `result/anim/position_12players_{1..4}p_color.brlan` (Race.szs). Note: these are *not* the HUD table: P1 is orange (255,100,0 / 255,180,0) | rows of players 5–8 run a player 1-4 animation, then every highlight colour is recoloured with `kExtraHudColours` (`RecolourField`, `Retint`) |
 | Results rows, team colours | `position_12players_{blue,red}_team_color.brlan` | unchanged |
 | Reconnect window frame | `pad_recognize/anim/common_w055_message_connect_{yellow,blue,red,green,white}.brlan` | see 3 |
 
@@ -59,7 +59,7 @@ In 8-player races the icon is replaced by a 4×2 grid (players 1–4 on top, 5�
 ## Checklist for a colour change
 
 1. Players 1–4: the game's table (USA `0x8088FD18`), or answer slots 0–3 in the GetHudSlotIdColor hook too.
-2. Players 5–8: `kColours` **and** `kSlotRgb` in `eight_view_mode.cpp`.
+2. Players 5–8: `kExtraHudColours` in `divider.part.h` (one table since Dec 5, 2026).
 3. Results rows of players 1–4 use their own brlan colours (section 2); they'd need the same recolouring as players 5–8 to follow a change.
 4. The reconnect grid follows GetHudSlotIdColor; no separate change.
 5. Check in game: name balloons, minimap, the HUD of each screen, the results, the reconnect screen.

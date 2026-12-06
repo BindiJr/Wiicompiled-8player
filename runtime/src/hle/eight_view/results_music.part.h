@@ -13,40 +13,15 @@
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
 
-// After the race scene's exit (Deactivate clears g_state), the end-of-VS standings and victory
-// screens still fill result rows: for the hooks below, the last race's state stands in for g_state.
-// Before this, players 5-8's rows were plain CPU rows on those screens (playtest, Dec 4, 2026).
-class ResultsStateScope {
-public:
-    ResultsStateScope() {
-        if (!g_state.active && g_lastRaceState.active) {
-            g_state = g_lastRaceState;
-            g_tvFirst = g_lastRaceTvFirst; // the TV camera's CPU keeps a plain row (5 and 7 players)
-            m_swapped = true;
-            static bool s_logged = false;
-            if (!s_logged) {
-                s_logged = true;
-                RT_LOGF("eight-view", "results rows after the race: players 5-8 from the last race%c", 10);
-            }
-        }
-    }
-    ~ResultsStateScope() {
-        if (m_swapped) {
-            g_state = {};
-            g_tvFirst = 0xFF;
-        }
-    }
-    ResultsStateScope(const ResultsStateScope&) = delete;
-    ResultsStateScope& operator=(const ResultsStateScope&) = delete;
-
-private:
-    bool m_swapped = false;
-};
-
+// The rows read RaceTableForResults(): the live race's screen table, or after the race scene's exit
+// (the end-of-VS standings and the award scene fill their rows after Deactivate) the last race's.
+// Before Dec 4, 2026 players 5-8's rows were plain CPU rows there; until Dec 5 the last race's
+// g_state was swapped in around these hooks (ResultsStateScope) for the same answer.
 
 void NoteResultRow(uint32_t row, uint32_t racer) {
     // Team rows are the game's red/blue (animations 5/6): no player colour to repaint.
-    if (!g_state.active || !HudForSpectators() || TeamsOn()) {
+    const RaceTable& table = RaceTableForResults();
+    if (!SpectatorHud(table) || TeamsOn()) {
         return;
     }
     for (auto it = g_spectatorRows.begin(); it != g_spectatorRows.end(); ++it) {
@@ -55,11 +30,10 @@ void NoteResultRow(uint32_t row, uint32_t racer) {
             break;
         }
     }
-    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        if (g_state.spectated[i] == racer && !IsTvIndex(i)) {
-            g_spectatorRows.emplace_back(row, g_state.nativeScreens + i);
-            return;
-        }
+    const int32_t extra = ExtraPlayerScreen(table, racer);
+    if (extra >= 0) {
+        g_spectatorRows.emplace_back(row, static_cast<uint32_t>(extra));
+        return;
     }
     if (!IsLocalRacer(racer)) {
         g_plainRow = row;
@@ -79,7 +53,7 @@ void NoteTowerRow(uint32_t row, uint32_t racer) { NoteResultRow(row, racer); }
 template <typename Fn>
 void WithTvRacerScreenless(uint32_t racer, Fn&& fn) {
     const uint32_t scenario = RaceScenario();
-    if (scenario == 0 || !IsTvRacer(racer)) {
+    if (scenario == 0 || !TvRacer(RaceTableForResults(), racer)) {
         fn();
         return;
     }
@@ -88,10 +62,10 @@ void WithTvRacerScreenless(uint32_t racer, Fn&& fn) {
 }
 
 extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
-    const ResultsStateScope resultsState;
+    const RaceTable& table = RaceTableForResults();
     const uint32_t row = ctx->gpr[3];
     const uint32_t racer = ctx->gpr[5];
-    if (IsTvRacer(racer)) {
+    if (TvRacer(table, racer)) {
         WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5FEC)(ctx); });
         NoteResultRow(row, racer);
         return;
@@ -99,7 +73,7 @@ extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     const uint32_t groups = Memory::Read32(row + 0x98);
     // Only for the spectated racers' rows: animation 4 is also the plain (no highlight) row.
     g_resultRowGroup =
-        g_state.active && HudForSpectators() && IsSpectated(racer) && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+        SpectatorHud(table) && ExtraPlayerScreen(table, racer) >= 0 && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
     // Local players' rows also get the moving highlight (group 2 animation 1); the spectated racers
     // are CPU-type, so their type reads local for the call, like for the name balloons.
     const uint32_t scenario = RaceScenario();
@@ -119,14 +93,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, CtrlRaceResult_Fill_807f5fec, "CtrlRaceRe
 // racer's screen for the VS standings after a race (total points), so its rows get the same
 // treatment as CtrlRaceResult::Fill's.
 extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
-    const ResultsStateScope resultsState;
+    const RaceTable& table = RaceTableForResults();
     const uint32_t row = ctx->gpr[3];
     const uint32_t racer = ctx->gpr[4] & 0xFFu;
     const uint32_t groups = Memory::Read32(row + 0x98);
-    g_resultRowGroup = g_state.active && HudForSpectators() && IsSpectated(racer) && !IsTvRacer(racer) &&
-                               IsGuestPointer(groups)
-                           ? groups + 4 * 0x44
-                           : 0;
+    g_resultRowGroup =
+        SpectatorHud(table) && ExtraPlayerScreen(table, racer) >= 0 && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
     WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5D24)(ctx); });
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
@@ -249,7 +221,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x807398AC, AiHolder_GetRealPlayerCountPerTeam_807398
 // -> +0 -> +4).
 namespace {
 bool SpectatedKartStatus(uint32_t offset, uint32_t mask) {
-    if (!g_state.active || g_state.spectatedCount == 0) {
+    const RaceTable& table = RaceTableLive();
+    if (!table.active || table.screens <= table.nativeScreens) {
         return false;
     }
     const uint32_t mgr = Memory::Read32(kKartObjectManager);
@@ -257,11 +230,12 @@ bool SpectatedKartStatus(uint32_t offset, uint32_t mask) {
     if (!IsGuestPointer(list)) {
         return false;
     }
-    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        if (IsTvIndex(i)) {
+    for (uint32_t sc = table.nativeScreens; sc < table.screens; ++sc) {
+        const EightViewScreenInfo& e = table.screen[sc];
+        if (e.racer < 0 || (e.flags & kEvPlayerAudio) == 0) {
             continue; // a TV screen's CPU, like the 3-player race's 4th screen: not a player
         }
-        const uint32_t kart = Memory::Read32(list + g_state.spectated[i] * 4);
+        const uint32_t kart = Memory::Read32(list + static_cast<uint32_t>(e.racer) * 4);
         const uint32_t pointers = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
         const uint32_t status = IsGuestPointer(pointers) ? Memory::Read32(pointers + 4) : 0;
         if (IsGuestPointer(status) && (Memory::Read32(status + offset) & mask) != 0) {
@@ -306,21 +280,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80711668, AudioRaceMgr_IsAPlayerSquishedOrSmall_807
 // passed on to sound tables sized for 4 players.)
 namespace {
 // Spectated on a player's screen (a TV screen's CPU stays a quiet non-local kart, as in the game).
-bool IsPlayerSpectated(uint32_t racer) {
-    bool spectated = false;
-    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        if (g_state.spectated[i] == racer) {
-            spectated = !IsTvIndex(i);
-            break;
-        }
-    }
-    if (TableCheckOn() && g_state.active) {
-        const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
-        TableCheck("IsPlayerSpectated", racer, spectated,
-                   e != nullptr && e->spectatorIndex >= 0 && e->kind != EightViewScreenKind::kTv);
-    }
-    return spectated;
-}
+bool IsPlayerSpectated(uint32_t racer) { return ExtraPlayerScreen(RaceTableLive(), racer) >= 0; }
 } // namespace
 extern "C" void AudioKartActor_SetNonLocalVolumeAndPriority_8070be0c(CpuContext* ctx) {
     const uint32_t actor = ctx->gpr[3];
@@ -388,9 +348,9 @@ std::string GuestCodeName(uint32_t address) {
 }
 
 // In a race once any racer has finished (8-view or not, for comparing), and on the screens after an
-// 8-view race (g_lastRaceState).
+// 8-view race (its race table, g_lastRaceTable).
 bool InRaceEndWindow() {
-    if (!g_state.active && g_lastRaceState.active) {
+    if (!g_raceTable.active && g_lastRaceTable.active) {
         return true;
     }
     const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
