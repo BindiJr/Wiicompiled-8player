@@ -1495,6 +1495,9 @@ void DrawAudioSettings() {
 
 // The F10 bar's "8 players" menu: the 8-player mode's saved settings (Config.toml [eight_player]).
 // They apply from the next race. An MKW_EIGHT_VIEW* environment variable, when set, wins over them.
+extern "C" bool PAD_HLE_SoloTesting();    // hle/input/pad.cpp: solo testing as in effect this run
+extern "C" bool PAD_HLE_TestPadsActive(); // hle/input/pad.cpp: MKW_TEST_PADS virtual controllers
+
 void DrawEightPlayerSettings() {
     const auto row = [](const char* label, bool value, bool (*save)(bool), const char* help, const char* env) {
         bool on = value;
@@ -1518,11 +1521,62 @@ void DrawEightPlayerSettings() {
         "Balloon Battle and Coin Runners get the 8-player screens (on by default). Off: battle with 5-8 "
         "players falls back to the game's 4-screen battle.",
         "MKW_EIGHT_VIEW_BATTLE");
-    row("Solo testing: CPUs play players 2-8", RuntimeConfigFile::EightPlayerSoloTesting(),
-        &RuntimeConfigFile::SetEightPlayerSoloTesting,
-        "For testing the 8-player menus and races alone: players 2-8 join on their own, pick as soon as "
-        "player 1 has picked on a page, and the CPU drives them in races (they stay players). Applies at once.",
-        "MKW_SOLO_TESTING");
+    {
+        // Solo testing and its player: the boxes show what is in effect. While MKW_SOLO_TESTING or
+        // MKW_SOLO_PLAYER sets it for this run they are locked, so a run's override is never saved to
+        // Config.toml (conductor, Dec 5, 2026). Unchecking turns solo off at once on the menus (the pads read
+        // the setting live); a race keeps the player it started with.
+        const char* soloEnv = std::getenv("MKW_SOLO_TESTING");
+        const bool soloLocked = soloEnv != nullptr && *soloEnv != 0;
+        bool solo = PAD_HLE_SoloTesting();
+        ImGui::BeginDisabled(soloLocked || PAD_HLE_TestPadsActive());
+        if (ImGui::Checkbox("Solo testing: CPUs play players 2-8", &solo)) {
+            RuntimeConfigFile::SetEightPlayerSoloTesting(solo);
+        }
+        ImGui::EndDisabled();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::TextDisabled("For testing the 8-player menus and races alone: players 2-8 join on their own, pick "
+                            "as soon as player 1 has picked on a page, and the CPU drives them in races (they "
+                            "stay players). Turning it on or off applies at once on the menus; a race under way "
+                            "keeps going as it started.");
+        if (soloLocked) {
+            ImGui::TextDisabled("Set for this run by MKW_SOLO_TESTING=%s (not saved).", soloEnv);
+        } else if (PAD_HLE_TestPadsActive()) {
+            ImGui::TextDisabled("Off this run: MKW_TEST_PADS scripts every pad.");
+        }
+        ImGui::PopTextWrapPos();
+
+        // Which player the solo tester races as (with solo testing on): 1, or 5-8 for a bottom screen.
+        ImGui::Indent();
+        const char* playerEnv = std::getenv("MKW_SOLO_PLAYER");
+        const bool playerLocked = playerEnv != nullptr && *playerEnv != 0;
+        ImGui::BeginDisabled(!solo || playerLocked);
+        static const uint32_t kPlayers[] = {1, 5, 6, 7, 8};
+        const uint32_t saved = RuntimeConfigFile::EightPlayerSoloPlayer();
+        const uint32_t current = playerLocked ? static_cast<uint32_t>(std::atoi(playerEnv)) : saved;
+        char preview[16];
+        std::snprintf(preview, sizeof(preview), "Player %u", current >= 5 && current <= 8 ? current : 1u);
+        ImGui::SetNextItemWidth(140.0f);
+        if (ImGui::BeginCombo("Drive as player", preview)) {
+            for (const uint32_t p : kPlayers) {
+                char label[16];
+                std::snprintf(label, sizeof(label), "Player %u", p);
+                if (ImGui::Selectable(label, p == current)) {
+                    RuntimeConfigFile::SetEightPlayerSoloPlayer(p);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::TextDisabled("Your controller drives this player's kart in races; the CPU drives player 1 too when "
+                            "it's 5-8. The menus stay on your controller. Applies from the next race.");
+        if (playerLocked) {
+            ImGui::TextDisabled("Set for this run by MKW_SOLO_PLAYER=%s (not saved).", playerEnv);
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent();
+    }
     ImGui::Separator();
     row("Spectator screens in 2-4 player races", RuntimeConfigFile::EightPlayerSpectatorScreens(),
         &RuntimeConfigFile::SetEightPlayerSpectatorScreens,

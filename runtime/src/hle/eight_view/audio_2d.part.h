@@ -73,11 +73,20 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
 // Audio::ItemWarningMgr::Init(mgr, count) (USA 0x807143E8): sets up warnings 0..count-1 (+16 = count),
 // each with its screen and hudPlayerIds[screen]'s kart. The count is race audio's screen count, kept at
 // 4 (Audio::RaceMgr +76), so warnings 4-7 stayed at screen -1 and players 5-8 never heard an item
-// coming. The grown manager is set up for every screen.
+// coming. The grown manager is set up for every player screen: up to the last screen with player audio
+// (race table), so a TV screen (always last) gets no warning for its CPU (doc 38 X1, doc 24 gap 8).
 extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
-    if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8 && ctx->gpr[4] < g_state.screens) {
-        ctx->gpr[4] = g_state.screens;
-        RT_LOGF("eight-view", "item warnings: set up for %u screens%c", g_state.screens, 10);
+    if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8) {
+        uint32_t count = 0;
+        for (uint32_t s = 0; s < g_state.screens && s < 8; ++s) {
+            if (RaceTableLive().Has(s, kEvPlayerAudio)) {
+                count = s + 1;
+            }
+        }
+        if (ctx->gpr[4] < count) {
+            ctx->gpr[4] = count;
+            RT_LOGF("eight-view", "item warnings: set up for %u screens (of %u)%c", count, g_state.screens, 10);
+        }
     }
     MKW_GUEST_NEXT(806F8188)(ctx);
 }

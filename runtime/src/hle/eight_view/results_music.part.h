@@ -167,6 +167,79 @@ extern "C" void AwardDemoResultItem_SetValues_805bbbd0(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805BBBD0, AwardDemoResultItem_SetValues_805bbbd0, "AwardDemoResultItem_SetValues_805bbbd0");
 
+// ---- Win/lose jingle after a team race ----------------------------------------------------------------
+// The race audio's result jingle (USA 0x8070A71C, Audio::RaceMgr::Calc / SetRaceState): in a team race it
+// counts how many screens' racers (hudPlayerIds[0 .. RaceMgr +76)) won or lost (USA 0x80783F98 per racer)
+// and picks the win, lose or mixed jingle. +76 is the race audio's screen count, kept at 4, so players 5-8
+// didn't count: with players 1-4 all on the losing side the jingle was "lose" even if 5-8 won. For the
+// call the count covers every screen with a HUD (race table; TV screens are last and have none). The
+// function only reads +76 as its loop bound and calls nothing else that reads it.
+extern "C" void Audio_RaceMgr_ResultJingle_807121c0(CpuContext* ctx) {
+    const uint32_t raceMgr = ctx->gpr[3];
+    const uint32_t hudScreens = RaceTableLive().active ? RaceTableLive().hudSlots : 0u;
+    if (!g_state.active || hudScreens <= 4 || !TeamsOn() || !IsGuestPointer(raceMgr) ||
+        Memory::Read8(raceMgr + 76) != 4) {
+        MKW_GUEST_NEXT(807121C0)(ctx);
+        return;
+    }
+    const mkw::ScopedGuestWrite<uint8_t> count(mkw::GuestRef<uint8_t>(raceMgr + 76), static_cast<uint8_t>(hudScreens));
+    MKW_GUEST_NEXT(807121C0)(ctx);
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "result jingle: chosen from %u screens' teams (jingle %u)%c", hudScreens, ctx->gpr[3], 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807121C0, Audio_RaceMgr_ResultJingle_807121c0, "Audio_RaceMgr_ResultJingle_807121c0");
+
+// ---- AI: players 5-8 count as players of their team -----------------------------------------------------
+// AiHolder_getRealPlayerCountPerTeam(holder, int* red, int* blue) (USA 0x8072C284) counts the real
+// players per team from the AI's player table (holder +84, 12 entries; racer = entry->+0->+0->+16,
+// team = Racedata +244 + racer * 240). Its caller (USA 0x80731E20) tunes the CPUs of each team by it.
+// Players 5-8 are filed as CPUs in the AI's tables (reconnect.part.h, AI_RaceTables_Add), so they
+// weren't counted. Racers local from the build (race table) that aren't in the table are added.
+extern "C" void AiHolder_GetRealPlayerCountPerTeam_807398ac(CpuContext* ctx) {
+    const uint32_t holder = ctx->gpr[3];
+    const uint32_t red = ctx->gpr[4];
+    const uint32_t blue = ctx->gpr[5];
+    MKW_GUEST_NEXT(807398AC)(ctx);
+    const mkw::RaceScenario scenario = Scenario();
+    if (!g_state.active || !RaceTableLive().active || !scenario.Valid() || !IsGuestPointer(holder) ||
+        !IsGuestPointer(red) || !IsGuestPointer(blue)) {
+        return;
+    }
+    std::array<bool, kPlayerCount> listed{};
+    for (uint32_t i = 0; i < 12; ++i) {
+        const uint32_t entry = Memory::Read32(holder + 84 + i * 4);
+        const uint32_t a = IsGuestPointer(entry) ? Memory::Read32(entry) : 0;
+        const uint32_t b = IsGuestPointer(a) ? Memory::Read32(a) : 0;
+        const uint32_t racer = IsGuestPointer(b) ? Memory::Read8(b + 16) : 0xFFu;
+        if (racer < kPlayerCount) {
+            listed[racer] = true;
+        }
+    }
+    uint32_t added = 0;
+    for (uint32_t r = 0; r < kPlayerCount; ++r) {
+        if (listed[r] || !RaceTableLive().RacerHas(r, kEvLocalAtBuild)) {
+            continue;
+        }
+        const uint32_t team = scenario.Player(r).Team().Get();
+        const uint32_t out = team == 0 ? red : team == 1 ? blue : 0;
+        if (out != 0) {
+            Memory::Write32(out, Memory::Read32(out) + 1);
+            ++added;
+        }
+    }
+    static bool s_logged = false;
+    if (added != 0 && !s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "AI team balance: %u players 5-8 counted as players (red %u, blue %u)%c", added,
+                Memory::Read32(red), Memory::Read32(blue), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807398AC, AiHolder_GetRealPlayerCountPerTeam_807398ac,
+                           "AiHolder_GetRealPlayerCountPerTeam_807398ac");
+
 // ---- Star and Mega music for screens 5-8 ------------------------------------------------------------
 // Audio::RaceMgr::IsAPlayerInMega / IsAPlayerInStar / IsAPlayerSquishedOrSmall (USA 0x80709CFC,
 // 0x80709C88, 0x80709BC4) decide the item music (Audio::ItemAlterationMgr): each loops over the

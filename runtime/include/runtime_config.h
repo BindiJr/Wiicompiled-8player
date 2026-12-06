@@ -64,6 +64,7 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
     std::optional<bool> eightPlayerSoloTesting;      // solo_testing: CPUs play players 2-8 (one person tests)
+    std::optional<uint32_t> eightPlayerSoloPlayer;   // solo_player: with solo testing, race as player 1 or 5-8
     std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
@@ -531,6 +532,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
     config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
     config.eightPlayerSoloTesting = FindConfigValue<bool>(document, "eight_player", "solo_testing");
+    if (auto value = FindConfigUint(document, "eight_player", "solo_player"); value && (*value == 1u || (*value >= 5u && *value <= 8u))) {
+        config.eightPlayerSoloPlayer = *value;
+    }
     config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
     config.debugOverlay = FindConfigValue<bool>(document, "video", "debug_overlay");
     config.debugOptions = FindConfigValue<bool>(document, "video", "debug_options");
@@ -807,6 +811,11 @@ inline bool SetEightPlayerSixScreen(bool value) {
 inline bool SetEightPlayerBattle(bool value) {
     Mutable().eightPlayerBattle = value;
     return WriteSetting("eight_player", "battle", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerSoloPlayer(uint32_t value) {
+    Mutable().eightPlayerSoloPlayer = value;
+    return WriteSetting("eight_player", "solo_player", std::to_string(value));
 }
 
 inline bool SetEightPlayerSoloTesting(bool value) {
@@ -1199,6 +1208,9 @@ inline bool EightPlayerSixScreen(bool fallback = true) {
 }
 inline bool EightPlayerBattle(bool fallback = true) {
     return Get().eightPlayerBattle.value_or(fallback);
+}
+inline uint32_t EightPlayerSoloPlayer(uint32_t fallback = 1) {
+    return Get().eightPlayerSoloPlayer.value_or(fallback);
 }
 inline bool EightPlayerSoloTesting(bool fallback = false) {
     return Get().eightPlayerSoloTesting.value_or(fallback);

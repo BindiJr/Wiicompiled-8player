@@ -84,7 +84,17 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
             continue;
         }
         // (player 5+i's control is slot i: the same side as player 1+i, p % 2 == 0 on the left)
-        const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
+        float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
+        if (paneX == 0.0f && paneY == 0.0f) {
+            // The page's first updates, before SetModelPositionOnAnim has moved model_null to its spot:
+            // that spot from the game's table (16:9: (-+240, 95) top, (-+240, -60) bottom, by player 1-4
+            // slot), so the picture is in its place from the first frame. Placing it against (0, 0) put it
+            // elsewhere for a frame or two on entering the page (user playtest, Dec 5, 2026: "a little
+            // flicker" of the pictures the first time in).
+            const uint32_t slot = p & 3u;
+            paneX = (slot % 2 == 0) ? -240.0f : 240.0f;
+            paneY = slot < 2 ? 95.0f : -60.0f;
+        }
         const float y = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift;
         SetPos(model, paneX - k * paneX, y - k * paneY, k, k);
         // ... and its final place (+76/+80, scale +88/+92), which only UIControl::SetPositionAnim works

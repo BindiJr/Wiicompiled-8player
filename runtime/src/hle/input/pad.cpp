@@ -245,20 +245,43 @@ extern "C" bool PAD_HLE_SoloTesting() {
         const char* v = std::getenv("MKW_SOLO_TESTING");
         return v == nullptr || *v == 0 ? -1 : (std::strcmp(v, "0") == 0 ? 0 : 1);
     }();
-    return s_env >= 0 ? s_env == 1 : EightPlayerSettingSoloTesting();
+    const bool on = s_env >= 0 ? s_env == 1 : EightPlayerSettingSoloTesting();
+    // One line whenever it turns on or off (and the first answer), so a playtest log says whether solo
+    // testing was in effect and where from.
+    static std::atomic<int> s_logged{-1};
+    if (s_logged.exchange(on ? 1 : 0, std::memory_order_relaxed) != (on ? 1 : 0)) {
+        std::fprintf(stderr, "[pad] solo testing %s (%s)\n", on ? "on" : "off",
+            s_env >= 0 ? "MKW_SOLO_TESTING" : "F10 setting");
+    }
+    return on;
 }
 // Solo testing's own player (MKW_SOLO_PLAYER=5..8, else 1): in races the real controller (port 1) drives
 // that player's kart and the CPU drives player 1's, so one person can race as a player 5-8 (user, Dec 5,
 // 2026: to win a cup as a bottom-screen player). The menus stay on port 1.
-extern "C" int32_t PAD_HLE_SoloPlayer() {
-    static const int32_t s_player = [] {
-        const char* v = std::getenv("MKW_SOLO_PLAYER");
-        const int n = v != nullptr ? std::atoi(v) : 1;
-        return n >= 5 && n <= 8 ? n : 1;
-    }();
-    return PAD_HLE_SoloTesting() ? s_player : 1;
-}
+// F10 "Drive as player" ([eight_player] solo_player) chooses it; MKW_SOLO_PLAYER wins for a run. Taken
+// when a race starts and kept for it: the race's karts get their holders then (a change applies from
+// the next race).
+uint32_t EightPlayerSettingSoloPlayer(); // split_screen_experiment.cpp
 bool EightViewRaceActive(); // eight_view_mode.cpp
+extern "C" int32_t PAD_HLE_SoloPlayer() {
+    if (!PAD_HLE_SoloTesting()) {
+        return 1;
+    }
+    static const int s_env = [] {
+        const char* v = std::getenv("MKW_SOLO_PLAYER");
+        return v != nullptr && *v != 0 ? std::atoi(v) : 0;
+    }();
+    const int wanted = s_env != 0 ? s_env : static_cast<int>(EightPlayerSettingSoloPlayer());
+    const int32_t now = wanted >= 5 && wanted <= 8 ? wanted : 1;
+    static std::atomic<int32_t> s_race{0}; // the race's (0: not racing)
+    if (!EightViewRaceActive()) {
+        s_race.store(0, std::memory_order_relaxed);
+        return now;
+    }
+    int32_t expected = 0;
+    s_race.compare_exchange_strong(expected, now, std::memory_order_relaxed);
+    return s_race.load(std::memory_order_relaxed);
+}
 namespace {
 std::array<std::atomic<uint16_t>, PAD_MAX_CONTROLLERS> g_soloButtons{};
 std::array<std::atomic<uint32_t>, PAD_MAX_CONTROLLERS> g_soloReads{};

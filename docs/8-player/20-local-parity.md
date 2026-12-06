@@ -31,6 +31,12 @@ Right after `Racedata::InitRace` (`MakeSpectatorsLocalAtBuild` in `eight_view_mo
 3. **The AI files racers 5–8 as CPUs** (`AI_RaceTables_Add_807414B8`, `IsRealLocal` hook): its local table has 4 slots.
 4. **Spectator code must not take "local" to mean "players 1–4".** `IsLocalRacer(r)` is now true for racers 5–8; the
    one place that relied on it (`Kart_BRRESHandle_ct_80576b3c`) checks `IsSpectated` too.
+5. **A "safe" 4-slot loop is safe only while nothing fills slots 4–7 of the same state.** Recheck its partners
+   whenever a fix makes a writer fill slots 4–7. Example (Dec 5, 2026): `Pages::RaceHUD::AfterControlUpdate`
+   `0x80835A28` was marked safe here because it loops 4 slots. Once the shell-alert fix made `OnItemObjTargeting`
+   fill slots 4–7, the per-frame clear in `AfterControlUpdate` never reset them, and players 5–8's red-shell alert
+   stayed on (fixed at PAL `0x808574B8`). When you extend a writer, search for every reader and every clearer of
+   the same fields.
 
 ## How the search was done (reusable)
 
@@ -121,6 +127,7 @@ lines then come from the racer's Mii table, `+1789`) (inferred). On the menu rou
 | `Effects::Mgr::InitRace` writes per-screen bytes for 8 screens into a 4-screen inline block, **if** `Mgr+8` > 0 | `0x806785C4`, `0x80679484` | dormant: nothing seen raising `Mgr+8` | log `[0x809BDA10]+8` in a race |
 | A 5th **local Mii** would overrun the 4-entry local Mii table (`[0x809BFF90]+16992`, counter at `+17056`). **New with the switch** for quick start only | `CharacterActor::Link` `0x8085F66C` | not reachable on the menu route (players 5–8 can't pick Miis); quick start could reach it with Miis among racers 1–4 and a CPU-fill Mii among racers 5–8 | block Miis for racers 5–8 in quick start, or a guard |
 | Players 5–8's races may count in the save file's license stats | `0x8053213C` (vtable), via `Kart::Values +56` (now made for racers 5–8) | unknown | log its calls per racer |
+| Team select: players 5–8 keep their team pick when the page resumes (inferred) | `Pages::MultiTeamSelect::OnResume` `0x80857514` (PAL `0x8084CD30`) | loops the 4 menu players: cursors reset, team back to none, models standing; players 5–8 are skipped | menu session: log when OnResume runs, then repeat `MultiTeamSelect_OnActivate_8084c444`'s per-extra-player reset after it |
 | Results rows of racers 5–8: Mii-name slot (MiiGroup by racer index); the controller label reads SectionPad past slot 4 | `CtrlRaceResult::FillName` `0x807EACCC`, `0x807EABAC` | cosmetic; the same as with the old flip | — |
 
 ## Full table
@@ -436,3 +443,77 @@ above; `n/a` = not reached in an offline VS race, or a false hit.
 | `8088395C` | 0x8088395c (battle per-racer object __ct, from 0x8086ED74) | screenCount+37, type+56 | build (battle) | n/a | Made only in battle modes. |
 | `808843D4` | 0x808843d4 (battle per-screen object) | screenCount+37 | battle | n/a | Byte table [n][count-1]: count 8 reads past a row (pre-existing, battle only). |
 | `80884740` | 0x80884740 (battle per-screen object) | localCount+38, camera target type | battle | n/a | Battle-only (0x808841F0 family). |
+
+## Second pass (Dec 5, 2026)
+
+A broader scanner (`hunt.py`, over the same `all.txt`) added two tags: **SW4**, a call to
+`AnimationGroup::SetAnimation` `0x8060B4FC` with `r4` = 0..3 (a per-player colour switch for exactly 4), and **TYPE**
+in the UI and award ranges, a scenario-type read near `*240`. It caught `AwardDemoResultItem::SetValues` (end-of-cup
+rows coloured by slots 0-3 only, fixed at PAL `0x805BBBD0`) and 51 other functions not in the table above. Battle
+functions are in scope now, because 8-player battle is on by default. Each one was read for offline VS, team VS and
+battle with players 5-8.
+
+The result is 1 FIX (a menu page), 10 covered, 24 safe and 16 n/a. Notes:
+- `0x8072C284`, `0x807E34EC` and `0x807E3700` are covered by hooks that were still uncommitted on Dec 5: the AI team
+  count at PAL `0x807398AC` and the coin-stack position at PAL `0x807ECF5C`.
+- The pause-menu "next" helpers `0x80838C4C` to `0x808391C4` pick the end-of-cup winning or losing demo by looping
+  all 12 racers in the race scenario. Players 5-8 are local there, so a win by players 5-8 counts like a win by 1-4.
+- License tallies (`RaceEndTallies`, `BattleLeaderboardUpdate::FillRows`) count player 1's license only, as in
+  the base game.
+- Not checked: `Racedata_InitAwards_80530864` makes award racers 5-8 local. If the award scene links
+  CharacterActors, a Mii among players 5-8 could reach the 4-entry local Mii table, the "Still open" row on
+  `CharacterActor::Link`. The menu route can't give players 5-8 a Mii yet.
+
+| USA | Function | Reads | When | Status | Why |
+|---|---|---|---|---|---|
+| `805BDC04` | 0x805bdc04 (menu button handler, Time Trial setup) | writes menu-scenario type 5 (none) to racers 1-11, gameMode +5984 = 2 | menu, TT start | n/a | Sets up a 1-player Time Trial (racers 1-11 = none, mode 2). Not reached in VS/team/battle. |
+| `805C6B3C` | FriendButton::OnUpdate | SW4 (SetAnimation r4 0..3) | Wi-Fi friend list | n/a | Online friend roster button; the 0..3 values pick an online-status animation (statuses 61-64), not players. |
+| `805CDBFC` | SectionParams::CopyMiisToRacedata | MiiGroup (SectionParams+392)[i] -> menu racer i Mii (+3116..) | menu, before race | safe | Per racer, loop `< 12`, skips null entries; nothing 4-sized. Scanner hit is the `*240` of the Mii copy, not a type read. |
+| `80602394` | Pages::BattlePause::GetButtonsBRCTRName | +38 == 1 | battle pause opens | safe | Picks the 1-player vs multi-player pause layout. +38 stays 4, so the multi layout, same as 2-4 players. |
+| `80602458` | Pages::VSPause::GetButtonsBRCTRName | +38 == 1 | VS pause opens | safe | Same as BattlePause: only a 1 vs many layout choice. |
+| `80613A20` | 0x80613a20 (menu button handler, Time Trial setup) | same writes as 805BDC04; then scene 82/83 -> page 50/51 | menu, TT start | n/a | Twin of 805BDC04 (TT setup from another menu). Not reached in VS/team/battle. |
+| `8062194C` | AwardDemoResultItem::SetValues | awards-scenario type (+6168 = 0x1808+slot*240+0x10), SW4 on slot 0..3 | award scene (end of cup) | covered | Slot 4-7 colours: `AwardDemoResultItem_SetValues_805bbbd0` (results_music.part.h) + `NoteAwardRow` recolour (wipe.part.h). Name: a local row with the page flag 0 (or a Mii character) shows the MiiGroup[slot] name (msg 9501); for slots 4-7 that is the same MiiGroup-past-4 name issue as doc 20's CtrlRaceResult::FillName row (cosmetic, inferred). |
+| `80622B40` | Pages::AwardResults::PrepareResultItems | awards racers to count +5999, rank +232, +212 | award scene | safe | Loops the award racers by the page's count (or 12) and calls SetValues per racer; nothing 4-sized. The 4-colour limit is in SetValues (covered). |
+| `80642D20` | (unnamed, RankingDetailPage area; PAL ~`0x8060D800`) | TYPE (writes menu scenario type +3112 = 5 for racers 1-11) | rankings / ghost download | n/a | Sets up a 1-player ghost race from the rankings page (all other racers "none"); online/TT only. |
+| `8064D988` | (unnamed, Pages::WiFiVSResults; PAL `0x806465E0`) | TYPE (race scenario +244/+3320 per racer, loops to page count +5622) | Wi-Fi VS results | n/a | Online results rows, sized by the page's own count. |
+| `80650880` | RKNet::PacketMgr::CreateRH1AndExportRH1andUSERandRacedata | TYPE | online | n/a | Online packet export. |
+| `806558D0` | RKNet::Controller::GetLocalPlayerId | TYPE (race scenario +56, counts local entries) | online | n/a | Returns early unless the RKNet controller exists; every caller (58 sites, 0x8061C348 and 0x8064D748..0x8065FCF0) is a Wi-Fi page or RKNet code. |
+| `80721CE0` | KartAIController::Init | modeFlags bit (teams on), team `+244 + r*240` of its own racer | race build, every racer's AI | safe | Per racer: stores 0/1 at +32 from the racer's own team. No count, no 4-entry state. |
+| `80721F0C` | KartAIController::IsGhost | type `+56 + r*240` == 3 | AI queries | n/a | Ghost test (type 3); players 5-8 are type 0, so it answers "not a ghost" exactly as for players 1-4. |
+| `80724678` | 0x80724678 (AI, per controller) | team `+244 + r*240` of its own racer (inline 0x8073DD60) | AI update | safe | Picks the red or blue team AI holder (+192/+196) by the racer's own team and fills per-item entries; per racer, loop bounded by the holder's count. |
+| `80725798` | 0x80725798 (AI, per controller) | team `+244 + r*240` (inline 0x8073DD60) | AI update | safe | Same pattern as 0x80724678: team holder chosen by the racer's own team, loop bounded by its count. |
+| `8072C284` | AiHolder_getRealPlayerCountPerTeam | AI player table (holder +84, 12 entries), team per racer | battle / team VS AI tuning | covered | `AiHolder_GetRealPlayerCountPerTeam_807398ac` (results_music.part.h, PAL 0x807398AC, doc 24 gap 6) adds racers with `kEvLocalAtBuild` missing from the table to their team's count. Not duplicated. |
+| `8072F640` | 0x8072F640 (AI, team colour pick) | modeFlags bit, team `+244 + r*240` of its own racer | AI / team mode | safe | Chooses one of two 4-byte constant sets (0x808A1FD4 / 0x808A1FD8) by the racer's own team; nothing per slot. |
+| `8077F484` | RaceEndTallies::Init_caseD_3 | `+2920`, controller channel `+46 + r*240` | results (RaceHUD::BeforeControlUpdate) | safe | A jump-table case inside RaceEndTallies::Init (0x8077F2EC), which returns at once unless the HUD slot is 0: license tallies are player 1's only, same as with 4 players. |
+| `8077F48C` | RaceEndTallies::Init_caseD_4 | controller channel `+46 + r*240`, InputMgr holder `[0x809B8F4C] + 4 + ch*236` | same | safe | Same body as above (falls through from case 3); reached only for HUD slot 0 (player 1), so racers 5-8's channel is never used here. |
+| `8077FAC8` | RaceEndTallies::SetWheelBool | controller channel `+46 + r*240` (s8, skipped if < 0), InputMgr holder by channel | license tallies | n/a | No static caller in the translated code (no call site found); it only sets player 1's license "used wheel" flags (+48/+49). Not reached for players 5-8 in VS/battle. |
+| `807CB734` | 0x807cb734 (MiiHeadsModel ctor variant) | menu racer r7's Mii (+3116 + r*240) | award/menu model build | safe | Stores a pointer to racer r's Mii when kind is 1 or 3-6; per racer, no 4-entry table. Scanner hit is +3116 (Mii), not a type read. |
+| `807CB874` | MiiHeadsModel::__ct(miiIdx, r9) | same, racer r7 | same | safe | Same as 807CB734 (heap from [0x809BD16C], flags 256). |
+| `807CB930` | 0x807cb930 (MiiHeadsModel ctor variant) | same, racer r7 | same | safe | Same, different loader (0x805571D8). |
+| `807D18D8` | AwardsMgr::LoadPlayers | given scenario's 12 racers: type ==5 skip, character, Mii (+28) | award scene build | safe | Dedupes characters into a 42-entry table and loads one model per used character (Mii heads for chars >= 24); loops 12 racers, then 42 characters. No local/4 sizing, so award players 5-8 (now local via `Racedata_InitAwards_80530864`) load like the others. |
+| `807D64EC` | Item::GessoMgr::ApplyBlooper | team `+244` per racer (loop < racer count `[0x809BF0B0]`), GessoMgr +68 + screen*4, loop < mgr +0 | Blooper used | covered | Per racer and per screen; the per-screen array (+0x44) is grown to 8 screens by `GrowGessoMgrAllocation` / `GessoMgrAllocated` (items.part.h, audio_2d.part.h) and the loop is bounded by the manager's screen count. Doc 24 saw ink on screens 5-8. |
+| `807DE530` | CtrlMenuCourseSelectCup::InitSelf | SW4 | course select | n/a | False hit: the loop is over the 8 cup buttons and r4 0..3 are each button's animation groups (selected/free), not players. |
+| `807E31E0` | CtrlRaceBattleAddPoint::OnUpdate | team `+244` of the control's own player (0x807E2F4C) | battle HUD, every frame | safe | Picks message 1902/1903 (team colour of the +1/-1 pop) from its own player's team; per control. Placement/owner of `BattleAddPoint_%d_%d` is already handled in hud.part.h (owner = slot, `kAddPointIn/Up`). |
+| `807E34EC` | CtrlRaceBattlePoint::SetPanePosition | screen count `+37` (1 / 2 / else), coin manager `[0x809C014C]` | Coin Runners HUD | covered | +37 = 8 takes the 3-4 screen offset (table 0x809BF7F8 +60), the same layout the 8-view HUD scales from (hud.part.h). The stack call 0x807E36B0 for slots 4-7 is handled by `CoinMgr_SetStackPosition_807ecf5c` (detail_culling.part.h, uncommitted). |
+| `807E3700` | CtrlRaceBattlePoint::SetPositionAnim | screen count `+37`, slot `+400`, coin manager | Coin Runners HUD | covered | Same as SetPanePosition: 8 screens fall into the 3-4 player offsets; the per-slot stack call goes through the same `CoinMgr_SetStackPosition_807ecf5c` hook. Answer to the brief's question: 5-8 screens use the 3-4 player positions, which is what we want. |
+| `807EA9A4` | 0x807EA9A4 (results row: Mii/character picture) | character `+52 + r*240`, gameMode 7-10 | time-trial leaderboards | n/a | Only callers are Pages::TTLeaderboard::FillRows (0x8085B0FC) and 0x8085B7A4 (TT leaderboard): not reached in VS/team VS/battle. |
+| `807EC3BC` | CtrlRaceResultTeam::InitSelf | team `+244`, type `+56`, local count `+38`, MiiGroup[racer] | team totals after team VS | covered | 6 rows per team at +0x174 (20 bytes each): a 7th racer on one team overruns into the first row control's vtable; the team cap (`kTeamMax`, `PlayersOnTeam`, `ApplyExtraTeams` in menu_team_select.part.h) keeps teams at 6. The type-0 highlight and `+38 >= 2` Mii name apply to players 5-8 like 1-4 (MiiGroup indexed by racer, as in doc 20's FillName row). |
+| `807ECD98` | CtrlRaceResultTeam::ComparePlayers | type `+56` of both entries' racers | team totals sort | safe | Sort tie-break that adds 1 to a non-local racer's key; players 5-8 are type 0 so they sort like players 1-4. |
+| `80823018` | Pages::CharacterSelect::OnActivate | TYPE (menu scenario +3112) | character select | covered | Hooked by `CharacterSelect_OnActivate_8083da78` (cursors, pass reset for players 5-8). The type writes (racers 1-11 = none) only run in sections 78-80 (TT, game mode 2); the model loop is sized by SectionParams +292 (4), players 5-8's models are the menu session's own. |
+| `80829D44` | Pages::KartSelect::OnButtonClick | TYPE (menu scenario +3104 kart) | single-player kart select | n/a | The 1-player kart page (racer 0's kart, then the CPU picker); local multiplayer uses MultiKartSelect, which the menu session hooks. |
+| `8082DEC8` | Pages::MultiPlayer::OnButtonClick | TYPE (menu +3112 for 12 racers) | local multi: VS / battle pick | covered | Racers < SectionParams +292 (4) become local, the rest CPU; by design players 5-8 stay CPU entries in the menu scenario and `WritePicksToMenuScenario` (eight_view_picks.cpp) puts their picks in; the race build makes them local. |
+| `8082FAFC` | Pages::SinglePlayer::OnActivate | TYPE (menu +3300 team, all 12) | single-player menu | n/a | Single-player menu; writes team = none for all 12 racers anyway (per racer). |
+| `8083179C` | Pages::MainMenu::OnActivate | TYPE (menu +3104..+3112, +3300 for all 12) | main menu | covered | Resets all 12 menu racers (per racer, safe); its "select last clicked button" is fixed for the 5-8 buttons by `MainMenu_OnActivate_80850db0`. |
+| `808320A8` | Pages::MainMenu::ResetSectionParamsAndRacedataScenario1 | TYPE (menu +3112 for 12) | main menu click | covered | Local for racers < count (4 for a 5-8 button, which clicks as 4P), CPU up to 12; players 5-8 as CPU entries is the design (`WritePicksToMenuScenario`, then `MakeSpectatorsLocalAtBuild`). SectionParams loops sized by the count. |
+| `80833C54` | Pages::TTSplits::__ct | LC | time trial | n/a | Time-trial splits page. |
+| `80838664` | Pages::RaceMenu::OnButtonClick (race-end / pause menu) | type reads are in the merged cases below | button press in race scene | safe | The translated body includes the "next" handler 80838C4C and its jump-table cases (80838D7C, 80838F20, 808391C4); all type reads come from those. The rest is button-id dispatch with no player sizing. |
+| `80838C4C` | 0x80838c4c (OnButtonClick "next" at end of cup) | race gameMode +2928, raceNumber +2956 (GP), points (VS/battle); scene id 30-35/46-48 | last race of a cup, "next" pressed | safe | Decides whether the cup is over; if so jumps (table 0x808D4394) to the GP/team/battle award-demo pickers below. No per-player read itself. |
+| `80838D7C` | 0x80838d7c (GP award demo picker) | 12 racers: race type +56 ==0 and menu +0xE0 rank byte <= 3 | end of GP cup, still in the race scene | safe | If any local racer placed in the top places -> winning-run demo (menu course 55, gameType 7/8) else losing demo (56, gameType 12); menu gameMode = 11 (awards). Loops all 12; racers 5-8 are local here (types restored only at scene exit), so a player 5-8 podium now gets the winning demo, as for 1-4. |
+| `80838F20` | 0x80838f20 (team VS award demo picker) | 12 racers: type !=5, team +204, menu score +218; then type ==0 && team == winner | end of team VS cup | safe | Sums team points over all 12, stores the winning team (+112 of the section object), then winning demo (55, gameType 9) if any local racer is on that team. Players 5-8 count as human team members, which is right. |
+| `808391C4` | 0x808391c4 (team battle award demo picker) | 12 racers: type ==0 && team +204 == winner (+112) | end of battle cup | safe | Same any-local-on-winning-team test (winning 55/gameType 10, else 56/12) over all 12 racers. |
+| `8083AD40` | Pages::BattleLeaderboardUpdate::FillRows | `hudPlayerIds[0]`, type `+56` and +204 per racer (loop < `+36`), team | battle results | safe | The hudPlayerIds[0] / type reads only add battle win/loss counts to player 1's license (save manager), as doc 24 already says; players 5-8 being local just excludes them from the opponent count exactly as players 2-4 are. |
+| `8083B8B4` | GetActiveRacedataPlayers | menu scenario type (+3096 base, +16) != 5 | menus | safe | Counts non-empty racers over all 12. |
+| `8083D1F8` | CtrlMenuBattleStageSelectCup::InitSelf | SW4 | battle stage select | n/a | False hit, same shape as the course cup: 0..3 are animation groups of each cup button. |
+| `8083EE98` | (unnamed, CtrlMenuMRStageSelectLevel InitSelf; PAL `0x807E6F70`) | SW4 | missions | n/a | Mission-mode level buttons; 0..3 are animation groups. |
+| `80857514` | Pages::MultiTeamSelect::OnResume | TYPE (menu +3300 team) | team select, when a page laid over it closes (inferred: reconnect window) | FIX | Loops SectionParams +292 (4): un-picks players 1-4 (cursor reset 0x805D762C, menu team = 2, model back to standing) and clears the page's buttons' +128. Players 5-8 keep their pick, team and model pose (menu `OnActivate` hook does this reset for them, `OnResume` has none). Tag: menu, (inferred). |
+| `8085A5F4` | Pages::GPVSLeaderboardTotal::ComparePlayers | race scenario type +56 of both rows | total standings sort (race scene) | safe | Tie on points is broken in favour of local racers, then by +4. Players 5-8 are local in the race scene, so they get the same tie treatment as 1-4. |
