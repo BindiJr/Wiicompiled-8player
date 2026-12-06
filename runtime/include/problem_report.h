@@ -12,10 +12,25 @@ namespace ProblemReport {
 
 // Writes a "[report]" marker line into the log, then builds the report on a background thread.
 // The result shows up in LastStatus(). Does nothing while a report is already being written.
-void RequestAsync(std::string_view reason);
+// openIssue: once the report is saved, also open the GitHub bug form (OpenIssuePage).
+void RequestAsync(std::string_view reason, bool openIssue = false);
 
 // Builds the report now, without zipping (for fatal paths: no child process). Never throws.
 std::filesystem::path SaveNow(std::string_view reason) noexcept;
+
+// The report this process last saved (folder or zip), empty before the first.
+std::filesystem::path LastSaved();
+
+// GitHub reporting: the player's browser opens the repository's "new issue" form, filled in from
+// this run's logs (version, GPU, driver, Windows version, the crash lines), and Explorer shows the
+// report so it can be dragged into the page. Nothing is sent by the game itself: the player reads
+// the form and submits it, or doesn't. The user name is taken out of every path first.
+enum class IssueKind { Crash, Bug };
+void OpenIssuePage(IssueKind kind, std::string_view summary, const std::filesystem::path& report) noexcept;
+
+// For the fatal-error popup's "Yes": the crash report (saved now if the crash path didn't yet),
+// zipped, then OpenIssuePage(Crash).
+void ReportCrashOnGitHub(std::string_view category) noexcept;
 
 // "Saving problem report...", "Problem report saved: <path>" or a failure; empty before the first.
 std::string LastStatus();

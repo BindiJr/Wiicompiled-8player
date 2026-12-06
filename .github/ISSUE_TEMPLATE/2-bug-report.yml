@@ -6,7 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Where to find your logs** (paste the path into the File Explorer address bar):
+        **Easiest:** press **F8** in the game (or F10 > *Report on GitHub...*) - it saves a `WiiCompiled-report-....zip` on your desktop with all the logs. *Report on GitHub...* also opens this form already filled in. Drag the zip into the **Logs** box below.
+
+        **Or by hand** (paste the path into the File Explorer address bar):
         - Playing through **WheelWizard** (most people): `%APPDATA%\CT-MKWII\Recomp\UserData\Logs`
         - Installed with the standalone setup exe: `%LOCALAPPDATA%\WiiCompiled\Logs`
 
@@ -73,8 +75,12 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Attach `console.log` from your newest run folder, or paste the relevant part below.
-      render: text
+      description: Drag & drop the `WiiCompiled-report-....zip` from your desktop here (or `console.log` from your newest run folder). Press F8 right when the bug happens so the log marks the moment.
+  - type: input
+    id: players
+    attributes:
+      label: How many local players?
+      placeholder: "e.g. 6 (4 controllers + 2 Wii Remotes)"
   - type: input
     id: gpu
     attributes:

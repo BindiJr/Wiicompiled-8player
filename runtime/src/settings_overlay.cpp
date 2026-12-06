@@ -2560,6 +2560,9 @@ void DrawTopBar() {
     if (ImGui::MenuItem("Report problem (F8)")) {
         ProblemReport::RequestAsync("F10 menu");
     }
+    if (ImGui::MenuItem("Report on GitHub...")) {
+        ProblemReport::RequestAsync("F10 menu, GitHub", true);
+    }
     const ImGuiStyle& style = ImGui::GetStyle();
     const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
     const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;

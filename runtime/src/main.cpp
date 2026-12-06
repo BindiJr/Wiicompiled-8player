@@ -862,8 +862,15 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
         }
         message.append("\n\nSee the WiiCompiled Logs folder for the full diagnostic.");
 #if defined(_WIN32)
-        ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
-                      MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
+        // Yes: a filled-in GitHub issue form in the browser and the report in Explorer
+        // (problem_report.h). The player still reads and submits it; the game sends nothing.
+        message.append("\n\nReport this crash on GitHub? Yes opens a filled-in report in your browser and "
+                       "shows the report file to drag into it.");
+        const int choice = ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
+                                         MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
+        if (choice == IDYES) {
+            ProblemReport::ReportCrashOnGitHub(category.empty() ? std::string_view("a fatal error") : category);
+        }
 #else
         // The shipped product is Windows-first. Keep non-Windows builds safe
         // and retain the console diagnostic when no native dialog is available.
