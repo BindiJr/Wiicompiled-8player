@@ -8,7 +8,9 @@ body:
       value: |
         Thanks for the report! Crashes are almost impossible to fix without logs, so please fill this in fully.
 
-        **Where to find your logs** (paste the path into the File Explorer address bar):
+        **Easiest:** press **F8** in the game (or F10 > *Report on GitHub...*) - it saves a `WiiCompiled-report-....zip` on your desktop with all the logs. After a crash, the error box offers the same: click **Yes** and this form opens already filled in. Drag the zip into the **Logs** box below.
+
+        **Or by hand** (paste the path into the File Explorer address bar):
         - Playing through **WheelWizard** (most people): `%APPDATA%\CT-MKWII\Recomp\UserData\Logs`
         - Installed with the standalone setup exe: `%LOCALAPPDATA%\WiiCompiled\Logs`
 
@@ -77,10 +79,14 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Drag & drop `console.log` and any `crash_*.txt` from your newest run folder here, or paste the tail end of them below.
-      render: text
+      description: Drag & drop the `WiiCompiled-report-....zip` from your desktop here (or `console.log` and any `crash_*.txt` from your newest run folder).
     validations:
       required: true
+  - type: input
+    id: players
+    attributes:
+      label: How many local players?
+      placeholder: "e.g. 6 (4 controllers + 2 Wii Remotes)"
   - type: input
     id: gpu
     attributes:
