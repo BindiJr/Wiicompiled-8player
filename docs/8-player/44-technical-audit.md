@@ -73,16 +73,16 @@ inline.
 | A5 | Hand-written restores, throwing destructor | **837bc5a**: RAII sweep, `ScopedValue`, `RestoreMask`. **cbd642b**: the wipe and HUD pane restores |
 | A6 | Reconnect glyph restored after free | **237dd57**: restored at every section exit |
 | A7 | ClipInfo out-of-bounds writes in ScreenCheck | **cbd642b**: the read is redirected to a word of ours, no write past the ClipInfo |
-| A8 | Smaller memory items | View rings from the model's heap: **896b382**. ScreenCount kept for teardown and award racers local: **reviewed** (intended; the next InitRace resets both). Unchecked indexed accessors: **open** (debug asserts) |
+| A8 | Smaller memory items | View rings from the model's heap: **896b382**. ScreenCount kept for teardown and award racers local: **reviewed** (intended; the next InitRace resets both). Unchecked indexed accessors: **done, Dec 6** (`CheckIndex` in 12 accessors with a fixed game-side size: one log line per accessor, a debug build asserts; ClipInfo and RaceCameraMgr left unchecked because 8-view uses their slots 4-7) |
 | B1 | Joinable threads at `std::exit` | **237dd57** |
 | B2 | Gamepad name pointer dangles | **237dd57** |
 | B3 | SDL event queue can drop hot-plug | **896b382** (input session) |
 | B4 | Core placement pins any thread | **896b382** (round 4) |
-| B5 | Sampler, problem report, lights thread, LED, containers | Sampler and problem report: **896b382** (diagnostics session). Lights thread and LED: **896b382** (input session). Containers growing per reconnect (`g_aHeld`): **open**, low |
+| B5 | Sampler, problem report, lights thread, LED, containers | Sampler and problem report: **896b382** (diagnostics session). Lights thread and LED: **896b382** (input session). Containers growing per reconnect: **closed, Dec 6**. `g_aHeld` was already rebuilt from the present controllers each update (now reuses its map instead of allocating). `pad_cache` `g_names` keeps old names on purpose (callers hold their pointers; a few bytes per reconnect); `s_seen` is debug-only and capped at 400 |
 | C1 | Vertex-copy tests dropped in the merge | **896b382**: `mkw_gx_vtx_shadow_tests`, 17 cases (GX session; see its status section below) |
 | C2 | Vertex copy at GXEnd and with invalid types | **896b382** (GX session) |
 | C3 | Two display-list caches, two trust policies | **896b382** (GX session) |
-| C4 | Draw replay, staging buffers, pipeline reuse, quick_check, allocations | Draw-replay invalidation: **896b382** (GX). Per-frame allocations: **896b382** (diagnostics). Staging buffer count, `drawsBlocking` reuse, the `quick_check` on every start, layout shadows, GXGetVtx always syncing: **open**, low |
+| C4 | Draw replay, staging buffers, pipeline reuse, quick_check, allocations | Draw-replay invalidation: **896b382** (GX). Per-frame allocations: **896b382** (diagnostics). `drawsBlocking` reuse: **done, Dec 6** (an identical config is looked up again when draws turn blocking). `quick_check`: **done, Dec 6**, the shader cache's second check removed (~50 ms per start on a 110 MB cache, warm; the one check left is ~60 ms). Staging buffer count: **open**, not measured, stays 5 (comment corrected). Layout shadows, GXGetVtx always syncing: **open**, low |
 | D1 | TV director state across races | **837bc5a** |
 | D2 | Item::Player +564 rewritten | **837bc5a**: restored after each hooked call |
 | D3 | Mode flags without scope guards | **837bc5a** |

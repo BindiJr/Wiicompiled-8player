@@ -5,8 +5,30 @@
 //    address.
 // 2. A function that touches every accessor once, so a syntax error anywhere in the header fails
 //    the build even before any code includes it. It is never called and has no effect at run time.
+// 3. CheckIndex's out-of-line report (audit A8), the one run-time piece.
 
 #include "guest_types.h"
+#include "runtime_log.h"
+
+#include <mutex>
+#include <set>
+
+namespace mkw::detail {
+
+void ReportIndexOutOfRange(const char* what, uint32_t index, uint32_t bound) noexcept {
+    static std::mutex s_mutex;
+    static std::set<const char*> s_reported; // one line per accessor: a bad loop would repeat it every frame
+    {
+        const std::lock_guard<std::mutex> lock(s_mutex);
+        if (!s_reported.insert(what).second) {
+            return;
+        }
+    }
+    RT_LOGF("guest-types", "index out of range: %s(%u), the game's array has %u (audit A8)%c", what, index, bound, 10);
+    assert(false && "guest array index out of range (see the log line before)");
+}
+
+} // namespace mkw::detail
 
 namespace mkw::detail {
 
