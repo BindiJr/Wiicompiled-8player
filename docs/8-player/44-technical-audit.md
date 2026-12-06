@@ -556,7 +556,7 @@ globals.
 
 | Gap | Evidence |
 | --- | --- |
-| **CI does not run unit tests on the fork branch** | `.github/workflows/build.yml` (with `ctest`) runs on `push: [main]` and on `pull_request` only. The fork works on `eight-player-split-screen` and its `package.yml` builds only the installer there. Host tests (`build-platform`, `ctest`) run on Linux and macOS runners, not on Windows, the only platform the fork supports |
+| ~~CI does not run unit tests on the fork branch~~ *(corrected Dec 6)* | Wrong. `build.yml` runs only on `main` and on pull requests, but every push to `eight-player-split-screen` runs `package.yml`, which calls `recomp-test.yml`. That job runs the Windows host tests (`ctest` on `MKW_PLATFORM_TESTS_ONLY`), a full translate, compile and link of the runtime including all 8-player code, and the GX tests (checked on the Dec 6 13:42 run, which passed). What doesn't run on the fork branch adds nothing: the translator tests (the fork hasn't changed `translator/`) and the Linux and macOS host tests (the fork is Windows-only) |
 | **No unit tests for any eight_view code** | `runtime/tests/` has no eight_view, race table, pad routing or picks tests. The code's shape prevents them (E1) |
 | **Upstream GX vertex-tracker tests dropped** | C1 |
 | **Sanitizers** | Only the ARM audio kernels get ASan/UBSan (macOS job, `build.yml:144-152`). The fork's code never runs under a sanitizer |
@@ -568,9 +568,10 @@ globals.
 
 In rough order of value for the cost.
 
-1. **Run `build.yml` on the fork branch, and add Windows to the host-test matrix.** This is a one-line `on.push` change,
-   plus `clang-cl` or MSVC for `MKW_PLATFORM_TESTS_ONLY`. It catches build breaks and regressions in the existing 40+
-   host tests.
+1. ~~**Run `build.yml` on the fork branch.**~~ Not needed (corrected Dec 6): `package.yml` already runs
+   `recomp-test.yml` (the Windows host tests, a full runtime build and the GX tests) on every fork push. Running
+   `build.yml` too would only repeat that job and add the translator and non-Windows tests, which don't cover
+   anything the fork changed.
 2. **Port upstream's `gx_vtx_shadow_tests.cpp` to `GxVtxShadow`** and add cases for C2, nested lists and the list
    cache. These are pure host tests and can run in CI.
 3. ~~**Hook-installation self-test.**~~ Not needed: upstream's `TranslatedFunctionRegistry::Finalize` already
@@ -625,12 +626,12 @@ In rough order of value for the cost.
 | P1-3 | Restore the reconnect glyph at section exit; clear the font caches | A6 | S | A write into freed guest memory |
 | P1-4 | Latch solo testing per race, show a banner, don't keep it across launches | D5 | S | Event-night risk |
 | P1-5 | Vertex-state copy: drop on partial-vertex `GXEnd` and invalid types; port upstream's tests | C1, C2 | M | Garbled particles; no regression net |
-| P1-6 | Run CI on the fork branch, add Windows host tests | §2 | S | Nothing runs the existing tests today |
+| ~~P1-6~~ | ~~Run CI on the fork branch~~: already covered by `package.yml` → `recomp-test.yml` (corrected Dec 6) | §2 | – | – |
 | P1-7 | Guest heap guard mode, and ERROR lines fail the pre-playtest check | §3.4-5 | M | Detects A1, A2, A7 regressions |
 | P2-1 | Reset TV director state in `ResetPerRaceState`; move per-race statics into owned structs | D1, D10 | S | Stale cross-race state |
 | P2-2 | One trust policy for both display-list caches | C3 | S | Possible stale replays |
 | P2-3 | Record the human mask in race files; build the replay and differential harness | D4, §3.10-11 | M | Unlocks reliable regression testing |
-| P2-4 | Inventory LocalCount-sized allocations (an extension of note 13) | A2, A8 | M | Finds the next overflow before a playtest does |
+| P2-4 ✅ Dec 6 | Inventory LocalCount-sized allocations: [note 46](46-localcount-inventory.md), 32 functions, no new overflow; one vtable-only getter still open | A2, A8 | M | Finds the next overflow before a playtest does |
 | P2-5 | Core placement: registered threads only, re-read the mask, check return values | B4 | S | Placement could make the shared-core slowdown worse |
 | P2-6 | SDL event-queue reconcile, or disable unneeded event types | B3 | S | Pads lost after long stalls |
 | P2-7 | Env-switch registry, startup log, title warning, Launcher strips test switches | D6 | M | Test switches leaking into play |

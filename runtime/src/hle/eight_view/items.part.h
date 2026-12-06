@@ -63,10 +63,11 @@ extern "C" void Item_PowMgr_CreateInstance_807b1bc0(CpuContext* ctx) {
     g_powMgr8 = 0;
     g_powModels = {};
     const bool grow = g_state.active && g_state.screens > 4;
-    g_growPowMgr = grow;
     g_powGrown = {};
-    MKW_GUEST_NEXT(807B1BC0)(ctx);
-    g_growPowMgr = false;
+    {
+        const mkw::ScopedValue<bool> growing(g_growPowMgr, grow); // off again even if the call throws
+        MKW_GUEST_NEXT(807B1BC0)(ctx);
+    }
     // The manager is the grown block whose screen count (+4) is the race's.
     for (uint32_t i = 0; i < g_powGrown.count && g_powMgr8 == 0; ++i) {
         if (mkw::item::PowMgr(g_powGrown.blocks[i]).ScreenCount().Get() == g_state.screens) {
@@ -211,11 +212,12 @@ void GessoMgrAllocated(uint32_t mgr) { g_gessoGrown.Add(mgr); }
 extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
     g_gessoMgr8 = 0;
     const bool grow = g_state.active && g_state.screens > 4;
-    g_growGessoMgr = grow;
     g_gessoModels = {};
     g_gessoGrown = {};
-    MKW_GUEST_NEXT(807A8F04)(ctx);
-    g_growGessoMgr = false;
+    {
+        const mkw::ScopedValue<bool> growing(g_growGessoMgr, grow); // off again even if the call throws
+        MKW_GUEST_NEXT(807A8F04)(ctx);
+    }
     // The manager is the grown block whose screen count (+0) is the race's.
     for (uint32_t i = 0; i < g_gessoGrown.count && g_gessoMgr8 == 0; ++i) {
         if (mkw::item::GessoMgr(g_gessoGrown.blocks[i]).ScreenCount().Get() == g_state.screens) {

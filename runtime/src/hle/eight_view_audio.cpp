@@ -93,14 +93,21 @@ template <typename Fn>
 uint32_t CreateGrown(CpuContext* ctx, uint32_t from, uint32_t to, Fn&& create) {
     const bool grow = EightViewScreenCount() > 4;
     g_grow = {grow ? from : 0u, to + kGuardBytes};
-    create();
+    struct Disarm { // off again even if the creation throws
+        ~Disarm() { g_grow = {}; }
+    };
+    Grow grown_blocks;
+    {
+        const Disarm disarm;
+        create();
+        grown_blocks = g_grow;
+    }
     const uint32_t object = ctx->gpr[3];
-    const bool grown = grow && g_grow.Has(object);
+    const bool grown = grow && grown_blocks.Has(object);
     if (grow && !grown && IsRam(object)) {
         RT_LOGF("eight-view", "audio: ERROR: the %u-byte manager at %08X was not grown (%u grown)%c", from, object,
-                g_grow.count, 10);
+                grown_blocks.count, 10);
     }
-    g_grow = {};
     return grown && IsRam(object) ? object : 0;
 }
 } // namespace

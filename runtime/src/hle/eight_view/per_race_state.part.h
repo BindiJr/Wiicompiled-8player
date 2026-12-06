@@ -30,6 +30,13 @@ void ResetPerRaceState() {
     g_extraListeners = 0;
     g_spectatorFinishShown = {};
     g_countdownSteps = 0;
+    // The TV director starts over at the next race's first step (its reset, tv_director.part.h, runs when
+    // g_tvSteps is 0). Before, only a race step with 8-view off zeroed it, so two 8-view races with no
+    // flyover between them carried the event log, leader and shell tracking into the second race's story
+    // cards (docs/8-player/44-technical-audit.md D1). The events themselves stay until then: the story
+    // cards after this race still read them.
+    g_tvSteps = 0;
+    g_tvPlayer = 0;
     g_booModels.clear();
     CoinMatrixReset();
     ResetCoinPiles();

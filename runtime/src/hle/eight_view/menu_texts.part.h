@@ -145,9 +145,10 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
             *ctx = saved;
         }
     }
-    g_buildingConnect = extras > 0;
-    MKW_GUEST_NEXT(80602FE8)(ctx);
-    g_buildingConnect = false;
+    {
+        const mkw::ScopedValue<bool> building(g_buildingConnect, extras > 0);
+        MKW_GUEST_NEXT(80602FE8)(ctx);
+    }
     if (extras == 0) {
         // A 2-4 player game: no boxes to add, but any controller can join, not just the first four
         // (PressOrderJoin moves one off ports 1-4 onto a free port when it presses A).

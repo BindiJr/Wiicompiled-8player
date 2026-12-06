@@ -25,31 +25,38 @@ bool EightViewAiDriven(uint32_t racer) {
 // 0x8078E6D4), before racers 5-8 have screens (-1). The item roulette and item-get sounds go through
 // Audio::RSARPlayer (USA 0x8070DBA4 and its vtable), only when +564 < 4 (unsigned): in
 // Item::Player::Update (USA 0x8078E91C) and two helpers (USA 0x8078F1D8, 0x8078F200). Banked per
-// call: for a racer on screen 4-7, +564 holds screen - 4 (so the game's own checks pass), and while
-// one of these runs for it EightViewItemSoundBank() is true, which the RSARPlayer hooks in
-// eight_view_audio.cpp read as "screen + 4".
+// call: for a racer on screen 4-7, +564 holds screen - 4 while one of these runs for it (so the game's
+// own checks pass), and EightViewItemSoundBank() is true, which the RSARPlayer hooks in
+// eight_view_audio.cpp read as "screen + 4". Both are put back when the call ends, also if it throws:
+// outside these calls +564 keeps the game's own value (-1), so no other reader of +564 takes racer 5-8
+// for players 1-4 (docs/8-player/44-technical-audit.md D2).
 namespace {
 bool g_itemSoundBank = false;
 
-// Item::Player +24: the racer. Returns whether the call is for a racer on screen 4-7, after setting
-// its +564 to its bank index.
-bool EnterItemSoundBank(uint32_t itemPlayer) {
-    if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
-        return false;
+// Item::Player +24: the racer. Banks the call when it is for a racer on screen 4-7.
+class ItemSoundBankScope {
+public:
+    explicit ItemSoundBankScope(uint32_t itemPlayer) {
+        if (!g_state.active || g_state.screens <= 4 || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
+            return;
+        }
+        const uint32_t scenario = RaceScenario();
+        if (scenario == 0) {
+            return;
+        }
+        const uint8_t screen = static_cast<uint8_t>(
+            mkw::RaceScenario(scenario).Player(Memory::Read8(itemPlayer + 24)).Screen().Get());
+        if (screen < 4 || screen > 7) {
+            return;
+        }
+        slot_.emplace(mkw::GuestRef<uint32_t>(itemPlayer + 564), screen - 4u);
+        bank_.emplace(g_itemSoundBank, true);
     }
-    const uint32_t scenario = RaceScenario();
-    if (scenario == 0) {
-        return false;
-    }
-    const uint8_t screen =
-        static_cast<uint8_t>(mkw::RaceScenario(scenario).Player(Memory::Read8(itemPlayer + 24)).Screen().Get());
-    if (screen < 4 || screen > 7) {
-        return false;
-    }
-    Memory::Write32(itemPlayer + 564, screen - 4u);
-    g_itemSoundBank = true;
-    return true;
-}
+
+private:
+    std::optional<mkw::ScopedGuestWrite<uint32_t>> slot_;
+    std::optional<mkw::ScopedValue<bool>> bank_; // declared last: cleared first
+};
 } // namespace
 
 bool EightViewItemSoundBank() {
@@ -57,29 +64,20 @@ bool EightViewItemSoundBank() {
 }
 
 extern "C" void ItemPlayer_Update_80797928(CpuContext* ctx) {
-    const bool bank = EnterItemSoundBank(ctx->gpr[3]);
+    const ItemSoundBankScope bank(ctx->gpr[3]);
     MKW_GUEST_NEXT(80797928)(ctx);
-    if (bank) {
-        g_itemSoundBank = false;
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80797928, ItemPlayer_Update_80797928, "ItemPlayer_Update_80797928");
 
 extern "C" void ItemPlayer_Sound_807981e4(CpuContext* ctx) {
-    const bool bank = EnterItemSoundBank(ctx->gpr[3]);
+    const ItemSoundBankScope bank(ctx->gpr[3]);
     MKW_GUEST_NEXT(807981E4)(ctx);
-    if (bank) {
-        g_itemSoundBank = false;
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807981E4, ItemPlayer_Sound_807981e4, "ItemPlayer_Sound_807981e4");
 
 extern "C" void ItemPlayer_Sound_8079820c(CpuContext* ctx) {
-    const bool bank = EnterItemSoundBank(ctx->gpr[3]);
+    const ItemSoundBankScope bank(ctx->gpr[3]);
     MKW_GUEST_NEXT(8079820C)(ctx);
-    if (bank) {
-        g_itemSoundBank = false;
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8079820C, ItemPlayer_Sound_8079820c, "ItemPlayer_Sound_8079820c");
 
@@ -380,6 +378,8 @@ void UpdateExtraPadInput(CpuContext* ctx, uint32_t manager, uint32_t i) {
 }
 } // namespace
 
+bool RaceReplayPadThere(uint32_t racer, bool live); // race_determinism.cpp: a race file playing back decides
+
 namespace {
 void InputManagerUpdateBody(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
@@ -424,7 +424,9 @@ void InputManagerUpdateBody(CpuContext* ctx) {
         // the race instead, as in the base game (see UpdateExtraPadDriver).
         // Only "no controller" counts: other errors (not ready, transfer) are momentary.
         // The one "pad present" rule (eight_view_pads.h: gone after a few updates in a row without it).
-        UpdateExtraPadDriver(g_extraPads[i], TestPadThere(i, EightViewPads::Present(i)));
+        // A race file playing back decides instead (race_determinism.cpp: the recorded racers on a pad).
+        UpdateExtraPadDriver(g_extraPads[i],
+                             RaceReplayPadThere(g_extraPads[i].racer, TestPadThere(i, EightViewPads::Present(i))));
         // Start pauses the race, as on pads 1-4 (opened in the HUD's own update, see below).
         const bool start = mkw::input::GcnController(pad.controller).Status().Buttons().Has(
                                mkw::input::PadStatus::kButtonStart) ||

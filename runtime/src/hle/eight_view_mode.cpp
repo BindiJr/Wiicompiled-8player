@@ -191,6 +191,7 @@ bool IsSpectated(uint32_t player) {
 #include "eight_view/wipe.part.h"
 #include "eight_view/audio_2d.part.h"
 #include "eight_view/items.part.h"
+#include "eight_view/heap_check.part.h"
 #include "eight_view/tv_director.part.h"
 #include "eight_view/tv_tower.part.h"
 #include "eight_view/results_music.part.h"

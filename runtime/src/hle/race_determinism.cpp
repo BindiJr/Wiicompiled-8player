@@ -84,13 +84,24 @@ REGISTER_NATIVE_FUNCTION_AS(0x805554D0, Random_Reset_805554d0, "Random_Reset_805
 // the karts read the recorded inputs and the race runs again (CPUs, items and physics re-simulated,
 // which needs MKW_RACE_DETERMINISTIC=1).
 //
-// The race file (v2, little-endian): "MKWRACE2", then blocks, each a u8 type and its body:
-//   1 race:  u32 race, u32 seed counter (MKW_RACE_DETERMINISTIC's), u32 scenario size, the race's
-//            Racedata scenario (Racedata +0x20: every racer's character, vehicle, type, team, the
-//            course, mode, CC, laps, seeds), as it was when the race started.
-//   2 input: u32 race, u32 tick, u8 stage, u8 racer, 20 bytes of input state.
+// The race file (v3, little-endian): "MKWRACE3" (v2 files, "MKWRACE2", load too), then blocks, each a
+// u8 type and its body:
+//   1 race:   u32 race, u32 seed counter (MKW_RACE_DETERMINISTIC's), u32 scenario size, the race's
+//             Racedata scenario (Racedata +0x20: every racer's character, vehicle, type, team, the
+//             course, mode, CC, laps, seeds), as it was when the race started.
+//   2 input:  u32 race, u32 tick, u8 stage, u8 racer, 20 bytes of input state.
+//   3 humans: u32 race, u32 tick, u32 mask: the racers driven by a real controller holder from this
+//             tick on (written at tick 0 and whenever it changes). v3.
+//   4 solo:   u32 race, u8 solo testing, u8 solo player (as in effect when the race started). v3.
 // A tick is one Input::Manager::Update from the race's start (stage 0), so loading time does not
 // matter. Playback checks each race's scenario against the recorded one and logs any difference.
+//
+// Who is human is not only in the scenario: players 5-8 drive with a pad only when one is connected
+// (eight_view/pads.part.h), and solo testing hands players 2-8 to the CPU. So a recording played back
+// with other pads connected used to change who drives, and the replay drifted with no error
+// (docs/8-player/44-technical-audit.md D4). Now, on playback, players 5-8's "pad there" follows the
+// recorded mask (RaceReplayPadThere, called from race_input.part.h) whatever is connected, and a
+// difference that can't be forced (players 1-4, solo testing) is logged once per race.
 namespace {
 
 // The race scenario is copied whole into the race file: from Racedata +0x20 up to the menu scenario.
@@ -119,9 +130,12 @@ mkw::input::RaceInputState HumanInput(const mkw::Raceinfo& raceinfo, uint32_t ra
     }
     return holder.CurrentInput();
 }
-constexpr char kMagic[8] = {'M', 'K', 'W', 'R', 'A', 'C', 'E', '2'};
+constexpr char kMagic[8] = {'M', 'K', 'W', 'R', 'A', 'C', 'E', '3'};
+constexpr char kMagicV2[8] = {'M', 'K', 'W', 'R', 'A', 'C', 'E', '2'};
 constexpr uint8_t kBlockRace = 1;
 constexpr uint8_t kBlockInput = 2;
+constexpr uint8_t kBlockHumans = 3;
+constexpr uint8_t kBlockSolo = 4;
 
 uint64_t Key(uint32_t race, uint32_t tick, uint32_t racer) {
     return (static_cast<uint64_t>(race) << 40) | (static_cast<uint64_t>(tick & 0xFFFFFFFF) << 8) | (racer & 0xFF);
@@ -130,6 +144,9 @@ uint64_t Key(uint32_t race, uint32_t tick, uint32_t racer) {
 struct RecordedRace {
     uint32_t seedCounter = 0;
     std::vector<uint8_t> scenario;
+    std::vector<std::pair<uint32_t, uint32_t>> humans; // (tick, mask), in tick order (v3)
+    int32_t soloTesting = -1;                           // -1: not recorded (v2)
+    int32_t soloPlayer = 0;
 };
 
 struct InputTape {
@@ -142,6 +159,8 @@ struct InputTape {
     uint32_t tick = 0;
     uint32_t recorded = 0, played = 0, missing = 0;
     int32_t loggedRace = -1;
+    uint32_t humansWritten = 0xFFFFFFFFu; // recording: the mask last written this race
+    int32_t humansDifferLogged = -1;      // playback: the race whose human mask difference was logged
 };
 
 template <typename T>
@@ -160,8 +179,9 @@ void LoadTape(InputTape& t, const char* path) {
         return;
     }
     char magic[8] = {};
-    if (std::fread(magic, 1, sizeof(magic), in) != sizeof(magic) || std::memcmp(magic, kMagic, 8) != 0) {
-        RT_LOGF("race-inputs", "%s is not a race file (v2)%c", path, 10);
+    if (std::fread(magic, 1, sizeof(magic), in) != sizeof(magic) ||
+        (std::memcmp(magic, kMagic, 8) != 0 && std::memcmp(magic, kMagicV2, 8) != 0)) {
+        RT_LOGF("race-inputs", "%s is not a race file (v2 or v3)%c", path, 10);
         std::fclose(in);
         return;
     }
@@ -187,6 +207,20 @@ void LoadTape(InputTape& t, const char* path) {
                 break;
             }
             t.play[Key(race, tick, racer)] = s;
+        } else if (type == kBlockHumans) {
+            uint32_t race = 0, tick = 0, mask = 0;
+            if (!ReadValue(in, race) || !ReadValue(in, tick) || !ReadValue(in, mask)) {
+                break;
+            }
+            t.races[race].humans.emplace_back(tick, mask);
+        } else if (type == kBlockSolo) {
+            uint32_t race = 0;
+            uint8_t testing = 0, player = 0;
+            if (!ReadValue(in, race) || !ReadValue(in, testing) || !ReadValue(in, player)) {
+                break;
+            }
+            t.races[race].soloTesting = testing;
+            t.races[race].soloPlayer = player;
         } else {
             RT_LOGF("race-inputs", "%s: unknown block %u, stopped reading%c", path, type, 10);
             break;
@@ -216,6 +250,24 @@ InputTape& Tape() {
 }
 
 // A race started: write its scenario (recording), or compare it with the recorded one (playback).
+extern "C" bool PAD_HLE_SoloTesting();   // input/pad.cpp
+extern "C" int32_t PAD_HLE_SoloPlayer();  // input/pad.cpp
+
+// The recorded human mask in effect at a tick of a recorded race (0xFFFFFFFF: none recorded, v2).
+uint32_t RecordedHumans(const RecordedRace& r, uint32_t tick, bool sticky) {
+    if (r.humans.empty()) {
+        return 0xFFFFFFFFu;
+    }
+    uint32_t mask = 0;
+    for (const auto& [from, m] : r.humans) {
+        if (from > tick) {
+            break;
+        }
+        mask = sticky ? (mask | m) : m;
+    }
+    return mask;
+}
+
 void StartRace(InputTape& tape) {
     const mkw::RaceScenario raceScenario = mkw::Racedata::Get().Race();
     std::vector<uint8_t> scenario(kScenarioSize);
@@ -229,7 +281,12 @@ void StartRace(InputTape& tape) {
         WriteValue(tape.out, s_seedCount);
         WriteValue(tape.out, kScenarioSize);
         std::fwrite(scenario.data(), 1, scenario.size(), tape.out);
+        WriteValue(tape.out, kBlockSolo);
+        WriteValue(tape.out, race);
+        WriteValue(tape.out, static_cast<uint8_t>(PAD_HLE_SoloTesting() ? 1 : 0));
+        WriteValue(tape.out, static_cast<uint8_t>(PAD_HLE_SoloPlayer()));
         std::fflush(tape.out);
+        tape.humansWritten = 0xFFFFFFFFu;
     }
     if (tape.loaded) {
         const auto it = tape.races.find(race);
@@ -249,6 +306,14 @@ void StartRace(InputTape& tape) {
         RT_LOGF("race-inputs", "race %u: scenario %s (%u byte(s) differ, first at +0x%X); seed counter %u, recorded %u%c",
                 race, differ == 0 ? "matches the recording" : "DIFFERS from the recording", differ, first, s_seedCount,
                 it->second.seedCounter, 10);
+        const bool solo = PAD_HLE_SoloTesting();
+        const int32_t soloPlayer = PAD_HLE_SoloPlayer();
+        if (it->second.soloTesting >= 0 &&
+            (solo != (it->second.soloTesting != 0) || (solo && soloPlayer != it->second.soloPlayer))) {
+            RT_LOGF("race-inputs", "race %u: solo testing DIFFERS from the recording (now %s, player %d; recorded %s, "
+                    "player %d): set MKW_SOLO_TESTING / MKW_SOLO_PLAYER to match%c", race, solo ? "on" : "off",
+                    soloPlayer, it->second.soloTesting != 0 ? "on" : "off", it->second.soloPlayer, 10);
+        }
     }
 }
 
@@ -478,6 +543,22 @@ bool RunRewind(InputTape& tape, int32_t stage, uint32_t humans, const mkw::Racei
 
 } // namespace
 
+// For race_input.part.h: whether player 5-8's racer has a pad this input tick. Live (the pads connected)
+// unless a race file plays back; then whether the recording had the racer on a real controller holder
+// at any tick of this race so far (sticky, as a pad that drops out mid-race keeps its racer: the race
+// pauses instead). Called before RaceInputsAfterInputUpdate counts the tick, so it looks one tick ahead.
+bool RaceReplayPadThere(uint32_t racer, bool live) {
+    const InputTape& tape = Tape();
+    if (!tape.loaded || racer >= 32) {
+        return live;
+    }
+    const uint32_t race = static_cast<uint32_t>(tape.lastStage < 0 ? tape.race + 1 : tape.race);
+    const uint32_t tick = tape.lastStage < 0 ? 0u : tape.tick + 1;
+    const auto it = tape.races.find(race);
+    const uint32_t mask = it != tape.races.end() ? RecordedHumans(it->second, tick, true) : 0xFFFFFFFFu;
+    return mask == 0xFFFFFFFFu ? live : (mask & (1u << racer)) != 0;
+}
+
 void RaceInputsAfterInputUpdate(uint32_t manager) {
     const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
     RunMemDiffProbe(raceinfo ? static_cast<int32_t>(raceinfo.RaceStage().Get()) : -1);
@@ -534,6 +615,22 @@ void RaceInputsAfterInputUpdate(uint32_t manager) {
             }
             WriteInput(state, it->second);
             ++tape.played;
+        }
+    }
+    if (tape.out != nullptr && humans != tape.humansWritten) {
+        WriteValue(tape.out, kBlockHumans);
+        WriteValue(tape.out, race);
+        WriteValue(tape.out, tape.tick);
+        WriteValue(tape.out, humans);
+        tape.humansWritten = humans;
+    }
+    if (tape.loaded && tape.humansDifferLogged != tape.race) {
+        const auto it = tape.races.find(race);
+        const uint32_t want = it != tape.races.end() ? RecordedHumans(it->second, tape.tick, false) : 0xFFFFFFFFu;
+        if (want != 0xFFFFFFFFu && want != humans) {
+            tape.humansDifferLogged = tape.race;
+            RT_LOGF("race-inputs", "race %u tick %u: human racers 0x%03X DIFFER from the recording's 0x%03X%c", race,
+                    tape.tick, humans, want, 10);
         }
     }
     RunRewind(tape, stage, humans, raceinfo, realHolderVtable);

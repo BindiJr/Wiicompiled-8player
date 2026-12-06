@@ -126,14 +126,14 @@ void WithHudLocalsRaised(bool build, Fn&& fn) {
     mkw::ScopedGuestWrite<uint8_t> raised(mkw::RaceScenario(scenario).LocalCount(),
                                            static_cast<uint8_t>(HudSlots()));
     const uint8_t saved = raised.Saved();
+    mkw::ScopedValue<bool> building(g_hudBuild, build); // off again even if fn throws
     if (build) {
         g_hudControls.clear();
-        g_hudBuild = true;
         g_hudBuildLocals = saved;
         g_hudBuildSlot = -1;
     }
     fn();
-    g_hudBuild = false;
+    building.Restore();
     raised.Restore();
     if (build) {
         RT_LOGF("eight-view", "race HUD built for %u slots (%zu controls)\n",
