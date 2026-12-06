@@ -3,6 +3,7 @@
 // here (forced screen counts, drawing each screen twice) is history in docs/8-player/05.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -100,7 +101,7 @@ bool ParseFrameRateMode(const char* text, FrameRateMode& mode) {
 
 FrameRateMode GetFrameRateMode() {
     static const std::optional<FrameRateMode> s_env = []() -> std::optional<FrameRateMode> {
-        if (const char* text = std::getenv("MKW_FRAMERATE")) {
+        if (const char* text = EnvSwitches::Get("MKW_FRAMERATE")) {
             FrameRateMode mode{};
             if (ParseFrameRateMode(text, mode)) {
                 return mode;
@@ -115,7 +116,7 @@ FrameRateMode GetFrameRateMode() {
     // Called every race step: the settings are read again only when they change (audit C4), and the
     // environment is fixed once EnvSwitches::Apply has run at startup.
     static const std::optional<bool> s_eightViewEnv = []() -> std::optional<bool> {
-        const char* text = std::getenv("MKW_EIGHT_VIEW");
+        const char* text = EnvSwitches::Get("MKW_EIGHT_VIEW");
         return text != nullptr && *text != 0 ? std::optional<bool>(std::strcmp(text, "0") != 0) : std::nullopt;
     }();
     thread_local uint32_t s_generation = 0;
@@ -305,7 +306,7 @@ void JudgeWindow() {
     const bool upCandidate = fits60 || (g_fr.level == FrameLevel::Plain30 && fitsInterp);
     g_fr.calmWindowsInRow = upCandidate ? g_fr.calmWindowsInRow + 1 : 0;
     // With MKW_PERF_STATS, a status line every 10 windows below native 60.
-    static const bool s_log = std::getenv("MKW_PERF_STATS") != nullptr;
+    static const bool s_log = EnvSwitches::Get("MKW_PERF_STATS") != nullptr;
     static uint32_t s_windows = 0;
     if (s_log && ++s_windows % 10 == 0) {
         const double wait = std::max(0.0, std::chrono::duration<double>(g_fr.upAllowedAt - now).count());
@@ -366,11 +367,11 @@ void UpdateAutoFrameRate(CpuContext* ctx) {
 
 bool SlowStretchActive() {
     static const double from = [] {
-        const char* text = std::getenv("MKW_EXP_SLOW_FROM");
+        const char* text = EnvSwitches::Get("MKW_EXP_SLOW_FROM");
         return text != nullptr ? std::strtod(text, nullptr) : 0.0;
     }();
     static const double to = [] {
-        const char* text = std::getenv("MKW_EXP_SLOW_TO");
+        const char* text = EnvSwitches::Get("MKW_EXP_SLOW_TO");
         return text != nullptr ? std::strtod(text, nullptr) : 1e30;
     }();
     static const auto start = SteadyClock::now();
@@ -380,7 +381,7 @@ bool SlowStretchActive() {
 
 void SimulateSlowMachine() {
     static const double slowMs = [] {
-        const char* text = std::getenv("MKW_EXP_SLOW_MS");
+        const char* text = EnvSwitches::Get("MKW_EXP_SLOW_MS");
         return text != nullptr ? std::strtod(text, nullptr) : 0.0;
     }();
     if (slowMs <= 0.0 || !SlowStretchActive()) {
@@ -466,7 +467,7 @@ void FrameCaptureRaceStep();               // frame_capture.cpp
 void KartFlagsProbeStep();                 // kart_flags_probe.cpp (MKW_EXP_KART_FLAGS)
 
 extern "C" void RaceScene_OnCalc_80554e6c(CpuContext* ctx) {
-    static const bool log = std::getenv("MKW_EXP_LOGIC_RATE") != nullptr;
+    static const bool log = EnvSwitches::Get("MKW_EXP_LOGIC_RATE") != nullptr;
     SimulateSlowMachine();
     MKW_GUEST_NEXT(80554E6C)(ctx);
     {

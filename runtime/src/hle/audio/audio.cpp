@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "env_switches.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
 #include "ppc_runtime.h"
@@ -27,7 +28,7 @@ namespace {
 // MKW_AX_PB_PREFETCH=0 turns it off.
 void PrefetchAxParamBlocks() {
     static const bool enabled = [] {
-        const char* v = std::getenv("MKW_AX_PB_PREFETCH");
+        const char* v = EnvSwitches::Get("MKW_AX_PB_PREFETCH");
         return !(v != nullptr && std::strcmp(v, "0") == 0);
     }();
     if (!enabled) {

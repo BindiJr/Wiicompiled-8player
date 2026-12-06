@@ -410,7 +410,7 @@ void EightViewRaceTick(CpuContext* ctx) {
     // Determinism test (docs/8-player/29): MKW_RACE_TRACE=1 logs every racer's place and race progress
     // once a second of race, to compare two runs of the same race.
     {
-        static const bool s_trace = std::getenv("MKW_RACE_TRACE") != nullptr;
+        static const bool s_trace = EnvSwitches::Get("MKW_RACE_TRACE") != nullptr;
         static uint32_t s_steps = 0;
         const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
         const uint32_t raceStage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : 0;

@@ -419,7 +419,7 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
         Memory::WriteFloat32(base + 8, (side == 0 ? -1.0f : 1.0f) * split);
     }
 
-    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
+    static const bool s_log = EnvSwitches::Get("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
     if (s_log) {
         if (maxB > 0.001f) {
             ++g_audioSpectatorHeard;

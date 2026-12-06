@@ -149,7 +149,7 @@ void RetireRaceTable(const char* why) {
 
 // MKW_EIGHT_VIEW_TABLECHECK=1: an older check and the table disagree. Logged once per check.
 bool TableCheckOn() {
-    static const bool on = std::getenv("MKW_EIGHT_VIEW_TABLECHECK") != nullptr;
+    static const bool on = EnvSwitches::Get("MKW_EIGHT_VIEW_TABLECHECK") != nullptr;
     return on;
 }
 void TableCheck(const char* what, uint32_t arg, bool before, bool table) {

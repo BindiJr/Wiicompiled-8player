@@ -9,6 +9,7 @@
 // draws the same. Off (no cost beyond one check per step and per frame) without MKW_CAPTURE_STEPS.
 
 #include "runtime_log.h"
+#include "env_switches.h"
 
 #include <aurora/aurora.h>
 
@@ -30,7 +31,7 @@ struct CaptureState {
 
 CaptureState* State() {
     static CaptureState* s_state = []() -> CaptureState* {
-        const char* text = std::getenv("MKW_CAPTURE_STEPS");
+        const char* text = EnvSwitches::Get("MKW_CAPTURE_STEPS");
         if (text == nullptr || *text == 0) {
             return nullptr;
         }
@@ -49,7 +50,7 @@ CaptureState* State() {
         }
         std::sort(state->steps.begin(), state->steps.end());
         state->steps.erase(std::unique(state->steps.begin(), state->steps.end()), state->steps.end());
-        const char* dir = std::getenv("MKW_CAPTURE_DIR");
+        const char* dir = EnvSwitches::Get("MKW_CAPTURE_DIR");
         state->dir = dir != nullptr && *dir != 0 ? dir : "captures";
         std::error_code ec;
         std::filesystem::create_directories(state->dir, ec);

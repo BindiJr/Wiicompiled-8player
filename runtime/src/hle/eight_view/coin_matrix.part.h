@@ -37,7 +37,7 @@ uint32_t CoinPileOf(uint32_t racer); // detail_culling.part.h, with the coin man
 namespace {
 bool CoinMatrixOn() {
     static const bool s_on = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_COINMATRIX");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_COINMATRIX");
         return v != nullptr && std::strcmp(v, "1") == 0;
     }();
     return s_on;

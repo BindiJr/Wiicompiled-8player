@@ -164,7 +164,7 @@ namespace {
 void RaiseWindowsProcessPriority() {
     DWORD wanted = ABOVE_NORMAL_PRIORITY_CLASS;
     const char* name = "above normal";
-    if (const char* s = std::getenv("MKW_PROCESS_PRIORITY"); s != nullptr && *s != 0) {
+    if (const char* s = EnvSwitches::Get("MKW_PROCESS_PRIORITY"); s != nullptr && *s != 0) {
         const std::string value(s);
         if (value == "normal" || value == "0") {
             return;
@@ -1237,9 +1237,14 @@ void InstallSehLogger() {
         g_vectoredSehHandle = AddVectoredExceptionHandler(1, SehLogger);
         SetUnhandledExceptionFilter(UnhandledSehFilter);
     }
-    // Test: MKW_TEST_NATIVE_CRASH=<seconds> faults a host thread (not the guest thread) after that
-    // long, to check the crash report (module, thread, minidump) end to end.
-    if (const char* s = std::getenv("MKW_TEST_NATIVE_CRASH"); s != nullptr && std::atoi(s) > 0) {
+}
+
+// Test: MKW_TEST_NATIVE_CRASH=<seconds> faults a host thread (not the guest thread) after that long, to
+// check the crash report (module, thread, minidump) end to end. Started after EnvSwitches::Apply (it used
+// to run inside InstallSehLogger, before it), so in a windowed run this test switch needs the key like
+// every other one (docs/8-player/47-env-switches.md).
+void StartNativeCrashTest() {
+    if (const char* s = EnvSwitches::Get("MKW_TEST_NATIVE_CRASH"); s != nullptr && std::atoi(s) > 0) {
         const int seconds = std::atoi(s);
         std::thread([seconds] {
             std::this_thread::sleep_for(std::chrono::seconds(seconds));
@@ -1476,6 +1481,9 @@ int RuntimeMain(int argc, char** argv) {
     // MKW_ALLOW_TEST_SWITCHES=1 (env_switches.h). Before anything else reads a switch.
     EnvSwitches::Apply(std::any_of(argv + 1, argv + argc,
                                    [](const char* arg) { return std::string_view(arg) == "--headless"; }));
+#if defined(_WIN32)
+    StartNativeCrashTest();
+#endif
 #if defined(_WIN32)
     RaiseWindowsProcessPriority(); // after the transcript so its line is in the log
     StartCorePlacement();

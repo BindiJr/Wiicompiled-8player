@@ -14,6 +14,7 @@
 //   check    the game's own function, plus a native prediction of the sorted order from the array
 //            as it was before the call, compared with the order the game left; logs any difference
 #include "guest_abi/cpu_context.h"
+#include "env_switches.h"
 #include "abi_bridge.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -34,7 +35,7 @@ GroupMode Mode() {
     static const GroupMode mode = [] {
         // Native by default since Dec 2, 2026 (exact in check mode; docs/8-player/25-performance-roadmap.md).
         // MKW_HUD_GROUP_NATIVE=0 runs the game's own function.
-        const char* v = std::getenv("MKW_HUD_GROUP_NATIVE");
+        const char* v = EnvSwitches::Get("MKW_HUD_GROUP_NATIVE");
         if (v != nullptr && std::strcmp(v, "0") == 0) {
             return GroupMode::Game;
         }

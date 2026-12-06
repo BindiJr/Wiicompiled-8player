@@ -14,6 +14,7 @@
 // the translator's leaf inlining, so a full LocalBuild is needed after adding or removing them.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "runtime_log.h"
@@ -27,7 +28,7 @@ bool GameSettingUnlockAll(); // split_screen_experiment.cpp: Config.toml [game] 
 namespace unlock_all {
 namespace {
 bool UnlockAll() {
-    const char* v = std::getenv("MKW_UNLOCK_ALL");
+    const char* v = EnvSwitches::Get("MKW_UNLOCK_ALL");
     const bool on = v != nullptr && *v != 0 ? std::strcmp(v, "0") != 0 : GameSettingUnlockAll();
     static int s_logged = -1;
     if (s_logged != static_cast<int>(on)) {

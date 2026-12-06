@@ -9,6 +9,7 @@
 // Addresses: USA in comments, PAL in hooks (MKW_GADDR / REGISTER_* take PAL).
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "eight_view_pads.h"
 #include "eight_view_layout.h"
 #include "eight_view_picks.h"
@@ -138,7 +139,7 @@ const NotePattern& MenuNotePattern() {
         {"scale", {0, 2, 4, 5, 7, 9, 11, 12}},
     };
     static const NotePattern* s_pattern = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_NOTES");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_NOTES");
         for (const NotePattern& p : kPatterns) {
             if (v != nullptr && std::strcmp(v, p.name) == 0) {
                 return &p;

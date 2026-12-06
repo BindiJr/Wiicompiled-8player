@@ -200,7 +200,7 @@ uint32_t PickSpectated(uint32_t scenario, uint32_t extra, std::array<uint8_t, kP
                        bool screensSet = true) {
     static const std::vector<uint32_t> s_order = [] {
         std::vector<uint32_t> order;
-        if (const char* pick = std::getenv("MKW_EIGHT_VIEW_SPECTATE"); pick != nullptr && *pick != '\0') {
+        if (const char* pick = EnvSwitches::Get("MKW_EIGHT_VIEW_SPECTATE"); pick != nullptr && *pick != '\0') {
             if (std::strcmp(pick, "front") == 0) {
                 for (uint32_t i = kPlayerCount; i-- > 0;) {
                     order.push_back(i);

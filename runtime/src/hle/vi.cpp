@@ -1,4 +1,5 @@
 #include "hle_stubs.h"
+#include "env_switches.h"
 #include "memory.h"
 #include "abi_bridge.h"
 #include "guest_interrupt_context.h"
@@ -166,7 +167,7 @@ const uint32_t kEggSSystemAddr = MKW_GADDR(80386F60);
 std::chrono::nanoseconds IntervalForFormat(uint32_t tvFormat) {
     const double nominalHz = tvFormat == 1 ? 50.0 : 60.0;
     static const bool s_lock = [] {
-        const char* v = std::getenv("MKW_VI_DISPLAY_LOCK");
+        const char* v = EnvSwitches::Get("MKW_VI_DISPLAY_LOCK");
         return v == nullptr || *v == '\0' || std::strcmp(v, "0") != 0;
     }();
     if (s_lock) {
@@ -758,7 +759,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
 
         // With MKW_PERF_STATS, a line every 240 frames while interpolation is on: how many draws
         // found their previous-frame counterpart, and frames sealed without in-between frames.
-        static const bool s_logInterpolation = std::getenv("MKW_PERF_STATS") != nullptr;
+        static const bool s_logInterpolation = EnvSwitches::Get("MKW_PERF_STATS") != nullptr;
         static uint32_t s_interpolationLogFrames = 0;
         if (s_logInterpolation && aurora_get_frame_interpolation_fps() != 0 && ++s_interpolationLogFrames >= 240) {
             s_interpolationLogFrames = 0;

@@ -4,6 +4,8 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <atomic>
+#include <iterator>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -38,7 +40,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_DRAW_REPLAY_PROFILE", Tier::Diagnostic},
     {"MKW_DRAW_REPLAY_STUDY", Tier::Diagnostic},
     {"MKW_DUMP_FST", Tier::Diagnostic},
-    {"MKW_EIGHT_VIEW", Tier::Setting},
+    {"MKW_EIGHT_VIEW", Tier::Test},
     {"MKW_EIGHT_VIEW_ALERTLOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_AUDIOLOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_BATTLE", Tier::Setting},
@@ -51,7 +53,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_ITEM_SOUND_BANK", Tier::Kill},
     {"MKW_EIGHT_VIEW_LAKITULOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_NOTES", Tier::Diagnostic},
-    {"MKW_EIGHT_VIEW_PADS", Tier::Setting},
+    {"MKW_EIGHT_VIEW_PADS", Tier::Test},
     {"MKW_EIGHT_VIEW_PADS_CPU", Tier::Test},
     {"MKW_EIGHT_VIEW_SHARED_KARTS", Tier::Kill},
     {"MKW_EIGHT_VIEW_SHARED_TEAMS", Tier::Kill},
@@ -81,7 +83,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EXP_WIPE_SCREEN", Tier::Test},
     {"MKW_EXTRA_PADS_FROM_PORT1", Tier::Test},
     {"MKW_FRAMERATE", Tier::Setting},
-    {"MKW_FRAME_INTERPOLATION", Tier::Kill},
+    {"MKW_FRAME_INTERPOLATION", Tier::Setting},
     {"MKW_FRAME_TRACE", Tier::Diagnostic},
     {"MKW_GUEST_HEAP_CHECK", Tier::Diagnostic},
     {"MKW_GX_DL_DIGEST", Tier::OptIn},
@@ -131,9 +133,9 @@ constexpr Entry kSwitches[] = {
     {"MKW_TEST_PAD_DROP", Tier::Test},
     {"MKW_TEST_PAD_START", Tier::Test},
     {"MKW_TEST_ROUND_FROM_CHARS", Tier::Test},
-    {"MKW_TEST_SOUNDLOG", Tier::Test},
+    {"MKW_TEST_SOUNDLOG", Tier::Diagnostic},
     {"MKW_TEST_STALE_VIEW", Tier::Test},
-    {"MKW_TEST_TRIGGER_LOG", Tier::Test},
+    {"MKW_TEST_TRIGGER_LOG", Tier::Diagnostic},
     {"MKW_TIMEBASE_TRACE", Tier::Diagnostic},
     {"MKW_TRIGGER_CLICK", Tier::Setting},
     {"MKW_UNLOCK_ALL", Tier::Setting},
@@ -141,13 +143,13 @@ constexpr Entry kSwitches[] = {
     {"MKW_VI_DISPLAY_LOCK", Tier::Kill},
 };
 
-const Entry* Find(const std::string& name) {
-    for (const Entry& e : kSwitches) {
-        if (name == e.name) {
-            return &e;
-        }
-    }
-    return nullptr;
+// kSwitches is sorted by name (checked once in Apply), so this is a binary search.
+const Entry* Find(const char* name) {
+    const Entry* begin = std::begin(kSwitches);
+    const Entry* end = std::end(kSwitches);
+    const Entry* it = std::lower_bound(begin, end, name,
+                                       [](const Entry& e, const char* n) { return std::strcmp(e.name, n) < 0; });
+    return it != end && std::strcmp(it->name, name) == 0 ? it : nullptr;
 }
 
 const char* TierName(Tier tier) {
@@ -160,6 +162,10 @@ const char* TierName(Tier tier) {
     }
     return "?";
 }
+
+// The values Get answers with, one per kSwitches entry, taken at the end of Apply (never freed).
+const char* g_values[sizeof(kSwitches) / sizeof(kSwitches[0])] = {};
+std::atomic<bool> g_applied{false};
 
 std::vector<std::string>& InEffectList() {
     static auto& list = *new std::vector<std::string>;
@@ -202,7 +208,7 @@ void Apply(bool headless) {
         if (name == "MKW_ALLOW_TEST_SWITCHES") {
             continue;
         }
-        const Entry* e = Find(name);
+        const Entry* e = Find(name.c_str());
         if (e == nullptr) {
             RT_LOGF(RT_TAG_RUNTIME, "env: %s=%s is not a known switch (a typo, or one that was removed)\n",
                     name.c_str(), value.c_str());
@@ -221,8 +227,35 @@ void Apply(bool headless) {
             InEffectList().push_back(name + "=" + value);
         }
     }
+    for (size_t i = 1; i < sizeof(kSwitches) / sizeof(kSwitches[0]); ++i) {
+        if (std::strcmp(kSwitches[i - 1].name, kSwitches[i].name) >= 0) { // Find's binary search needs this
+            RT_LOGF(RT_TAG_RUNTIME, "env: switch table out of order at %s (env_switches.cpp)%c", kSwitches[i].name, 10);
+        }
+    }
+    // Every listed switch's value from here on (Get), after the test switches were dropped.
+    for (size_t i = 0; i < sizeof(kSwitches) / sizeof(kSwitches[0]); ++i) {
+        const char* v = std::getenv(kSwitches[i].name);
+        g_values[i] = v != nullptr ? (new std::string(v))->c_str() : nullptr;
+    }
+    g_applied.store(true, std::memory_order_release);
 }
 
 const std::vector<std::string>& InEffect() { return InEffectList(); }
+
+const char* Get(const char* name) {
+    if (!g_applied.load(std::memory_order_acquire)) {
+        static std::atomic<bool> s_logged{false};
+        if (!s_logged.exchange(true)) {
+            RT_LOGF(RT_TAG_RUNTIME, "env: %s read before EnvSwitches::Apply (answered from the environment)\n", name);
+        }
+        return std::getenv(name);
+    }
+    const Entry* e = Find(name);
+    if (e == nullptr) {
+        RT_LOGF(RT_TAG_RUNTIME, "env: %s is read but not in the switch table (env_switches.cpp)\n", name);
+        return std::getenv(name);
+    }
+    return g_values[static_cast<size_t>(e - kSwitches)];
+}
 
 } // namespace EnvSwitches

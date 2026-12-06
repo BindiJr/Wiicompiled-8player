@@ -21,6 +21,7 @@
 // logs port 1's status as the game gets it and racer 0's race progress every 30 reads.
 
 #include "../mkw/guest_types.h"
+#include "env_switches.h"
 #include "memory.h"
 
 #include <SDL3/SDL_gamepad.h>
@@ -61,7 +62,7 @@ constexpr uint8_t kTestClick = 242;  // aurora's default activation zone, 31150 
 
 bool ClickFeelOn() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_TRIGGER_CLICK");
+        const char* v = EnvSwitches::Get("MKW_TRIGGER_CLICK");
         const bool enabled = v == nullptr || std::strcmp(v, "0") != 0;
         std::fprintf(stderr, "[pad] trigger feel: %s\n",
                      enabled ? "press at the click (GameCube)" : "off (MKW_TRIGGER_CLICK=0, analog 150+ presses)");
@@ -87,7 +88,7 @@ struct Hold {
 const std::vector<Hold>& Holds() {
     static const std::vector<Hold> s_holds = [] {
         std::vector<Hold> holds;
-        const char* text = std::getenv("MKW_TEST_HOLD");
+        const char* text = EnvSwitches::Get("MKW_TEST_HOLD");
         std::string all = text != nullptr ? text : "";
         size_t start = 0;
         while (start < all.size()) {
@@ -202,7 +203,7 @@ void PAD_HLE_TriggerFeel(PADStatus* statuses) {
             s.triggerRight = ShapeTrigger(s.triggerRight, (s.button & PAD_TRIGGER_R) != 0);
         }
     }
-    static const bool s_log = std::getenv("MKW_TEST_TRIGGER_LOG") != nullptr;
+    static const bool s_log = EnvSwitches::Get("MKW_TEST_TRIGGER_LOG") != nullptr;
     if (s_log && reads % 30 == 0) {
         LogPort1(statuses[0], reads);
     }

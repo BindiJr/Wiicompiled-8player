@@ -7,6 +7,7 @@
 // Read only; writes nothing to the game.
 
 #include "memory.h"
+#include "env_switches.h"
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
@@ -28,7 +29,7 @@ uint32_t g_step = 0;
 } // namespace
 
 void KartFlagsProbeStep() {
-    static const bool s_on = std::getenv("MKW_EXP_KART_FLAGS") != nullptr;
+    static const bool s_on = EnvSwitches::Get("MKW_EXP_KART_FLAGS") != nullptr;
     if (!s_on) {
         return;
     }

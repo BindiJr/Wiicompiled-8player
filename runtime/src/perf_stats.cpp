@@ -1,4 +1,5 @@
 #include "perf_stats.h"
+#include "env_switches.h"
 #include "perf_sampler.h"
 
 #include "runtime_log.h"
@@ -81,7 +82,7 @@ Clock::time_point g_historyLast{};
 // MKW_PERF_STATS: 0 off, 1 the summary, 2 (or more) also the per-thread breakdown.
 int Level() noexcept {
     static const int level = [] {
-        const char* value = std::getenv("MKW_PERF_STATS");
+        const char* value = EnvSwitches::Get("MKW_PERF_STATS");
         if (value == nullptr || std::strcmp(value, "0") == 0) {
             return 0;
         }
@@ -139,7 +140,7 @@ struct FrameTrace {
 
 FrameTrace* Trace() noexcept {
     static FrameTrace* trace = []() -> FrameTrace* {
-        const char* prefix = std::getenv("MKW_FRAME_TRACE");
+        const char* prefix = EnvSwitches::Get("MKW_FRAME_TRACE");
         if (prefix == nullptr || *prefix == '\0') {
             return nullptr;
         }

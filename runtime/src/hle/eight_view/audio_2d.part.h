@@ -191,7 +191,7 @@ extern "C" void Audio_RSARPlayer_PlaySound_8071497c(CpuContext* ctx) {
     const bool outer = GridColumn(screen) == 0 || GridColumn(screen) == GridColumns() - 1;
     const float target = columnSide == 0 ? 0.0f : outer ? side : side * s_inner;
     Memory::WriteFloat32(sound + kSoundPan, target);
-    static const bool s_log = std::getenv("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
+    static const bool s_log = EnvSwitches::Get("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
     static uint32_t s_logged = 0;
     if (s_log && s_logged < 40) {
         ++s_logged;

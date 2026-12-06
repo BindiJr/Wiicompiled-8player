@@ -1,6 +1,7 @@
 ﻿#include "boot_race.h"
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -77,7 +78,7 @@ int g_battle = -1;            // --race-battle=balloon|coin: 0 Balloon Battle, 1
 // the multiplayer sections.
 uint32_t BootSection() {
     static const uint32_t section = [] {
-        const char* text = std::getenv("MKW_BOOT_SECTION");
+        const char* text = EnvSwitches::Get("MKW_BOOT_SECTION");
         return text != nullptr ? static_cast<uint32_t>(std::strtoul(text, nullptr, 16)) : kSectionP1Vs;
     }();
     return section;
@@ -117,7 +118,7 @@ int HumanPlayerLimit() {
         return 1;
     }
     static const int limit = [] {
-        const char* v = std::getenv("MKW_HUMAN_PLAYERS");
+        const char* v = EnvSwitches::Get("MKW_HUMAN_PLAYERS");
         const int n = v != nullptr ? std::atoi(v) : 0;
         if (n >= 1 && n <= 3) {
             RT_LOGF("boot-race", "local players %d and up are driven by the CPU (MKW_HUMAN_PLAYERS=%d)%c", n + 1, n,
@@ -186,7 +187,7 @@ void SetUpMenuScenario(uint32_t course) {
         const mkw::ScenarioPlayer player = scenario.Player(i);
         // MKW_EXP_BOOT_BIKES=1 (test): each racer on the standard bike of its weight class (karts
         // 0x00-0x02 are the standard karts S/M/L, 0x12-0x14 the standard bikes).
-        static const bool s_bikes = std::getenv("MKW_EXP_BOOT_BIKES") != nullptr;
+        static const bool s_bikes = EnvSwitches::Get("MKW_EXP_BOOT_BIKES") != nullptr;
         player.KartId().Set(kRacers[i].kart + (s_bikes ? 0x12u : 0u));
         player.CharacterId().Set(kRacers[i].character);
         player.PlayerType().Set(i < g_localPlayers ? kPlayerRealLocal : kPlayerCpu);
@@ -344,7 +345,7 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
             g_battle < 0 ? "VS" : g_battle == 0 ? "Balloon Battle" : "Coin Runners", g_localPlayers, *g_course,
             !g_cpuDriven ? "" : g_humanFirst ? " (racer 1 on the controller, the rest CPU driven)" : " (CPU driven)");
     const uint32_t section = BootSection();
-    if (std::getenv("MKW_BOOT_SECTION") != nullptr) {
+    if (EnvSwitches::Get("MKW_BOOT_SECTION") != nullptr) {
         RT_LOGF("boot-race", "boot section overridden to 0x%02X%s\n", section,
                 g_battle < 0 && BootTeams() ? " (team VS: teams on, racers alternate blue/red; 0x23 is 4-player VS)"
                                             : "");

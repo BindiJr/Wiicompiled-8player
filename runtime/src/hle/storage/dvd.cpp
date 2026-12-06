@@ -1,4 +1,5 @@
 #include "hle_stubs.h"
+#include "env_switches.h"
 #include "isa/big_endian.h"
 #include "hle/dvd_contract.h"
 #include "hle/runtime_parse_helpers.h"
@@ -740,7 +741,7 @@ static void BuildAndPublishRuntimeFst() {
               << image.bytes.size() << " bytes) at 0x" << std::hex << fstAddress
               << " inside the boot-time MEM2 reservation" << std::dec << std::endl;
 
-    if (const char* dumpPath = std::getenv("MKW_DUMP_FST")) {
+    if (const char* dumpPath = EnvSwitches::Get("MKW_DUMP_FST")) {
         std::ofstream dump(dumpPath, std::ios::binary);
         dump.write(reinterpret_cast<const char*>(image.bytes.data()),
                    static_cast<std::streamsize>(image.bytes.size()));

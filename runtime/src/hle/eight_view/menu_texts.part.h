@@ -125,13 +125,13 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     g_connect = {};
     // Test boot with MKW_TEST_MENU_PLAYERS=2..4: a plain 2-4 player game (none of the 5-8 code runs),
     // to check those still behave as the game's own.
-    if (const char* n = std::getenv("MKW_TEST_MENU_PLAYERS"); extras == 0 && n != nullptr && std::atoi(n) >= 2 && std::atoi(n) <= 4) {
+    if (const char* n = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS"); extras == 0 && n != nullptr && std::atoi(n) >= 2 && std::atoi(n) <= 4) {
         const mkw::SectionParams params = mkw::SectionMgr::Get().Params();
         if (params.Valid()) {
             params.MenuPlayerCount().Set(static_cast<uint32_t>(std::atoi(n)));
         }
     }
-    if (extras > 0 && std::getenv("MKW_TEST_MENU_PLAYERS") != nullptr) {
+    if (extras > 0 && EnvSwitches::Get("MKW_TEST_MENU_PLAYERS") != nullptr) {
         // Test boot straight into the section (MKW_BOOT_SECTION): the main menu's 4P count.
         const mkw::SectionMgr sectionMgr = mkw::SectionMgr::Get();
         if (sectionMgr.Params().Valid()) {
@@ -701,7 +701,7 @@ extern "C" void RegisterPad_OnActivate_80603b90(CpuContext* ctx) {
     // Test switch MKW_TEST_JUMP_PAGE=<page id> (with MKW_TEST_MENU_PLAYERS and MKW_BOOT_SECTION):
     // straight on to that page of the section, to look at it without controllers.
     static const uint32_t s_jump = [] {
-        const char* v = std::getenv("MKW_TEST_JUMP_PAGE");
+        const char* v = EnvSwitches::Get("MKW_TEST_JUMP_PAGE");
         return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
     }();
     static bool s_jumped = false;

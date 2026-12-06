@@ -8,6 +8,7 @@
 // The game's own code still runs; only the clock reading it seeds from is replaced.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -29,7 +30,7 @@ namespace {
 
 bool Deterministic() {
     static const bool on = [] {
-        const char* text = std::getenv("MKW_RACE_DETERMINISTIC");
+        const char* text = EnvSwitches::Get("MKW_RACE_DETERMINISTIC");
         return text != nullptr && text[0] != '\0' && text[0] != '0';
     }();
     return on;
@@ -72,7 +73,7 @@ std::vector<TracedRandom>& TracedRandoms() {
 }
 bool StateTraceOn() {
     static const bool on = [] {
-        const char* path = std::getenv("MKW_RACE_STATE_TRACE");
+        const char* path = EnvSwitches::Get("MKW_RACE_STATE_TRACE");
         return path != nullptr && path[0] != 0;
     }();
     return on;
@@ -288,14 +289,14 @@ void LoadTape(InputTape& t, const char* path) {
 InputTape& Tape() {
     static InputTape tape = [] {
         InputTape t;
-        if (const char* path = std::getenv("MKW_RACE_RECORD"); path != nullptr && path[0] != 0) {
+        if (const char* path = EnvSwitches::Get("MKW_RACE_RECORD"); path != nullptr && path[0] != 0) {
             t.out = std::fopen(path, "wb");
             if (t.out != nullptr) {
                 std::fwrite(kMagic, 1, sizeof(kMagic), t.out);
             }
             RT_LOGF("race-inputs", "recording racers' inputs to %s%s%c", path, t.out != nullptr ? "" : " (cannot open)", 10);
         }
-        if (const char* path = std::getenv("MKW_RACE_PLAY"); path != nullptr && path[0] != 0) {
+        if (const char* path = EnvSwitches::Get("MKW_RACE_PLAY"); path != nullptr && path[0] != 0) {
             LoadTape(t, path);
         }
         return t;
@@ -418,7 +419,7 @@ void LogChangedRanges(const std::vector<uint8_t>& before, uint32_t base, size_t 
 }
 
 void RunMemDiffProbe(int32_t stage) {
-    static const bool on = std::getenv("MKW_RACE_MEMDIFF") != nullptr;
+    static const bool on = EnvSwitches::Get("MKW_RACE_MEMDIFF") != nullptr;
     static MemDiffProbe probe;
     if (!on || probe.done) {
         return;
@@ -472,7 +473,7 @@ struct Rewind {
 Rewind& RewindState() {
     static Rewind r = [] {
         Rewind x;
-        if (const char* text = std::getenv("MKW_RACE_REWIND"); text != nullptr) {
+        if (const char* text = EnvSwitches::Get("MKW_RACE_REWIND"); text != nullptr) {
             x.mode = std::strcmp(text, "heaps") == 0 ? 2 : 1;
         }
         return x;
@@ -626,7 +627,7 @@ bool RaceReplayPadThere(uint32_t racer, bool live) {
 // included, and after playback has written a race file's inputs.
 std::FILE* StateTrace() {
     static std::FILE* const file = [] {
-        const char* path = std::getenv("MKW_RACE_STATE_TRACE");
+        const char* path = EnvSwitches::Get("MKW_RACE_STATE_TRACE");
         std::FILE* f = path != nullptr && path[0] != 0 ? std::fopen(path, "w") : nullptr;
         if (path != nullptr && path[0] != 0) {
             RT_LOGF("race-inputs", "state trace to %s%s%c", path, f != nullptr ? "" : " (cannot open)", 10);

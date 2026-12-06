@@ -15,7 +15,7 @@ namespace {
 // gave them (Launcher/Test-SimDiff.ps1: whether their full-detail, animated drivers change the race).
 bool SpectatorDetail() {
     static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_SPECTATOR_DETAIL");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_SPECTATOR_DETAIL");
         return v != nullptr && std::strcmp(v, "0") == 0;
     }();
     return g_state.active && !s_off;
@@ -244,7 +244,7 @@ namespace {
 
 bool CullingDisabled() {
     static const bool off = [] {
-        const char* value = std::getenv("MKW_EIGHT_VIEW_CULL");
+        const char* value = EnvSwitches::Get("MKW_EIGHT_VIEW_CULL");
         return value != nullptr && std::strcmp(value, "0") == 0;
     }();
     return off;
@@ -500,7 +500,7 @@ extern "C" void Driver_NearestCameraDistance_80787d18(CpuContext* ctx) {
     // Test switch MKW_EIGHT_VIEW_DRIVER_NEAR=0: the game's own answer, screens 1-4's cameras only
     // (Launcher/Test-SimDiff.ps1, to tell whether this changes the race).
     static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_NEAR");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_DRIVER_NEAR");
         return v != nullptr && std::strcmp(v, "0") == 0;
     }();
     if (!g_state.active || s_off) {
@@ -558,7 +558,7 @@ class DriverAnimationRandomScope {
 public:
     explicit DriverAnimationRandomScope(uint32_t driver) {
         static const bool s_off = [] {
-            const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_RANDOM");
+            const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_DRIVER_RANDOM");
             return v != nullptr && std::strcmp(v, "0") == 0;
         }();
         if (s_off || g_inDriverAnimationRandom || !mkw::DriverController(driver).Valid()) {
@@ -922,7 +922,7 @@ namespace {
 enum class ViewCheckMode { Off, Log, Fix };
 ViewCheckMode GetViewCheckMode() {
     static const ViewCheckMode mode = [] {
-        const char* v = std::getenv("MKW_VIEW_CHECK");
+        const char* v = EnvSwitches::Get("MKW_VIEW_CHECK");
         if (v != nullptr && std::strcmp(v, "0") == 0) {
             return ViewCheckMode::Off;
         }
@@ -941,7 +941,7 @@ struct TestStaleView {
 TestStaleView GetTestStaleView() {
     static const TestStaleView t = [] {
         TestStaleView r;
-        const char* v = std::getenv("MKW_TEST_STALE_VIEW");
+        const char* v = EnvSwitches::Get("MKW_TEST_STALE_VIEW");
         unsigned racer = 0, screen = 0;
         if (v != nullptr && std::sscanf(v, "%u:%u", &racer, &screen) == 2 && racer >= 1 && racer <= 12 &&
             screen >= 1 && screen <= 8) {
@@ -1130,7 +1130,7 @@ bool GrowViewRing(CpuContext* ctx, uint32_t scn, uint32_t want) {
 
 void GrowDriverViewRings(CpuContext* ctx, uint32_t ctrl) {
     static const bool s_off = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_DRIVER_RINGS");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_DRIVER_RINGS");
         return v != nullptr && std::strcmp(v, "0") == 0;
     }();
     if (s_off || !g_state.active || g_state.screens <= 4 || !IsGuestPointer(ctrl)) {
@@ -1741,7 +1741,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80710688, Audio_RaceMgr_ct_80710688, "Audio_RaceMgr
 namespace {
 bool KeepFarKarts() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_LOD_KART_FAR");
+        const char* v = EnvSwitches::Get("MKW_LOD_KART_FAR");
         return v == nullptr || *v == 0 || std::strcmp(v, "keep") == 0;
     }();
     return on;

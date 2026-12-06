@@ -453,7 +453,7 @@ void ShowPickedOk(CpuContext* ctx, uint32_t button, bool shown) {
 // The picked character's voice, as the sound manager plays it for players 1-4 (USA 0x80863EF0 stops at
 // player 4; its non-Mii path is 0x80864038(soundMgr, 0, character, player)).
 void PlayPickVoice(CpuContext* ctx, uint32_t character, uint32_t slot, uint32_t kind = 0) {
-    if (std::getenv("MKW_TEST_NO_VOICE") != nullptr) {
+    if (EnvSwitches::Get("MKW_TEST_NO_VOICE") != nullptr) {
         return;
     }
     const uint32_t sound = Memory::Read32(MKW_GADDR(809C4740));
@@ -472,7 +472,7 @@ void PlayPickVoice(CpuContext* ctx, uint32_t character, uint32_t slot, uint32_t 
 // Player 5+i's character model "decided" (1) or back to choosing (0): MenuDriverModel::SwitchState(model,
 // slot, state) (USA 0x8084C850), as the page does for players 1-4 on A / B; in their model bank.
 void SwitchExtraModel(CpuContext* ctx, uint32_t i, uint32_t state) {
-    if (std::getenv("MKW_TEST_NO_POSE") != nullptr) {
+    if (EnvSwitches::Get("MKW_TEST_NO_POSE") != nullptr) {
         return;
     }
     EightViewMenuModelsB(true);

@@ -50,8 +50,8 @@ struct TeamScreen {
 TeamScreen g_team;
 
 bool SharedTeams() {
-    static const bool s_on = std::getenv("MKW_EIGHT_VIEW_SHARED_TEAMS") == nullptr ||
-                             std::strcmp(std::getenv("MKW_EIGHT_VIEW_SHARED_TEAMS"), "0") != 0;
+    static const bool s_on = EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_TEAMS") == nullptr ||
+                             std::strcmp(EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_TEAMS"), "0") != 0;
     return s_on;
 }
 
@@ -588,7 +588,7 @@ void PickSoundNote(CpuContext* ctx, int32_t gamePlayer, int32_t extra) {
 // Audio::RSARPlayer::PlaySound (audio_2d.part.h's hook, after the game's, which has just written the
 // sound's variable 0): a player 1-4's pick sound gets its note by the order of picking.
 void EightViewMenuSoundPlayed(CpuContext* ctx, uint32_t soundId, int32_t player) {
-    if (PAD_HLE_TestPadsActive() && std::getenv("MKW_TEST_SOUNDLOG") != nullptr) {
+    if (PAD_HLE_TestPadsActive() && EnvSwitches::Get("MKW_TEST_SOUNDLOG") != nullptr) {
         RT_LOGF("eight-view", "test: menu sound %u for player %d%c", soundId, player, 10);
     }
     if (g_extraSoundPlaying || player < 0 || player > 3 || ExtraPlayers() == 0) {

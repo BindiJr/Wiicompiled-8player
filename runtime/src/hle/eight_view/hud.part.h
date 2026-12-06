@@ -334,7 +334,7 @@ void DrawSharedHud(CpuContext* ctx) {
     // cell's height and moved so row 1 sits at a point in the cell. As fractions of the cell: X the rows'
     // left edge, Y row 1's top, H rows 1 to 12 (fixed values since Dec 3, 2026; they were tuning switches).
     const auto towerSetting = [](const char* name, float fallback) {
-        const char* v = std::getenv(name);
+        const char* v = EnvSwitches::Get(name);
         return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : fallback;
     };
     constexpr float s_towerX = 0.02f;
@@ -720,7 +720,7 @@ void DumpPaneTree(uint32_t pane, int depth) {
 
 void DumpHudControls() {
     static const bool enabled = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_HUDLOG");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUDLOG");
         return v != nullptr && std::strcmp(v, "0") != 0;
     }();
     static uint32_t frames = 0;
@@ -739,7 +739,7 @@ void DumpHudControls() {
     }
     // MKW_EIGHT_VIEW_HUDLOG=1 logs HUD frame 600; a larger number logs that HUD frame instead.
     static const uint32_t logFrame = [] {
-        const char* v = std::getenv("MKW_EIGHT_VIEW_HUDLOG");
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUDLOG");
         const long n = v != nullptr ? std::strtol(v, nullptr, 10) : 0;
         return n > 1 ? static_cast<uint32_t>(n) : 600u;
     }();

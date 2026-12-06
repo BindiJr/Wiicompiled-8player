@@ -200,7 +200,7 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
         Memory::WriteFloat32(root + kPaneTrans + 4, ry);
         Memory::WriteFloat32(root + kPaneScale, sv.v[2] * k);
         Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * k);
-        static const bool s_alertLog = std::getenv("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
+        static const bool s_alertLog = EnvSwitches::Get("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
         if (g_hudLogNow || s_alertLog) {
             static uint32_t n = 0;
             if (Memory::Read8(c.ctrl + 0x80) == 0 && ++n % 10 == 1) {

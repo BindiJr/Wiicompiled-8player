@@ -22,6 +22,14 @@ enum class Tier {
 // Once, at the start of RuntimeMain, before anything reads a switch.
 void Apply(bool headless);
 
+// Every read of an MKW_* switch goes through here instead of std::getenv (step 4 of
+// docs/8-player/47-env-switches.md): the value the switch had once Apply ran (test switches already
+// dropped in a windowed run), or nullptr when unset. Same answer as std::getenv would give, read once:
+// the pointer stays valid for the whole run, and it is safe from any thread after Apply. A name not in
+// the table, or a read before Apply, is logged once and answered by std::getenv, so behaviour never
+// changes, and the log says which switch to list or which read to move.
+const char* Get(const char* name);
+
 // The kill, opt-in and test switches in effect, as "NAME=value", for the on-screen warning line (empty in a
 // --headless run, which has no window).
 const std::vector<std::string>& InEffect();

@@ -18,6 +18,7 @@
 // Addresses: USA in comments, PAL in calls (MKW_GUEST_FUNC takes PAL).
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -110,7 +111,7 @@ void AfterExtraPicks(uint32_t racedata) {
         return;
     }
     if (FirstClash(menu, players) == mkw::kRacerCount) {
-        if (std::getenv("MKW_TEST_PADS") != nullptr) {
+        if (EnvSwitches::Get("MKW_TEST_PADS") != nullptr) {
             LogRacers(menu, "no CPU has a player's character"); // (test: the check ran in this mode)
         }
         return;

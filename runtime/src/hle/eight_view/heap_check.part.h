@@ -35,7 +35,7 @@ constexpr uint32_t kMaxBlocks = 200000; // a list longer than this loops
 uint32_t HeapCheckSteps() {
     // 0: off; 1: at race scene exit only; N: also every N race logic steps.
     static const uint32_t steps = [] {
-        const char* v = std::getenv("MKW_GUEST_HEAP_CHECK");
+        const char* v = EnvSwitches::Get("MKW_GUEST_HEAP_CHECK");
         return v != nullptr && *v != 0 ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
     }();
     return steps;
@@ -186,7 +186,7 @@ void EightViewHeapCheckTick(CpuContext* ctx) {
     // bytes past the POW manager's block, the overrun audit A1 is about, so a run shows the check catches it.
     // Corrupts the race heap for real: test runs only.
     static const bool s_overrun = [] {
-        const char* v = std::getenv("MKW_TEST_HEAP_OVERRUN");
+        const char* v = EnvSwitches::Get("MKW_TEST_HEAP_OVERRUN");
         return v != nullptr && std::strcmp(v, "1") == 0;
     }();
     static uint32_t s_overrunSteps = 0;

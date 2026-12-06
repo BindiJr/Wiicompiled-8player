@@ -64,8 +64,19 @@ Every switch belongs to one of five tiers. The full list is below.
 4. Convert the remaining direct `getenv` reads file by file. This is mechanical, and best done right
    after a commit, when the tree is quiet.
 
-Step 4 touches about 40 files that other sessions edit, so it waits for a quiet tree. Steps 1-3 touch
-about 6 files.
+Steps 1-4 are done (Dec 6, 2026). Step 4 changed 53 files: every `std::getenv("MKW_...")` outside
+`env_switches.cpp` is now `EnvSwitches::Get("MKW_...")`. `Get` gives the same answer `getenv` did, from a
+snapshot taken at the end of `Apply`, so a test switch `Apply` dropped stays dropped. A read of a name not
+in the table, or a read before `Apply`, is logged once ("env: ... is read but not in the switch table",
+"env: ... read before EnvSwitches::Apply") and falls back to `getenv`. Three reads used to run before
+`Apply` and were moved after it: the `MKW_TEST_NATIVE_CRASH` thread (`main.cpp StartNativeCrashTest`),
+the `MKW_FRAME_INTERPOLATION` override (now applied in `InitializeRuntimeSettings`), and
+`MKW_GX_VTX_SHADOW_INLINE` (now read in `GX__Init`, not in a static initializer).
+
+Tier changes in step 4: `MKW_FRAME_INTERPOLATION` kill -> setting (it picks a mode, it doesn't turn a
+fix off); `MKW_EIGHT_VIEW` and `MKW_EIGHT_VIEW_PADS` setting -> test (players turn 8-view on in the
+settings overlay; only the `--headless` Launcher scripts set these, and headless runs allow test
+switches); `MKW_TEST_SOUNDLOG` and `MKW_TEST_TRIGGER_LOG` test -> diagnostic (they only log).
 
 ## Switch inventory (Dec 6, 2026)
 
@@ -74,18 +85,18 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 
 | Tier | Count |
 | --- | --- |
-| setting | 11 |
+| setting | 10 |
 | kill | 22 |
 | opt-in | 7 |
 | test | 42 |
-| diagnostic | 29 |
+| diagnostic | 31 |
 
 | Switch | Tier | Used by Launcher scripts | Read at |
 | --- | --- | --- | --- |
 | `MKW_CORE_PLACEMENT` | setting |  | `runtime/src/core_placement.cpp:488` |
-| `MKW_EIGHT_VIEW` | setting | yes | `runtime/src/hle/eight_view_mode.cpp:79` |
+| `MKW_EIGHT_VIEW` | test | yes | `runtime/src/hle/eight_view_mode.cpp:79` |
 | `MKW_EIGHT_VIEW_BATTLE` | setting | yes | `runtime/src/settings_overlay.cpp:1601` |
-| `MKW_EIGHT_VIEW_PADS` | setting | yes | `runtime/src/hle/eight_view/pads.part.h:61` |
+| `MKW_EIGHT_VIEW_PADS` | test | yes | `runtime/src/hle/eight_view/pads.part.h:61` |
 | `MKW_EIGHT_VIEW_SIX` | setting |  | `runtime/src/settings_overlay.cpp:1597` |
 | `MKW_FRAMERATE` | setting | yes | `runtime/src/hle/split_screen_experiment.cpp:103` |
 | `MKW_PROCESS_PRIORITY` | setting |  | `runtime/src/main.cpp:166` |
@@ -97,6 +108,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_COINMATRIX` | kill | yes | `runtime/src/hle/eight_view/coin_matrix.part.h:40` |
 | `MKW_EIGHT_VIEW_CULL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:235` |
 | `MKW_EIGHT_VIEW_DRIVER_NEAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:491` |
+| `MKW_EIGHT_VIEW_DRIVER_RANDOM` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:561` |
 | `MKW_EIGHT_VIEW_DRIVER_RINGS` | kill | yes | `runtime/src/hle/eight_view/detail_culling.part.h:1028` |
 | `MKW_EIGHT_VIEW_ITEM_SOUND_BANK` | kill |  | `runtime/src/hle/eight_view/race_input.part.h:43` |
 | `MKW_EIGHT_VIEW_SHARED_KARTS` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h:306` |
@@ -104,7 +116,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_SPECTATOR_DETAIL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:18` |
 | `MKW_EIGHT_VIEW_TV_DIRECTOR` | kill |  | `runtime/src/hle/eight_view/tv_director.part.h:23` |
 | `MKW_EIGHT_VIEW_TV_TOWER` | kill |  | `runtime/src/hle/eight_view/tv_tower_rows.part.h:47` |
-| `MKW_FRAME_INTERPOLATION` | kill |  | `runtime/src/settings_overlay.cpp:117` |
+| `MKW_FRAME_INTERPOLATION` | setting |  | `runtime/src/settings_overlay.cpp:117` |
 | `MKW_GX_FIFO_FAST` | kill |  | `runtime/src/hle/gx/gx_stubs.cpp:34` |
 | `MKW_GX_LAYOUT_HASH` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:554` |
 | `MKW_GX_VTX_SHADOW` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:25` |
@@ -160,9 +172,9 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_TEST_PAD_DROP` | test |  | `runtime/src/hle/eight_view/race_input.part.h:272` |
 | `MKW_TEST_PAD_START` | test |  | `runtime/src/hle/eight_view/race_input.part.h:280` |
 | `MKW_TEST_ROUND_FROM_CHARS` | test |  | `runtime/src/hle/eight_view_picks.cpp:316` |
-| `MKW_TEST_SOUNDLOG` | test |  | `runtime/src/hle/eight_view/menu_team_select.part.h:591` |
+| `MKW_TEST_SOUNDLOG` | diagnostic |  | `runtime/src/hle/eight_view/menu_team_select.part.h:591` |
 | `MKW_TEST_STALE_VIEW` | test | yes | `runtime/src/hle/eight_view/detail_culling.part.h:852` |
-| `MKW_TEST_TRIGGER_LOG` | test | yes | `runtime/src/hle/input/trigger_feel.cpp:205` |
+| `MKW_TEST_TRIGGER_LOG` | diagnostic | yes | `runtime/src/hle/input/trigger_feel.cpp:205` |
 | `MKW_UNLOCK_ALL` | setting |  | `runtime/src/settings_overlay.cpp:1672` |
 | `MKW_AUDIO_STATS` | diagnostic |  | `runtime/src/hle/eight_view/results_music.part.h:325` |
 | `MKW_CAPTURE_DIR` | diagnostic | yes | `runtime/src/frame_capture.cpp:52` |

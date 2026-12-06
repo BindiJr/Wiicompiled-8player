@@ -48,17 +48,16 @@ them as anchors and search for the quoted code.
 
 ---
 
-## 0b. Status overview (Dec 6, 2026, evening; updated after 896b382)
+## 0b. Status overview (Dec 6, 2026, evening; updated after cbd642b)
 
 Where every finding stands. The sections below keep the original findings as written, with corrections
 inline.
 
 **Key:**
-- **237dd57 / 837bc5a / 896b382:** committed and pushed (`237dd57`: P0 and batch 2; `837bc5a`: round 3;
+- **237dd57 / 837bc5a / 896b382 / cbd642b:** committed and pushed (`237dd57`: P0 and batch 2; `837bc5a`: round 3;
   `896b382`, with aurora `22002e9`: rounds 4 and 5, the A8 view rings, the env registry, the sim-diff
-  tooling, driver dice, and the input, diagnostics and GX sessions' work).
-- **pending:** written and tested, waiting for the next combined build: the A7 distance scratch, and the A5
-  wipe and HUD scopes.
+  tooling, driver dice, and the input, diagnostics and GX sessions' work; `cbd642b`: D7 first pass, A7, the
+  A5 wipe and HUD scopes).
 - **reviewed:** looked at; no change needed (the reason is given).
 - **wrong:** the finding itself was mistaken.
 - **open:** not done yet.
@@ -71,9 +70,9 @@ inline.
 | A2 | Racers 5-8 local vs LocalCount 4 | **837bc5a**: inventory [note 46](46-localcount-inventory.md), 32 functions, no new overflow. The one vtable-only getter was judged not worth a hook. The hook-check part was **wrong**: upstream already refuses a stale dispatch table |
 | A3 | hudPlayerIds over the cup id | **237dd57**: bounded (throws past slot 8). Keeping screens 4+ in host state only is **open**, together with D7 |
 | A4 | Shadow SoundMgr pointer | **837bc5a**: full-size zeroed shadow, RAII swaps |
-| A5 | Hand-written restores, throwing destructor | **837bc5a**: RAII sweep, `ScopedValue`, `RestoreMask`. **pending**: the wipe and HUD pane restores |
+| A5 | Hand-written restores, throwing destructor | **837bc5a**: RAII sweep, `ScopedValue`, `RestoreMask`. **cbd642b**: the wipe and HUD pane restores |
 | A6 | Reconnect glyph restored after free | **237dd57**: restored at every section exit |
-| A7 | ClipInfo out-of-bounds writes in ScreenCheck | **pending**: the read is redirected to a word of ours, no write past the ClipInfo |
+| A7 | ClipInfo out-of-bounds writes in ScreenCheck | **cbd642b**: the read is redirected to a word of ours, no write past the ClipInfo |
 | A8 | Smaller memory items | View rings from the model's heap: **896b382**. ScreenCount kept for teardown and award racers local: **reviewed** (intended; the next InitRace resets both). Unchecked indexed accessors: **open** (debug asserts) |
 | B1 | Joinable threads at `std::exit` | **237dd57** |
 | B2 | Gamepad name pointer dangles | **237dd57** |
@@ -90,7 +89,7 @@ inline.
 | D4 | Replays don't record who is human | **837bc5a**: race files v3 |
 | D5 | Solo testing saved and read live | **237dd57**: latched per race, banner. Not keeping it across launches is **open** (the user's call) |
 | D6 | 102+ environment switches unchecked | Registry, log, test-switch key and banner (steps 1-3, [note 47](47-env-switches.md)): **896b382**. Converting the remaining direct reads (step 4): **open**, after a commit |
-| D7 | No central player-count constant | **pending**, first pass: `runtime/src/hle/eight_view_counts.h` (`kNativeLocals`, `kMaxLocals`, `kExtraLocals`, `kMaxScreens`), used in the pad, race-input, race-table, reconnect, results, screens and picks code and in `input/pad.cpp`. Menus, HUD, TV and culling still have literals: **open**, convert when next touched |
+| D7 | No central player-count constant | **cbd642b**, first pass: `runtime/src/hle/eight_view_counts.h` (`kNativeLocals`, `kMaxLocals`, `kExtraLocals`, `kMaxScreens`), used in the pad, race-input, race-table, reconnect, results, screens and picks code and in `input/pad.cpp`. Menus, HUD, TV and culling still have literals: **open**, convert when next touched |
 | D8 | USA vtable constant on PAL | **896b382** (round 5) |
 | D9 | Frame-counted pause wait | **reviewed**: it counts while the race is paused, so a race-step count would never time out. Kept |
 | D10 | Never-reset statics | **896b382** (round 5): the test-switch counters reset per race |

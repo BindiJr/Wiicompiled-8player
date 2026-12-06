@@ -322,7 +322,7 @@ SoundStats g_soundStats;
 // which post-race sounds screens 5-8 get compared with screens 1-4 (and with a 4-player race).
 bool AudioTraceRaceEnd() {
     static const bool s_on = [] {
-        const char* v = std::getenv("MKW_AUDIO_STATS");
+        const char* v = EnvSwitches::Get("MKW_AUDIO_STATS");
         return v != nullptr && std::strcmp(v, "race-end") == 0;
     }();
     return s_on;
@@ -479,7 +479,7 @@ void UpdateKartSoundPlayer(uint32_t archivePlayer) {
 }
 }
 extern "C" void SoundArchivePlayer_SetupSoundImpl_800a1820(CpuContext* ctx) {
-    static const bool s_on = std::getenv("MKW_AUDIO_STATS") != nullptr;
+    static const bool s_on = EnvSwitches::Get("MKW_AUDIO_STATS") != nullptr;
     const uint32_t soundId = ctx->gpr[5];
     const uint32_t archivePlayer = ctx->gpr[3];
     UpdateKartSoundPlayer(archivePlayer);

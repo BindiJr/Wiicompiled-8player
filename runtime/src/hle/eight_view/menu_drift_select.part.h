@@ -303,8 +303,8 @@ bool EightViewMenuDriftShared(uint32_t page) {
 extern "C" void MultiDriftSelect_OnInit_8084aac4(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     g_drift = {};
-    static const bool s_shared = std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
-                                 std::strcmp(std::getenv("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
+    static const bool s_shared = EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
+                                 std::strcmp(EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
     g_drift.building = s_shared && InFiveToEightMenus() && !EightViewPicksRoundActive();
     MKW_GUEST_NEXT(8084AAC4)(ctx);
     const bool build = g_drift.building;

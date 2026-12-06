@@ -32,6 +32,7 @@
 //   as recorded.
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_function_imports.h"
 #include "gx_record.h"
 #include "gx/gx_vtx_shadow.h"
@@ -89,7 +90,7 @@ using Clock = std::chrono::steady_clock;
 
 Mode GetMode() {
     static const Mode mode = [] {
-        const char* v = std::getenv("MKW_DRAW_REPLAY");
+        const char* v = EnvSwitches::Get("MKW_DRAW_REPLAY");
         if (v == nullptr || *v == 0 || std::strcmp(v, "0") == 0) {
             return Mode::Off;
         }
@@ -275,7 +276,7 @@ uint64_t g_profStartTsc = 0;
 Clock::time_point g_profStartTime;
 bool Profiling() {
     static const bool on = [] {
-        const char* v = std::getenv("MKW_DRAW_REPLAY_PROFILE");
+        const char* v = EnvSwitches::Get("MKW_DRAW_REPLAY_PROFILE");
         return v != nullptr && *v != 0 && std::strcmp(v, "0") != 0;
     }();
     return on;
@@ -485,7 +486,7 @@ constexpr uint32_t kBurstByRef = 0x100;
 // MKW_DRAW_REPLAY_BYREF=0: every burst is copied into the gather-pipe record as before.
 bool ByRefEnabled() {
     static const bool s_on = [] {
-        const char* v = std::getenv("MKW_DRAW_REPLAY_BYREF");
+        const char* v = EnvSwitches::Get("MKW_DRAW_REPLAY_BYREF");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return s_on;

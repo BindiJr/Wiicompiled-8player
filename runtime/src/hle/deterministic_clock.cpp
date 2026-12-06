@@ -15,6 +15,7 @@
 //                                    USA 0x800C9910, 0x800C9A60, 0x800CA480, 0x800CA5C0
 
 #include "abi_bridge.h"
+#include "env_switches.h"
 #include "guest_function_imports.h"
 
 #include <atomic>
@@ -24,7 +25,7 @@
 namespace {
 bool Deterministic() {
     static const bool on = [] {
-        const char* text = std::getenv("MKW_RACE_DETERMINISTIC");
+        const char* text = EnvSwitches::Get("MKW_RACE_DETERMINISTIC");
         return text != nullptr && text[0] != '\0' && text[0] != '0';
     }();
     return on;
