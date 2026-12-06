@@ -92,13 +92,13 @@ struct ConnectScreen {
     uint32_t page = 0;   // RegisteredPads
     uint32_t extras = 0; // boxes for players 5-N
     uint32_t portPlayers = 0; // players 1-4 who join on ports 1-4 here (2-4; 0 = no press-order join)
-    std::array<uint32_t, 4> box{};
-    std::array<bool, 4> joined{};
-    std::array<bool, 4> aHeld{};
-    std::array<bool, 4> there{};
+    std::array<uint32_t, kExtraLocals> box{};
+    std::array<bool, kExtraLocals> joined{};
+    std::array<bool, kExtraLocals> aHeld{};
+    std::array<bool, kExtraLocals> there{};
     uint32_t prompted = 0xFFFFFFFFu; // the player 5-8 the instruction line last asked for
-    std::array<bool, 4> claimed{};   // a controller pressed A for this player 5-8 (joins this update)
-    std::array<uint32_t, 4> portHeld{};  // updates a port stays reserved for a controller just moved there
+    std::array<bool, kExtraLocals> claimed{};   // a controller pressed A for this player 5-8 (joins this update)
+    std::array<uint32_t, kNativeLocals> portHeld{};  // updates a port stays reserved for a controller just moved there
     uint32_t routeReads = 0;             // pad reads left in which EightViewRouteRead joins (the page is up)
     uint32_t joinNotes = 0;              // join sounds on this page so far (the next one's note step)
     // PadControl::Load arguments of the game's own boxes (dir, control file, then 3 flags).
@@ -109,13 +109,13 @@ ConnectScreen g_connect;
 // Players 5-8 who have joined, kept like players 1-4's controller ids in SectionPad: across visits to
 // the connect page and sections, until the game clears every pad (SectionPad::ResetAllPads: the title
 // screen, or ConfirmPads' Reset) or the player's controller goes away.
-std::array<bool, 4> g_extrasRegistered{};
+std::array<bool, kExtraLocals> g_extrasRegistered{};
 uint32_t g_padControlVtable = 0; // PadControl's vtable, to know reconnect windows
 bool g_buildingConnect = false;
 
 uint32_t ExtraPlayers() {
     const uint32_t players = EightViewMenuPlayers();
-    return players > 4 && players <= 8 ? players - 4 : 0;
+    return players > kNativeLocals && players <= kMaxLocals ? players - kNativeLocals : 0;
 }
 
 // The notes of the join sound (connect screen) and the pick sound (select pages) in a 5-8 player game,
@@ -185,18 +185,18 @@ GridLook ConnectGridLook() {
 }
 
 void PlaceGrid(uint32_t page) {
-    std::array<uint32_t, 8> boxes{};
-    for (uint32_t i = 0; i < 4; ++i) {
+    std::array<uint32_t, kMaxLocals> boxes{};
+    for (uint32_t i = 0; i < kNativeLocals; ++i) {
         boxes[i] = page + kRegisteredBoxes + i * kPadControlSize;
     }
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
-        boxes[4 + i] = g_connect.box[i];
+        boxes[kNativeLocals + i] = g_connect.box[i];
     }
     RT_LOGF("eight-view", "menu: connect boxes 2x2 at x %.1f/%.1f y %.1f/%.1f%c", Memory::ReadFloat32(boxes[0] + kControlPos),
             Memory::ReadFloat32(boxes[1] + kControlPos), Memory::ReadFloat32(boxes[0] + kControlPos + 4),
             Memory::ReadFloat32(boxes[2] + kControlPos + 4), 10);
     const GridLook look = ConnectGridLook();
-    for (uint32_t k = 0; k < 4 + g_connect.extras; ++k) {
+    for (uint32_t k = 0; k < kNativeLocals + g_connect.extras; ++k) {
         const uint32_t col = k % 4;
         const float x = look.centreX + (static_cast<float>(col) - 1.5f) * look.stepX;
         const float y = k < 4 ? look.rowY : -look.rowY;

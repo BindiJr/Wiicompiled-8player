@@ -18,6 +18,7 @@
 // Addresses: USA in comments, PAL in calls (MKW_GUEST_FUNC takes PAL).
 
 #include "abi_bridge.h"
+#include "eight_view_counts.h"
 #include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -97,7 +98,7 @@ void AfterExtraPicks(uint32_t racedata) {
     const uint32_t players = EightViewMenuPlayers();
     const mkw::RaceScenario menu = mkw::Racedata(racedata).Menu();
     const mkw::SectionParams params = mkw::SectionParams::Get();
-    if (players < 5 || players > 8 || !menu.Valid() || !params.Valid()) {
+    if (players <= kNativeLocals || players > kMaxLocals || !menu.Valid() || !params.Valid()) {
         return;
     }
     // VS (team VS too) and offline battle: the modes with players 5-8 on the select pages. Both pickers
@@ -107,7 +108,7 @@ void AfterExtraPicks(uint32_t racedata) {
     if (gameMode != mkw::Settings::kGameModeVs && gameMode != mkw::Settings::kGameModeBattle) {
         return;
     }
-    if (params.MenuPlayerCount().Get() != 4) {
+    if (params.MenuPlayerCount().Get() != kNativeLocals) {
         return;
     }
     if (FirstClash(menu, players) == mkw::kRacerCount) {

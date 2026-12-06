@@ -42,9 +42,9 @@ struct TeamScreen {
     bool building = false, grown = false;
     uint32_t groupCount = 0;
     uint32_t strings = 0;
-    std::array<TeamPlayer, 4> player{};
-    std::array<Place, 4> baseBox{}, baseModel{};
-    std::array<uint32_t, 8> modelPane{}; // each driver's model_null pane (LayOutTeamPage)
+    std::array<TeamPlayer, kExtraLocals> player{};
+    std::array<Place, kNativeLocals> baseBox{}, baseModel{};
+    std::array<uint32_t, kMaxLocals> modelPane{}; // each driver's model_null pane (LayOutTeamPage)
     HeldNext next; // the page's way on, held while players 5-8 pick
 };
 TeamScreen g_team;
@@ -140,7 +140,7 @@ void BuildTeamControls(CpuContext* ctx, uint32_t page) {
             ctx->gpr[8] = 0;
             ctx->gpr[9] = 0;
             MKW_GUEST_FUNC(805BD518)(ctx); // PushButton::Load
-            Memory::Write32(button + 576, 4 * 2 + i * 2 + sub); // (its index, past players 1-4's)
+            Memory::Write32(button + 576, kNativeLocals * 2 + i * 2 + sub); // (its index, past players 1-4's)
             ctx->gpr[3] = button;
             ctx->gpr[4] = s + kTsText;
             ctx->gpr[5] = sub == 0 ? kTeamBlueMessage : kTeamRedMessage;
@@ -176,11 +176,11 @@ void BuildTeamControls(CpuContext* ctx, uint32_t page) {
     *ctx = saved;
     const uint32_t boxes = Memory::Read32(page + kTeamPageBoxes);
     const uint32_t models = Memory::Read32(page + kTeamPageModels);
-    for (uint32_t p = 0; p < 4; ++p) {
+    for (uint32_t p = 0; p < kNativeLocals; ++p) {
         g_team.baseBox[p] = IsGuestPointer(boxes) ? ReadPlace(boxes + p * kKartBoxSize) : Place{};
         g_team.baseModel[p] = IsGuestPointer(models) ? ReadPlace(models + p * kDriverModelSize) : Place{};
     }
-    RT_LOGF("eight-view", "menu: team boxes for players 5-%u%c", 4 + extras, 10);
+    RT_LOGF("eight-view", "menu: team boxes for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
 bool AllTeamsPicked() {
@@ -202,7 +202,7 @@ bool AllTeamsPicked() {
 constexpr float kTeamBoxFromModel = 75.0f;  // box place from the driver's middle, inwards (as playtested)
 void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    const uint32_t players = 4 + ExtraPlayers();
+    const uint32_t players = kNativeLocals + ExtraPlayers();
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f;
@@ -210,8 +210,8 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
     const uint32_t boxes = Memory::Read32(page + kTeamPageBoxes);
     const uint32_t models = Memory::Read32(page + kTeamPageModels);
     const bool columns = g_layout.ready; // the character select's columns (Part 2)
-    for (uint32_t p = 0; p < players && p < 8; ++p) {
-        const Place& base = g_team.baseBox[p & 3u];
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+        const Place& base = g_team.baseBox[p % kNativeLocals];
         if (!base.set) {
             continue;
         }
@@ -220,14 +220,14 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
         const bool inRow = columns && EightViewColumnRow(players, p, g_layout.baseTag[0].x, g_layout.baseTag[1].x, row);
         const float nx = inRow ? row.x + inwards * kTeamBoxFromModel : -inwards * t.kartColumnStep;
         const float ny = inRow ? row.modelY : t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f;
-        const uint32_t box = p < 4 ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_team.player[p - 4].box;
+        const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_team.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             SetPos(box, nx, ny, k * base.sx, k * base.sy);
-            if (p >= 4 && IsGuestPointer(boxes)) {
+            if (p >= kNativeLocals && IsGuestPointer(boxes)) {
                 // Players 5-8's Blue/Red buttons where the game's own box has them (Blue on the right):
                 // built alike, they came out the other way round (user, Dec 3: "blue and red are swapped").
                 // Each child's own place (+4, +8) from player (p & 3)'s box, child for child (group +104).
-                const uint32_t game = Memory::Read32(boxes + (p & 3u) * kKartBoxSize + 104);
+                const uint32_t game = Memory::Read32(boxes + (p % kNativeLocals) * kKartBoxSize + 104);
                 const uint32_t ours = Memory::Read32(box + 104);
                 for (uint32_t sub = 0; sub < 2 && IsGuestPointer(game) && IsGuestPointer(ours); ++sub) {
                     const uint32_t from = Memory::Read32(game + sub * 4), to = Memory::Read32(ours + sub * 4);
@@ -239,7 +239,7 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
             }
             PlaceChildren(box);
         }
-        const uint32_t model = p < 4 ? (IsGuestPointer(models) ? models + p * kDriverModelSize : 0) : g_team.player[p - 4].model;
+        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kDriverModelSize : 0) : g_team.player[p - kNativeLocals].model;
         if (!IsGuestPointer(model)) {
             continue;
         }
@@ -263,7 +263,7 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
             }
             continue;
         }
-        const Place& m = g_team.baseModel[p & 3u];
+        const Place& m = g_team.baseModel[p % kNativeLocals];
         if (m.set) {
             SetPos(model, nx + k * (m.x - base.x), ny + k * (m.y - base.y), k * m.sx, k * m.sy);
         }
@@ -287,10 +287,10 @@ uint32_t PlayersOnTeam(CpuContext* ctx, uint32_t team, int32_t except) {
     const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
     const uint32_t mask = GamePickedMask(ctx, g_team.page);
     uint32_t count = 0;
-    for (uint32_t p = 0; p < 4 && mask != 0xFFFFFFFFu; ++p) {
+    for (uint32_t p = 0; p < kNativeLocals && mask != 0xFFFFFFFFu; ++p) {
         count += (mask & (1u << p)) != 0 && menu.Valid() && menu.Player(p).Team().Get() == team ? 1u : 0u;
     }
-    for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
+    for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
         count += static_cast<int32_t>(i) != except && g_team.player[i].slot.picked && g_team.player[i].hover == team ? 1u : 0u;
     }
     return count;
@@ -307,10 +307,10 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
     // Their characters into menu racers 4-7 now, not only after the drift select (WritePicksToMenuScenario):
     // the team confirmation next lists and lights racers by these entries, so it showed CPUs' characters
     // for players 5-8 (user, Dec 3). Then no CPU keeps one of their characters (as after the picks).
-    std::array<uint32_t, 4> characters{};
+    std::array<uint32_t, kExtraLocals> characters{};
     if (EightViewPicksAllDone(ExtraPick::kCharacter, &characters)) {
-        for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
-            const mkw::ScenarioPlayer racer = menu.Player(4 + i);
+        for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
+            const mkw::ScenarioPlayer racer = menu.Player(kNativeLocals + i);
             if (racer.PlayerType().Get() == kTypeCpuRacer) {
                 racer.CharacterId().Set(characters[i]);
             }
@@ -320,8 +320,8 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
     // No team over 6 players: players 5-8 move off a full one, the last of them first.
     for (uint32_t team = 0; team < 2; ++team) {
         uint32_t players = 0;
-        for (uint32_t p = 0; p < 4 + ExtraPlayers() && p < 8; ++p) {
-            const uint32_t t = p < 4 ? menu.Player(p).Team().Get() : g_team.player[p - 4].hover;
+        for (uint32_t p = 0; p < kNativeLocals + ExtraPlayers() && p < kMaxLocals; ++p) {
+            const uint32_t t = p < kNativeLocals ? menu.Player(p).Team().Get() : g_team.player[p - kNativeLocals].hover;
             players += t == team ? 1u : 0u;
         }
         for (int32_t i = static_cast<int32_t>(ExtraPlayers()) - 1; i >= 0 && players > kTeamMax; --i) {
@@ -336,13 +336,13 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
         }
     }
     char text[32] = {};
-    for (uint32_t i = 0; i < ExtraPlayers() && i < 4; ++i) {
-        menu.Player(4 + i).Team().Set(g_team.player[i].hover);
+    for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
+        menu.Player(kNativeLocals + i).Team().Set(g_team.player[i].hover);
         text[i * 2] = g_team.player[i].hover == 0 ? 'R' : 'B';
         text[i * 2 + 1] = ' ';
     }
     {
-        const mkw::ScopedGuestWrite<uint32_t> count(params.MenuPlayerCount(), 4 + ExtraPlayers());
+        const mkw::ScopedGuestWrite<uint32_t> count(params.MenuPlayerCount(), kNativeLocals + ExtraPlayers());
         const CpuContext saved = *ctx;
         ctx->gpr[3] = page;
         MKW_GUEST_FUNC(8084CE1C)(ctx); // MultiTeamSelect::AssignCPUTeams
@@ -354,7 +354,7 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
         all[r * 3] = team == 0 ? 'R' : team == 1 ? 'B' : '?';
         all[r * 3 + 1] = all[r * 3 + 2] = ' ';
     }
-    RT_LOGF("eight-view", "menu: players 5-%u's teams %s-> racers 1-12: %s%c", 4 + ExtraPlayers(), text, all, 10);
+    RT_LOGF("eight-view", "menu: players 5-%u's teams %s-> racers 1-12: %s%c", kNativeLocals + ExtraPlayers(), text, all, 10);
 }
 
 void ShowTeamHover(CpuContext* ctx, uint32_t i) {
@@ -372,7 +372,7 @@ void ShowTeamHover(CpuContext* ctx, uint32_t i) {
         }
         if (on) {
             int16_t a[4], b[4];
-            EightViewSlotColours(4 + i, a, b);
+            EightViewSlotColours(kNativeLocals + i, a, b);
             const int16_t single[4] = {a[0], a[1], a[2], static_cast<int16_t>(Memory::Read16(MKW_GADDR(80895CC0) + 24 + 16 + 6))};
             SetPaneColours(ctx, Memory::Read32(button + kButtonFramePane), a, b);
             SetPaneColours(ctx, Memory::Read32(button + 588), single, single);
@@ -486,7 +486,7 @@ void UpdateTeamPlayers(CpuContext* ctx) {
             {
                 const int32_t character = EightViewPickLast(ExtraPick::kCharacter, i);
                 if (character >= 0 && character < static_cast<int32_t>(kFirstMiiCharacter)) {
-                    PlayPickVoice(ctx, static_cast<uint32_t>(character), i & 3u, tp.hover == 0 ? 3u : 2u);
+                    PlayPickVoice(ctx, static_cast<uint32_t>(character), i % kNativeLocals, tp.hover == 0 ? 3u : 2u);
                     if (PAD_HLE_TestPadsActive()) {
                         RT_LOGF("eight-view", "test: player %u's team voice (character %d, kind %u)%c", 5 + i, character,
                                 tp.hover == 0 ? 3u : 2u, 10);
@@ -561,7 +561,7 @@ void PickSoundNote(CpuContext* ctx, int32_t gamePlayer, int32_t extra) {
         return;
     }
     uint32_t others = static_cast<uint32_t>(extras);
-    for (int32_t p = 0; p < 4; ++p) {
+    for (int32_t p = 0; p < static_cast<int32_t>(kNativeLocals); ++p) {
         others += (p != gamePlayer && (mask & (1u << p)) != 0) ? 1u : 0u;
     }
     const uint32_t step = std::min<uint32_t>(others, 7u);
@@ -591,12 +591,12 @@ void EightViewMenuSoundPlayed(CpuContext* ctx, uint32_t soundId, int32_t player)
     if (PAD_HLE_TestPadsActive() && EnvSwitches::Get("MKW_TEST_SOUNDLOG") != nullptr) {
         RT_LOGF("eight-view", "test: menu sound %u for player %d%c", soundId, player, 10);
     }
-    if (g_extraSoundPlaying || player < 0 || player > 3 || ExtraPlayers() == 0) {
+    if (g_extraSoundPlaying || player < 0 || player >= static_cast<int32_t>(kNativeLocals) || ExtraPlayers() == 0) {
         return;
     }
     if (soundId == kSoundOk) {
         PickSoundNote(ctx, player, -1);
-    } else if (soundId == 32 && g_connect.page != 0 && g_connect.joinNotes < 4 + ExtraPlayers()) {
+    } else if (soundId == 32 && g_connect.page != 0 && g_connect.joinNotes < kNativeLocals + ExtraPlayers()) {
         // A player 1-4 joining on the connect screen. (Once everyone is in, the same sound is a
         // reconnect: the game's own note.)
         JoinSoundNote(ctx, static_cast<uint32_t>(player));
@@ -635,7 +635,7 @@ bool EightViewMenuHoldTeamNext(CpuContext* ctx) {
         return false;
     }
     HoldNext(g_team.next, ctx, HeldKind::kWithDelay);
-    RT_LOGF("eight-view", "menu: players 1-4 have picked their teams; waiting for players 5-%u%c", 4 + ExtraPlayers(), 10);
+    RT_LOGF("eight-view", "menu: players 1-4 have picked their teams; waiting for players 5-%u%c", kNativeLocals + ExtraPlayers(), 10);
     return true;
 }
 
@@ -658,7 +658,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8084BB34, MultiTeamSelect_OnInit_8084bb34, "MultiTe
 void RestartExtraTeamPicks(CpuContext* ctx, uint32_t page) {
     g_team.next = {};
     EightViewPicksNewPass(ExtraPick::kTeam); // everyone picks again, as players 1-4 do
-    std::array<uint32_t, 4> characters{};
+    std::array<uint32_t, kExtraLocals> characters{};
     const bool haveCharacters = EightViewPicksAllDone(ExtraPick::kCharacter, &characters);
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
         TeamPlayer& tp = g_team.player[i];
@@ -709,7 +709,7 @@ extern "C" void MultiTeamSelect_OnResume_8084cd30(CpuContext* ctx) {
     if (page != g_team.page || page == 0 || EightViewPicksRoundActive()) {
         return;
     }
-    RT_LOGF("eight-view", "menu: team page resumed; players 5-%u pick their team again%c", 4 + ExtraPlayers(), 10);
+    RT_LOGF("eight-view", "menu: team page resumed; players 5-%u pick their team again%c", kNativeLocals + ExtraPlayers(), 10);
     RestartExtraTeamPicks(ctx, page);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8084CD30, MultiTeamSelect_OnResume_8084cd30, "MultiTeamSelect_OnResume_8084cd30");
@@ -738,12 +738,12 @@ extern "C" void CtrlMenuTeamConfirmTeam_InitSelf_807e9f5c(CpuContext* ctx) {
         MKW_GUEST_NEXT(807E9F5C)(ctx);
         return;
     }
-    const mkw::ScopedGuestWrite<uint32_t> count(params.MenuPlayerCount(), 4 + ExtraPlayers());
+    const mkw::ScopedGuestWrite<uint32_t> count(params.MenuPlayerCount(), kNativeLocals + ExtraPlayers());
     MKW_GUEST_NEXT(807E9F5C)(ctx);
     static bool s_logged = false;
     if (!s_logged) {
         s_logged = true;
-        RT_LOGF("eight-view", "menu: team confirmation rows lit for players 1-%u%c", 4 + ExtraPlayers(), 10);
+        RT_LOGF("eight-view", "menu: team confirmation rows lit for players 1-%u%c", kNativeLocals + ExtraPlayers(), 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807E9F5C, CtrlMenuTeamConfirmTeam_InitSelf_807e9f5c, "CtrlMenuTeamConfirmTeam_InitSelf_807e9f5c");
@@ -759,7 +759,7 @@ extern "C" void DriverModelControl_SetPositionAnim_805f37e4(CpuContext* ctx) {
     const uint32_t control = ctx->gpr[3];
     uint32_t first = 0;
     if (ExtraPlayers() > 0) {
-        for (uint32_t i = 0; i < 4 && first == 0; ++i) {
+        for (uint32_t i = 0; i < kExtraLocals && first == 0; ++i) {
             if (control != 0 && control == g_names.model[i]) {
                 first = g_layout.page != 0 ? ModelControl(g_layout.page, 0) : 0;
             } else if (control != 0 && control == g_team.player[i].model && g_team.page != 0) {

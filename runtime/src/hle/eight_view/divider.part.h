@@ -106,7 +106,7 @@ void ResetDivider() {
 // HUD colours of players 5-8 (GetHudSlotIdColor slots 4-7; two colours, RGBA): unlike players 1-4's
 // (yellow, blue, pink, green) and each other's by hue, saturation and brightness. Every player 5-8
 // colour comes from here (HUD, results rows, the reconnect icon); docs/8-player/11-player-colours.md.
-static constexpr int16_t kExtraHudColours[4][2][4] = {
+static constexpr int16_t kExtraHudColours[kExtraLocals][2][4] = {
     {{150, 70, 255, 255}, {205, 165, 255, 255}}, // purple
     {{150, 90, 40, 255}, {210, 165, 115, 255}},  // brown
     {{0, 190, 160, 255}, {120, 235, 215, 255}},  // teal
@@ -122,7 +122,7 @@ static int32_t g_colourSlotOverride = -1;
 
 // Players 5-8's two HUD colours (slot 4-7), for eight_view_menu.cpp's menu cursors.
 void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]) {
-    const auto& colour = kExtraHudColours[(slot - 4u) & 3u];
+    const auto& colour = kExtraHudColours[(slot - kNativeLocals) % kExtraLocals];
     for (uint32_t i = 0; i < 4; ++i) {
         a[i] = colour[0][i];
         b[i] = colour[1][i];
@@ -135,11 +135,11 @@ extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
     }
     const uint32_t slot = ctx->gpr[3];
     // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp).
-    if (!((g_state.active && g_state.screens > 4) || EightViewMenuPlayers() > 4) || slot < 4 || slot > 7) {
+    if (!((g_state.active && g_state.screens > kNativeLocals) || EightViewMenuPlayers() > kNativeLocals) || slot < kNativeLocals || slot >= kMaxLocals) {
         MKW_GUEST_NEXT(805F0440)(ctx);
         return;
     }
-    const auto& colour = kExtraHudColours[slot - 4];
+    const auto& colour = kExtraHudColours[slot - kNativeLocals];
     for (uint32_t i = 0; i < 4; ++i) {
         Memory::Write16(ctx->gpr[4] + i * 2, static_cast<uint16_t>(colour[0][i]));
         Memory::Write16(ctx->gpr[5] + i * 2, static_cast<uint16_t>(colour[1][i]));

@@ -23,6 +23,7 @@ uint32_t g_slot4SavedId = 0;
 bool g_settingGridIcon = false;
 
 // The controller id whose bar in the white set is player <player>'s grid.
+static_assert(kExtraLocals <= 4, "the white set has 4 bars: players past 8 need another glyph"); // 12 players: design change
 uint32_t GridIconId(uint32_t player) {
     return player < 4 ? (((player + 1u) << 8) | 0x11u) : (((player - 3u) << 8) | 0x24u);
 }
@@ -31,14 +32,14 @@ int32_t ConnectBoxPlayer(uint32_t control) {
     if (g_connect.extras == 0 || !IsGuestPointer(g_connect.page)) {
         return -1;
     }
-    for (uint32_t k = 0; k < 4; ++k) {
+    for (uint32_t k = 0; k < kNativeLocals; ++k) {
         if (control == g_connect.page + kRegisteredBoxes + k * kPadControlSize) {
             return static_cast<int32_t>(k);
         }
     }
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
         if (control == g_connect.box[i]) {
-            return static_cast<int32_t>(4 + i);
+            return static_cast<int32_t>(kNativeLocals + i);
         }
     }
     return -1;
@@ -51,9 +52,9 @@ void PointSlot4AtGrid(uint32_t player) {
     }
     if (!g_slot4Saved) {
         g_slot4Saved = true;
-        g_slot4SavedId = mgr.PadSlotId(4).Get();
+        g_slot4SavedId = mgr.PadSlotId(EightViewPads::kBorrowedSlot).Get();
     }
-    mgr.PadSlotId(4).Set(GridIconId(player));
+    mgr.PadSlotId(EightViewPads::kBorrowedSlot).Set(GridIconId(player));
 }
 } // namespace
 
@@ -71,7 +72,7 @@ void EightViewMenuAfterPadIcon(CpuContext* ctx, uint32_t control) {
     ctx->gpr[1] = info - 0x100u;
     ctx->gpr[3] = info;
     MKW_GUEST_FUNC(805CD94C)(ctx); // Text::Info::__ct
-    Memory::Write32(info + kTextInfoSlot, 4);
+    Memory::Write32(info + kTextInfoSlot, EightViewPads::kBorrowedSlot);
     Memory::Write8(info + kTextInfoFlag, Memory::Read8(control + kPadControlFlag));
     // The escape 0x14 picks its bar from SectionPad slot <info slot>'s id while the message is set
     // (Text::PaneHandler::SetMessage, USA 0x805C1B10), so slot 4 holds this player's id just now.
@@ -92,7 +93,7 @@ void EightViewMenuSectionExit() {
     if (g_slot4Saved) {
         const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
         if (mgr.Valid()) {
-            mgr.PadSlotId(4).Set(g_slot4SavedId);
+            mgr.PadSlotId(EightViewPads::kBorrowedSlot).Set(g_slot4SavedId);
         }
         g_slot4Saved = false;
     }

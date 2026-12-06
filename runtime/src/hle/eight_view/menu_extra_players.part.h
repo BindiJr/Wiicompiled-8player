@@ -113,7 +113,7 @@ void ExtraSound(CpuContext* ctx, uint32_t control, uint32_t sound, uint32_t i) {
     const CpuContext saved = *ctx;
     ctx->gpr[3] = control;
     ctx->gpr[4] = sound;
-    ctx->gpr[5] = i & 3u;
+    ctx->gpr[5] = i % kNativeLocals;
     g_extraSoundPlaying = true;
     MKW_GUEST_FUNC(8063D74C)(ctx);
     g_extraSoundPlaying = false;
@@ -159,7 +159,7 @@ uint32_t GamePickedMask(CpuContext* ctx, uint32_t page) {
         return 0xFFFFFFFFu;
     }
     uint32_t mask = 0;
-    for (uint32_t p = 0; p < 4; ++p) {
+    for (uint32_t p = 0; p < kNativeLocals; ++p) {
         mask |= (Memory::Read8(cmm + 84 + p * 92 + 80) == 0 ? 1u : 0u) << p;
     }
     return mask;
@@ -168,7 +168,7 @@ uint32_t GamePickedMask(CpuContext* ctx, uint32_t page) {
 bool GamePlayersPicked(CpuContext* ctx, uint32_t page) {
     const uint32_t mask = GamePickedMask(ctx, page);
     const mkw::SectionParams params = mkw::SectionParams::Get();
-    const uint32_t players = params.Valid() ? std::min<uint32_t>(params.MenuPlayerCount().Get(), 4u) : 4u;
+    const uint32_t players = params.Valid() ? std::min<uint32_t>(params.MenuPlayerCount().Get(), kNativeLocals) : kNativeLocals;
     const uint32_t all = (1u << players) - 1u;
     return (mask & all) == all;
 }
@@ -245,7 +245,7 @@ bool UpdateHeldNext(HeldNext& held, CpuContext* ctx, bool extrasDone, const char
         break;
     }
     *ctx = saved;
-    RT_LOGF("eight-view", "menu: players 5-%u have picked their %s; on%c", 4 + ExtraPlayers(), what, 10);
+    RT_LOGF("eight-view", "menu: players 5-%u have picked their %s; on%c", kNativeLocals + ExtraPlayers(), what, 10);
     return true;
 }
 
@@ -255,7 +255,7 @@ bool UpdateHeldNext(HeldNext& held, CpuContext* ctx, bool extrasDone, const char
 template <typename ExtraPicked>
 void SoloPicks(CpuContext* ctx, uint32_t page, bool moveFirst, ExtraPicked extraPicked) {
     static uint32_t s_page = 0, s_wait = 0;
-    static std::array<uint32_t, 8> s_presses{};
+    static std::array<uint32_t, kMaxLocals> s_presses{};
     if (!PAD_HLE_SoloTesting() || !IsGuestPointer(page)) {
         return;
     }
@@ -273,7 +273,7 @@ void SoloPicks(CpuContext* ctx, uint32_t page, bool moveFirst, ExtraPicked extra
         return; // player 1 first
     }
     const mkw::SectionParams params = mkw::SectionParams::Get();
-    const uint32_t gamePlayers = params.Valid() ? std::min<uint32_t>(params.MenuPlayerCount().Get(), 4u) : 1u;
+    const uint32_t gamePlayers = params.Valid() ? std::min<uint32_t>(params.MenuPlayerCount().Get(), kNativeLocals) : 1u;
     int32_t slot = -1;
     for (uint32_t p = 1; p < gamePlayers && slot < 0; ++p) {
         if ((mask & (1u << p)) == 0) {
@@ -282,7 +282,7 @@ void SoloPicks(CpuContext* ctx, uint32_t page, bool moveFirst, ExtraPicked extra
     }
     for (uint32_t i = 0; i < ExtraPlayers() && slot < 0; ++i) {
         if (!extraPicked(i)) {
-            slot = static_cast<int32_t>(4 + i);
+            slot = static_cast<int32_t>(kNativeLocals + i);
         }
     }
     if (slot < 0) {

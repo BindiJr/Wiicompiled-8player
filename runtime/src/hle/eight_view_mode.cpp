@@ -85,7 +85,7 @@ bool Enabled() {
     }
     // The test pick (MKW_TEST_MENU_PLAYERS=5..8) turns the mode on like the menu's 5-8 Players
     // buttons; before, a test boot raced in the plain 4-player split.
-    return enabled || g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
+    return enabled || g_menuPlayers > kNativeLocals || EightViewMenuPlayers() > kNativeLocals;
 }
 } // namespace
 
@@ -94,7 +94,7 @@ bool Enabled() {
 bool EightViewMenuPicked() {
     // The test pick MKW_TEST_MENU_PLAYERS=5..8 too, so test boots get the same frame-rate default
     // (auto) as the menu's 5-8 Players buttons instead of the game's 30 fps split screen.
-    return g_menuPlayers > 4 || EightViewMenuPlayers() > 4;
+    return g_menuPlayers > kNativeLocals || EightViewMenuPlayers() > kNativeLocals;
 }
 
 // The main menu's player-count pick (2-8; 0 = none yet), for eight_view_picks.cpp.
@@ -104,7 +104,7 @@ uint32_t EightViewMenuPlayers() {
     static const uint32_t s_test = [] {
         const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
         const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
-        return n >= 5 && n <= 8 ? n : 0u;
+        return n > kNativeLocals && n <= kMaxLocals ? n : 0u;
     }();
     return g_menuPlayers != 0 ? g_menuPlayers : s_test;
 }

@@ -39,6 +39,8 @@ uint32_t g_instructionPlayers = 0; // while the instruction line is set for a 5-
 constexpr uint32_t kSyntheticInstruction = 0x20000000; // with kSyntheticIndex: instruction text
 constexpr uint32_t kExtraTextSlot = 256;
 std::array<uint32_t, 4> g_extraButtons{}; // this page's 5-8 player buttons
+// The 5-8 buttons are the Multiplayer box's 4 slots; more extra players need another picker.
+static_assert(kExtraLocals == 4, "the Multiplayer box holds one button per extra player");
 uint32_t g_extraButtonsPage = 0;
 
 // The in-box layout:
@@ -46,7 +48,7 @@ uint32_t g_extraButtonsPage = 0;
 // same four buttons into 5, 6, 7 and 8 Players (their ids and texts change; nothing is hidden or
 // added, so moving between them stays the game's own); B turns them back.
 constexpr uint32_t kMoreButtonId = 12;
-constexpr uint32_t kMorePlayers = 9; // the "player count" that stands for the 5-8 button's texts
+constexpr uint32_t kMorePlayers = kMaxLocals + 1; // the "player count" that stands for the 5-8 button's texts
 bool g_moreMode = false;
 std::array<uint32_t, 4> g_boxButtons{};    // 2P, 3P, 4P (the game's) and 5-8 (ours)
 std::array<uint32_t, 3> g_gameMessages{};  // the 2P, 3P, 4P buttons' own texts
@@ -160,7 +162,7 @@ void SetMoreMode(CpuContext* ctx, bool on) {
     for (uint32_t k = 0; k < 4; ++k) {
         const uint32_t button = g_boxButtons[k];
         const uint32_t id = on ? kFirstExtraButtonId + k : (k < 3 ? k + 1 : kMoreButtonId);
-        const uint32_t message = on ? kExtraMessageBase + 5 + k
+        const uint32_t message = on ? kExtraMessageBase + kNativeLocals + 1 + k
                                     : (k < 3 ? g_gameMessages[k] : kExtraMessageBase + kMorePlayers);
         Memory::Write32(button + kPushButtonId, id);
         ctx->gpr[3] = button;
@@ -269,7 +271,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
         PlaceBoxButtons(twoP, threeP, fourP, g_boxButtons[3]);
         // Back from a 5-8 player race: the box opens in 5-8 mode (MainMenu::OnActivate then
         // selects the button last clicked).
-        if (g_lastExtraButton >= 0 && g_menuPlayers >= 5) {
+        if (g_lastExtraButton >= 0 && g_menuPlayers > kNativeLocals) {
             SetMoreMode(ctx, true);
         }
     }
@@ -292,10 +294,10 @@ extern "C" void MainMenu_OnButtonClick_8085110c(CpuContext* ctx) {
         return;
     }
     if (id >= kFirstExtraButtonId && id < kFirstExtraButtonId + 4) {
-        g_menuPlayers = 5 + (id - kFirstExtraButtonId);
+        g_menuPlayers = kNativeLocals + 1 + (id - kFirstExtraButtonId);
         g_lastExtraButton = static_cast<int32_t>(id - kFirstExtraButtonId);
         RT_LOGF("eight-view", "menu: %u players picked (4 on the menus, %u on pads 5-8)%c", g_menuPlayers,
-                g_menuPlayers - 4, 10);
+                g_menuPlayers - kNativeLocals, 10);
         Memory::Write32(button + kPushButtonId, 3);
         MKW_GUEST_NEXT(8085110C)(ctx);
         Memory::Write32(button + kPushButtonId, id);
@@ -329,7 +331,7 @@ extern "C" void BMGHolder_GetMsgId_805f8c88(CpuContext* ctx) {
         }
         return;
     }
-    if (message < kExtraMessageBase + 5 || message > kExtraMessageBase + kMorePlayers) {
+    if (message < kExtraMessageBase + kNativeLocals + 1 || message > kExtraMessageBase + kMorePlayers) {
         MKW_GUEST_NEXT(805F8C88)(ctx);
         return;
     }
@@ -356,14 +358,14 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
     ctx->gpr[4] = (index & 0x0FFFFFF0u) >> 4;
     MKW_GUEST_NEXT(805F8CF0)(ctx);
     const uint32_t text = ctx->gpr[3];
-    if (!IsGuestPointer(text) || players < 5 || players > kMorePlayers) {
+    if (!IsGuestPointer(text) || players <= kNativeLocals || players > kMorePlayers) {
         return;
     }
     if (g_extraTextBuffer == 0) {
         const CpuContext saved = *ctx;
         MKW_GUEST_FUNC(80008E84)(ctx); // RKSystem::GetStaticInstance
         const uint32_t heap = Memory::Read32(ctx->gpr[3] + 100); // system heap
-        ctx->gpr[3] = 10 * kExtraTextSlot; // 4 button texts, 4 instructions, the 5-8 button's two
+        ctx->gpr[3] = (2 * kExtraLocals + 2) * kExtraTextSlot; // 4 button texts, 4 instructions, the 5-8 button's two
         ctx->gpr[4] = 4;
         ctx->gpr[5] = heap;
         MKW_GUEST_FUNC(80229814)(ctx); // EGG::Heap::Alloc
@@ -382,7 +384,7 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         } else {
             std::snprintf(line, sizeof(line), "Race with %u players. Players 5-%u use extra controllers.", players, players);
         }
-        const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 9 : 4 + players - 5) * kExtraTextSlot;
+        const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 2 * kExtraLocals + 1 : kExtraLocals + players - (kNativeLocals + 1)) * kExtraTextSlot;
         uint32_t i = 0;
         for (; line[i] != 0; ++i) {
             Memory::Write16(out + i * 2, static_cast<uint16_t>(line[i]));
@@ -391,7 +393,7 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         ctx->gpr[3] = out;
         return;
     }
-    const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 8 : players - 5) * kExtraTextSlot;
+    const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 2 * kExtraLocals : players - (kNativeLocals + 1)) * kExtraTextSlot;
     // Copy up to the terminating 0; a tag (0x1A, then its length in bytes in the next unit's high
     // byte) is copied whole, as its parameters can hold zeros. The leading '4' becomes the player
     // count ("5-8" for the 5-8 Players button).
@@ -446,7 +448,7 @@ extern "C" void MainMenu_OnExternalButtonSelect_8085151c(CpuContext* ctx) {
         MKW_GUEST_NEXT(8085151C)(ctx);
         return;
     }
-    g_instructionPlayers = id == kMoreButtonId ? kMorePlayers : 5 + (id - kFirstExtraButtonId);
+    g_instructionPlayers = id == kMoreButtonId ? kMorePlayers : kNativeLocals + 1 + (id - kFirstExtraButtonId);
     Memory::Write32(button + kPushButtonId, 3);
     MKW_GUEST_NEXT(8085151C)(ctx);
     Memory::Write32(button + kPushButtonId, id);
@@ -460,7 +462,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8085151C, MainMenu_OnExternalButtonSelect_8085151c,
 extern "C" void MainMenu_OnActivate_80850db0(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80850DB0)(ctx);
-    if (g_lastExtraButton < 0 || page != g_extraButtonsPage || g_menuPlayers < 5) {
+    if (g_lastExtraButton < 0 || page != g_extraButtonsPage || g_menuPlayers <= kNativeLocals) {
         return;
     }
     const uint32_t button = g_extraButtons[static_cast<uint32_t>(g_lastExtraButton)];

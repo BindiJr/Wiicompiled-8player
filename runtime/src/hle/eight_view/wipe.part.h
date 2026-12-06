@@ -60,7 +60,7 @@ void RunWipeUpdate(CpuContext* ctx) {
         const uint32_t screen = forScreen;
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const uint32_t mgr = Memory::Read32(kKartObjectManager);
-        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < 8) {
+        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < kMaxScreens) {
             const int8_t racer =
                 static_cast<int8_t>(ScreenRacer(screen, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen))));
             const uint32_t list = Memory::Read32(mgr + 0x20);
@@ -111,10 +111,10 @@ namespace {
 // (set by CtrlRaceResult_Fill below).
 std::vector<std::pair<uint32_t, uint32_t>> g_spectatorRows;
 uint32_t g_plainRow = 0;
-std::array<uint32_t, 4> g_humanRows{}; // rows of the local players on screens 0-3
+std::array<uint32_t, kNativeLocals> g_humanRows{}; // rows of the local players on screens 0-3
 // End-of-cup award rows (AwardDemoResultItem) by award slot: slots 0-3 are coloured by the game,
 // 4-7 are recoloured like the rows above (results_music.part.h, AwardDemoResultItem_SetValues).
-std::array<uint32_t, 8> g_awardRows{};
+std::array<uint32_t, kMaxLocals> g_awardRows{};
 } // namespace
 void ClearResultRows() {
     g_spectatorRows.clear();
@@ -245,7 +245,7 @@ void RecolourField(const ColourField& f, int slot) {
 // rows of players in different colours (A, B) and a plain row. Without a plain row, pass B again:
 // every field where A and B differ is then a player colour.
 void RecolourRowFrom(uint32_t row, uint32_t slot, uint32_t humanA, uint32_t humanB, uint32_t plainRow) {
-    if (slot < 4 || slot >= 8 || !IsGuestPointer(humanA) || !IsGuestPointer(humanB) || !IsGuestPointer(plainRow)) {
+    if (slot < kNativeLocals || slot >= kMaxLocals || !IsGuestPointer(humanA) || !IsGuestPointer(humanB) || !IsGuestPointer(plainRow)) {
         return;
     }
     std::array<std::vector<uint32_t>, 4> panes;
@@ -257,7 +257,7 @@ void RecolourRowFrom(uint32_t row, uint32_t slot, uint32_t humanA, uint32_t huma
     if (panes[1].size() != n || panes[2].size() != n || panes[3].size() != n) {
         return;
     }
-    const int s = static_cast<int>(slot - 4);
+    const int s = static_cast<int>(slot - kNativeLocals);
     for (size_t i = 0; i < n; ++i) {
         uint32_t mats[4];
         bool ok = true;
@@ -318,7 +318,7 @@ void RecolourResultRow(uint32_t row, uint32_t slot) {
 
 // For eight_view_menu.cpp (players 5-8's menu boxes recoloured like the results rows).
 void EightViewRetint(float& r, float& g, float& b, int extraSlot) {
-    if (extraSlot >= 0 && extraSlot < 4) {
+    if (extraSlot >= 0 && extraSlot < static_cast<int>(kExtraLocals)) {
         Retint(r, g, b, extraSlot);
     }
 }
@@ -341,16 +341,16 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
             }
         }
     }
-    if (g_awardRows[4] != 0) {
+    if (g_awardRows[kNativeLocals] != 0) {
         const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
-        for (uint32_t slot = 4; slot < g_awardRows.size(); ++slot) {
+        for (uint32_t slot = kNativeLocals; slot < g_awardRows.size(); ++slot) {
             if (g_awardRows[slot] == ctrl) {
                 // Award rows have no plain row on screen: A and B (slots 0 and 1) differ only in colour.
                 RecolourRowFrom(ctrl, slot, g_awardRows[0], g_awardRows[1], g_awardRows[1]);
             }
         }
     }
-    if (!g_state.active || g_state.screens <= 4 || g_state.nativeScreens < 3 || g_wipeControls.empty()) {
+    if (!g_state.active || g_state.screens <= kNativeLocals || g_state.nativeScreens < 3 || g_wipeControls.empty()) {
         MKW_GUEST_NEXT(805E9268)(ctx);
         return;
     }
@@ -362,7 +362,7 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
         }
     }
     const uint32_t root = Memory::Read32(ctrl + kCtrlRootPane);
-    if (screen >= 4 || screen >= g_state.nativeScreens || !IsGuestPointer(root)) {
+    if (screen >= kNativeLocals || screen >= g_state.nativeScreens || !IsGuestPointer(root)) {
         MKW_GUEST_NEXT(805E9268)(ctx);
         return;
     }

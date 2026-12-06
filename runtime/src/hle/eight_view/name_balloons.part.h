@@ -209,7 +209,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80622764, Section_Draw_80622764, "Section_Draw_8062
 // screens draw unchanged; spectator screens draw their own layer 6-9 (see Section_Draw above).
 extern "C" void RendererRaceUIScreen_Draw_805b41ac(CpuContext* ctx) {
     const int32_t screen = g_state.active ? CurrentScreenIndex(ctx->gpr[3]) : -1;
-    if (screen >= 4) {
+    if (screen >= static_cast<int32_t>(kNativeLocals)) {
         if (g_hudPage == 0 || IsTvScreen(static_cast<uint32_t>(screen))) {
             return;
         }
@@ -224,7 +224,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B41AC, RendererRaceUIScreen_Draw_805b41ac, "Rend
 
 // RendererRaceUIOrtho::Draw: the full-screen shared layer (Section::Draw(0)).
 extern "C" void RendererRaceUIOrtho_Draw_805b42d8(CpuContext* ctx) {
-    if (!g_state.active || g_state.screens <= 4) {
+    if (!g_state.active || g_state.screens <= kNativeLocals) {
         MKW_GUEST_NEXT(805B42D8)(ctx);
         return;
     }
@@ -273,9 +273,9 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
     const bool teams = (Memory::Read32(racedata + 0xB90) & 2u) != 0; // Racedata modeFlags
     const uint32_t kind = Memory::Read32(obj + kItemObjKind);
     const uint32_t savedLr = ctx->lr;
-    for (uint32_t slot = 4; slot < HudSlots() && slot < 8; ++slot) {
+    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kMaxScreens; ++slot) {
         const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
-        if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - 4] & 0x20u) != 0) {
+        if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - kNativeLocals] & 0x20u) != 0) {
             continue;
         }
         const int32_t hudRacer = ScreenRacer(slot, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + slot)));
@@ -291,7 +291,7 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
             continue;
         }
         float distance;
-        std::memcpy(&distance, &g_spectatorDistance[clipIndex][slot - 4], sizeof(distance));
+        std::memcpy(&distance, &g_spectatorDistance[clipIndex][slot - kNativeLocals], sizeof(distance));
         int32_t target = -1;
         if (kind == 5) {
             ctx->gpr[3] = obj;
@@ -336,7 +336,7 @@ extern "C" void RaceHUD_AfterControlUpdate_808574b8(CpuContext* ctx) {
         return;
     }
     const uint32_t far = Memory::Read32(balloons + kBalloonDistance); // slot 0, as the game just set it
-    for (uint32_t slot = 4; slot < HudSlots() && slot < 8; ++slot) {
+    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kMaxScreens; ++slot) {
         const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
         Memory::Write32(balloon + kBalloonTargeting, 0);
         Memory::Write32(balloon + kBalloonNearestBlue, 0);

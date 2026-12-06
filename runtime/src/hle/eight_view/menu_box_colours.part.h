@@ -153,9 +153,9 @@ void EightViewMenuBeforeLayoutDraw(uint32_t control) {
     // closing), and it turned player 1's yellow then (user playtest, Dec 5, 2026).
     static int32_t s_lastPad = -1;
     if (g_padControlVtable != 0 && !g_colourMap.empty() && Memory::Read32(control) == g_padControlVtable &&
-        Memory::Read32(control + kPadControlPlayer) == 4) {
+        Memory::Read32(control + kPadControlPlayer) == EightViewPads::kBorrowedSlot) {
         const int32_t holder = EightViewBorrowedSlotPad();
-        if (holder >= 0 && holder < 4) {
+        if (holder >= 0 && holder < static_cast<int32_t>(kExtraLocals)) {
             s_lastPad = holder;
         }
         if (s_lastPad >= 0) {
