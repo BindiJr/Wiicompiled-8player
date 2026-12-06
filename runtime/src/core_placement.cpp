@@ -78,8 +78,10 @@ constexpr int kGroupBadTicks = 3;    // seconds of too little room before the gr
 using SetThreadCpuSetsFn = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
 SetThreadCpuSetsFn g_setThreadCpuSets = nullptr;
 DWORD_PTR g_processMask = 0;
-std::vector<Core> g_cores;
-std::unordered_map<DWORD, ThreadInfo> g_threads;
+// Never destroyed: the watcher thread is detached and still runs while static destructors run at
+// std::exit (OSResetSystem, the game's exit), so its state must outlive them.
+std::vector<Core>& g_cores = *new std::vector<Core>;
+std::unordered_map<DWORD, ThreadInfo>& g_threads = *new std::unordered_map<DWORD, ThreadInfo>;
 
 bool BuildCores() {
     DWORD_PTR systemMask = 0;

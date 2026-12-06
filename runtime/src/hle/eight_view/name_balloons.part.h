@@ -76,14 +76,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F1094, CtrlRaceNameBalloon_UpdatePosition_807f10
 extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
     const uint32_t racer = ctx->gpr[4];
     const uint32_t scenario = RaceScenario();
-    int32_t screen = -1;
-    if (g_hudPage != 0 && scenario != 0) {
-        for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-            if (g_state.spectated[i] == racer && !IsTvIndex(i)) {
-                screen = static_cast<int32_t>(g_state.nativeScreens + i);
-            }
-        }
-    }
+    const int32_t screen = g_hudPage != 0 && scenario != 0 ? ExtraPlayerScreen(RaceTableLive(), racer) : -1;
     if (screen < 0) {
         MKW_GUEST_NEXT(807F0044)(ctx);
         return;
@@ -112,11 +105,15 @@ void ShowSpectatorFinish(CpuContext* ctx) {
     if (raceinfo.PlayersArray() == 0) {
         return;
     }
-    for (uint32_t i = 0; i < g_state.spectatedCount && i < g_spectatorFinishShown.size(); ++i) {
-        if (IsTvIndex(i)) {
+    const RaceTable& table = RaceTableLive();
+    for (uint32_t sc = table.nativeScreens; sc < table.screens; ++sc) {
+        const EightViewScreenInfo& e = table.screen[sc];
+        const uint32_t i = static_cast<uint32_t>(e.spectatorIndex);
+        if (e.spectatorIndex < 0 || i >= g_spectatorFinishShown.size() || e.racer < 0 ||
+            (e.kind != EightViewScreenKind::kPadPlayer && e.kind != EightViewScreenKind::kSpectatedCpu)) {
             continue; // no HUD on a TV screen
         }
-        const mkw::RaceinfoPlayer info = raceinfo.Player(g_state.spectated[i]);
+        const mkw::RaceinfoPlayer info = raceinfo.Player(static_cast<uint32_t>(e.racer));
         const bool finished = info.Valid() && info.Finished();
         if (!finished) {
             g_spectatorFinishShown[i] = false;
@@ -126,7 +123,7 @@ void ShowSpectatorFinish(CpuContext* ctx) {
             continue;
         }
         g_spectatorFinishShown[i] = true;
-        const int32_t slot = static_cast<int32_t>(g_state.nativeScreens + i);
+        const int32_t slot = static_cast<int32_t>(sc);
         for (const HudControl& c : g_hudControls) {
             if (c.owner != slot || c.name.rfind("count", 0) != 0) {
                 continue;
@@ -165,11 +162,13 @@ bool EightViewSpectatorsFinished() {
     if (raceinfo.PlayersArray() == 0) {
         return true;
     }
-    for (uint32_t i = 0; i < g_state.spectatedCount; ++i) {
-        if (IsTvIndex(i)) {
+    const RaceTable& table = RaceTableLive();
+    for (uint32_t sc = table.nativeScreens; sc < table.screens; ++sc) {
+        const EightViewScreenInfo& e = table.screen[sc];
+        if (e.racer < 0 || (e.flags & kEvRaceWaits) == 0) {
             continue; // a TV screen's racer is a CPU: the race doesn't wait for it
         }
-        const mkw::RaceinfoPlayer info = raceinfo.Player(g_state.spectated[i]);
+        const mkw::RaceinfoPlayer info = raceinfo.Player(static_cast<uint32_t>(e.racer));
         if (info.Valid() && !info.Finished()) {
             return false;
         }
@@ -184,11 +183,7 @@ bool EightViewSpectatorsFinished() {
 extern "C" void CtrlRace2DMapCharacter_CalculatePosition_807eb3cc(CpuContext* ctx) {
     const uint32_t racer = Memory::Read8(ctx->gpr[3] + 0x1B4);
     const uint32_t scenario = RaceScenario();
-    bool spectated = false;
-    for (uint32_t i = 0; g_state.active && scenario != 0 && i < g_state.spectatedCount; ++i) {
-        spectated |= g_state.spectated[i] == racer && !IsTvIndex(i);
-    }
-    if (!spectated) {
+    if (scenario == 0 || ExtraPlayerScreen(RaceTableLive(), racer) < 0) {
         MKW_GUEST_NEXT(807EB3CC)(ctx);
         return;
     }
@@ -261,48 +256,8 @@ constexpr uint32_t kRedShellTarget = 640;    // the red shell's target holder; r
 constexpr uint32_t kClipScreenFlags = 32;    // four per-screen flag bytes
 constexpr uint32_t kClipSkipFlags = 0x20202020u;
 
-// Temporary diagnostics (MKW_EIGHT_VIEW_ALERTLOG): how often the pass runs and where it stops.
-struct TargetingStats {
-    uint32_t calls = 0, off = 0, noClip = 0, flagged = 0, slots = 0, teamSkip = 0, busy = 0, red = 0, blue = 0, matched = 0;
-    uint32_t nativeMatched = 0;
-    std::array<uint32_t, 14> targets{}; // targeted racer 0-11, 12 none, 13 other
-};
-TargetingStats g_targetingStats;
-bool TargetingLog() {
-    static const bool on = std::getenv("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
-    return on;
-}
-void LogTargetingStats() {
-    TargetingStats& s = g_targetingStats;
-    if (!TargetingLog() || s.calls == 0 || (s.calls != 1 && s.calls != 30 && s.calls % 300 != 0)) {
-        return;
-    }
-    std::string hist;
-    for (size_t i = 0; i < s.targets.size(); ++i) {
-        hist += " " + std::to_string(s.targets[i]);
-    }
-    RT_LOGF("eight-view", "shell targeting: %u calls, off %u, no clip %u, flagged %u, slots %u, team skip %u, busy %u, red %u, blue %u, matched %u, native matched %u; targets by racer 1-12/none/other:%s%c",
-            s.calls, s.off, s.noClip, s.flagged, s.slots, s.teamSkip, s.busy, s.red, s.blue, s.matched, s.nativeMatched, hist.c_str(), 10);
-}
-
 void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
-    ++g_targetingStats.calls;
-    if (TargetingLog() && g_hudPage != 0 && IsGuestPointer(obj)) {
-        const uint32_t list = Memory::Read32(g_hudPage + kHudRaceBalloons);
-        for (uint32_t slot = 0; slot < 4 && IsGuestPointer(list); ++slot) {
-            g_targetingStats.nativeMatched += Memory::Read32(list + slot * kRaceBalloonsSize + kBalloonTargeting) == obj ? 1 : 0;
-        }
-        int32_t t = 13;
-        if (Memory::Read32(obj + kItemObjKind) == 1) {
-            const uint32_t holder = Memory::Read32(obj + kRedShellTarget);
-            t = IsGuestPointer(holder) ? Memory::Read8(holder + 24) : 12;
-            t = t > 12 ? 13 : t;
-        }
-        ++g_targetingStats.targets[static_cast<size_t>(t)];
-    }
-    LogTargetingStats();
     if (!HudForSpectators() || g_hudPage == 0 || !IsGuestPointer(obj) || !g_spectatorClipValid) {
-        ++g_targetingStats.off;
         return;
     }
     const uint32_t balloons = Memory::Read32(g_hudPage + kHudRaceBalloons);
@@ -310,12 +265,10 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
     const uint32_t clip = Memory::Read32(obj + kItemObjClip);
     if (!IsGuestPointer(balloons) || !IsGuestPointer(racedata) || clip < g_clipPool ||
         (clip - g_clipPool) % mkw::ClipInfo::kSize != 0) {
-        ++g_targetingStats.noClip;
         return;
     }
     const size_t clipIndex = (clip - g_clipPool) / mkw::ClipInfo::kSize;
     if (clipIndex >= g_spectatorDistance.size() || (Memory::Read32(clip + kClipScreenFlags) & kClipSkipFlags) != 0) {
-        ++g_targetingStats.flagged;
         return;
     }
     const bool teams = (Memory::Read32(racedata + 0xB90) & 2u) != 0; // Racedata modeFlags
@@ -326,19 +279,16 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
         if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - 4] & 0x20u) != 0) {
             continue;
         }
-        ++g_targetingStats.slots;
         const int32_t hudRacer = ScreenRacer(slot, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + slot)));
         if (teams) {
             ctx->gpr[3] = obj;
             ctx->gpr[4] = static_cast<uint32_t>(hudRacer) & 0xFFu;
             MKW_GUEST_FUNC(807A33E0)(ctx); // the game's own team check
             if (ctx->gpr[3] != 0) {
-                ++g_targetingStats.teamSkip;
                 continue;
             }
         }
         if (Memory::Read32(balloon + kBalloonTargeting) != 0) {
-            ++g_targetingStats.busy;
             continue;
         }
         float distance;
@@ -352,10 +302,7 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
             const uint32_t holder = Memory::Read32(obj + kRedShellTarget);
             target = IsGuestPointer(holder) ? Memory::Read8(holder + 24) : 12;
         }
-        g_targetingStats.red += kind == 1 ? 1 : 0;
-        g_targetingStats.blue += kind == 5 ? 1 : 0;
         if (target == hudRacer) {
-            ++g_targetingStats.matched;
             Memory::Write32(balloon + kBalloonTargeting, obj);
             Memory::WriteFloat32(balloon + kBalloonDistance, distance);
             static uint32_t s_logged = 0;

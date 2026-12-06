@@ -74,7 +74,7 @@ slots 4–7, and the reads are inlined, so they cannot be redirected with one ho
 |---|---|---|
 | `ControlManipulator::GetHudSlotIdColor` (`0x805D596C`): table USA `0x8088FD18`, 24 B per entry; slots 0–3 → entries 0–3, anything else → entry 4 (verified) | 5 | **Covered** for race callers by the hook (:2031), only while 8-view is active and `screens == 8` |
 | `ControlManipulator::GetHudSlotIdColorSingle` (`0x805D5A04`): loops the **5** menu players of the control's `ControlsManipulatorManager`, then reads the table **directly**, not through `GetHudSlotIdColor` (verified) | 5 | **Not covered**: the 8-view hook doesn't reach it. Menu player 5 (a pad 5–8 in the pause menu) gets entry 4, the neutral default. Callers: `PushButton`, `NumericEditBox`, `RadioButtonControl`, `SheetSelectButton`, `TabControl::OptionButton`, `UpDownControl` `::Update` |
-| Results rows: brlan animations 0–3 players, 4 plain, 5–6 teams | 7 | **Covered** by remap + recolour (`CtrlRaceResult_Fill` :4040, `_SetHighlight` :4067, `RecolourResultRow` :3273, `kSlotRgb` :3158; see [11](11-player-colours.md)) |
+| Results rows: brlan animations 0–3 players, 4 plain, 5–6 teams | 7 | **Covered** by remap + recolour (`CtrlRaceResult_Fill` :4040, `_SetHighlight` :4067, `RecolourResultRow` (wipe.part.h), `kExtraHudColours` (divider.part.h); see [11](11-player-colours.md)) |
 | Minimap icon: `CtrlRace2DMapCharacter::InitSelf` colours by `Racedata::GetHudSlotId(racer)` = scenario player `+5` (the screen) (verified) | — | **Covered**: racers 5–8 have screens 4–7 |
 | Name balloon: `CtrlRaceNameBalloon::UpdateInfo` colours local racers only | — | **Covered per call**: type forced local, colour slot overridden (:2204) |
 

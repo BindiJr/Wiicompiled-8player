@@ -23,15 +23,18 @@
 // or bottom edge they were designed against (the middle for the countdown). The minimap is
 // scaled down around the screen centre.
 namespace {
-constexpr uint32_t kCtrlPass = 0x84;     // u32, UIControl draw pass (the Section layer it draws in)
-constexpr uint32_t kCtrlRootPane = 0xBC; // nw4r::lyt::Pane*, LayoutUIControl
-constexpr uint32_t kPaneTrans = 0x2C;    // vec3
-constexpr uint32_t kPaneScale = 0x44;    // vec2
+// Controls and panes: mkw::ui::UIControl / Pane (mkw/guest_types.h). The raw offsets below stay while
+// divider.part.h, wipe.part.h and reconnect.part.h still read them (docs/8-player/27-typed-structs.md).
+using mkw::ui::Pane;
+using mkw::ui::UIControl;
+constexpr uint32_t kCtrlPass = 0x84;     // u32, UIControl draw pass (UIControl::Pass)
+constexpr uint32_t kCtrlRootPane = 0xBC; // nw4r::lyt::Pane*, LayoutUIControl (UIControl::RootPanePointer)
+constexpr uint32_t kPaneTrans = 0x2C;    // vec3 (Pane::TransX/TransY)
+constexpr uint32_t kPaneScale = 0x44;    // vec2 (Pane::ScaleX/ScaleY)
 // The minimap is shrunk around the screen centre so it stays off the karts in the middle cells.
 // The racer icons on it are child controls (CtrlRace2DMapCharacter) in the map control's own
 // group with panes of their own, so they are scaled the same way.
 constexpr float kMapScale = 0.55f;
-constexpr uint32_t kCtrlChildren = 0x68; // UIControl: ControlGroup of child controls
 // Cell layout after Mario Kart 8 Deluxe's 8-player HUD, in 4-player quadrant units before the
 // cell scale: the item window at the top and the place at the bottom with the lap counter under
 // it, all on the cell's outer side (left for the left half of the screen, right for the right
@@ -82,6 +85,10 @@ uint32_t g_hudBuildLocals = 0;
 int32_t g_hudBuildSlot = -1; // slot of the per-player control group being built
 uint32_t g_hudPage = 0;      // Pages::RaceHUD instance the controls belong to
 std::vector<HudControl> g_hudControls;
+// The HUD layout's half extent (x and y units from the centre to the edge) at the last shared-layer draw,
+// for placing what follows a control outside that draw (coin_stacks.part.h). 0 before the first draw.
+float g_hudHalfW = 0.0f;
+float g_hudHalfH = 0.0f;
 
 bool HudForSpectators() { return g_state.active && g_state.screens > 4 && g_state.spectatedCount > 0; }
 
@@ -116,8 +123,9 @@ void WithHudLocalsRaised(bool build, Fn&& fn) {
         fn();
         return;
     }
-    const uint8_t saved = Memory::Read8(scenario + kLocalCount);
-    Memory::Write8(scenario + kLocalCount, static_cast<uint8_t>(HudSlots()));
+    mkw::ScopedGuestWrite<uint8_t> raised(mkw::RaceScenario(scenario).LocalCount(),
+                                           static_cast<uint8_t>(HudSlots()));
+    const uint8_t saved = raised.Saved();
     if (build) {
         g_hudControls.clear();
         g_hudBuild = true;
@@ -126,7 +134,7 @@ void WithHudLocalsRaised(bool build, Fn&& fn) {
     }
     fn();
     g_hudBuild = false;
-    Memory::Write8(scenario + kLocalCount, saved);
+    raised.Restore();
     if (build) {
         RT_LOGF("eight-view", "race HUD built for %u slots (%zu controls)\n",
                 HudSlots(), g_hudControls.size());
@@ -141,8 +149,8 @@ struct Rect {
 
 // Moves one control from its quadrant into a cell, uniformly scaled by k.
 void PlaceInCell(uint32_t pane, const Rect& quad, const Rect& cell, float k) {
-    const float x = Memory::ReadFloat32(pane + kPaneTrans);
-    const float y = Memory::ReadFloat32(pane + kPaneTrans + 4);
+    const float x = Pane(pane).TransX().Get();
+    const float y = Pane(pane).TransY().Get();
     const float fromTop = quad.top - y;
     float ny;
     if (std::fabs(fromTop - quad.h / 2.0f) < 1.0f) {
@@ -152,30 +160,30 @@ void PlaceInCell(uint32_t pane, const Rect& quad, const Rect& cell, float k) {
     } else {
         ny = (cell.top - cell.h) + (y - (quad.top - quad.h)) * k; // bottom edge (rank, lap)
     }
-    Memory::WriteFloat32(pane + kPaneTrans, cell.x + (x - quad.x) * k);
-    Memory::WriteFloat32(pane + kPaneTrans + 4, ny);
-    Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * k);
-    Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * k);
+    Pane(pane).TransX().Set(cell.x + (x - quad.x) * k);
+    Pane(pane).TransY().Set(ny);
+    Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * k);
+    Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * k);
 }
 
 void ScaleAboutOrigin(uint32_t pane, float k) {
-    for (uint32_t off : {kPaneTrans, kPaneTrans + 4u, kPaneScale, kPaneScale + 4u}) {
-        Memory::WriteFloat32(pane + off, Memory::ReadFloat32(pane + off) * k);
+    const Pane p(pane);
+    for (const mkw::GuestRef<float> v : {p.TransX(), p.TransY(), p.ScaleX(), p.ScaleY()}) {
+        v.Set(v.Get() * k);
     }
 }
 
-// A direct child of a pane by name (nw4r::lyt::Pane: child list at +0x10 count / +0x14 sentinel,
-// a child's node at pane+4, name at +0xBC); 0 if none.
+// A direct child of a pane by name (Pane: child list, name); 0 if none.
 uint32_t FindChildPane(uint32_t pane, const char* name) {
-    const uint32_t count = Memory::Read32(pane + 0x10);
-    const uint32_t head = pane + 0x14;
-    uint32_t node = Memory::Read32(head);
+    const uint32_t count = Pane(pane).ChildCount().Get();
+    const uint32_t head = Pane(pane).ChildListHead();
+    uint32_t node = Memory::Read32(head); // ut::LinkList node: +0 next
     for (uint32_t i = 0; i < count && i < 64 && node != head && node >= 0x80000000u; ++i) {
-        const uint32_t child = node - 4;
+        const uint32_t child = node - Pane::kLinkOffset;
         bool match = true;
         for (uint32_t k = 0;; ++k) {
             const char want = name[k];
-            if (static_cast<char>(Memory::Read8(child + 0xBC + k)) != want) {
+            if (static_cast<char>(Memory::Read8(Pane(child).NameAddress() + k)) != want) {
                 match = false;
                 break;
             }
@@ -241,12 +249,12 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
             y -= kItemBelowTopCentre * k;
         }
     }
-    Memory::WriteFloat32(pane + kPaneTrans, x);
-    Memory::WriteFloat32(pane + kPaneTrans + 4, y);
+    Pane(pane).TransX().Set(x);
+    Pane(pane).TransY().Set(y);
     // PlaceInCell already scaled the pane by the cell scale; enlarge to the element scale.
     const float grow = ElementScale() / k;
-    Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * grow);
-    Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * grow);
+    Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * grow);
+    Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * grow);
 }
 
 // Race logic steps since the race stage (Raceinfo +0x28: 0 intro, 1 countdown, 2 race, 4 finished)
@@ -276,18 +284,18 @@ void TrimTowerRow(uint32_t root) {
                              "hight_light"}) {
         const uint32_t p = FindChildPane(row, name);
         if (p != 0) {
-            Memory::WriteFloat32(p + kPaneTrans, (kTowerRowLeft + kTowerRowRight) * 0.5f);
-            Memory::WriteFloat32(p + 0x4C, kTowerRowRight - kTowerRowLeft);
+            Pane(p).TransX().Set((kTowerRowLeft + kTowerRowRight) * 0.5f);
+            Pane(p).Width().Set(kTowerRowRight - kTowerRowLeft);
         }
     }
     if (const uint32_t line = FindChildPane(row, "line"); line != 0) {
-        Memory::WriteFloat32(line + kPaneTrans, kTowerLineLeft);
-        Memory::WriteFloat32(line + 0x4C, kTowerRowRight - kTowerLineLeft);
+        Pane(line).TransX().Set(kTowerLineLeft);
+        Pane(line).Width().Set(kTowerRowRight - kTowerLineLeft);
     }
     for (const char* name : {"time", "get_point", "total_score", "total_point", "handle_text"}) {
         const uint32_t p = FindChildPane(row, name);
         if (p != 0) {
-            Memory::Write8(p + 0xBB, Memory::Read8(p + 0xBB) & ~0x01u); // not visible
+            Pane(p).Flags().ClearBits(Pane::kFlagVisible); // not visible
         }
     }
 }
@@ -302,6 +310,8 @@ void DrawSharedHud(CpuContext* ctx) {
     // Layout extent from the current orthographic projection (x_ndc = v1 * x + v2).
     const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / g_projectionVector[1] : 416.0f;
     const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 228.0f;
+    g_hudHalfW = halfW;
+    g_hudHalfH = halfH;
     const auto quadrant = [&](uint32_t q) {
         return Rect{(q & 1u) ? 0.0f : -halfW, (q < 2) ? halfH : 0.0f, halfW, halfH};
     };
@@ -333,12 +343,12 @@ void DrawSharedHud(CpuContext* ctx) {
     bool tower = false;
     float towerK = 0.0f, towerX0 = 0.0f, towerY0 = 0.0f, towerAx = 0.0f, towerAy = 0.0f, towerPitch = 0.0f;
     if (TowerRow(0) != 0 && TowerRow(kTowerRows - 1) != 0 && g_tvFirst < g_state.screens) {
-        const uint32_t first = Memory::Read32(TowerRow(0) + kCtrlRootPane);
-        const uint32_t last = Memory::Read32(TowerRow(kTowerRows - 1) + kCtrlRootPane);
+        const uint32_t first = UIControl(TowerRow(0)).RootPanePointer().Get();
+        const uint32_t last = UIControl(TowerRow(kTowerRows - 1)).RootPanePointer().Get();
         if (first != 0 && last != 0) {
-            towerX0 = Memory::ReadFloat32(first + kPaneTrans);
-            towerY0 = Memory::ReadFloat32(first + kPaneTrans + 4);
-            const float span = std::fabs(towerY0 - Memory::ReadFloat32(last + kPaneTrans + 4));
+            towerX0 = Pane(first).TransX().Get();
+            towerY0 = Pane(first).TransY().Get();
+            const float span = std::fabs(towerY0 - Pane(last).TransY().Get());
             const Rect tv = cell(g_tvFirst);
             // Row 1's root is at the row's centre line; a row is span / 11 tall and, trimmed
             // (TrimTowerRow), starts kTowerRowLeft units left of its root.
@@ -354,7 +364,7 @@ void DrawSharedHud(CpuContext* ctx) {
     // Whether the battle timer or team score shows (the 3x2 middle cell's item window then moves down).
     g_topCentreShown = false;
     for (const HudControl& c : g_hudControls) {
-        if (c.owner < 0 && IsTopCentreShared(c.name) && Memory::Read8(c.ctrl + 0x80) == 0) {
+        if (c.owner < 0 && IsTopCentreShared(c.name) && UIControl(c.ctrl).Hidden().Get() == 0) {
             g_topCentreShown = true;
         }
     }
@@ -362,10 +372,10 @@ void DrawSharedHud(CpuContext* ctx) {
     std::vector<Saved> saved;
     saved.reserve(g_hudControls.size());
     for (const HudControl& c : g_hudControls) {
-        if (Memory::Read32(c.ctrl + kCtrlPass) != pass) {
+        if (UIControl(c.ctrl).Pass().Get() != pass) {
             continue;
         }
-        const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
         if (pane == 0) {
             continue;
         }
@@ -383,7 +393,7 @@ void DrawSharedHud(CpuContext* ctx) {
                 const float kc = towerK * 1.25f;     // row scale
                 const float rowH = pitchUnits * kc;
                 const float margin = tvc.h * 0.04f;
-                const bool two = TowerCaptionRow(1) != 0 && Memory::Read8(TowerCaptionRow(1) + 0x80) == 0;
+                const bool two = TowerCaptionRow(1) != 0 && UIControl(TowerCaptionRow(1)).Hidden().Get() == 0;
                 const float bottom = tvc.top - tvc.h;
                 const float row1Y = bottom + margin + rowH * 0.5f;         // the lower row
                 const float topRowY = two ? row1Y + rowH : row1Y;           // the upper (or only) row
@@ -397,8 +407,8 @@ void DrawSharedHud(CpuContext* ctx) {
                 show = 1.0f - (1.0f - show) * (1.0f - show) * (1.0f - show); // ease out
                 const float slide = -(1.0f - show) * tvc.w;
                 saved.push_back({pane,
-                                 {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+                                 {Pane(pane).TransX().Get(), Pane(pane).TransY().Get(),
+                                  Pane(pane).ScaleX().Get(), Pane(pane).ScaleY().Get()}});
                 if (title) {
                     constexpr float kTextH = 52.0f; // the LIVE layout's text pane ("menu_text", 220 x 52)
                     const float kt = rowH * 1.4f / kTextH;
@@ -406,17 +416,17 @@ void DrawSharedHud(CpuContext* ctx) {
                     // units clipped longer titles ("BIGGEST CO...", user test Dec 2, 2026).
                     const float rowsWidth = (kTowerRowRight - kTowerRowLeft) * kc;
                     if (const uint32_t text = FindChildPane(pane, "menu_text"); text != 0) {
-                        Memory::WriteFloat32(text + 0x4C, kTitleBoxWidth); // = rowsWidth / kt
+                        Pane(text).Width().Set(kTitleBoxWidth); // = rowsWidth / kt
                     }
-                    Memory::WriteFloat32(pane + kPaneTrans, tvc.x + margin + rowsWidth * 0.5f + slide);
-                    Memory::WriteFloat32(pane + kPaneTrans + 4, topRowY + rowH * 0.5f + kTextH * 0.5f * kt);
-                    Memory::WriteFloat32(pane + kPaneScale, kt);
-                    Memory::WriteFloat32(pane + kPaneScale + 4, kt);
+                    Pane(pane).TransX().Set(tvc.x + margin + rowsWidth * 0.5f + slide);
+                    Pane(pane).TransY().Set(topRowY + rowH * 0.5f + kTextH * 0.5f * kt);
+                    Pane(pane).ScaleX().Set(kt);
+                    Pane(pane).ScaleY().Set(kt);
                 } else {
-                    Memory::WriteFloat32(pane + kPaneTrans, tvc.x + margin - kTowerRowLeft * kc + slide);
-                    Memory::WriteFloat32(pane + kPaneTrans + 4, caption0 ? topRowY : row1Y);
-                    Memory::WriteFloat32(pane + kPaneScale, kc);
-                    Memory::WriteFloat32(pane + kPaneScale + 4, kc);
+                    Pane(pane).TransX().Set(tvc.x + margin - kTowerRowLeft * kc + slide);
+                    Pane(pane).TransY().Set(caption0 ? topRowY : row1Y);
+                    Pane(pane).ScaleX().Set(kc);
+                    Pane(pane).ScaleY().Set(kc);
                     TrimTowerRow(pane);
                 }
                 continue;
@@ -431,49 +441,49 @@ void DrawSharedHud(CpuContext* ctx) {
                 const float k = tvc.h * s_liveH / kLiveH;
                 const float margin = tvc.h * 0.03f;
                 saved.push_back({pane,
-                                 {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                                  Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
-                Memory::WriteFloat32(pane + kPaneTrans, tvc.x + tvc.w - margin - kLiveW * 0.5f * k);
-                Memory::WriteFloat32(pane + kPaneTrans + 4, tvc.top - margin - kLiveH * 0.5f * k);
-                Memory::WriteFloat32(pane + kPaneScale, k);
-                Memory::WriteFloat32(pane + kPaneScale + 4, k);
+                                 {Pane(pane).TransX().Get(), Pane(pane).TransY().Get(),
+                                  Pane(pane).ScaleX().Get(), Pane(pane).ScaleY().Get()}});
+                Pane(pane).TransX().Set(tvc.x + tvc.w - margin - kLiveW * 0.5f * k);
+                Pane(pane).TransY().Set(tvc.top - margin - kLiveH * 0.5f * k);
+                Pane(pane).ScaleX().Set(k);
+                Pane(pane).ScaleY().Set(k);
                 continue;
             }
             saved.push_back({pane,
-                             {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                              Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+                             {Pane(pane).TransX().Get(), Pane(pane).TransY().Get(),
+                              Pane(pane).ScaleX().Get(), Pane(pane).ScaleY().Get()}});
             // Row i (position i + 1) sits in its slot (TowerSlot: glides between slots as the tower
             // collapses to the leaders and the karts in the shot), with its fade as the pane's alpha.
             uint32_t rowIndex = 0;
             while (rowIndex < kTowerRows && TowerRow(rowIndex) != c.ctrl) {
                 ++rowIndex;
             }
-            Memory::WriteFloat32(pane + kPaneTrans, towerAx + (Memory::ReadFloat32(pane + kPaneTrans) - towerX0) * towerK);
-            Memory::WriteFloat32(pane + kPaneTrans + 4, towerAy - TowerSlot(rowIndex) * towerPitch * towerK);
-            Memory::Write8(pane + 0xB8, static_cast<uint8_t>(std::lround(TowerFade(rowIndex) * 255.0f)));
-            Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * towerK);
-            Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * towerK);
+            Pane(pane).TransX().Set(towerAx + (Pane(pane).TransX().Get() - towerX0) * towerK);
+            Pane(pane).TransY().Set(towerAy - TowerSlot(rowIndex) * towerPitch * towerK);
+            Pane(pane).Alpha().Set(static_cast<uint8_t>(std::lround(TowerFade(rowIndex) * 255.0f)));
+            Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * towerK);
+            Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * towerK);
             TrimTowerRow(pane);
             continue;
         }
         const bool isMap = c.name.rfind("map_", 0) == 0;
         if (c.owner < 0 && IsTopCentreShared(c.name)) {
             saved.push_back({pane,
-                             {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                              Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}});
+                             {Pane(pane).TransX().Get(), Pane(pane).TransY().Get(),
+                              Pane(pane).ScaleX().Get(), Pane(pane).ScaleY().Get()}});
             const float k = TopCentreScale();
-            Memory::WriteFloat32(pane + kPaneTrans, Memory::ReadFloat32(pane + kPaneTrans) * k);
-            Memory::WriteFloat32(pane + kPaneTrans + 4, halfH - (halfH - Memory::ReadFloat32(pane + kPaneTrans + 4)) * k);
-            Memory::WriteFloat32(pane + kPaneScale, Memory::ReadFloat32(pane + kPaneScale) * k);
-            Memory::WriteFloat32(pane + kPaneScale + 4, Memory::ReadFloat32(pane + kPaneScale + 4) * k);
+            Pane(pane).TransX().Set(Pane(pane).TransX().Get() * k);
+            Pane(pane).TransY().Set(halfH - (halfH - Pane(pane).TransY().Get()) * k);
+            Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * k);
+            Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * k);
             continue;
         }
         if (c.owner < 0 && !isMap) {
             continue;
         }
         Saved s{pane,
-                {Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                 Memory::ReadFloat32(pane + kPaneScale), Memory::ReadFloat32(pane + kPaneScale + 4)}};
+                {Pane(pane).TransX().Get(), Pane(pane).TransY().Get(),
+                 Pane(pane).ScaleX().Get(), Pane(pane).ScaleY().Get()}};
         saved.push_back(s);
         if (isMap) {
             moveMap(pane);
@@ -483,15 +493,15 @@ void DrawSharedHud(CpuContext* ctx) {
             const uint32_t slide = FindChildPane(pane, "race_null");
             if (slide != 0) {
                 saved.push_back({slide,
-                                 {Memory::ReadFloat32(slide + kPaneTrans), Memory::ReadFloat32(slide + kPaneTrans + 4),
-                                  Memory::ReadFloat32(slide + kPaneScale),
-                                  Memory::ReadFloat32(slide + kPaneScale + 4)}});
+                                 {Pane(slide).TransX().Get(), Pane(slide).TransY().Get(),
+                                  Pane(slide).ScaleX().Get(),
+                                  Pane(slide).ScaleY().Get()}});
                 // A little further than the 4-player distance: at the 3x2 size the parked map's top
                 // still peeked out at the bottom before the start (user playtest Dec 1, 2026). The
                 // slide ends at 0, so only the parked spot and the slide-in path move.
                 constexpr float kMapParkExtra = 1.3f;
-                const float slideY = Memory::ReadFloat32(slide + kPaneTrans + 4);
-                Memory::WriteFloat32(slide + kPaneTrans + 4, slideY * kMapParkExtra / mapScale);
+                const float slideY = Pane(slide).TransY().Get();
+                Pane(slide).TransY().Set(slideY * kMapParkExtra / mapScale);
                 // Parked (before the start, and slid out for the pause menu): not drawn at all. How
                 // far a parked map must go depends on how tall the map is (battle arenas' maps
                 // still showed at the bottom on pause and at the start, user playtest Dec 3,
@@ -500,29 +510,29 @@ void DrawSharedHud(CpuContext* ctx) {
                     mapParked = true;
                 }
             }
-            const uint32_t group = c.ctrl + kCtrlChildren;
-            const uint32_t data = Memory::Read32(group);
-            const uint32_t count = Memory::Read32(group + 0x10);
+            const mkw::ui::ControlGroup group = UIControl(c.ctrl).Children();
+            const uint32_t data = group.Data().Get();
+            const uint32_t count = group.Count().Get();
             for (uint32_t i = 0; data != 0 && i < count && i < 64; ++i) {
-                const uint32_t child = Memory::Read32(data + i * 4);
-                const uint32_t childPane = child != 0 ? Memory::Read32(child + kCtrlRootPane) : 0;
+                const uint32_t child = Memory::Read32(data + i * 4); // UIControl*[i]
+                const uint32_t childPane = child != 0 ? UIControl(child).RootPanePointer().Get() : 0;
                 if (childPane == 0) {
                     continue;
                 }
                 saved.push_back({childPane,
-                                 {Memory::ReadFloat32(childPane + kPaneTrans),
-                                  Memory::ReadFloat32(childPane + kPaneTrans + 4),
-                                  Memory::ReadFloat32(childPane + kPaneScale),
-                                  Memory::ReadFloat32(childPane + kPaneScale + 4)}});
+                                 {Pane(childPane).TransX().Get(),
+                                  Pane(childPane).TransY().Get(),
+                                  Pane(childPane).ScaleX().Get(),
+                                  Pane(childPane).ScaleY().Get()}});
                 // The icons are controls of their own placed in the same layer units as the map, so
                 // they are scaled and moved with it. One parked below the screen before the start
                 // stays where it is: scaled toward the centre, it peeked out at the bottom (user
                 // playtest Dec 1, 2026).
-                const float parkedY = Memory::ReadFloat32(childPane + kPaneTrans + 4);
+                const float parkedY = Pane(childPane).TransY().Get();
                 moveMap(childPane);
                 if (parkedY < -halfH) {
                     // Twice as far: at its own distance the icon's highlight cone still showed.
-                    Memory::WriteFloat32(childPane + kPaneTrans + 4, parkedY * 2.0f);
+                    Pane(childPane).TransY().Set(parkedY * 2.0f);
                 }
             }
         } else {
@@ -541,25 +551,26 @@ void DrawSharedHud(CpuContext* ctx) {
             constexpr float kParkedSlide = 360.0f;
             const uint32_t slide = FindChildPane(pane, "race_null");
             const float scaleBefore = s.v[2];
-            const float scaleAfter = Memory::ReadFloat32(pane + kPaneScale);
+            const float scaleAfter = Pane(pane).ScaleX().Get();
             if (slide != 0 && scaleAfter > 0.0f && scaleBefore > 0.0f) {
                 saved.push_back({slide,
-                                 {Memory::ReadFloat32(slide + kPaneTrans), Memory::ReadFloat32(slide + kPaneTrans + 4),
-                                  Memory::ReadFloat32(slide + kPaneScale),
-                                  Memory::ReadFloat32(slide + kPaneScale + 4)}});
+                                 {Pane(slide).TransX().Get(), Pane(slide).TransY().Get(),
+                                  Pane(slide).ScaleX().Get(),
+                                  Pane(slide).ScaleY().Get()}});
                 const float margin = s.v[1] + kParkedSlide * scaleBefore - q.top; // above the quadrant
-                const float yAfter = Memory::ReadFloat32(pane + kPaneTrans + 4);
+                const float yAfter = Pane(pane).TransY().Get();
                 const float fy = std::max(0.0f, (cl.top + margin - yAfter) / (kParkedSlide * scaleAfter));
                 const float fx = scaleBefore / scaleAfter * CellScale();
-                Memory::WriteFloat32(slide + kPaneTrans, Memory::ReadFloat32(slide + kPaneTrans) * fx);
-                Memory::WriteFloat32(slide + kPaneTrans + 4, Memory::ReadFloat32(slide + kPaneTrans + 4) * fy);
+                Pane(slide).TransX().Set(Pane(slide).TransX().Get() * fx);
+                Pane(slide).TransY().Set(Pane(slide).TransY().Get() * fy);
             }
         }
         if (g_hudLogNow) {
             RT_LOGF("eight-view", "  place %-26s owner %2d hidden %u (%.1f %.1f s %.2f) -> (%.1f %.1f s %.2f) children %u\n",
-                    c.name.c_str(), c.owner, Memory::Read8(c.ctrl + 0x80), s.v[0], s.v[1], s.v[2],
-                    Memory::ReadFloat32(pane + kPaneTrans), Memory::ReadFloat32(pane + kPaneTrans + 4),
-                    Memory::ReadFloat32(pane + kPaneScale), Memory::Read32(c.ctrl + 0x68 + 0x4));
+                    c.name.c_str(), c.owner, UIControl(c.ctrl).Hidden().Get(), s.v[0], s.v[1], s.v[2],
+                    Pane(pane).TransX().Get(), Pane(pane).TransY().Get(),
+                    Pane(pane).ScaleX().Get(),
+                    Memory::Read32(UIControl(c.ctrl).Children().Address() + 0x4)); // group +4, logged as "children"
         }
     }
     // Draw the page once per cell, clipped to that cell with only its controls visible, so
@@ -575,13 +586,13 @@ void DrawSharedHud(CpuContext* ctx) {
     const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
     std::vector<uint8_t> hidden(g_hudControls.size());
     for (size_t i = 0; i < g_hudControls.size(); ++i) {
-        hidden[i] = Memory::Read8(g_hudControls[i].ctrl + 0x80);
+        hidden[i] = UIControl(g_hudControls[i].ctrl).Hidden().Get();
     }
     const auto drawWith = [&](int32_t owner) {
         for (size_t i = 0; i < g_hudControls.size(); ++i) {
             const bool mine = g_hudControls[i].owner == owner;
             const bool parkedMap = mapParked && g_hudControls[i].name.rfind("map_", 0) == 0;
-            Memory::Write8(g_hudControls[i].ctrl + 0x80, mine && !parkedMap ? hidden[i] : 1);
+            UIControl(g_hudControls[i].ctrl).Hidden().Set(mine && !parkedMap ? hidden[i] : 1);
         }
         ctx->gpr[3] = page;
         ctx->gpr[4] = pass;
@@ -600,20 +611,20 @@ void DrawSharedHud(CpuContext* ctx) {
         for (size_t i = 0; i < g_hudControls.size(); ++i) {
             const HudControl& c = g_hudControls[i];
             const bool borrow = c.owner == from && c.name.rfind("count", 0) == 0 &&
-                                Memory::Read32(c.ctrl + kCtrlPass) == pass;
-            Memory::Write8(c.ctrl + 0x80, borrow ? hidden[i] : 1);
+                                UIControl(c.ctrl).Pass().Get() == pass;
+            UIControl(c.ctrl).Hidden().Set(borrow ? hidden[i] : 1);
             if (!borrow) {
                 continue;
             }
-            const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
+            const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
             for (const Saved& sv : saved) {
                 if (sv.pane != pane) {
                     continue;
                 }
-                Memory::WriteFloat32(pane + kPaneTrans, sv.v[0]);
-                Memory::WriteFloat32(pane + kPaneTrans + 4, sv.v[1]);
-                Memory::WriteFloat32(pane + kPaneScale, sv.v[2]);
-                Memory::WriteFloat32(pane + kPaneScale + 4, sv.v[3]);
+                Pane(pane).TransX().Set(sv.v[0]);
+                Pane(pane).TransY().Set(sv.v[1]);
+                Pane(pane).ScaleX().Set(sv.v[2]);
+                Pane(pane).ScaleY().Set(sv.v[3]);
                 PlaceInCell(pane, quadrant(static_cast<uint32_t>(from)), cell(screen), CellScale());
                 PlaceOuterEdge(pane, c.name, cell(screen), screen);
                 any = true;
@@ -656,13 +667,13 @@ void DrawSharedHud(CpuContext* ctx) {
                             static_cast<uint32_t>(sh));
     drawWith(-1);
     for (size_t i = 0; i < g_hudControls.size(); ++i) {
-        Memory::Write8(g_hudControls[i].ctrl + 0x80, hidden[i]);
+        UIControl(g_hudControls[i].ctrl).Hidden().Set(hidden[i]);
     }
     for (const Saved& s : saved) {
-        Memory::WriteFloat32(s.pane + kPaneTrans, s.v[0]);
-        Memory::WriteFloat32(s.pane + kPaneTrans + 4, s.v[1]);
-        Memory::WriteFloat32(s.pane + kPaneScale, s.v[2]);
-        Memory::WriteFloat32(s.pane + kPaneScale + 4, s.v[3]);
+        Pane(s.pane).TransX().Set(s.v[0]);
+        Pane(s.pane).TransY().Set(s.v[1]);
+        Pane(s.pane).ScaleX().Set(s.v[2]);
+        Pane(s.pane).ScaleY().Set(s.v[3]);
     }
 }
 
@@ -673,23 +684,16 @@ void DumpPaneTree(uint32_t pane, int depth) {
     if (pane < 0x80000000u || depth > 5) {
         return;
     }
-    std::string name;
-    for (uint32_t i = 0; i < 16; ++i) {
-        const char c = static_cast<char>(Memory::Read8(pane + 0xBC + i));
-        if (c == '\0') {
-            break;
-        }
-        name.push_back(c);
-    }
+    const Pane p(pane);
+    const std::string name = ReadGuestString(p.NameAddress(), Pane::kNameLength);
     RT_LOGF("eight-view", "    %*s%-16s vis %u alpha %3u pos %.1f %.1f scale %.2f %.2f size %.0f %.0f\n", depth * 2, "",
-            name.c_str(), Memory::Read8(pane + 0xBB) & 1u, Memory::Read8(pane + 0xB8), Memory::ReadFloat32(pane + 0x2C),
-            Memory::ReadFloat32(pane + 0x30), Memory::ReadFloat32(pane + 0x44), Memory::ReadFloat32(pane + 0x48),
-            Memory::ReadFloat32(pane + 0x4C), Memory::ReadFloat32(pane + 0x50));
-    const uint32_t count = Memory::Read32(pane + 0x10);
-    const uint32_t head = pane + 0x14;
-    uint32_t node = Memory::Read32(head);
+            name.c_str(), p.Flags().Get() & Pane::kFlagVisible, p.Alpha().Get(), p.TransX().Get(), p.TransY().Get(),
+            p.ScaleX().Get(), p.ScaleY().Get(), p.Width().Get(), p.Height().Get());
+    const uint32_t count = p.ChildCount().Get();
+    const uint32_t head = p.ChildListHead();
+    uint32_t node = Memory::Read32(head); // ut::LinkList node: +0 next
     for (uint32_t i = 0; i < count && i < 32 && node != head && node >= 0x80000000u; ++i) {
-        DumpPaneTree(node - 4, depth + 1);
+        DumpPaneTree(node - Pane::kLinkOffset, depth + 1);
         node = Memory::Read32(node);
     }
 }
@@ -705,11 +709,11 @@ void DumpHudControls() {
         for (const HudControl& c : g_hudControls) {
             if (c.name.rfind("CtrlRaceItemWindow", 0) == 0 && (c.owner == 1 || c.owner == 5)) {
                 RT_LOGF("eight-view", "  item window owner %d (frame %u):\n", c.owner, frames);
-                DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
+                DumpPaneTree(UIControl(c.ctrl).RootPanePointer().Get(), 0);
             }
             if (c.name.rfind("map_", 0) == 0) {
                 RT_LOGF("eight-view", "  minimap (frame %u):%c", frames, 10);
-                DumpPaneTree(Memory::Read32(c.ctrl + kCtrlRootPane), 0);
+                DumpPaneTree(UIControl(c.ctrl).RootPanePointer().Get(), 0);
             }
         }
     }
@@ -728,13 +732,13 @@ void DumpHudControls() {
             g_projectionVector[3] != 0.0f ? 1.0f / g_projectionVector[3] : 0.0f);
     for (size_t i = 0; i < g_hudControls.size(); ++i) {
         const HudControl& c = g_hudControls[i];
-        const uint32_t pane = Memory::Read32(c.ctrl + kCtrlRootPane);
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
         RT_LOGF("eight-view", "  ctrl %2zu %-26s owner %2d pass %u hidden %u pos %.1f %.1f scale %.3f %.3f\n", i,
-                c.name.c_str(), c.owner, Memory::Read32(c.ctrl + kCtrlPass), Memory::Read8(c.ctrl + 0x80),
-                pane ? Memory::ReadFloat32(pane + kPaneTrans) : 0.0f,
-                pane ? Memory::ReadFloat32(pane + kPaneTrans + 4) : 0.0f,
-                pane ? Memory::ReadFloat32(pane + kPaneScale) : 0.0f,
-                pane ? Memory::ReadFloat32(pane + kPaneScale + 4) : 0.0f);
+                c.name.c_str(), c.owner, UIControl(c.ctrl).Pass().Get(), UIControl(c.ctrl).Hidden().Get(),
+                pane ? Pane(pane).TransX().Get() : 0.0f,
+                pane ? Pane(pane).TransY().Get() : 0.0f,
+                pane ? Pane(pane).ScaleX().Get() : 0.0f,
+                pane ? Pane(pane).ScaleY().Get() : 0.0f);
     }
 }
 } // namespace

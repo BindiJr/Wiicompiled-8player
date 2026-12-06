@@ -318,8 +318,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x8063DDB4, LayoutUIControl_SetMessage_8063ddb4, "Lay
 
 extern "C" void PAD_HLE_StopExtraMotors(); // pad.cpp
 
-// SectionMgr::ExitSection (eight_view_picks.cpp): a player 1-4's bar given their grid by a menu
-// reconnect screen goes back (the race's are put back in ClearExtraPads).
+// SectionMgr::ExitSection (eight_view_picks.cpp), before the section's heap goes: a player 1-4's bar
+// given their grid by a reconnect screen goes back, in a menu or a race. (The race's used to wait for
+// ClearExtraPads, run from Deactivate, which may come after the font's heap is freed: 89 x 50 texels
+// written into freed memory, docs/8-player/44-technical-audit.md A6.) The patched-font list is
+// forgotten too: a font loaded at a reused address must be patched again, not assumed patched.
 // Each input update (race_input.part.h): a player's bar given a grid by a reconnect window goes back
 // once the window has been up (page state 4) and is idle again (state 0-1, waiting for a pad to go),
 // as the glyph is also the menus' and the next reconnect window may be for someone else.
@@ -337,9 +340,8 @@ void EightViewReconnectGlyphTick() {
 }
 
 void EightViewRestoreReconnectGlyph() {
-    if (!g_state.active) {
-        RestoreSwappedGlyph();
-    }
+    RestoreSwappedGlyph();
+    g_patchedFonts.clear();
 }
 
 void ClearExtraPads() {
@@ -369,8 +371,14 @@ void MakeSpectatorsLocalAtBuild() {
         return;
     }
     AssignSpectatorScreens();
-    for (uint32_t i = 0; i < g_state.spectatedCount && i < PadSlotCount(); ++i) {
-        const uint8_t racer = g_state.spectated[i];
+    // The racers to make local: the race table's pad players (kEvLocalAtBuild), one per pad slot.
+    const RaceTable& table = RaceTableLive();
+    for (uint32_t sc = table.nativeScreens; sc < table.screens; ++sc) {
+        const EightViewScreenInfo& e = table.screen[sc];
+        if (e.racer < 0 || (e.flags & kEvLocalAtBuild) == 0) {
+            continue;
+        }
+        const uint8_t racer = static_cast<uint8_t>(e.racer);
         const mkw::GuestRef<uint32_t> type = mkw::RaceScenario(scenario).Player(racer).PlayerType();
         if (g_madeLocalCount < g_madeLocal.size()) {
             g_madeLocal[g_madeLocalCount++] = {racer, type.Get()};
@@ -393,7 +401,7 @@ void MakeSpectatorsLocalAtBuild() {
 // So in the AI's tables they stay CPU racers, as they always were (IsRealLocal false, and filed in the
 // CPU table by the hook below). That fits both tables and Init's count. Their kart is still driven by their pad (the kart and input are local);
 // their AI controller drives it only after the finish (RaceinfoPlayer_EndRace gives it the AI holder).
-// Which racers: the ones MakeSpectatorsLocalAtBuild made local (g_madeLocal), while still local. Their
+// Which racers: the race table's local-at-build racers (pads 5-8), while still local. Their
 // screen field (+0x5) can't be used: it reads -1 again by the time the AI tables are filled.
 namespace {
 bool AiSeesAsCpu(uint32_t controller) {
@@ -409,12 +417,7 @@ bool AiSeesAsCpu(uint32_t controller) {
     if (racer >= kPlayerCount || !mkw::RaceScenario(scenario).Player(racer).IsLocal()) {
         return false;
     }
-    for (uint32_t i = 0; i < g_madeLocalCount; ++i) {
-        if (g_madeLocal[i].first == racer) {
-            return true;
-        }
-    }
-    return false;
+    return RaceTableLive().RacerHas(racer, kEvLocalAtBuild);
 }
 } // namespace
 

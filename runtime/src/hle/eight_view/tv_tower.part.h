@@ -17,9 +17,7 @@ uint32_t g_tvCaptionSteps = 0;
 char g_tvTitle[48] = {};
 char g_tvSubtitle[64] = {};
 uint8_t g_tvCaptionPlayer = 0;
-constexpr uint32_t kSettingsLapCount = 0xB48 + 0x25; // u8 settings.lapCount [I] (community layout;
-                                                     // hudPlayerIds +0x1C and cupId +0x20 match it)
-constexpr uint32_t kInfoLap = 0x24;                  // s16, 1 on the first lap (see kInfoCompletion)
+// Racedata, Raceinfo, cameras: the typed views in mkw/guest_types.h.
 
 const char* CharacterCode(uint32_t id) {
     static constexpr const char* kCodes[24] = {"MAR", "BPC", "WAL", "BOW", "BDS", "DRY", "BMA", "LUI",
@@ -164,8 +162,9 @@ bool IsHumanRacer(int32_t racer) {
     if (scenario == 0 || racer < 0 || racer >= static_cast<int32_t>(kPlayerCount)) {
         return false;
     }
+    const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
     for (uint32_t i = 0; i < HudSlots(); ++i) {
-        if (Memory::Read8(scenario + kHudPlayerIds + i) == static_cast<uint32_t>(racer)) {
+        if (static_cast<uint8_t>(settings.HudPlayerId(i).Get()) == static_cast<uint32_t>(racer)) {
             return true;
         }
     }
@@ -173,14 +172,12 @@ bool IsHumanRacer(int32_t racer) {
 }
 void UpdateTvBoard(CpuContext* ctx) {
     const uint32_t scenario = RaceScenario();
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
-    const uint32_t array = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
-    const uint32_t mgr = Memory::Read32(kRaceCameraMgrPtr);
-    const uint32_t cameras = IsGuestPointer(mgr) ? Memory::Read32(mgr + kCameraArray) : 0;
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    const uint32_t stage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : 0;
+    const mkw::RaceCameraMgr cameras = mkw::RaceCameraMgr::Get();
     const uint32_t players = HudSlots();
-    if (g_tvFirst >= g_state.screens || !g_state.assigned || scenario == 0 || !IsGuestPointer(array) ||
-        !IsGuestPointer(cameras) || players == 0 || stage < 1) {
+    if (g_tvFirst >= g_state.screens || !g_state.assigned || scenario == 0 || raceinfo.PlayersArray() == 0 ||
+        cameras.CameraArray() == 0 || players == 0 || stage < 1) {
         std::lock_guard<std::mutex> lock(g_tvBoardMutex);
         g_tvBoardValid = false;
         return;
@@ -193,12 +190,13 @@ void UpdateTvBoard(CpuContext* ctx) {
     board.cellW = 1.0f / cols;
     board.cellH = 0.5f;
     board.stage = stage;
-    const uint32_t camera = Memory::Read32(cameras + tv * 4);
-    const int32_t tvRacer = IsGuestPointer(camera) ? static_cast<int8_t>(Memory::Read8(camera + kRaceCameraPlayer)) : -1;
+    const mkw::RaceCamera camera = cameras.Camera(tv);
+    const int32_t tvRacer = camera.Valid() ? camera.Racer().Get() : -1;
 
+    const mkw::RaceScenario race(scenario);
     const auto playerOf = [&](uint32_t racer) -> uint8_t {
         for (uint32_t i = 0; i < players; ++i) {
-            if (Memory::Read8(scenario + kHudPlayerIds + i) == racer) {
+            if (static_cast<uint8_t>(race.Settings().HudPlayerId(i).Get()) == racer) {
                 return static_cast<uint8_t>(i + 1);
             }
         }
@@ -216,16 +214,16 @@ void UpdateTvBoard(CpuContext* ctx) {
     rowOf.fill(-1);
     uint32_t count = 0;
     for (uint32_t r = 0; r < kPlayerCount; ++r) {
-        const uint32_t info = Memory::Read32(array + r * 4);
-        if (!IsGuestPointer(info) || Memory::Read32(PlayerEntry(scenario, r) + kPlayerType) == kTypeNone) {
+        const mkw::RaceinfoPlayer info = raceinfo.Player(r);
+        if (!info.Valid() || race.Player(r).PlayerType().Get() == mkw::ScenarioPlayer::kTypeNone) {
             continue;
         }
-        const uint8_t position = Memory::Read8(info + kInfoPosition);
-        const float completion = Memory::ReadFloat32(info + kInfoCompletion);
+        const uint8_t position = info.Position().Get();
+        const float completion = info.Completion().Get();
         if (position == 0 || position > kPlayerCount || !std::isfinite(completion)) {
             continue;
         }
-        const bool finished = (Memory::Read32(info + kInfoFlags) & 0x2u) != 0;
+        const bool finished = info.Finished();
         if (stage == 2 && !finished) {
             const float delta = completion - g_tvPrevCompletion[r];
             if (delta >= 0.0f && delta < 0.01f) {
@@ -233,7 +231,7 @@ void UpdateTvBoard(CpuContext* ctx) {
             }
         }
         g_tvPrevCompletion[r] = completion;
-        const int16_t lap = static_cast<int16_t>(Memory::Read16(info + kInfoLap));
+        const int16_t lap = info.Lap().Get();
         entries[count++] = {r, position, completion, finished, lap > 0 ? static_cast<uint32_t>(lap) : 0u};
     }
     std::sort(entries.begin(), entries.begin() + count,
@@ -246,7 +244,7 @@ void UpdateTvBoard(CpuContext* ctx) {
     FillTower(ctx, racerAt.data(), count, stage >= 1);
     board.nativeTower = EightViewNativeTower();
     board.nativeLive = EightViewNativeLive();
-    const uint8_t lapCount = Memory::Read8(scenario + kSettingsLapCount);
+    const uint8_t lapCount = race.Settings().LapCount().Get();
     board.laps = lapCount >= 1 && lapCount <= 99 ? lapCount : 0;
     board.rows = count;
     for (uint32_t i = 0; i < count; ++i) {
@@ -256,7 +254,7 @@ void UpdateTvBoard(CpuContext* ctx) {
         row.position = e.position;
         row.player = playerOf(e.racer);
         std::snprintf(row.character, sizeof(row.character), "%s",
-                      CharacterCode(Memory::Read32(PlayerEntry(scenario, e.racer) + 0xC)));
+                      CharacterCode(race.Player(e.racer).CharacterId().Get()));
         row.finished = e.finished;
         row.onTv = static_cast<int32_t>(e.racer) == tvRacer;
         if (i == 0) {
@@ -412,26 +410,25 @@ void EightViewRaceTick(CpuContext* ctx) {
     {
         static const bool s_trace = std::getenv("MKW_RACE_TRACE") != nullptr;
         static uint32_t s_steps = 0;
-        const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-        const uint32_t raceStage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
+        const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+        const uint32_t raceStage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : 0;
         s_steps = raceStage == 2 ? s_steps + 1 : 0;
         if (s_trace && raceStage == 2 && s_steps % 60 == 0) {
-            const uint32_t players = Memory::Read32(raceinfo + 0xC);
             std::string line;
-            for (uint32_t r = 0; IsGuestPointer(players) && r < kPlayerCount; ++r) {
-                const uint32_t info = Memory::Read32(players + r * 4);
-                if (!IsGuestPointer(info)) {
+            for (uint32_t r = 0; raceinfo.PlayersArray() != 0 && r < kPlayerCount; ++r) {
+                const mkw::RaceinfoPlayer info = raceinfo.Player(r);
+                if (!info.Valid()) {
                     continue;
                 }
                 char b[24];
-                std::snprintf(b, sizeof(b), " %u:%u/%.4f", r + 1, Memory::Read8(info + 0x20), Memory::ReadFloat32(info + 0xC));
+                std::snprintf(b, sizeof(b), " %u:%u/%.4f", r + 1, info.Position().Get(), info.Completion().Get());
                 line += b;
             }
             RT_LOGF("eight-view", "trace %u s:%s%c", s_steps / 60, line.c_str(), 10);
         }
     }
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    const uint32_t stage = IsGuestPointer(raceinfo) ? Memory::Read32(raceinfo + 0x28) : 0;
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    const uint32_t stage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : 0;
     g_countdownSteps = stage < 2 ? 0 : std::min(g_countdownSteps + 1, 0x7FFFFFFFu);
     static const uint32_t s_autoEndSeconds = TestEndRaceSetting() != nullptr
         ? static_cast<uint32_t>(std::strtoul(TestEndRaceSetting(), nullptr, 10)) : 0u;
@@ -445,25 +442,25 @@ void EightViewRaceTick(CpuContext* ctx) {
     static bool s_finishedAll = false;
     if (!EightViewEndRaceRequested()) {
         s_finishedAll = false;
-    } else if (!s_finishedAll && stage >= 2 && IsGuestPointer(raceinfo)) {
+    } else if (!s_finishedAll && stage >= 2 && raceinfo.Valid()) {
         s_finishedAll = true;
-        const uint32_t players = Memory::Read32(raceinfo + 0xC);
         const CpuContext saved = *ctx;
         const uint32_t timer = (ctx->gpr[1] - 0x100u) & ~0xFu;
         const uint32_t ms = g_countdownSteps * 1000u / 60u;
         uint32_t finished = 0;
-        for (uint32_t r = 0; IsGuestPointer(players) && r < kPlayerCount; ++r) {
-            const uint32_t info = Memory::Read32(players + r * 4);
-            if (!IsGuestPointer(info) || (Memory::Read32(info + 0x38) & 0x2u) != 0) {
+        for (uint32_t r = 0; raceinfo.PlayersArray() != 0 && r < kPlayerCount; ++r) {
+            const mkw::RaceinfoPlayer info = raceinfo.Player(r);
+            if (!info.Valid() || info.Finished()) {
                 continue;
             }
             ctx->gpr[1] = timer - 0x80u;
             ctx->gpr[3] = timer;
             MKW_GUEST_FUNC(8051C374)(ctx); // Timer::__ct
-            Memory::Write16(timer + 4, static_cast<uint16_t>(ms / 60000u));
-            Memory::Write8(timer + 6, static_cast<uint8_t>((ms / 1000u) % 60u));
-            Memory::Write16(timer + 8, static_cast<uint16_t>(ms % 1000u + r)); // distinct times
-            ctx->gpr[3] = info;
+            const mkw::Timer time(timer);
+            time.Minutes().Set(static_cast<uint16_t>(ms / 60000u));
+            time.Seconds().Set(static_cast<uint8_t>((ms / 1000u) % 60u));
+            time.Milliseconds().Set(static_cast<uint16_t>(ms % 1000u + r)); // distinct times
+            ctx->gpr[3] = info.Address();
             ctx->gpr[4] = timer;
             MKW_GUEST_FUNC(80534CCC)(ctx); // finish this racer
             ++finished;

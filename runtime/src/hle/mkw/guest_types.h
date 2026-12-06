@@ -25,6 +25,8 @@
 #include "memory.h"
 
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 
 namespace mkw {
@@ -286,7 +288,16 @@ public:
     // (docs/8-player/09-audit.md A5). Any write for screen >= 4 overwrites the cup id.
     static constexpr uint32_t kHudPlayerIdsInGame = 4;
     static constexpr uint32_t kHudPlayerIdsWithOverlap = 8;
-    GuestRef<int8_t> HudPlayerId(uint32_t screen) const noexcept { return Field<int8_t>(0x1C + screen); }
+    // Screens 8+ would land on RaceNumber (+0x24), LapCount (+0x25) and ModeFlags (+0x28, the teams
+    // bit): a silent change to the race. Refused loudly instead (an unhandled throw ends the game with a
+    // crash report, as a guest access outside RAM does). More screens need the racers kept off the
+    // game's array (docs/8-player/44-technical-audit.md A3).
+    GuestRef<int8_t> HudPlayerId(uint32_t screen) const {
+        if (screen >= kHudPlayerIdsWithOverlap) {
+            throw std::out_of_range("Settings::HudPlayerId: screen " + std::to_string(screen) + " is past the 8 slots");
+        }
+        return Field<int8_t>(0x1C + screen);
+    }
 
     // u32 cup id (scenario +0xB68: eight_view_mode.cpp kCupId). Shares bytes with
     // HudPlayerId(4..7) while 8-view is active (09-audit A5).
@@ -438,6 +449,16 @@ public:
     GuestRef<int16_t> Lap() const noexcept { return Field<int16_t>(0x24); }
 };
 
+// A race time (Timer::__ct PAL 0x8051C374): +4 u16 minutes, +6 u8 seconds, +8 u16
+// milliseconds (eight_view/tv_tower.part.h finishes racers with one for MKW_TEST_END_RACE).
+class Timer : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GuestRef<uint16_t> Minutes() const noexcept { return Field<uint16_t>(4); }
+    GuestRef<uint8_t> Seconds() const noexcept { return Field<uint8_t>(6); }
+    GuestRef<uint16_t> Milliseconds() const noexcept { return Field<uint16_t>(8); }
+};
+
 class Raceinfo : public GuestObject {
 public:
     using GuestObject::GuestObject;
@@ -495,6 +516,10 @@ public:
     // bit-exact copies; word i is slot i / 3, axis i % 3.
     static constexpr uint32_t kPositionWords = kListenerSlots * 3;
     GuestRef<uint32_t> PositionWord(uint32_t i) const noexcept { return Field<uint32_t>(0x144 + i * 4); }
+    // u8 local players still racing (+41): SetKartSound (USA 0x8070BCB0) counts at most 4, and
+    // KartActor::UpdateLapSounds (USA 0x807048AC) takes one off per finishing local kart
+    // (eight_view/items.part.h KeepAudioPlayersRacing).
+    GuestRef<uint8_t> LocalsRacing() const noexcept { return Field<uint8_t>(41); }
 };
 
 // The sound budget's sizes: a byte table indexed by screen count, one row per actor kind
@@ -760,6 +785,92 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------
+// HUD layouts: nw4r::lyt panes and the game's UI controls (eight_view/hud.part.h, divider.part.h;
+// docs/8-player/06 "Race HUD"). Fields as the 8-view HUD code has used them since Nov 2026.
+// ---------------------------------------------------------------------------------------------
+namespace ui {
+
+// nw4r::lyt::Pane.
+class Pane : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kNameLength = 16;
+    static constexpr uint32_t kLinkOffset = 4; // a child's node in its parent's list is pane + 4
+    static constexpr uint8_t kFlagVisible = 0x01;
+    // Child list (ut::LinkList): u32 count at +0x10, the list's sentinel node at +0x14
+    // (divider.part.h kPaneChildCount / kPaneChildHead).
+    GuestRef<uint32_t> ChildCount() const noexcept { return Field<uint32_t>(0x10); }
+    uint32_t ChildListHead() const noexcept { return Address() + 0x14; }
+    // Translation (vec3 at +0x2C) and scale (vec2 at +0x44) (hud.part.h kPaneTrans / kPaneScale).
+    GuestRef<float> TransX() const noexcept { return Field<float>(0x2C); }
+    GuestRef<float> TransY() const noexcept { return Field<float>(0x30); }
+    GuestRef<float> ScaleX() const noexcept { return Field<float>(0x44); }
+    GuestRef<float> ScaleY() const noexcept { return Field<float>(0x48); }
+    // Size (vec2 at +0x4C): the tower trims its rows' bars and widens the caption's text box with it.
+    GuestRef<float> Width() const noexcept { return Field<float>(0x4C); }
+    GuestRef<float> Height() const noexcept { return Field<float>(0x50); }
+    // u8 alpha (+0xB8; the tower fades rows with it) and u8 flags (+0xBB, bit 0x01 visible).
+    GuestRef<uint8_t> Alpha() const noexcept { return Field<uint8_t>(0xB8); }
+    GuestRef<uint8_t> Flags() const noexcept { return Field<uint8_t>(0xBB); }
+    // char name[16] at +0xBC (divider.part.h kPaneName).
+    uint32_t NameAddress() const noexcept { return Address() + 0xBC; }
+};
+
+// UIControl's group of child controls (and a Page's group of controls): +0 UIControl** array, +0x10 u32
+// count (divider.part.h kGroupData / kGroupCount).
+class ControlGroup : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    GuestRef<uint32_t> Data() const noexcept { return Field<uint32_t>(0x0); }
+    GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(0x10); }
+};
+
+// UIControl / LayoutUIControl.
+class UIControl : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // The vtable pointer (+0); the TV tower calls CtrlRaceResult::Load through slot +60 and CtrlRaceLive's
+    // initLayout through slot +80 (tv_tower_rows.part.h).
+    GuestRef<uint32_t> Vtable() const noexcept { return Field<uint32_t>(0x0); }
+    // Position z: current (+0x0C), base (+0x24) and +0x54. The race HUD's controls sit at -150, inside
+    // the HUD camera's depth range (tv_tower_rows.part.h NewResultRow).
+    GuestRef<float> CurrentZ() const noexcept { return Field<float>(0x0C); }
+    GuestRef<float> BaseZ() const noexcept { return Field<float>(0x24); }
+    GuestRef<float> Z54() const noexcept { return Field<float>(0x54); }
+    // Sound ids its animations play (+144, +148; UIControl::SetSoundIds), -1 for none.
+    GuestRef<uint32_t> SoundId(uint32_t i) const noexcept { return Field<uint32_t>(144 + i * 4); }
+    // ControlGroup of child controls at +0x68 (hud.part.h kCtrlChildren; the minimap's racer icons).
+    ControlGroup Children() const noexcept { return ControlGroup(Address() + 0x68); }
+    // u8 hidden (+0x80): the HUD hides every control but one cell's for each per-cell draw.
+    GuestRef<uint8_t> Hidden() const noexcept { return Field<uint8_t>(0x80); }
+    // u32 draw pass, the Section layer it draws in (+0x84, hud.part.h kCtrlPass).
+    GuestRef<uint32_t> Pass() const noexcept { return Field<uint32_t>(0x84); }
+    // nw4r::lyt::Pane* root pane of a LayoutUIControl (+0xBC, hud.part.h kCtrlRootPane); read unchecked.
+    GuestRef<uint32_t> RootPanePointer() const noexcept { return Field<uint32_t>(0xBC); }
+    Pane Root() const { return Pane(RootPanePointer().Get()); }
+};
+
+// A results row, CtrlRaceResult (a LayoutUIControl, 408 bytes: GPVSLeaderboardUpdate::OnInit USA
+// 0x80859D50 allocates new(408); the TV tower builds its rows the same way, tv_tower_rows.part.h).
+class ResultRow : public UIControl {
+public:
+    constexpr explicit ResultRow(uint32_t address = 0) noexcept : UIControl(address) {}
+    static constexpr uint32_t kSize = 408;
+    // u8, 1-based: the row's layout variant (CtrlRaceResult::Load).
+    GuestRef<uint8_t> Number() const noexcept { return Field<uint8_t>(372); }
+    // u8 and u32 that OnInit sets to 0.
+    GuestRef<uint8_t> Flag380() const noexcept { return Field<uint8_t>(380); }
+    GuestRef<uint32_t> Word404() const noexcept { return Field<uint32_t>(404); }
+    // f32 points count-up (CtrlRaceResult::OnUpdate); 0 none.
+    GuestRef<float> Tally() const noexcept { return Field<float>(384); }
+};
+
+// CtrlRaceLive (the "LIVE" graphic): RaceHUD::InitCtrlRaceBase allocates new(408) for it.
+constexpr uint32_t kLiveControlSize = 408;
+
+} // namespace ui
+
+// ---------------------------------------------------------------------------------------------
 // Lakitu (docs/8-player/06 "Lakitu"; Lakitu::Manager::CreatePlayers PAL 0x8071E480)
 // ---------------------------------------------------------------------------------------------
 namespace lakitu {
@@ -959,6 +1070,55 @@ public:
     static constexpr uint32_t kSize = 0x248;
     GuestRef<uint32_t> ItemId() const noexcept { return Field<uint32_t>(0x88 + 4); }
     GuestRef<uint32_t> ItemCount() const noexcept { return Field<uint32_t>(0x88 + 8); }
+};
+
+// POW and Blooper managers (eight_view/items.part.h). Both are made by a CreateInstance that sizes
+// its per-screen arrays from the race's screen count; the 8-view code grows their allocations.
+//
+// Item::PowMgr, 40 bytes: +0 timer, +4 screen count, +8 user, +0x18 one PowScreen* per screen
+// (PowMgr::CreateInstance USA 0x807D9614).
+class PowScreen : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kNoRacer = 12; // Racer() once the block is hidden (UpdateModel, Init)
+    // ModelDirector* of the falling POW block.
+    uint32_t Model() const { return PointerAt(0); }
+    // u32 racer the block was shown for (PowMgr::AnimateModel), kNoRacer when hidden.
+    GuestRef<uint32_t> Racer() const noexcept { return Field<uint32_t>(8); }
+};
+class PowMgr : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 40;
+    static constexpr uint32_t kScreensOffset = 0x18;
+    GuestRef<uint32_t> ScreenCount() const noexcept { return Field<uint32_t>(4); }
+    GuestRef<uint32_t> ScreenPointer(uint32_t screen) const noexcept {
+        return Field<uint32_t>(kScreensOffset + screen * 4);
+    }
+};
+
+// Item::GessoMgr (Bloopers), 84 bytes: +0 screen count, +4 user, +8 active, +0x44 one GessoScreen*
+// per screen (GessoMgr::CreateInstance USA 0x807D5CC4).
+class GessoScreen : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    enum State : uint32_t { kStarting = 0, kFlying = 1, kIdle = 3 };
+    static constexpr uint16_t kNoRacer = 12;
+    GuestRef<uint32_t> StateWord() const noexcept { return Field<uint32_t>(0); }
+    // ModelDirector* of the squid.
+    uint32_t Model() const { return PointerAt(4); }
+    // u16 racer it flies for, kNoRacer when none.
+    GuestRef<uint16_t> Racer() const noexcept { return Field<uint16_t>(0xE); }
+};
+class GessoMgr : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    static constexpr uint32_t kSize = 84;
+    static constexpr uint32_t kScreensOffset = 0x44;
+    GuestRef<uint32_t> ScreenCount() const noexcept { return Field<uint32_t>(0); }
+    GuestRef<uint32_t> ScreenPointer(uint32_t screen) const noexcept {
+        return Field<uint32_t>(kScreensOffset + screen * 4);
+    }
 };
 
 class Manager : public GuestObject {

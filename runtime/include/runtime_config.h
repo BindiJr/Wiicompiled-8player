@@ -64,7 +64,7 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
     std::optional<bool> eightPlayerSoloTesting;      // solo_testing: CPUs play players 2-8 (one person tests)
-    std::optional<uint32_t> eightPlayerSoloPlayer;   // solo_player: with solo testing, race as player 1 or 5-8
+    std::optional<uint32_t> eightPlayerSoloPlayer;   // solo_player: with solo testing, race as player 1-8
     std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
@@ -85,6 +85,9 @@ struct RuntimeUserConfig {
     // SDL's DirectInput joystick backend (pads that speak nothing else). Off by default: while
     // on, every controller plug or unplug re-enumerates DirectInput devices on the game thread.
     std::optional<bool> directInput;
+    // Right bumper: false (default) = the GameCube Z (look behind), where the GameCube has it; true =
+    // a second trick button (D-pad up), with Z on View / Minus (the layout friends liked, Dec 2026).
+    std::optional<bool> rightBumperTrick;
     // Look for remotes in pairing mode (1+2 / SYNC) while none is connected.
     std::optional<bool> wiiAutoPair;
     // The console's Wii Remote settings (SYSCONF BT.BAR, BT.SENS, BT.SPKV, BT.MOT).
@@ -349,7 +352,9 @@ inline void EnsureConfigFile() {
               "[network]\n"
               "enabled = true\n\n"
               "[controller]\n"
-              "steam_input_override = true\n"
+              "# true: while the game has focus, Steam uses app 480's controller layout.\n"
+              "# Off by default: Steam then holds Switch pads and sets their player lights.\n"
+              "steam_input_override = false\n"
               "# steam_input_app_id = 480\n\n"
               "[discord]\n"
               "# Rich Presence talks only to a locally-running Discord client.\n"
@@ -532,7 +537,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
     config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
     config.eightPlayerSoloTesting = FindConfigValue<bool>(document, "eight_player", "solo_testing");
-    if (auto value = FindConfigUint(document, "eight_player", "solo_player"); value && (*value == 1u || (*value >= 5u && *value <= 8u))) {
+    if (auto value = FindConfigUint(document, "eight_player", "solo_player"); value && *value >= 1u && *value <= 8u) {
         config.eightPlayerSoloPlayer = *value;
     }
     config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
@@ -561,6 +566,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
     config.wiiRemotes = FindConfigValue<bool>(document, "controller", "wii_remotes");
     config.directInput = FindConfigValue<bool>(document, "controller", "directinput");
+    config.rightBumperTrick = FindConfigValue<bool>(document, "controller", "right_bumper_trick");
     config.wiiAutoPair = FindConfigValue<bool>(document, "controller", "wii_auto_pair");
     if (const auto bar = FindConfigValue<std::string>(document, "controller", "wii_sensor_bar")) {
         if (*bar == "above" || *bar == "below") config.wiiSensorBarAbove = *bar == "above";
@@ -1105,7 +1111,21 @@ inline bool SetDirectInputEnabled(bool value) {
     return true;
 }
 
-inline bool SteamInputOverrideEnabled(bool fallback = true) {
+// [controller] right_bumper_trick (docs/8-player/41-controller-layout.md): every non-GameCube pad's
+// right bumper is a trick button and Z moves to View / Minus. Off = the base game's layout (RB = Z).
+inline bool RightBumperTrick(bool fallback = false) {
+    return Get().rightBumperTrick.value_or(fallback);
+}
+
+inline bool SetRightBumperTrick(bool value) {
+    if (!WriteSetting("controller", "right_bumper_trick", value ? "true" : "false")) return false;
+    Mutable().rightBumperTrick = value;
+    return true;
+}
+
+// Off by default (8-player build, user's decision Dec 6, 2026): with it on, Steam holds Switch pads while
+// the game has focus and overwrites their player lights (docs/8-player/39-controller-rules.md).
+inline bool SteamInputOverrideEnabled(bool fallback = false) {
     return Get().steamInputOverride.value_or(fallback);
 }
 

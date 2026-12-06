@@ -1,0 +1,155 @@
+# 43 — "Simple" controls: research (Dec 6, 2026)
+
+Research for the **Simple** scheme decided in [42-controller-layout-proposals.md](42-controller-layout-proposals.md)
+§0. Goal (user): a player who knows **Mario Kart 8 Deluxe** picks Simple and it behaves the way their hands
+expect, so they don't feel like the losers at the couch. Design only; nothing is built.
+
+## 1. MK8 Deluxe habits and how Simple meets each one
+
+| MK8DX habit (Pro Controller) | What MKW does by itself | Simple does |
+|---|---|---|
+| A gas, B brake/reverse | A gas; B is brake **and** drift (same flag): B while on the gas hops | B clears gas while held, so it always brakes (expression) |
+| R **or** ZR: hop, hold + steer = drift, release = mini-turbo | Same (GC R), manual drift. Charge +2/frame, +3/frame while steering into the drift | RT **and** RB send GC R. Same feel; no change |
+| Trick = press the drift button **at the ramp lip** (any direction on the stick, cosmetic) | Trick is a separate input (D-pad); a hop button press at the lip just hops | On a trick ramp, an RT/RB press is sent as the trick, not a hop (§3) |
+| Hold drift through a jump, land into a drift | Drift press in the air is buffered and starts on landing (`SlipdriftBuffered`) | Same, plus: a press used as a trick still drifts on landing if held (§3) |
+| L **or** ZL: item, hold to drag, stick down throws back | Same (GC L, stick aims) | LT **and** LB send GC L |
+| X: look behind | X or Z | X |
+| Rocket start: hold A from "2" | Similar timing; too early = burnout | Nothing to do |
+| No wheelies | Bikes wheelie on D-pad up for +15 % soft speed limit | Auto-wheelie (§4); D-pad up still works |
+| Optional auto-accelerate | None | Optional auto-gas (§5) |
+| Jump boost off **any** edge or bump | Only trickable surfaces and jump pads | Not faked: off a plain edge RT hops, as in MK8 when there's no trick |
+
+What a Simple player still won't get: tricks off plain bumps (the game has no trick there), MK8's third
+mini-turbo tier, smart steering. Advanced MKW play (low tricks, firehops, manual wheelie timing) belongs to
+Manual.
+
+## 2. Game facts this relies on
+
+From the repo's own trick logger (removed, last in commit `7827c6e`, `eight_view_mode.cpp` "MKW_EXP_TRICK_LOG")
+and from Kinoko, an open reimplementation of MKW kart physics ([vabold/Kinoko](https://github.com/vabold/Kinoko):
+`KartState`, `KartJump`, `KartMove`, `RaceInputState`). Kinoko's status flags are bit indices into five words at
+KartStatus `+0x4..+0x17`. **Checked in game on Dec 6, 2026** (§7): the column "In game" says what the runs showed.
+
+### KartStatus (`KartPointers +4`)
+
+| Offset / bit | Name (Kinoko) | In game (§7) | Use in Simple |
+|---|---|---|---|
+| `+0x4` `0x1` | Accelerate | yes | gas held |
+| `+0x4` `0x2` | Brake | seen, not checked further | — |
+| `+0x4` `0x4` | DriftInput | yes: on with the press, also in the air (buffered) | — |
+| `+0x4` `0x8` | DriftManual (drifting) | yes: follows Hop 374 of 388 times | no auto-wheelie while drifting |
+| `+0x4` `0x40000` | TouchingGround | **yes: set exactly when airtime = 0** (15,000 samples) | ramp/ground tests |
+| `+0x4` `0x80000` | Hop | yes, only on the ground | no auto-wheelie in a hop |
+| `+0x4` `0x200` / `0x800000` | GroundStart / AirStart (this frame) | **yes**: GroundStart at every landing, AirStart at airtime 1 | landing → release a held drift; takeoff → re-send a pending trick |
+| `+0x4` `0x100000` | Boost | seen | — |
+| `+0x4` `0x20000000` | **Wheelie** | **yes**: on the same step as a D-pad up press on a bike, with `+0xC 0x10` (WheelieRot); CPUs never wheelie | auto-wheelie state |
+| `+0x8` `0x100000` | (not Wheelie) | turns on in kart races too: **notes 08/09's wheelie guess was wrong** | — |
+| `+0x4` `0x40000000` | JumpPad | never seen on Moo Moo Meadows (no jump pads there) | trick allowed |
+| `+0x8` `0x1` | InAction (hit, spinning) | yes | do nothing |
+| `+0x8` `0x20` / `0x40` | TrickStart / InATrick | TrickStart never visible (set and cleared within one step); **InATrick on at airtime 3**, every time | trick happened: stop re-sending |
+| `+0x8` `0x400` | OverZipper | not seen | do nothing |
+| `+0x8` `0x40000000` | **Trickable** | **yes**: set on the ground before trick jumps; all 48 tricks came off a Trickable takeoff | RT = trick |
+| `+0x14` `0x1` / `0x2` | CPU / local (already typed) | — | only act for local players |
+| `+0x14` `0x20` | AutoDrift | not logged | must be clear: Simple runs on Manual |
+| `+0x1C` u32 | airtime (frames; 0 on the ground) | **yes** | air tests |
+| `+0x74` s32 | ramp type (Kinoko boostRampType): `-1`, `1` on Moo Moo's trick ramps | seen | trick allowed when `>= 0` |
+| holder `+58` u8 | trick press 1 up / 2 down / 3 left / 4 right | **yes**: scripted UP = 1, DOWN = 2; CPUs press at airtime 1 | — |
+
+### Trick (`Kart::Trick`, first word = KartPointers*)
+
+- `+20` current trick (non-zero while tricking), `+24` buffered direction, `+26` s16 leniency timer.
+- Input: the GC controller turns a **newly pressed** D-pad direction into trick 1 up / 2 down / 3 left / 4 right
+  for one update (holder `+58`). The game buffers it: timer = 14, counting down only on frames a trick isn't
+  allowed. Allowed at airtime 3-10 when the takeoff was Trickable or a jump pad, and speed ratio > 0.5.
+  So **a press up to ~13 frames before takeoff already counts** (that's MKW's own lip window).
+- Bikes: up/down tricks are the same basic stunt; left/right are side stunts. Karts: up/down flips,
+  left/right spins. All cosmetic; boost on landing depends only on the ramp.
+- `Kart::Trick::TryStart` USA `0x8056F518` (hooked at `0x80575D7C` in this build), `Kart::Trick::Start`
+  USA `0x8056F684`, `TrickBike::Start` USA `0x8056FEF4`; `UpdateNext` can't be hooked (indirect dispatch).
+
+### Hop and wheelie (Kinoko)
+
+- Hop: rising edge of the drift flag (GC B or R) while accelerating, on the ground, speed ≥ 0.55 × base.
+  A hop **cancels a wheelie**. Drift direction comes from stick X during the hop.
+- Wheelie (bikes only): trick **Up on the ground**; needs speed ratio ≥ 0.3, not drifting/hopping, cooldown 0.
+  Ends on trick Down (then 20-frame cooldown), a hop, a trick start, or after up to 180 frames.
+  Effect: soft speed limit +15 %.
+- Stick: 15 steps (raw 0-14, centre 7).
+
+### Drift page
+
+`SectionParams +356 + p*4` (typed: `mkw::SectionParams::Drift`): 2 = first button (Automatic), 1 = Manual.
+Players 5-8's copy lives in `menu_drift_select.part.h`. The single-player drift page needs the same treatment.
+
+## 3. Simple: the hop button near ramps (per racer, per input update)
+
+Input side: ports 1-4 in `pad.cpp` after the bindings, pads 5-8 in `BuildStatus`. Game state is from the last
+physics frame (one frame behind input), which the game's 14-frame buffer absorbs.
+
+1. **Not a local Simple racer, InAction, OverZipper, or race not running** → pass input through.
+2. **New RT/RB press while Trickable on the ground, or in the air at airtime ≤ 10 after a Trickable/jump-pad
+   takeoff:** don't send GC R for this press. Send a one-update D-pad press in the left stick's direction
+   (dominant axis past 50 %; centred = up for karts, **down for bikes**, so it can't start a wheelie on the ramp).
+   Mark "trick pending".
+3. **Trick pending at AirStart** (long ramp, press older than the buffer) and no TrickStart/InATrick yet →
+   send the D-pad press again (it needs a release update in between: the game reads new presses).
+4. **TrickStart or InATrick seen, or landed** → clear pending.
+5. **Landing (GroundStart) with RT/RB still held from that press** → start sending GC R from this update: a
+   fresh rising edge, so the game hops into a drift, like MK8's land-into-drift.
+6. Everywhere else RT/RB = GC R unchanged (hop/drift; drift in the air buffers to landing by itself).
+
+## 4. Auto-wheelie (bikes)
+
+Send a one-update D-pad up when all hold for ~0.5 s (to tune): bike (kart id ≥ 18 [verify]), TouchingGround,
+Accelerate, not Wheelie/Hop/DriftManual/InAction, not Trickable floor, |stick X| < 0.35. The game itself
+refuses it if too slow or in cooldown. Leave ending to the game (hop, trick, 180 frames); additionally send
+D-pad down when |stick X| > 0.85 for ~15 frames, as the game's automatic-drift mode does for its own wheelies.
+D-pad up stays a manual wheelie.
+
+## 5. Brake and auto-gas
+
+- B held → GC A cleared, GC B set: a real brake, never a hop.
+- Auto-gas (per player, optional): GC A on from the first A press of a race (a press at "2" still gives the
+  rocket start); A again toggles; B pauses it; reset at race start and never active outside a race (a held A
+  would confirm menus).
+
+## 6. Typed structures to add (do it with the implementation)
+
+Per the user: whatever Simple reads goes into [guest_types.h](../../runtime/src/hle/mkw/guest_types.h) as typed
+fields, not raw offsets ([27-typed-structs.md](27-typed-structs.md)), each with its source:
+
+- `KartStatus`: `Flags0()` `+0x4`, `Flags1()` `+0x8`, the existing `Flags()` `+0x14`, `Airtime()` `+0x1C`,
+  `JumpPadType()` `+0x74`, and named bit constants from the table in §2 (comment: Kinoko name, [verify]).
+- `KartPointers`: `+64` sub-object → `+100` collision data (floor flags `+24/+28`, trickable `0x200`), from the logger.
+- New `KartTrick` view: `Pointers()` `+0`, `Current()` `+20`, `NextDirection()` `+24`, `LeniencyTimer()` `+26`.
+- `RealControllerHolder`: `TrickPress()` `+58` (u8 1-4).
+- Then delete the raw copies wherever these offsets appear today.
+
+## 7. Checked in game (Dec 6, 2026)
+
+Probe: `runtime/src/hle/kart_flags_probe.cpp` (`MKW_EXP_KART_FLAGS=1`, read only, called once per race step from
+`RaceScene::OnCalc` in `split_screen_experiment.cpp`, no hook of its own). It logs each change of KartStatus
+`+0x4..+0x10` for racers 1-12, a line per jump and each trick press. Test folder `Programs\WiiCompiled\KartFlagsTest`
+(MergePlay copy), Moo Moo Meadows (`--race=0x01`), headless:
+
+| Run | Racers | Result |
+|---|---|---|
+| karts, all CPU (`--race-players=1 --race-cpu`) | 12, karts 00-02 | 418 jumps, 25 tricks (all Trickable), 199 hops |
+| bikes, all CPU (+ `MKW_EXP_BOOT_BIKES=1`) | 12, bikes 12-14 | 486 jumps, 23 tricks, 189 hops, **no wheelies** (CPUs don't) |
+| bike, racer 1 scripted (`--race-human`, `MKW_TEST_PADS` A held, UP every 5 s, DOWN every 15 s) | 1 + 11 CPUs | UP on the ground → Wheelie on the same step, twice (once during the countdown, which failed after 14 steps as Kinoko's 15-frame failed wheelie). Later presses didn't wheelie: the unsteered bike was against a wall |
+
+Not checked yet (do it while building Simple, with a steered scripted drive or a real pad):
+- A press **before** takeoff on a trick ramp (5 / 10 / 13 / 16 steps early): which still trick.
+- A bike pressing down on a ramp: trick, no wheelie.
+- JumpPad / ramp type on a course with jump pads (Mushroom Gorge, `--race=0x02`).
+- Bike kart ids: `0x12-0x14` are the standard bikes (boot_race.cpp); the full range still needs a check.
+
+Note: `--race-players=N` alone makes racer 1 CPU driven; `--race-human` gives it the (test) controller.
+## Sources
+
+- [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,
+  `source/game/system/RaceInputState.hh`)
+- MK8DX controls: [Nintendo Life](https://www.nintendolife.com/guides/mario-kart-8-deluxe-controls-all-control-options-and-assists-explained),
+  [MarioWiki: Jump Boost](https://www.mariowiki.com/Jump_Boost), [MarioWiki: Smart Steering](https://www.mariowiki.com/Smart_Steering),
+  [Nintendo tips](https://play.nintendo.com/news-tips/tips-tricks/mario-kart-8-deluxe-tips-tricks)
+- Repo: `git show 7827c6e:runtime/src/hle/eight_view_mode.cpp` (trick logger), [08-eight-controllers.md](08-eight-controllers.md)

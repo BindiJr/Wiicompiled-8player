@@ -31,6 +31,9 @@ void ResetPerRaceState() {
     g_spectatorFinishShown = {};
     g_countdownSteps = 0;
     g_booModels.clear();
+    CoinMatrixReset();
+    ResetCoinPiles();
+    ResetExtraCoinStacks();
     // (Not g_archiveKind: it describes what ArchiveMgr loaded, which a menu race keeps across its
     // scene restart; wiping it here made the restarted race build T-posed drivers.)
 }

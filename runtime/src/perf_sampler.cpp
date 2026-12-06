@@ -16,6 +16,7 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -65,10 +66,12 @@ const std::string& HistTag() {
     return tag;
 }
 
-std::mutex g_mutex;
+// The sampler thread is detached and still runs while static destructors run at std::exit, so the
+// state it touches is never destroyed (allocated once and kept).
+std::mutex& g_mutex = *new std::mutex;
 Target g_targets[kMaxThreads];
 std::atomic<int> g_targetCount{0};
-ThreadStats g_stats[kMaxThreads];
+std::array<ThreadStats, kMaxThreads>& g_stats = *new std::array<ThreadStats, kMaxThreads>{};
 
 int SampleHz() {
     static const int hz = [] {
@@ -113,7 +116,7 @@ Where ModuleOf(uint64_t address) {
 }
 
 // Name cache: function begin -> registry name ("" when unnamed).
-std::unordered_map<uint64_t, std::string> g_names;
+std::unordered_map<uint64_t, std::string>& g_names = *new std::unordered_map<uint64_t, std::string>;
 
 const std::string& NameOf(uint64_t begin) {
     auto it = g_names.find(begin);
@@ -258,8 +261,8 @@ int CaptureStack(HANDLE thread, uint64_t* frames, uint64_t* leafRip) {
 // MKW_PERF_SAMPLE_FOCUS=name[,name...]: functions whose registry name contains one of these (e.g.
 // "func_80064A90" for nw4r::g3d::detail::LoadMaterial, or a hook's name) get a breakdown of their
 // inclusive time by direct callee: how much is their own code and how much each function they call.
-std::vector<std::string> g_focusNames;
-std::unordered_map<uint64_t, int> g_focusOf; // function begin -> focus index, or -1
+std::vector<std::string>& g_focusNames = *new std::vector<std::string>;
+std::unordered_map<uint64_t, int>& g_focusOf = *new std::unordered_map<uint64_t, int>; // function begin -> focus index, or -1
 
 void LoadFocusNames() {
     static bool loaded = false;

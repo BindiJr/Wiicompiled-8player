@@ -240,6 +240,110 @@ uint32_t JoinedPorts(uint32_t& slotsFilled) {
     return ports;
 }
 
+// The controller rules (docs/8-player/39-controller-rules.md): a controller's port is its player
+// number (ports 1-4, slots 5-8), its lights show it, and the game's players 1-4 are the controllers on
+// ports 1-4 (SectionPad slot N-1 takes channel N-1). So a press that makes a controller player N first
+// puts it on port N, in the pad read, before the game sees the press: ports p and N trade controllers
+// (PAD_HLE_TradePorts) and this read's statuses with them, so the game takes the press on port N.
+//   title screen: the first A / Start becomes player 1 (user, Dec 6, 2026: the controller showing light 2
+//     pressed A and played as player 1 while the one showing light 1 played as player 2);
+//   join screen: the next A becomes the next player 1-4 (players 5-8: PressOrderJoin);
+//   a joined player whose controller is gone: a controller that isn't a player pressing A takes over.
+// (A controller on none of the 8 ports: EightViewMenuTitlePress and PressOrderJoin move it.)
+std::array<bool, PAD_MAX_CONTROLLERS> g_routeA{};
+bool g_titleUp = false;      // the title page is on top (EightViewMenuTitlePress)
+uint32_t g_titleIgnore = 0;  // pad reads to leave alone as the title comes up (A already down then)
+bool g_titleTaken = false;   // player 1 has pressed on this title screen: no more trades till it's left
+
+// Whether the controller on port p (0-7) is a joined player (joined: ports 1-4 in SectionPad).
+bool PortIsPlayer(uint32_t p, uint32_t joined) {
+    return p < 4 ? (joined & (1u << p)) != 0 : g_extrasRegistered[p - 4] || g_connect.claimed[p - 4];
+}
+
+void TradeInRead(PADStatus* statuses, std::array<bool, PAD_MAX_CONTROLLERS>& a, uint32_t p, uint32_t to) {
+    PAD_HLE_TradePorts(p, to);
+    std::swap(statuses[p], statuses[to]);
+    std::swap(a[p], a[to]);
+}
+} // namespace
+
+void EightViewRouteRead(PADStatus* statuses) {
+    uint32_t filled = 0;
+    const uint32_t joined = JoinedPorts(filled);
+    // Nobody is player 1 yet (no joined player, not the connect page): the start-up screens before the
+    // title page (the strap screen, held while shaders warm up, and the opening) take a press from ports
+    // 1-4 only, and the first one there becomes player 1 (user, Dec 6, 2026: the 8BitDo and Xbox pads,
+    // on ports 5-8, couldn't start the game). So there too the first press goes to port 1.
+    const bool startUp = g_titleUp || (filled == 0 && g_connect.routeReads == 0);
+    std::array<bool, PAD_MAX_CONTROLLERS> a{};
+    std::array<bool, PAD_MAX_CONTROLLERS> pressed{};
+    for (uint32_t p = 0; p < PAD_MAX_CONTROLLERS; ++p) {
+        const uint16_t keys = startUp ? (PAD_BUTTON_A | PAD_BUTTON_START) : PAD_BUTTON_A;
+        a[p] = statuses[p].err == PAD_ERR_NONE && (statuses[p].button & keys) != 0;
+        pressed[p] = a[p] && !g_routeA[p];
+    }
+    if (PAD_HLE_SoloTesting()) {
+        g_routeA = a;
+        return;
+    }
+    // Title screen (and the start-up screens before it): the first press becomes player 1.
+    if (startUp) {
+        if (g_titleIgnore > 0) {
+            --g_titleIgnore;
+        } else if (pressed[0]) {
+            g_titleTaken = true;
+        } else if (!g_titleTaken) {
+            for (uint32_t p = 1; p < PAD_MAX_CONTROLLERS; ++p) {
+                if (pressed[p] && !a[0]) {
+                    TradeInRead(statuses, a, p, 0);
+                    g_titleTaken = true;
+                    RT_LOGF("eight-view", "menu: port %u's controller pressed on the title screen; it is player 1%c", p + 1, 10);
+                    break;
+                }
+            }
+        }
+        g_routeA = a;
+        return;
+    }
+    // A joined player whose controller is gone: a controller that isn't a player takes over with A.
+    if (filled > 0) {
+        for (uint32_t j = 0; j < PAD_MAX_CONTROLLERS; ++j) {
+            if (!PortIsPlayer(j, joined) || statuses[j].err != PAD_ERR_NO_CONTROLLER) {
+                continue;
+            }
+            for (uint32_t p = 0; p < PAD_MAX_CONTROLLERS; ++p) {
+                if (p != j && pressed[p] && !PortIsPlayer(p, joined)) {
+                    TradeInRead(statuses, a, p, j);
+                    pressed[p] = false;
+                    RT_LOGF("eight-view", "pads: port %u's controller pressed A; it takes over player %u%c", p + 1, j + 1, 10);
+                    break;
+                }
+            }
+        }
+    }
+    // Join screen: the next press becomes the next player 1-4.
+    const bool joining = g_connect.routeReads > 0 && g_connect.portPlayers > 0;
+    if (g_connect.routeReads > 0) {
+        --g_connect.routeReads;
+    }
+    const uint32_t target = filled;
+    if (joining && filled < g_connect.portPlayers && target < 4 && (joined & (1u << target)) == 0 &&
+        g_connect.portHeld[target] == 0 && !a[target]) {
+        for (uint32_t p = 0; p < PAD_MAX_CONTROLLERS; ++p) {
+            if (p == target || !pressed[p] || PortIsPlayer(p, joined)) {
+                continue;
+            }
+            TradeInRead(statuses, a, p, target);
+            g_connect.portHeld[target] = 30;
+            RT_LOGF("eight-view", "menu: port %u's controller pressed A; it joins on port %u as player %u%c", p + 1,
+                    target + 1, filled + 1, 10);
+            break;
+        }
+    }
+    g_routeA = a;
+}
+
+namespace {
 void PressOrderJoin() {
     uint32_t filled = 0;
     const uint32_t joinedPorts = JoinedPorts(filled);
@@ -299,18 +403,12 @@ void PressOrderJoin() {
             if (port >= 0) {
                 continue; // on a port: the game takes it as the next player itself
             }
-            // Off the ports: onto one whose controller hasn't joined (an empty one first), and not one
-            // another controller was just moved to and is still being taken by the game (portHeld).
+            // Off ports 1-4 (on a slot 5-8 EightViewRouteRead hasn't moved yet, or on none): onto the
+            // joining player's own port N, a swap (never one another controller was just moved to and is
+            // still being taken by the game: portHeld).
             int32_t free = -1;
-            for (uint32_t p = 0; p < 4 && free < 0; ++p) {
-                if ((joinedPorts & (1u << p)) == 0 && g_connect.portHeld[p] == 0 && PortPadIndex(p) < 0) {
-                    free = static_cast<int32_t>(p);
-                }
-            }
-            for (uint32_t p = 0; p < 4 && free < 0; ++p) {
-                if ((joinedPorts & (1u << p)) == 0 && g_connect.portHeld[p] == 0) {
-                    free = static_cast<int32_t>(p);
-                }
+            if (filled < 4 && (joinedPorts & (1u << filled)) == 0 && g_connect.portHeld[filled] == 0) {
+                free = static_cast<int32_t>(filled);
             }
             if (free >= 0) {
                 g_connect.portHeld[static_cast<uint32_t>(free)] = 30; // half a second
@@ -328,10 +426,7 @@ void PressOrderJoin() {
             if (g_connect.joined[i] || g_connect.claimed[i]) {
                 continue;
             }
-            if (port >= 0) {
-                PADClearPort(static_cast<uint32_t>(port)); // not one of players 1-4 (it hasn't joined)
-            }
-            PAD_HLE_SetExtraPadChoice(i, static_cast<int32_t>(c));
+            PAD_HLE_SetExtraPadChoice(i, static_cast<int32_t>(c)); // a swap onto slot 5+i
             g_connect.claimed[i] = true;
             RT_LOGF("eight-view", "menu: controller %u pressed A; it is player %u%c", c + 1, 5 + i, 10);
             break;
@@ -346,17 +441,92 @@ void PressOrderJoin() {
 // (id 0x57, Pages::Title) is on top is moved onto a port, an empty one first, else port 1, and its
 // press is replayed there (PAD_HLE_MaskAButton), so the game takes it as the controller that
 // started. Called after each SectionPad::Update (boot_race.cpp, through eight_view_picks.cpp).
-void EightViewMenuTitlePress() {
-    constexpr uint32_t kPageIdTitle = 0x57;
-    static bool s_onTitle = false;
-    static uint32_t s_wait = 0; // updates left for the game to take a moved controller's press
-    if (PAD_HLE_TestPadsActive()) {
+namespace {
+// Logs the game's players 1-4 and their ports when they change: the rules want player N on port N
+// (checked by Launcher/Test-ControllerRules.ps1; "OFF RULE" marks a player on another port).
+void LogPlayerPorts() {
+    static std::array<uint32_t, 4> s_ids{};
+    const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
+    if (!mgr.Valid()) {
         return;
     }
+    std::array<uint32_t, 4> ids{};
+    for (uint32_t slot = 0; slot < 4; ++slot) {
+        ids[slot] = mgr.PadSlotId(slot).Get();
+    }
+    if (ids == s_ids) {
+        return;
+    }
+    s_ids = ids;
+    for (uint32_t slot = 0; slot < 4; ++slot) {
+        if (ids[slot] == 0) {
+            continue;
+        }
+        const uint32_t port = (ids[slot] >> 8) & 0xFu; // channel + 1
+        RT_LOGF("pads", "player %u is on port %u%s%c", slot + 1, port, port == slot + 1 ? "" : " (OFF RULE)", 10);
+    }
+}
+} // namespace
+
+namespace {
+// A joined player whose controller is gone, and a controller with no number at all (all 8 were taken
+// when it came on; user, Dec 6, 2026: a 9th pad, an Xbox pad turned on while player 6's was still
+// being reported gone, could not take player 6's place): its A press puts it on that player's port,
+// as a numbered spare's does in EightViewRouteRead. Players 1-4 get the press replayed on the port
+// (PAD_HLE_MaskAButton) so the game's reconnect window takes it.
+void SpareWithoutNumberTakesOver() {
+    if (PAD_HLE_TestPadsActive() || PAD_HLE_SoloTesting()) {
+        return;
+    }
+    uint32_t filled = 0;
+    const uint32_t joined = JoinedPorts(filled);
+    if (filled == 0) {
+        return;
+    }
+    for (uint32_t j = 0; j < PAD_MAX_CONTROLLERS; ++j) {
+        if (!PortIsPlayer(j, joined) || PortPadIndex(j) >= 0) {
+            continue;
+        }
+        for (uint32_t c = 0; c < PADCount(); ++c) {
+            if (!EightViewPads::PressedA(c)) {
+                continue;
+            }
+            bool onPort = false;
+            for (uint32_t p = 0; p < PAD_MAX_CONTROLLERS; ++p) {
+                onPort |= PortPadIndex(p) == static_cast<int32_t>(c);
+            }
+            if (onPort) {
+                continue; // (numbered spares: EightViewRouteRead)
+            }
+            PADSetPortForIndex(c, j);
+            if (j < 4) {
+                PAD_HLE_MaskAButton(j, 5);
+            }
+            RT_LOGF("eight-view", "pads: controller %u (no number) pressed A; it takes over player %u%c", c + 1, j + 1, 10);
+            return;
+        }
+    }
+}
+} // namespace
+
+void EightViewMenuTitlePress() {
+    constexpr uint32_t kPageIdTitle = 0x57;
+    LogPlayerPorts();
+    SpareWithoutNumberTakesOver();
+    static bool s_onTitle = false;
+    static uint32_t s_wait = 0; // updates left for the game to take a moved controller's press
     const uint32_t top = mkw::SectionMgr::Get().Section().TopPage();
     const bool onTitle = IsGuestPointer(top) && Memory::Read32(top + 4) == kPageIdTitle;
     const bool entered = onTitle && !s_onTitle;
     s_onTitle = onTitle;
+    g_titleUp = onTitle; // EightViewRouteRead: a press on the title screen goes to port 1
+    if (entered) {
+        g_titleIgnore = 2;
+        g_titleTaken = false;
+    }
+    if (PAD_HLE_TestPadsActive()) {
+        return;
+    }
     if (!onTitle) {
         s_wait = 0;
         return;
@@ -367,25 +537,23 @@ void EightViewMenuTitlePress() {
     for (uint32_t c = 0; c < PADCount(); ++c) {
         // (A already down as the title came up: not a press)
         const bool pressed = EightViewPads::PressedA(c) && !entered;
-        if (!pressed || s_wait > 0) {
+        if (!pressed || s_wait > 0 || g_titleTaken) {
             continue;
         }
         bool onPort = false;
         for (uint32_t p = 0; p < 4; ++p) {
             onPort |= PortPadIndex(p) == static_cast<int32_t>(c);
         }
+        for (uint32_t p = 4; p < PAD_MAX_CONTROLLERS; ++p) {
+            onPort |= PortPadIndex(p) == static_cast<int32_t>(c);
+        }
         if (onPort) {
-            continue; // the game sees it itself
+            continue; // EightViewRouteRead moved it to port 1 already
         }
-        uint32_t port = 0;
-        for (uint32_t p = 0; p < 4; ++p) {
-            if (PortPadIndex(p) < 0) {
-                port = p;
-                break;
-            }
-        }
+        const uint32_t port = 0; // player 1 (a swap: port 1's controller goes to the lowest free port)
         PADSetPortForIndex(c, port);
         PAD_HLE_MaskAButton(port, 5);
+        g_titleTaken = true;
         s_wait = 30;
         RT_LOGF("eight-view", "menu: controller %u pressed A on the title screen; on port %u to start%c", c + 1, port + 1, 10);
     }
@@ -428,6 +596,7 @@ extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
     if (page != g_connect.page || g_connect.portPlayers == 0) {
         return;
     }
+    g_connect.routeReads = 2; // EightViewRouteRead joins in the next pad reads
     PressOrderJoin();
     if (g_connect.extras == 0) {
         return; // a 2-4 player game: nothing more
@@ -555,6 +724,9 @@ extern "C" void SectionPad_ResetAllPads_8061bcc8(CpuContext* ctx) {
     g_extrasRegistered = {};
     g_connect.joined = {};
     g_connect.claimed = {};
+    if (!PAD_HLE_TestPadsActive()) {
+        PADForgetLeftControllers(); // a gone controller's number isn't kept for it any more (controller rules)
+    }
     MKW_GUEST_NEXT(8061BCC8)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8061BCC8, SectionPad_ResetAllPads_8061bcc8, "SectionPad_ResetAllPads_8061bcc8");

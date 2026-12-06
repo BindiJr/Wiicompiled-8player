@@ -185,6 +185,27 @@ void TableCheckValue(const char* what, uint32_t before, uint32_t table) {
         }
     }
 }
+// The table the results screens read: the live race's, or after the race scene's exit (the end-of-VS
+// standings, the award scene) the last race's. Replaces the old swap of g_state (ResultsStateScope).
+const RaceTable& RaceTableForResults() { return g_raceTable.active ? g_raceTable : g_lastRaceTable; }
+
+// A screen past the native ones with a player on it (pads 5-8, or a CPU spectated as "player N"), not a
+// TV screen; -1 for every other racer.
+int32_t ExtraPlayerScreen(const RaceTable& t, uint32_t racer) {
+    const EightViewScreenInfo* e = t.OfRacer(racer);
+    return e != nullptr && e->spectatorIndex >= 0 &&
+                   (e->kind == EightViewScreenKind::kPadPlayer || e->kind == EightViewScreenKind::kSpectatedCpu)
+               ? e->screen
+               : -1;
+}
+// The racer on a TV screen (a CPU under the automatic camera).
+bool TvRacer(const RaceTable& t, uint32_t racer) {
+    const EightViewScreenInfo* e = t.OfRacer(racer);
+    return e != nullptr && e->kind == EightViewScreenKind::kTv;
+}
+// Players 5-8 have HUDs (the old HudForSpectators): more than 4 screens, some past the native ones.
+bool SpectatorHud(const RaceTable& t) { return t.active && t.screens > 4 && t.screens > t.nativeScreens; }
+
 // The racer on a screen, from the table: what hudPlayerIds[screen] holds once the spectated racers
 // have their screens, -1 for a screen 4-7 entry before that (it still holds the cup id then) and
 // for screens past this race's count (6-screen races: entries 6-7 are cup id bytes). Without a

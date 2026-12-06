@@ -21,6 +21,24 @@ constexpr uint32_t kItemWarningMgrSize = 68; // what CreateInstance allocates: 4
 constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + 8 * kItemWarningSize;
 bool g_growItemWarningMgr = false;
 uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
+
+// Blocks operator new grew during one CreateInstance. While a manager's CreateInstance runs, EVERY
+// allocation of the manager's size is grown, not only the first: an earlier allocation of the same
+// size in the same call must not leave the manager's own block small, or the game writes its screens
+// 5-8 entries past it (over the next heap block). Afterwards the manager is checked against this list.
+struct GrownBlocks {
+    std::array<uint32_t, 8> blocks{};
+    uint32_t count = 0;
+    void Add(uint32_t block) {
+        if (count < blocks.size()) {
+            blocks[count++] = block;
+        }
+    }
+    bool Has(uint32_t block) const {
+        return block != 0 && std::find(blocks.begin(), blocks.begin() + count, block) != blocks.begin() + count;
+    }
+};
+GrownBlocks g_itemWarningGrown;
 } // namespace
 
 // operator new: only changes the ItemWarningMgr allocation, while CreateInstance runs.
@@ -28,17 +46,24 @@ bool GrowPowMgrAllocation(CpuContext* ctx); // with the POW code below
 void PowMgrAllocated(uint32_t mgr);         // with the POW code below
 bool GrowGessoMgrAllocation(CpuContext* ctx); // with the Blooper code below
 void GessoMgrAllocated(uint32_t mgr);
-void EightViewAudioGrowAllocation(CpuContext* ctx); // eight_view_audio.cpp
+bool EightViewAudioGrowAllocation(CpuContext* ctx); // eight_view_audio.cpp
+void EightViewAudioAllocated(uint32_t block);       // eight_view_audio.cpp
 
 extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
-    if (g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize) {
-        g_growItemWarningMgr = false;
+    const bool warning = g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize;
+    if (warning) {
         ctx->gpr[3] = kItemWarningMgrSize8;
     }
     const bool pow = GrowPowMgrAllocation(ctx);
     const bool gesso = GrowGessoMgrAllocation(ctx);
-    EightViewAudioGrowAllocation(ctx); // eight_view_audio.cpp: race audio managers for 8 screens
+    const bool audio = EightViewAudioGrowAllocation(ctx); // race audio managers for 8 screens
     MKW_GUEST_NEXT(80229DCC)(ctx);
+    if (warning) {
+        g_itemWarningGrown.Add(ctx->gpr[3]);
+    }
+    if (audio) {
+        EightViewAudioAllocated(ctx->gpr[3]);
+    }
     if (pow) {
         PowMgrAllocated(ctx->gpr[3]);
     }
@@ -52,10 +77,17 @@ REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229d
 extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
     const bool grow = g_state.active && g_state.screens > 4;
     g_growItemWarningMgr = grow;
+    g_itemWarningGrown = {};
     MKW_GUEST_NEXT(806F7EE8)(ctx);
-    const bool grown = grow && !g_growItemWarningMgr; // the allocation happened and was grown
     g_growItemWarningMgr = false;
     const uint32_t mgr = ctx->gpr[3];
+    // Grown only if the returned instance is one of the blocks grown during this call. An instance
+    // made earlier (it is made on first call) keeps its 4 warnings: Init's count then stays at 4.
+    const bool grown = grow && g_itemWarningGrown.Has(mgr);
+    if (grow && !grown && IsGuestPointer(mgr) && mgr != g_itemWarningMgr8) {
+        RT_LOGF("eight-view", "item warnings: ERROR: the manager at %08X has room for 4 screens only; players 5-8 "
+                "get no item warning%c", mgr, 10);
+    }
     if (!grown || !IsGuestPointer(mgr)) {
         return;
     }

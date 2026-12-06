@@ -15,7 +15,7 @@ AudioBackend& AudioBackend::Instance() {
 }
 
 float AudioBackend::EffectiveGainLocked() const {
-    return m_muted || m_silenced ? 0.0f : m_masterVolume;
+    return m_muted || m_silenced || m_startupHold ? 0.0f : m_masterVolume;
 }
 
 void AudioBackend::ApplyGainLocked() {
@@ -39,6 +39,12 @@ void AudioBackend::SetMuted(bool muted) {
 void AudioBackend::SetSilenced(bool silenced) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_silenced = silenced;
+    ApplyGainLocked();
+}
+
+void AudioBackend::SetStartupHold(bool hold) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_startupHold = hold;
     ApplyGainLocked();
 }
 

@@ -24,8 +24,10 @@
 namespace ProblemReport {
 namespace {
 
-std::mutex g_statusMutex;
-std::string g_status;
+// Never destroyed: the report worker is detached and may still run while static destructors run at
+// std::exit.
+std::mutex& g_statusMutex = *new std::mutex;
+std::string& g_status = *new std::string;
 std::chrono::steady_clock::time_point g_statusTime{};
 std::atomic_bool g_busy{false};
 

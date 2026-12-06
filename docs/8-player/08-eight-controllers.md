@@ -167,7 +167,7 @@ everywhere else (step 4).
 - **RT brakes while drifting (reported Nov 29, 2026, to look at later):** happens on pads 1–4 too (8BitDo Ultimate,
   Xbox Series X), so it's not the pads 5–8 code. `GCNController::UpdateImpl` (USA `0x8051BD3C`) turns analog L/R past
   150/255 into the digital L/R bits; R and B are the same "hop/drift" action, which brakes only when accelerate isn't
-  held. Candidates: accelerate dropping for a moment, or a half-pressed trigger flickering around 150. Not resolved.
+  held. Candidates: accelerate dropping for a moment, or a half-pressed trigger flickering around 150. Dec 6, 2026: triggers now press only at the click on non-GameCube pads ([41-controller-layout.md](41-controller-layout.md)).
 
 ## Step 5: 5-8 Players buttons (Nov 30, 2026)
 

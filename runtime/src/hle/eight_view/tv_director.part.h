@@ -10,10 +10,6 @@ namespace {
 // usually shows both), with an airtime bonus so every human is shown regularly. Only the camera's
 // racer index changes, as in the rotation; the game's automatic camera picks the shots.
 // MKW_EIGHT_VIEW_TV_DIRECTOR=0 brings back the plain rotation.
-constexpr uint32_t kInfoCompletion = 0xC; // f32: lap (s16 +0x24) + lap fraction; written by
-                                          // RaceinfoPlayer::Update (USA 0x805307BC)
-constexpr uint32_t kInfoPosition = 0x20;  // u8, 1 = first
-constexpr uint32_t kInfoFlags = 0x38;     // bit 0x2 finished
 constexpr uint32_t kTvMinShot = 240;      // 4 s: no cut sooner
 constexpr uint32_t kTvMaxShot = 900;      // 15 s: then cut to the next-best racer
 constexpr float kTvBattleGap = 0.03f;     // lap fraction; about 1 s on a 40 s lap

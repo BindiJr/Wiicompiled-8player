@@ -499,3 +499,22 @@ camera list in `ClipInfoMgr_Update`, whichever of the two paths it was. If the B
 step 1, the read is in a caller of `UpdateScreenInfo` that isn't `ClipInfoMgr::Update`; the wrapper at
 `lod_study.cpp:374` is the place to catch it (log `lr`, r3 and r4 when r4 isn't a guest pointer, before
 `MKW_GUEST_NEXT`).
+
+## Progress (Dec 5, 2026)
+
+- Steps 0 and 2 done (Dec 5); step 1 done earlier (detail_culling, 6-screen culling).
+- Step 3 (partly): `IsTvIndex` and `IsTvRacer` are gone. The name balloons, FINISH! for screens 5-8, the minimap
+  cones, the race-end wait (`EightViewSpectatorsFinished`, by `kEvRaceWaits`), Star/Mega music
+  (`SpectatedKartStatus`, by `kEvPlayerAudio`) and the loud spectated kart (`IsPlayerSpectated`) read the table through
+  `ExtraPlayerScreen` / `TvRacer` (race_table.part.h). The item warning count, battle result jingle and AI team count
+  moved onto the table in the battle session's work. `IsTvScreen`, `HudSlots` and `EightViewIsPlayerScreen` stay
+  (they are asked during `Activate`, before the table exists) and keep their table checks.
+- Step 4 done: the results rows read `RaceTableForResults()` (the live table, or the last race's after the race
+  scene's exit); `ResultsStateScope`, `g_lastRaceState` and `g_lastRaceTvFirst` are deleted.
+- Step 5 done: `MakeSpectatorsLocalAtBuild` makes local exactly the table's `kEvLocalAtBuild` racers; `AiSeesAsCpu`
+  asks `RacerHas(racer, kEvLocalAtBuild)`; `EightViewPadDriven` and `RaceinfoPlayer_ct` take the pad slot from
+  `padSlot`. `g_madeLocal` only keeps the saved types for `RestoreRacerTypes`.
+- Step 6 started: `HudSlots()` returns the table's `hudSlots` once the table exists (same values in every layout;
+  M2 now says 2 where the unused old value was 4). `HudForSpectators`, `QuadrantOf` and the rest are still open
+  (hud.part.h was being converted to typed structs at the same time).
+- Steps 7-8 open.

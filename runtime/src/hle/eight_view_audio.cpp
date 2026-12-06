@@ -48,11 +48,18 @@ bool IsRam(uint32_t p) { return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0
 constexpr uint32_t kGuardBytes = 8;
 constexpr uint32_t kGuardPattern = 0xA0D10A8Bu;
 
-// One allocation to grow: the next operator new of `from` bytes becomes `to` (+ the guard).
+// The allocation to grow: while armed, every operator new of `from` bytes becomes `to` (+ the guard).
+// Every one, not only the first: another allocation of the same size earlier in the same creation
+// must not leave the manager's own block small (the game would then write past it). The blocks grown
+// are kept, and the created object counts as grown only if it is one of them.
 struct Grow {
     uint32_t from = 0;
     uint32_t to = 0;
-    bool done = false;
+    std::array<uint32_t, 8> blocks{};
+    uint32_t count = 0;
+    bool Has(uint32_t block) const {
+        return std::find(blocks.begin(), blocks.begin() + count, block) != blocks.begin() + count;
+    }
 };
 Grow g_grow;
 
@@ -85,20 +92,32 @@ void WriteGuard(Guarded& g, const char* name, uint32_t object, uint32_t end) {
 template <typename Fn>
 uint32_t CreateGrown(CpuContext* ctx, uint32_t from, uint32_t to, Fn&& create) {
     const bool grow = EightViewScreenCount() > 4;
-    g_grow = {grow ? from : 0u, to + kGuardBytes, false};
+    g_grow = {grow ? from : 0u, to + kGuardBytes};
     create();
-    const bool grown = grow && g_grow.done;
-    g_grow = {};
     const uint32_t object = ctx->gpr[3];
+    const bool grown = grow && g_grow.Has(object);
+    if (grow && !grown && IsRam(object)) {
+        RT_LOGF("eight-view", "audio: ERROR: the %u-byte manager at %08X was not grown (%u grown)%c", from, object,
+                g_grow.count, 10);
+    }
+    g_grow = {};
     return grown && IsRam(object) ? object : 0;
 }
 } // namespace
 
 // Called from operator new (eight_view_mode.cpp, OperatorNew_80229dcc) before the allocation.
-void EightViewAudioGrowAllocation(CpuContext* ctx) {
-    if (g_grow.from != 0 && !g_grow.done && ctx->gpr[3] == g_grow.from) {
+bool EightViewAudioGrowAllocation(CpuContext* ctx) {
+    if (g_grow.from != 0 && ctx->gpr[3] == g_grow.from) {
         ctx->gpr[3] = g_grow.to;
-        g_grow.done = true;
+        return true;
+    }
+    return false;
+}
+
+// Called from operator new after an allocation EightViewAudioGrowAllocation grew.
+void EightViewAudioAllocated(uint32_t block) {
+    if (g_grow.count < g_grow.blocks.size()) {
+        g_grow.blocks[g_grow.count++] = block;
     }
 }
 
