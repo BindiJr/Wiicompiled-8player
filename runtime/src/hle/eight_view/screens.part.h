@@ -260,7 +260,7 @@ void Activate() {
     const uint32_t screens = raceScenario.ScreenCount().Get();
     const uint32_t locals = raceScenario.LocalCount().Get();
     const uint32_t gameMode = raceScenario.Settings().GameMode().Get();
-    if (!ModeSupported(gameMode) || locals < 2 || screens < 2 || screens > 4) {
+    if (!ModeSupported(gameMode) || locals < 2 || screens < 2 || screens > kNativeLocals) {
         RT_LOGF("eight-view", "not applied: gameMode=%u locals=%u screens=%u (needs VS, or battle with the [eight_player] "
                 "battle setting on, with 2-4 local players)\n",
                 gameMode, locals, screens);
@@ -277,7 +277,7 @@ void Activate() {
     // CalcDimensions has layouts for 1, 2, 3-4 and (ours) 6 and 8 screens; pad 5-7 up to the 8-grid
     // (or 5-6 up to the 6-grid when that is the rule's count).
     const uint32_t want = ScreensFor(screens);
-    state.screens = slot <= 4 ? slot : (want == 6 && slot <= 6 ? 6u : 8u);
+    state.screens = slot <= kNativeLocals ? slot : (want == 6 && slot <= 6 ? 6u : kMaxScreens);
     // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
     // setting it to 8 crashed DriverController::LoadBones on a table read past its end.
     raceScenario.ScreenCount().Set(static_cast<uint8_t>(state.screens));
@@ -363,7 +363,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_Ini
 // runs, the last race's pad racers read local, as in the races. A VS award can then hold up to 8
 // local players (the game's own VS award never had more than 4; first tried Dec 5 2026).
 namespace {
-std::array<uint8_t, 4> g_awardsLocals{};
+std::array<uint8_t, kExtraLocals> g_awardsLocals{};
 uint32_t g_awardsLocalCount = 0;
 } // namespace
 void AwardsRacersLocal() {
@@ -510,6 +510,7 @@ bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& v
 // LoadBones, Kart::Part::CreateModelDirectors) and pick hi-detail data that RaceScene::OnEnter only
 // loaded for local humans. Build the spectated CPUs as the screenless CPUs they were loaded as, and
 // give them their screens back afterwards; cameras follow hudPlayerIds, not this field.
+void AllocateDistanceScratch(CpuContext* ctx); // per_race_state.part.h
 extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
     ClearHiddenDriverModels();
     const uint32_t scenario = RaceScenario();
@@ -530,6 +531,7 @@ extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
         realCup.emplace(race.Settings().CupId(), g_state.savedCupId);
     }
     WithScreenCountCapped([&] { MKW_GUEST_NEXT(8058FB2C)(ctx); });
+    AllocateDistanceScratch(ctx); // per_race_state.part.h: screens 5-8's model distances (audit A7)
 }
 
 // RaceScene::OnEnter loads the kart archives by racer type: local racers get the hi-detail archive
@@ -564,7 +566,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_c
 extern "C" void DriverController_Load_807c8758(CpuContext* ctx) {
     const uint32_t global = g_state.active ? mkw::GlobalScreenCount().Get() : 0;
     const uint32_t ctrl = ctx->gpr[3];
-    if (global != g_state.screens || global <= 4) {
+    if (global != g_state.screens || global <= kNativeLocals) {
         MKW_GUEST_NEXT(807C8758)(ctx);
         MakeSpectatorDriverSingle(ctrl);
         return;
@@ -627,7 +629,7 @@ extern "C" void Kart_PlaceAtBattleEndPoint_8058473c(CpuContext* ctx) {
     const uint32_t a = IsGuestPointer(kart) ? Memory::Read32(kart) : 0;
     const uint32_t b = IsGuestPointer(a) ? Memory::Read32(a) : 0;
     const uint32_t racer = IsGuestPointer(b) ? Memory::Read8(b + 16) : 0xFFu; // the kart's player id
-    if (!g_state.active || racer < 4 || racer >= kPlayerCount || !EightViewRacerHas(racer, kEvLocalAtBuild)) {
+    if (!g_state.active || racer < kNativeLocals || racer >= kPlayerCount || !EightViewRacerHas(racer, kEvLocalAtBuild)) {
         MKW_GUEST_NEXT(8058473C)(ctx);
         return;
     }
@@ -647,7 +649,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8058473C, Kart_PlaceAtBattleEndPoint_8058473c, "Kar
 extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
     const uint32_t scratch = g_battleEndScratch;
     const uint32_t index = ctx->gpr[4];
-    if (scratch == 0 || index < 4 || index >= 8) {
+    if (scratch == 0 || index < kNativeLocals || index >= kMaxLocals) {
         MKW_GUEST_NEXT(80518B2C)(ctx);
         return;
     }
@@ -657,7 +659,7 @@ extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
         return; // the arena has this point after all
     }
     *ctx = saved;
-    ctx->gpr[4] = index - 4;
+    ctx->gpr[4] = index - kNativeLocals;
     MKW_GUEST_NEXT(80518B2C)(ctx);
     const uint32_t holder = ctx->gpr[3];
     const uint32_t entry = IsGuestPointer(holder) ? Memory::Read32(holder) : 0;

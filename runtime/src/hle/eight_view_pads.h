@@ -1,5 +1,7 @@
 #pragma once
 
+#include "eight_view_counts.h" // kNativeLocals, kExtraLocals, ... (for every 8-view source)
+
 // Players 5-8's controllers in the 8-player menus and races: one place for what the menus, the
 // connect screen and the race all need to agree on (rendering session's controller review, Dec 5,
 // 2026: three "pad present" rules, three A-press trackers keyed by a reshuffling index, two owners of

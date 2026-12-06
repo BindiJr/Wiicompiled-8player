@@ -25,7 +25,11 @@ namespace {
 constexpr uint32_t kGcnTypeId = 0x24; // SectionPad::CalculateID's code for a GameCube controller
 constexpr uint32_t kMaxControllers = 16;
 
-std::array<uint32_t, 4> g_missing = {kMissingReads, kMissingReads, kMissingReads, kMissingReads};
+std::array<uint32_t, kExtraLocals> g_missing = [] {
+    std::array<uint32_t, kExtraLocals> a{};
+    a.fill(kMissingReads);
+    return a;
+}();
 std::array<bool, kMaxControllers> g_pressedA{};
 std::unordered_map<uint64_t, bool> g_aHeld; // by controller key (SDL instance; test pad index)
 
@@ -51,7 +55,7 @@ uint64_t ControllerKey(uint32_t index) {
 } // namespace
 
 void Tick() {
-    for (uint32_t extra = 0; extra < 4; ++extra) {
+    for (uint32_t extra = 0; extra < kExtraLocals; ++extra) {
         PADStatus status{};
         const bool there = PAD_HLE_ExtraStatus(extra, &status) && status.err == PAD_ERR_NONE;
         if (there) {
@@ -82,7 +86,7 @@ void Tick() {
 }
 
 bool Present(uint32_t extra) {
-    return extra < 4 && g_missing[extra] < kMissingReads;
+    return extra < kExtraLocals && g_missing[extra] < kMissingReads;
 }
 
 bool PressedA(uint32_t controllerIndex) {
@@ -104,7 +108,7 @@ uint32_t TopPage() {
 }
 
 bool BorrowSlot(SlotUser user, uint32_t extra, uint32_t sectionPad) {
-    if (user == SlotUser::None || extra >= 4 || !mkw::IsGuestPointer(sectionPad)) {
+    if (user == SlotUser::None || extra >= kExtraLocals || !mkw::IsGuestPointer(sectionPad)) {
         return false;
     }
     if (g_slot.user != SlotUser::None && g_slot.user != user) {

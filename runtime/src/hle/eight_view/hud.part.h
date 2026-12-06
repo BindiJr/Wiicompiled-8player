@@ -593,6 +593,30 @@ void DrawSharedHud(CpuContext* ctx) {
     for (size_t i = 0; i < g_hudControls.size(); ++i) {
         hidden[i] = UIControl(g_hudControls[i].ctrl).Hidden().Get();
     }
+    // The controls' Hidden flags, the moved panes and the scissor go back when this scope ends, also if a
+    // draw throws: a control left hidden or a pane left moved would stay that way for the rest of the race
+    // (audit A5).
+    struct RestoreAfterDraw {
+        const std::vector<uint8_t>& hidden;
+        const std::vector<Saved>& saved;
+        int32_t sl, st, sw, sh;
+        ~RestoreAfterDraw() {
+            try {
+                GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st),
+                                        static_cast<uint32_t>(sw), static_cast<uint32_t>(sh));
+                for (size_t i = 0; i < g_hudControls.size() && i < hidden.size(); ++i) {
+                    UIControl(g_hudControls[i].ctrl).Hidden().Set(hidden[i]);
+                }
+                for (const Saved& s : saved) {
+                    Pane(s.pane).TransX().Set(s.v[0]);
+                    Pane(s.pane).TransY().Set(s.v[1]);
+                    Pane(s.pane).ScaleX().Set(s.v[2]);
+                    Pane(s.pane).ScaleY().Set(s.v[3]);
+                }
+            } catch (...) {
+            }
+        }
+    } restore{hidden, saved, sl, st, sw, sh};
     const auto drawWith = [&](int32_t owner) {
         for (size_t i = 0; i < g_hudControls.size(); ++i) {
             const bool mine = g_hudControls[i].owner == owner;
@@ -671,15 +695,6 @@ void DrawSharedHud(CpuContext* ctx) {
     GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
                             static_cast<uint32_t>(sh));
     drawWith(-1);
-    for (size_t i = 0; i < g_hudControls.size(); ++i) {
-        UIControl(g_hudControls[i].ctrl).Hidden().Set(hidden[i]);
-    }
-    for (const Saved& s : saved) {
-        Pane(s.pane).TransX().Set(s.v[0]);
-        Pane(s.pane).TransY().Set(s.v[1]);
-        Pane(s.pane).ScaleX().Set(s.v[2]);
-        Pane(s.pane).ScaleY().Set(s.v[3]);
-    }
 }
 
 bool g_drawingSharedHud = false; // inside RendererRaceUIOrtho::Draw with the 8-view HUD active
