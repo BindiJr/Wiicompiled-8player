@@ -208,6 +208,10 @@ wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0
   (`0x07`): RampBoost from the ramp until the middle of the jump, CPU trick press at airtime 1, InATrick at 3.
   RT now counts RampBoost like Trickable, with the same timing as the D-pad trick (on the ramp, buffered, or in
   the air up to airtime 10, re-sent at takeoff).
+  Test case BOOSTRAMP: Bowser's Castle (`0x0C`), straight from the start, reaches a boost ramp (ramp type 1);
+  RT in the air at airtime 3 → trick at 4. Jump pads (Mushroom Gorge's mushrooms, all-CPU race) set JumpPad
+  `+4 0x40000000` **and** Trickable, so they were already covered; no straight-drive route reaches one, so no
+  test case. The speed ratio reads 1.00 at top speed (0.02-0.10 against a wall), as expected.
 - **Wheelie, reworked** ("too sudden, not intelligent enough"): two parts.
   - The player's own: **flick the stick up** to wheelie, flick it down to end it (the D-pad up / down the game
     reads, one per flick: the stick must come back under 40 % first). Holding the stick up while turning
