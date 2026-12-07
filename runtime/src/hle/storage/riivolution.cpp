@@ -11,6 +11,7 @@
 #include "hle/riivolution_contract.h"
 #include "hle/runtime_parse_helpers.h"
 #include "memory.h"
+#include "mods/mods_dir.h"
 #include "nand_path.h"
 #include "recomp_mod_loader.h"
 #include "runtime_config.h"
@@ -131,6 +132,13 @@ std::vector<RuntimeRiivolution::Overlay> RiivoDiscoverRoots() {
         // to be started in.
         RiivoAddRoot(overlays, RuntimeNandPath::ResolveConfiguredPath(root),
                      "command line or Config.toml");
+    }
+
+    // The data-mod folder (MKW_MODS_DIR, docs/8-player/51-mod-support.md section 4): one root per
+    // subfolder. Earlier discovery outranks later, and a later name must win, so they go in reverse.
+    const auto& modRoots = ModsDir::Roots();
+    for (auto root = modRoots.rbegin(); root != modRoots.rend(); ++root) {
+        RiivoAddRoot(overlays, *root, "MKW_MODS_DIR");
     }
 
     // The one canonical Retro Rewind installation setup recorded. Only the
