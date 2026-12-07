@@ -47,6 +47,11 @@ public sealed partial class CxxLinearCodeGenerator
                     var dest = ToDestination(assign.Destination, types);
                     var src = ToRegisterAssignmentExpression(assign.Destination, assign.Value, types);
                     sb.AppendLine($"{pad}{dest} = {src};");
+                    // fmr of a known single carries the shadow along (the facts copy the source's).
+                    if (IsFloatRegister(assign.Destination) && IsShadowedSingleOperand(assign.Value, localPaired))
+                    {
+                        AppendShadowSingle(sb, pad, assign.Destination, ShadowSingleOf(assign.Value.RegisterName)!);
+                    }
                     if (IsFloatRegister(assign.Destination))
                     {
                         var paired = false;
@@ -72,7 +77,25 @@ public sealed partial class CxxLinearCodeGenerator
                         ? ToScalarFloatExpression(bin.Right, types, localPaired)
                         : ToExpression(bin.Right, types);
                     var expr = BinaryExpressionWithOperands(bin, left, right);
-                    sb.AppendLine($"{pad}{dest} = {expr};");
+                    // Shadow singles: frsp defines one (the rounded float, then its plain widening);
+                    // fneg/fabs of a known single carry the shadow along in float.
+                    var shadowDefined = scalarFloatOperation && bin.Op switch
+                    {
+                        "frsp" => TryEmitShadowSingleDefinition(
+                            sb, pad, bin.Destination, dest, $"PpcForceSingleValueInline({left})", exactWiden: false),
+                        "frsp_noni" => TryEmitShadowSingleDefinition(
+                            sb, pad, bin.Destination, dest, $"static_cast<float>({left})", exactWiden: false),
+                        _ => false
+                    };
+                    if (!shadowDefined)
+                    {
+                        sb.AppendLine($"{pad}{dest} = {expr};");
+                        if (scalarFloatOperation && bin.Op is "fneg" or "fabs" && IsShadowedSingleOperand(bin.Left, localPaired))
+                        {
+                            var leftShadow = ShadowSingleOf(bin.Left.RegisterName)!;
+                            AppendShadowSingle(sb, pad, bin.Destination, bin.Op == "fneg" ? $"(-({leftShadow}))" : $"std::fabs({leftShadow})");
+                        }
+                    }
                     if (IsFloatRegister(bin.Destination))
                     {
                         localPaired[GetRegisterBaseName(bin.Destination)] = false;
@@ -91,7 +114,13 @@ public sealed partial class CxxLinearCodeGenerator
                     }
                     else if (isFloatDest && load.SizeBytes == 4)
                     {
-                        sb.AppendLine($"{pad}{dest} = {GuestLoadHelper(4, isFloat: true)}({RemapAddress(load.Address, types, localConstants, linkedAddressRemap)});");
+                        var address = RemapAddress(load.Address, types, localConstants, linkedAddressRemap);
+                        // lfs: the shadow takes the float itself, the FPR its exact widening.
+                        if (!TryEmitShadowSingleDefinition(
+                                sb, pad, load.Destination, dest, $"{SingleLoadHelper(GuestLoadHelper(4, isFloat: true))}({address})", exactWiden: true))
+                        {
+                            sb.AppendLine($"{pad}{dest} = {GuestLoadHelper(4, isFloat: true)}({address});");
+                        }
                     }
                     else if (isFloatDest && load.SizeBytes == 8)
                     {
@@ -148,11 +177,19 @@ public sealed partial class CxxLinearCodeGenerator
                         : GuestStoreHelper(sizeBytes, isFloat);
 
                     // stfs of a rounded single narrows with a host float conversion (ConvertPpcKnownSingleToSingleBits).
-                    var knownSingleSuffix = isFloatStore && store.SizeBytes == 4 && IsRoundedSingleOperand(store.Source, localPaired)
+                    // stfs of a shadowed single stores the shadow's bits (*Single store forms).
+                    var shadowSource = isFloatStore && store.SizeBytes == 4 && IsShadowedSingleOperand(store.Source, localPaired)
+                        ? ShadowSingleOf(store.Source.RegisterName)
+                        : null;
+                    var knownSingleSuffix = shadowSource is null && isFloatStore && store.SizeBytes == 4 && IsRoundedSingleOperand(store.Source, localPaired)
                         ? KnownSingleFloat32StoreSuffix
                         : string.Empty;
-                    if (TryEmitStackStore(store, srcExpr, isFloatStore, sb, pad, types, stackFacts, knownSingleSuffix))
+                    if (TryEmitStackStore(store, srcExpr, isFloatStore, sb, pad, types, stackFacts, knownSingleSuffix, shadowSource))
                     {
+                    }
+                    else if (isFloatStore && store.SizeBytes == 4 && shadowSource is not null)
+                    {
+                        sb.AppendLine($"{pad}{SingleStoreHelper(StoreHelper(4, isFloat: true))}({RemapAddress(store.Address, types, localConstants, linkedAddressRemap)}, {shadowSource});");
                     }
                     else if (isFloatStore && store.SizeBytes == 4)
                     {
@@ -194,7 +231,12 @@ public sealed partial class CxxLinearCodeGenerator
                     var isFloatDest = (destType is ValueRepresentation pt && pt.IsFloat) || IsFloatRegister(load.Destination);
                     var address = RemapAddress(load.OriginalAddress, types, localConstants, linkedAddressRemap);
                     var helper = isFloatDest ? $"Float{Bits(load.SizeBytes)}" : Bits(load.SizeBytes).ToString();
-                    sb.AppendLine($"{pad}{dest} = MemoryInline::ReadResolved{helper}({load.Range}, {load.RangeOffset}u, {address});");
+                    if (!(isFloatDest && load.SizeBytes == 4 && TryEmitShadowSingleDefinition(
+                            sb, pad, load.Destination, dest,
+                            $"MemoryInline::ReadResolvedSingle({load.Range}, {load.RangeOffset}u, {address})", exactWiden: true)))
+                    {
+                        sb.AppendLine($"{pad}{dest} = MemoryInline::ReadResolved{helper}({load.Range}, {load.RangeOffset}u, {address});");
+                    }
                     if (IsFloatRegister(load.Destination))
                         localPaired[GetRegisterBaseName(load.Destination)] = false;
                 }
@@ -209,9 +251,14 @@ public sealed partial class CxxLinearCodeGenerator
                         srcExpr = $"PPC_PsToScalarInline({srcExpr})";
                     var address = RemapAddress(store.OriginalAddress, types, localConstants, linkedAddressRemap);
                     var helper = isFloatStore ? $"Float{Bits(store.SizeBytes)}" : Bits(store.SizeBytes).ToString();
-                    if (isFloatStore && store.SizeBytes == 4 && IsRoundedSingleOperand(store.Source, localPaired))
-                        helper += KnownSingleFloat32StoreSuffix;
                     var value = isFloatStore || store.SizeBytes == 4 ? srcExpr : $"static_cast<uint{Bits(store.SizeBytes)}_t>({srcExpr})";
+                    if (isFloatStore && store.SizeBytes == 4 && IsShadowedSingleOperand(store.Source, localPaired))
+                    {
+                        helper = "Single";
+                        value = ShadowSingleOf(store.Source.RegisterName)!;
+                    }
+                    else if (isFloatStore && store.SizeBytes == 4 && IsRoundedSingleOperand(store.Source, localPaired))
+                        helper += KnownSingleFloat32StoreSuffix;
                     sb.AppendLine($"{pad}MemoryInline::WriteResolved{helper}({store.Range}, {store.RangeOffset}u, {address}, {value});");
                 }
                 break;
@@ -278,14 +325,33 @@ public sealed partial class CxxLinearCodeGenerator
                     var secondMember = pair.Descending ? "first" : "second";
                     var firstOffset = pair.Descending ? pair.RangeOffset + pair.ElementSizeBytes : pair.RangeOffset;
                     var secondOffset = pair.Descending ? pair.RangeOffset : pair.RangeOffset + pair.ElementSizeBytes;
+                    // A single element with a shadow: the float from the pair (or the single slow read), then its
+                    // exact widening, as the lfs forms do.
+                    bool Shadowed(string destination, bool isFloat) =>
+                        isFloat && pair.ElementSizeBytes == 4 && ShadowSinglesActive && ShadowSingleOf(destination) is not null;
+                    void EmitFast(string destination, string member, bool isFloat, string innerPad)
+                    {
+                        var destinationText = ToDestination(destination, types);
+                        if (!Shadowed(destination, isFloat) || !TryEmitShadowSingleDefinition(
+                                sb, innerPad, destination, destinationText, $"PpcBitCastToFloatInline(resolved_pair.{member})", exactWiden: true))
+                            sb.AppendLine($"{innerPad}{destinationText} = {FastValue(member, isFloat)};");
+                    }
+                    void EmitSlow(string destination, bool isFloat, long offset, string slowAddress, string innerPad)
+                    {
+                        var destinationText = ToDestination(destination, types);
+                        if (!Shadowed(destination, isFloat) || !TryEmitShadowSingleDefinition(
+                                sb, innerPad, destination, destinationText,
+                                $"MemoryInline::ReadResolvedSingle({pair.Range}, {offset}u, {slowAddress})", exactWiden: true))
+                            sb.AppendLine($"{innerPad}{destinationText} = MemoryInline::ReadResolved{SlowHelper(isFloat)}({pair.Range}, {offset}u, {slowAddress});");
+                    }
                     sb.AppendLine($"{pad}{{");
                     sb.AppendLine($"{pad}    const auto resolved_pair = {pairHelper};");
                     sb.AppendLine($"{pad}    if (resolved_pair.valid) {{");
-                    sb.AppendLine($"{pad}        {ToDestination(pair.FirstDestination, types)} = {FastValue(firstMember, firstFloat)};");
-                    sb.AppendLine($"{pad}        {ToDestination(pair.SecondDestination, types)} = {FastValue(secondMember, secondFloat)};");
+                    EmitFast(pair.FirstDestination, firstMember, firstFloat, pad + "        ");
+                    EmitFast(pair.SecondDestination, secondMember, secondFloat, pad + "        ");
                     sb.AppendLine($"{pad}    }} else {{");
-                    sb.AppendLine($"{pad}        {ToDestination(pair.FirstDestination, types)} = MemoryInline::ReadResolved{SlowHelper(firstFloat)}({pair.Range}, {firstOffset}u, {firstAddress});");
-                    sb.AppendLine($"{pad}        {ToDestination(pair.SecondDestination, types)} = MemoryInline::ReadResolved{SlowHelper(secondFloat)}({pair.Range}, {secondOffset}u, {secondAddress});");
+                    EmitSlow(pair.FirstDestination, firstFloat, firstOffset, firstAddress, pad + "        ");
+                    EmitSlow(pair.SecondDestination, secondFloat, secondOffset, secondAddress, pad + "        ");
                     sb.AppendLine($"{pad}    }}");
                     sb.AppendLine($"{pad}}}");
                     if (IsFloatRegister(pair.FirstDestination)) localPaired[GetRegisterBaseName(pair.FirstDestination)] = false;
@@ -531,6 +597,12 @@ public sealed partial class CxxLinearCodeGenerator
                         sb.AppendLine(IsPairedProducerTarget(call.Target)
                             ? $"{pad}{PairedAssignment(call.Destination, callExpr, types)}"
                             : $"{pad}{ToDestination(call.Destination, types)} = {callExpr};");
+                        // A single-precision helper (the fused family) returns a rounded single widened
+                        // to double; its shadow is the plain narrowing of that, exact for every such value.
+                        if (KnownSingleProducerTargets.Contains(call.Target) && !IsPairedProducerTarget(call.Target))
+                        {
+                            AppendShadowSingle(sb, pad, call.Destination, $"static_cast<float>({ToExpression(IrValue.Register(call.Destination), types)})");
+                        }
                     }
                     else
                     {
@@ -642,7 +714,11 @@ public sealed partial class CxxLinearCodeGenerator
         var address = Address(load.Address, types);
         if (isFloatDest && load.SizeBytes == 4)
         {
-            sb.AppendLine($"{pad}{dest} = {StackLoadHelper(4, isFloat: true)}({address});");
+            if (!TryEmitShadowSingleDefinition(
+                    sb, pad, load.Destination, dest, $"{SingleLoadHelper(StackLoadHelper(4, isFloat: true))}({address})", exactWiden: true))
+            {
+                sb.AppendLine($"{pad}{dest} = {StackLoadHelper(4, isFloat: true)}({address});");
+            }
             return true;
         }
         if (isFloatDest && load.SizeBytes == 8)
@@ -663,7 +739,8 @@ public sealed partial class CxxLinearCodeGenerator
         string pad,
         RepresentationEnvironment types,
         StackAddressFacts stackFacts,
-        string knownSingleSuffix = "")
+        string knownSingleSuffix = "",
+        string? shadowSingleSource = null)
     {
         if (!stackFacts.TryResolve(store.Address, out _))
         {
@@ -673,6 +750,11 @@ public sealed partial class CxxLinearCodeGenerator
         var address = Address(store.Address, types);
         if (isFloatStore && store.SizeBytes == 4)
         {
+            if (shadowSingleSource is not null)
+            {
+                sb.AppendLine($"{pad}{SingleStoreHelper(StackStoreHelper(4, isFloat: true))}({address}, {shadowSingleSource});");
+                return true;
+            }
             sb.AppendLine($"{pad}{StackStoreHelper(4, isFloat: true)}{knownSingleSuffix}({address}, {srcExpr});");
             return true;
         }
