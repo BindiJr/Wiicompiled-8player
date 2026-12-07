@@ -101,6 +101,7 @@ struct Port {
     uint32_t sincePulse = 99;   // reads since a D-pad pulse was sent
     uint16_t hopTrickDir = 0;   // a hop press's trick press still to send (the last pulse wasn't released yet)
     uint32_t hopTrickAge = 99;  // steps since a hop press's trick press was sent
+    bool trickWas = false;      // TrickStart / InATrick last step
     uint32_t turn = 0;
     uint32_t upAge = 99;        // steps since a wheelie press (D-pad up) was sent
     const char* upWhy = "";     // its cause (for the log): stick flicked up / held up
@@ -289,7 +290,8 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.takeoffTrickable |= trickableNow;
             p.takeoffRamp = std::max(p.takeoffRamp, ramp);
         }
-        if ((f1 & (KartStatus::kTrickStart | KartStatus::kInATrick)) != 0 && p.pending) {
+        const bool trickOn = (f1 & (KartStatus::kTrickStart | KartStatus::kInATrick)) != 0;
+        if (trickOn && p.pending) {
             p.pending = false;
             p.resend = false;
             // (A plain trickable surface: Trickable with no boost ramp type and no jump pad.)
@@ -298,7 +300,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                        : p.takeoffRamp >= 0             ? "boost ramp"
                                                         : "plain trickable surface",
                        10);
-        } else if ((f1 & KartStatus::kTrickStart) != 0 && p.hopTrickAge <= kHopTrickSeen) {
+        } else if (trickOn && !p.trickWas && p.hopTrickAge <= kHopTrickSeen) {
             // The game's buffer took a hop press's trick press (pressed before the ramp, a hop went out).
             p.hopTrickAge = 99;
             SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, hop press)%c", port + 1, racer + 1, air,
@@ -308,6 +310,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                        10);
         }
         p.hopTrickAge = std::min(p.hopTrickAge + 1, 99u);
+        p.trickWas = trickOn;
         if (landed) {
             if (p.pending) {
                 SIMPLE_LOG("player %u (racer %u): landed without the trick (air %u)%c", port + 1, racer + 1,
