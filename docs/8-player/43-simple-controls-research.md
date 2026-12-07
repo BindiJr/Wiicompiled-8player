@@ -226,6 +226,27 @@ wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0
     right), and it puts the player in charge. The careful automatic one keeps the speed a bike gets from
     wheelies on long straights for a player who never flicks, and it now stays out of the way in turns.
 
+### Round 4 (Dec 6, 2026, after the third playtest: "shit works")
+
+The user: a timer alone is the wrong basis; good play is nearly always either a wheelie or a mini-turbo. The
+automatic wheelie now runs on driving conditions (the stick flick stays as the manual override):
+- **Out of a mini-turbo:** a mini-turbo shows as Boost (`+4 0x100000`, with `+8 0x100000`) on the very step the
+  drift (DriftManual) ends: 18 of 18 and 16 of 16 such drift ends in all-CPU races on Wario's Gold Mine and DK
+  Summit. Within 40 steps of a drift's end, with Boost on and the stick back under 35 %, the wheelie is sent at
+  once: no straight-line wait, no speed gate, no cooldown. Test MINITURBO: boost on at step 305, wheelie on at 306.
+- **Again after the game's time limit:** the game ends a wheelie after 180 steps. When one ends after 178+ steps
+  and the bike is still on the gas, on the ground, near straight and at least half speed, it's sent again at once
+  (re-sent every 4 steps for 30 steps if refused), with no cooldown. The game takes it on the next step (test
+  AGAIN). The 2 s cooldown is kept for wheelies ended any other way (turning, a hit, a hop, a flick down).
+  A wheelie ended by a wall at step 174 at speed 0.01 is not a time-limit end (seen in a test run).
+- **Speed gate per engine class** (straight-line wheelie only): 50cc and battle 0.80, 100cc 0.85, 150cc and
+  mirror 0.90, from the race scenario's EngineClass / GameMode / ModeFlags (mirror bit `0x1`, unverified). The
+  speed ratio (`Kart::Move` `+176`) is relative to the class's own top speed (1.00 at top speed in 150cc), so
+  one number already scales with the class; the per-class numbers are tuning, not game constants: slower
+  classes reach top speed in less time and have longer gaps between turns, so the wheelie can start a bit
+  earlier there. The game's own floor for any wheelie is 0.3 in every class. Only 150cc can be tested headless
+  (a `--race` boot is always 150cc; battle 50cc). The setup line logs the class and gate.
+
 ### Ideas from other MK8-style layouts (user, Dec 6, 2026; not built)
 
 The user pointed at Vague Rant's 2024 "Mario Kart 8-style" Classic Controller hack (gbatemp): RT = hop / drift /
