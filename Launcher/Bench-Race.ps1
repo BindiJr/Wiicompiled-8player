@@ -44,7 +44,11 @@ param(
     # and the lowest median CPU speed in % of base clock
     [double]$OtherCpuLimit = 50,
     [double]$SingleCpuLimit = 25,
-    [double]$MinPerformance = 95
+    [double]$MinPerformance = 95,
+    # Do not wait for a quiet machine (only for other test games to end), run each start once, and keep
+    # disturbed runs in the summary; they are still marked. For effects much larger than the noise of a
+    # build in the background, e.g. counting slow starts.
+    [switch]$KeepDisturbed
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +75,10 @@ function Get-Company([int]$OwnPid) {
 Import-Module (Join-Path $PSScriptRoot 'BenchGuard.psm1') -Force
 
 function Wait-Quiet {
+    if ($KeepDisturbed) {
+        while (Get-Process WiiCompiled -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 3 } # one test game at a time
+        return
+    }
     $deadline = (Get-Date).AddMinutes($MaxWaitMinutes)
     $quietSince = Get-Date
     while ($true) {
@@ -92,27 +100,69 @@ function Wait-Quiet {
     }
 }
 
-$lineRegex = [regex]('\[perf\] per frame: wall (?<wall>[\d.]+) \| game busy (?<busy>[\d.]+), waits: vi (?<vi>[\d.]+) ' +
+# The perf log (MKW_PERF_STATS=2) writes one block per 240-frame window; the "per frame" line closes it:
+#   [perf] busy ms/frame over 240 frames: avg 8.568 median 8.436 p95 9.601 max 11.247
+#   [perf] waits/frame: Other 11.95x 0.079ms GXDrawDone 3.97x 0.019ms EndFrameSync 3.34x 0.896ms ... VI 5.52x 7.060ms AudioJoin 11.11x 0.038ms ...
+#   [perf] cpu ms/frame: game 8.643 gx-worker 6.048
+#   [perf] per frame: wall 16.67 | game busy 8.57 | gx worker busy 5.99 (frame begin 0.01, end 0.92) | render worker busy 7.66 | present 60.0 fps (60.0 new) | draws 2549
+# Logs from before Dec 2026 had everything on the "per frame" line; those are still read ($oldLineRegex).
+$lineRegex = [regex]('\[perf\] per frame: wall (?<wall>[\d.]+) \| game busy (?<busy>[\d.]+) \| gx worker busy (?<gxw>[\d.]+) ' +
+    '\(frame begin [\d.]+, end [\d.]+\) \| render worker busy (?<rw>[\d.]+) \| present (?<fps>[\d.]+) fps')
+$oldLineRegex = [regex]('\[perf\] per frame: wall (?<wall>[\d.]+) \| game busy (?<busy>[\d.]+), waits: vi (?<vi>[\d.]+) ' +
     'gx-mid (?<gxmid>[\d.]+) gx-end (?<gxend>[\d.]+) aurora [\d.]+ audio (?<audio>[\d.]+) \| gx worker busy (?<gxw>[\d.]+) ' +
     '\(frame begin [\d.]+, end [\d.]+\) \| render worker busy (?<rw>[\d.]+) \| present (?<fps>[\d.]+) fps')
+$busyRegex = [regex]'\[perf\] busy ms/frame over \d+ frames: avg [\d.]+ median (?<busymed>[\d.]+) p95 (?<busyp95>[\d.]+)'
+$cpuRegex = [regex]'\[perf\] cpu ms/frame: game (?<cpugame>[\d.]+) gx-worker (?<cpugx>[\d.]+)'
+# a wait's name in the log -> its column (ms per frame)
+$waitNames = [ordered]@{ vi = 'VI'; gxmid = 'GXDrawDone'; gxend = 'EndFrameSync'; audio = 'AudioJoin' }
 $drawRegex = [regex]'\| draws (?<draws>\d+)'
-$fields = 'wall', 'busy', 'vi', 'gxmid', 'gxend', 'audio', 'gxw', 'rw', 'fps'
+# busy = game thread busy (mean of the window), busymed / busyp95 = its median and 95th percentile frame,
+# vi = idle, gxmid / gxend = waits for the GX worker, cpugame / cpugx = CPU time of the two threads
+$fields = 'wall', 'busy', 'busymed', 'busyp95', 'vi', 'gxmid', 'gxend', 'audio', 'cpugame', 'cpugx', 'gxw', 'rw', 'fps'
+
+function Get-Median($Values) {
+    $v = @($Values | Where-Object { $null -ne $_ } | Sort-Object)
+    if ($v.Count -eq 0) { return $null }
+    [math]::Round(($v[[int][math]::Floor(($v.Count - 1) / 2)] + $v[[int][math]::Floor($v.Count / 2)]) / 2, 2)
+}
 
 function Measure-Log([string]$Path) {
     $windows = @()
+    $w = [ordered]@{}
+    foreach ($f in $fields) { $w[$f] = $null }
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        if ($line.IndexOf('[perf]') -lt 0) { continue }
+        $m = $busyRegex.Match($line)
+        if ($m.Success) { $w.busymed = [double]$m.Groups['busymed'].Value; $w.busyp95 = [double]$m.Groups['busyp95'].Value; continue }
+        $m = $cpuRegex.Match($line)
+        if ($m.Success) { $w.cpugame = [double]$m.Groups['cpugame'].Value; $w.cpugx = [double]$m.Groups['cpugx'].Value; continue }
+        if ($line.IndexOf('[perf] waits/frame:') -ge 0) {
+            foreach ($f in $waitNames.Keys) {
+                $m = [regex]::Match($line, " $($waitNames[$f]) [\d.]+x (?<ms>[\d.]+)ms")
+                $w[$f] = if ($m.Success) { [double]$m.Groups['ms'].Value } else { 0.0 }
+            }
+            continue
+        }
         $m = $lineRegex.Match($line)
+        if (-not $m.Success) { $m = $oldLineRegex.Match($line) }
         if (-not $m.Success) { continue }
+        foreach ($f in $fields) { if ($m.Groups[$f].Success) { $w[$f] = [double]$m.Groups[$f].Value } }
         $d = $drawRegex.Match($line)
-        if (-not $d.Success -or [int]$d.Groups['draws'].Value -lt $MinDraws) { continue }
+        if ($d.Success -and [int]$d.Groups['draws'].Value -ge $MinDraws) { $windows += [pscustomobject]$w }
         $w = [ordered]@{}
-        foreach ($f in $fields) { $w[$f] = [double]$m.Groups[$f].Value }
-        $windows += [pscustomobject]$w
+        foreach ($f in $fields) { $w[$f] = $null }
     }
     $windows = @($windows | Select-Object -Skip $SkipWindows)
     if ($windows.Count -eq 0) { return $null }
     $avg = [ordered]@{ windows = $windows.Count }
-    foreach ($f in $fields) { $avg[$f] = [math]::Round(($windows | Measure-Object -Property $f -Average).Average, 2) }
+    foreach ($f in $fields) {
+        $have = @($windows | Where-Object { $null -ne $_.$f })
+        $avg[$f] = if ($have.Count) { [math]::Round(($have | Measure-Object -Property $f -Average).Average, 2) } else { $null }
+    }
+    # Does the speed hold for the whole race? Lowest and highest window (median frame of each).
+    $meds = @($windows | Where-Object { $null -ne $_.busymed } | ForEach-Object { $_.busymed })
+    $avg.busylow = if ($meds.Count) { ($meds | Measure-Object -Minimum).Minimum } else { $null }
+    $avg.busyhigh = if ($meds.Count) { ($meds | Measure-Object -Maximum).Maximum } else { $null }
     [pscustomobject]$avg
 }
 
@@ -159,7 +209,8 @@ for ($run = 1; $run -le $Runs; ++$run) {
         $crashed = $proc.HasExited
         if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
         # Process ids get reused: take the folder for this id created after this run started.
-        $logDir = Get-ChildItem -LiteralPath $logRoot -Directory |
+        # A portable build (portable.txt next to the exe) keeps its logs under its own UserData folder.
+        $logDir = Get-ChildItem -Path @((Join-Path (Split-Path $runExe) 'UserData\Logs'), $logRoot) -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like "*_pid$($proc.Id)" -and $_.CreationTime -ge $started.AddSeconds(-2) } |
             Sort-Object CreationTime | Select-Object -Last 1
         $log = if ($logDir) { Join-Path $logDir.FullName 'console.log' } else { $null }
@@ -168,6 +219,9 @@ for ($run = 1; $run -le $Runs; ++$run) {
         $levels = if ($log -and (Test-Path -LiteralPath $log)) {
             (Select-String -LiteralPath $log -Pattern '\[exp\] frame rate: ([^(:]+) \(' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }) -join ' > '
         } else { '' }
+        $where = if ($log -and (Test-Path -LiteralPath $log)) { @(Select-String -LiteralPath $log -Pattern 'core placement: where: (.*)$') } else { @() }
+        $placement = if ($where.Count) { $where[-1].Matches[0].Groups[1].Value.Trim() } else { '' }
+        $split = @($where | Where-Object { $_.Line -match 'SPLIT over caches' }).Count
         $row = [ordered]@{
             config    = $name
             run       = $run
@@ -183,30 +237,44 @@ for ($run = 1; $run -le $Runs; ++$run) {
             guard     = $verdict.Reasons
             log       = $log
             levels    = $levels
+            # MKW_CORE_PLACEMENT=log: where the busy threads ended up (cache, core mask, priority), and
+            # how often the log found them split over two caches
+            placement = $placement
+            split     = $split
         }
-        foreach ($f in @('windows') + $fields) { $row[$f] = if ($m) { $m.$f } else { $null } }
+        foreach ($f in @('windows') + $fields + @('busylow', 'busyhigh')) { $row[$f] = if ($m) { $m.$f } else { $null } }
         $results += [pscustomobject]$row
         $flag = if ($row.disturbed) { "  DISTURBED: $(@($row.company, $row.guard | Where-Object { $_ }) -join '; ')" } elseif ($crashed) { '  EXITED EARLY' } else { '' }
         $flag += "  [others $($row.other_cpu)%, cpu speed $($row.cpu_speed)%]"
         if ($levels) { $flag += "  [levels: $levels]" }
-        Write-Host ("{0,-12} run {1}.{2}: busy {3} gx-mid {4} gx-end {5} idle {6} fps {7} ({8} windows){9}" -f
-            $name, $run, $attempt, $row.busy, $row.gxmid, $row.gxend, $row.vi, $row.fps, $row.windows, $flag)
-        if (-not $row.disturbed) { break }
+        Write-Host ("{0,-12} run {1}.{2}: busy {3} (median {4}, windows {5}-{6}) gx-end {7} idle {8} cpu {9}/{10} fps {11} ({12} windows){13}" -f
+            $name, $run, $attempt, $row.busy, $row.busymed, $row.busylow, $row.busyhigh, $row.gxend, $row.vi, $row.cpugame,
+            $row.cpugx, $row.fps, $row.windows, $flag)
+        if ($placement) { Write-Host "             $placement" }
+        if (-not $row.disturbed -or $KeepDisturbed) { break }
       }
     }
 }
 
 $results | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir 'runs.csv')
 $summary = foreach ($name in $names) {
-    $good = @($results | Where-Object { $_.config -eq $name -and -not $_.disturbed -and -not $_.crashed -and $_.windows })
+    $good = @($results | Where-Object { $_.config -eq $name -and ($KeepDisturbed -or -not $_.disturbed) -and -not $_.crashed -and $_.windows })
     $s = [ordered]@{ config = $name; runs = $good.Count }
     foreach ($f in $fields) {
         $s[$f] = if ($good.Count) { [math]::Round(($good | Measure-Object -Property $f -Average).Average, 2) } else { $null }
     }
+    # Starts differ (docs/8-player/33, "Slow starts"): the median over runs, the spread, and every run's busy.
+    $busy = @($good | ForEach-Object { $_.busymed })
+    $s.busy_median = Get-Median $busy
+    $s.busy_min = if ($busy.Count) { ($busy | Measure-Object -Minimum).Minimum } else { $null }
+    $s.busy_max = if ($busy.Count) { ($busy | Measure-Object -Maximum).Maximum } else { $null }
+    $s.busy_runs = ($busy | ForEach-Object { '{0:N2}' -f $_ }) -join ' '
     [pscustomobject]$s
 }
 $summary | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir 'summary.csv')
 Write-Host ''
-Write-Host 'ms per frame, mean of undisturbed runs (vi = idle):'
-$summary | Format-Table config, runs, wall, busy, gxmid, gxend, vi, gxw, rw, fps -AutoSize | Out-String | Write-Host
+Write-Host "ms per frame, mean of $(if ($KeepDisturbed) { 'all' } else { 'undisturbed' }) runs (vi = idle):"
+$summary | Format-Table config, runs, wall, busy, gxmid, gxend, vi, cpugame, cpugx, gxw, rw, fps -AutoSize | Out-String | Write-Host
+Write-Host 'game busy per run (median frame of each window, averaged), over undisturbed runs:'
+$summary | Format-Table config, runs, busy_median, busy_min, busy_max, busy_runs -AutoSize -Wrap | Out-String | Write-Host
 Write-Host "CSV: $OutDir"
