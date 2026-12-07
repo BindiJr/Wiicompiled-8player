@@ -117,22 +117,22 @@ $cases = @(
        Refuse = @('wheelie (sent|on)', 'flick down', 'trick down') }
     # Round 8: a wind-up, 2 reads pulled down on the road, then the flick up held 5 reads over the ramp's start.
     @{ Name = 'WINDUP'; Course = '0x03'; Seconds = 35
-       Env = $modern + @{ MKW_TEST_STICK = '780-781:1:0,-110;782:1:0,0;783-787:1:0,127' }
+       Env = $modern + @{ MKW_TEST_STICK = '780-781:1:0,-110;782-782:1:0,0;783-787:1:0,127' }
        Expect = $setup + @('stick flick up over down (a wind-up)', 'trick up sent at takeoff', 'trick seen (')
        Refuse = @('trick down sent') }
     @{ Name = 'WINDUPFAST'; Course = '0x03'; Seconds = 35
-       Env = $modern + @{ MKW_TEST_STICK = '781:1:0,-110;782-786:1:0,127' }
+       Env = $modern + @{ MKW_TEST_STICK = '781-781:1:0,-110;782-786:1:0,127' }
        Expect = $setup + @('stick flick up: trick up held for the takeoff', 'trick up sent at takeoff', 'trick seen (')
        Refuse = @('flick down', 'trick down') }
     # Round 8: the stick bouncing back past the centre after a flick up on the ramp: in the air (read ~790) ...
     @{ Name = 'REBOUND'; Course = '0x03'; Seconds = 35
-       Env = $modern + @{ MKW_TEST_STICK = '785-788:1:0,127;789:1:0,0;790-791:1:0,-100' }
+       Env = $modern + @{ MKW_TEST_STICK = '785-788:1:0,127;789-789:1:0,0;790-791:1:0,-100' }
        Expect = $setup + @('stick flick down ignored (a rebound after up, air', 'trick up sent at takeoff',
                            'trick seen (')
        Refuse = @('trick press down', 'trick down') }
     # ... and on the ground (an up flick on the road, the rebound on the ramp).
     @{ Name = 'REBOUNDROAD'; Course = '0x03'; Seconds = 35
-       Env = $modern + @{ MKW_TEST_STICK = '779-782:1:0,127;783:1:0,0;784-785:1:0,-100' }
+       Env = $modern + @{ MKW_TEST_STICK = '779-782:1:0,127;783-783:1:0,0;784-785:1:0,-100' }
        Expect = $setup + @('stick flick down ignored (a rebound after up)', 'trick up sent at takeoff',
                            'trick seen (')
        Refuse = @('trick press down', 'trick down') }

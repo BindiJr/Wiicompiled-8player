@@ -159,6 +159,7 @@ struct Port {
     bool surfaceWas = false;    // trickableNow last step (level-2 log)
     bool trickWas = false;      // TrickStart / InATrick last step
     uint32_t turn = 0;
+    uint32_t upHeld = 0;        // steps the stick has been held up (kHoldUp, |x| under kFlickSide)
     uint32_t upAge = 99;        // steps since a wheelie press (D-pad up) was sent
     const char* upWhy = "";     // its cause (for the log): stick flicked up / held up
     uint32_t wheelieSteps = 0;  // steps the wheelie on now has lasted
@@ -711,7 +712,9 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         // Flicks from the one detector above (its peak window, its snapback lockout).
         const bool flickUp = flickEvt == PAD_BUTTON_UP;
         const bool flickDown = flickEvt == PAD_BUTTON_DOWN;
-        const bool heldUp = y >= kHoldUp && x < kFlickSide;
+        // Held up: for kHoldSteps (a hold, not a flick: the flick detector's own line between the two).
+        p.upHeld = y >= kHoldUp && x < kFlickSide ? std::min(p.upHeld + 1, 99u) : 0;
+        const bool heldUp = p.upHeld > kHoldSteps;
         const mkw::KartMove move = mkw::KartObjectManager::Get().Move(racer);
         const float speed = move.Valid() ? move.SpeedRatioCapped().Get() : 0.f;
         p.upAge = std::min(p.upAge + 1, 99u);
