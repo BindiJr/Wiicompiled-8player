@@ -238,9 +238,13 @@ inline float PpcForceSingleValueInline(double value)
     // the sampler put ~60% of this helper's samples on that check (doc 50). NaN fails both compares
     // and converts, as before; a double subnormal that DAZ reads as zero converts to the same +-0
     // the flush gives.
+    // The zero test is nested so the usual case is one compare and branch (clang tested zero
+    // first, two branches, when both were in one condition).
     const double magnitude = std::fabs(value);
-    if (magnitude < kPpcForceSingleSlowBelow && magnitude != 0.0) [[unlikely]]
-        return PpcForceSingleValueSlowInline(value);
+    if (magnitude < kPpcForceSingleSlowBelow) [[unlikely]] {
+        if (magnitude != 0.0)
+            return PpcForceSingleValueSlowInline(value);
+    }
     return static_cast<float>(value);
 #else
     // Convert first and take the exact pre-round check above only for a +-FLT_MIN or subnormal
