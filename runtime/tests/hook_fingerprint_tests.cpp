@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -92,24 +93,38 @@ void UnmappedOrUnreadableIsNotAConflict() {
           "unmapped and unreadable rows are reported as unreadable, not as conflicts");
 }
 
-// The committed PAL table: sorted, unique, non-empty sizes. Empty is allowed (not generated yet).
+// The committed tables: sorted, unique, sane sizes. An empty table is allowed (region not generated yet).
 #define MKW_HOOK_FP(pal, size, hash, eightPlayer, wrapper, name) \
     {0x##pal##u, size##u, 0x##hash##ull, eightPlayer != 0, wrapper != 0, name},
 const Row kPalRows[] = {
 #include "hook_fingerprints_pal.inc"
     {0, 0, 0, false, false, nullptr}};
+const Row kNtscURows[] = {
+#include "hook_fingerprints_ntsc_u.inc"
+    {0, 0, 0, false, false, nullptr}};
+const Row kNtscJRows[] = {
+#include "hook_fingerprints_ntsc_j.inc"
+    {0, 0, 0, false, false, nullptr}};
 #undef MKW_HOOK_FP
 
-void CommittedTableIsWellFormed() {
-    const size_t count = sizeof(kPalRows) / sizeof(kPalRows[0]) - 1;
-    std::printf("  PAL hook fingerprint table: %zu row(s)\n", count);
+void CheckTable(const char* region, const Row* rows, size_t countWithTerminator) {
+    const size_t count = countWithTerminator - 1;
+    size_t eightPlayer = 0;
     for (size_t i = 0; i < count; ++i) {
-        Check(kPalRows[i].size > 0 && kPalRows[i].size <= 0x10000, "table row has a sane size");
-        Check(kPalRows[i].name != nullptr && kPalRows[i].name[0] != '\0', "table row has a name");
+        eightPlayer += rows[i].eightPlayer ? 1 : 0;
+        Check(rows[i].size > 0 && rows[i].size <= 0x10000, std::string(region) + " row has a sane size");
+        Check(rows[i].name != nullptr && rows[i].name[0] != '\0', std::string(region) + " row has a name");
         if (i > 0) {
-            Check(kPalRows[i - 1].palAddress < kPalRows[i].palAddress, "table is sorted and unique");
+            Check(rows[i - 1].palAddress < rows[i].palAddress, std::string(region) + " table is sorted and unique");
         }
     }
+    std::printf("  %s hook fingerprint table: %zu row(s), %zu 8-player\n", region, count, eightPlayer);
+}
+
+void CommittedTablesAreWellFormed() {
+    CheckTable("PAL", kPalRows, std::size(kPalRows));
+    CheckTable("NTSC-U", kNtscURows, std::size(kNtscURows));
+    CheckTable("NTSC-J", kNtscJRows, std::size(kNtscJRows));
 }
 
 void WriteFile(const std::filesystem::path& path, const char* text) {
@@ -162,7 +177,7 @@ int main() {
     StockBytesAllMatch();
     ChangedConstantIsReportedAsConflict();
     UnmappedOrUnreadableIsNotAConflict();
-    CommittedTableIsWellFormed();
+    CommittedTablesAreWellFormed();
     ModsFolderSurvey();
     if (g_failures != 0) {
         std::printf("hook_fingerprint_tests: %d failure(s)\n", g_failures);
