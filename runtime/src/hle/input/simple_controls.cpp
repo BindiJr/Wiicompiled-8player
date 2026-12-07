@@ -1,0 +1,395 @@
+// "Simple" controls, the input side (see simple_controls.h; rules in docs/8-player/43-simple-controls-research.md
+// sections 3-5). Runs in the PAD read on the 8 statuses, so players 1-4 (ports) and 5-8 (their slots, which
+// PAD_HLE_ExtraStatus hands their controllers) go through the same code. The kart state it reads is from
+// the last physics step, one step behind the input: the game's 14-step trick buffer absorbs that.
+//
+// Test switches (with MKW_TEST_PADS):
+// - MKW_TEST_SIMPLE=<p>[,<p>...]: players p (1-8) race with Simple whatever their drift page says.
+// - MKW_TEST_STICK="<from>-<to>:<p>:<x>,<y>[;...]": player p's left stick at x,y (-127..127) for PAD reads
+//   from..to. (Buttons: MKW_TEST_PADS / MKW_TEST_HOLD, trigger_feel.cpp.)
+// - MKW_TEST_SIMPLE_LOG=1: a line every 30 reads per Simple player (kart words, airtime, what was sent).
+// Every trick sent, trick seen, land-into-drift, drift started and wheelie is logged ("simple" lines), for
+// Launcher/Test-SimpleControls.ps1.
+
+#include "simple_controls.h"
+
+#include "../mkw/guest_types.h"
+#include "env_switches.h"
+#include "memory.h"
+#include "runtime_log.h"
+
+#include <SDL3/SDL_gamepad.h>
+#include <aurora/pad_cache.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+extern "C" bool PAD_HLE_TestPadsActive();           // pad.cpp
+bool PAD_HLE_IsGameCubePad(SDL_Gamepad* gamepad);   // trigger_feel.cpp
+
+namespace SimpleControls {
+namespace {
+
+constexpr uint32_t kPorts = 8;
+using mkw::KartStatus;
+
+// Tuning (docs/8-player/43 sections 3-4; to tune in playtest).
+constexpr uint32_t kTrickWindowLast = 10;   // the game allows a trick at airtime 3-10
+constexpr float kTrickStick = 0.5f;         // a stick past this picks the trick's direction
+constexpr uint32_t kWheelieAfter = 30;      // reads of going straight before an automatic wheelie (~0.5 s)
+constexpr uint32_t kWheelieRetry = 60;      // reads before trying again (the game may refuse: too slow, cooldown)
+constexpr float kStraightStick = 0.35f;     // |stick x| under this counts as straight
+constexpr float kHardSteer = 0.85f;         // |stick x| over this for kHardSteerReads ends a wheelie
+constexpr uint32_t kHardSteerReads = 15;
+
+struct Port {
+    // Set at race setup.
+    int32_t racer = -1;
+    bool simple = false, bike = false;
+    // Per race.
+    bool hopWas = false;        // the hop button (RT / RB) last read
+    bool used = false;          // this press went out as a trick: GC R is held back while it lasts
+    bool pending = false;       // a trick was sent and not seen yet
+    uint16_t pendingDir = 0;    // its D-pad direction, for a re-send at takeoff
+    bool resend = false;        // re-send as soon as the last pulse has been released
+    bool takeoffTrickable = false;
+    bool drifting = false;      // DriftManual last read (to log a new drift)
+    bool wheelie = false;       // Wheelie last read
+    bool autoDriftChecked = false;
+    uint32_t airWas = 0;
+    uint32_t sincePulse = 99;   // reads since a D-pad pulse was sent
+    uint32_t straight = 0, wheelieWait = 0, hardSteer = 0;
+    uint32_t frameWas = 0;      // Raceinfo's frame counter last read: unchanged = no physics step ran (pause)
+    uint32_t reads = 0;
+};
+std::array<Port, kPorts> g_ports{};
+
+void ResetRace(Port& p) {
+    const int32_t racer = p.racer;
+    const bool simple = p.simple, bike = p.bike;
+    p = {};
+    p.racer = racer;
+    p.simple = simple;
+    p.bike = bike;
+}
+
+// MKW_TEST_SIMPLE
+uint32_t TestSimpleMask() {
+    static const uint32_t s_mask = [] {
+        uint32_t mask = 0;
+        const char* v = EnvSwitches::Get("MKW_TEST_SIMPLE");
+        for (const char* p = v; p != nullptr && *p != 0;) {
+            char* end = nullptr;
+            const unsigned long n = std::strtoul(p, &end, 10);
+            if (end == p) {
+                break;
+            }
+            if (n >= 1 && n <= kPorts) {
+                mask |= 1u << (n - 1);
+            }
+            p = *end == ',' ? end + 1 : end;
+        }
+        return mask;
+    }();
+    return s_mask;
+}
+
+// MKW_TEST_STICK
+struct TestStick {
+    uint32_t from = 0, to = 0, port = 0;
+    int8_t x = 0, y = 0;
+};
+const std::vector<TestStick>& TestSticks() {
+    static const std::vector<TestStick> s_sticks = [] {
+        std::vector<TestStick> out;
+        const char* v = EnvSwitches::Get("MKW_TEST_STICK");
+        for (const char* p = v; p != nullptr && *p != 0;) {
+            TestStick t;
+            long x = 0, y = 0;
+            unsigned port = 0, from = 0, to = 0;
+            int used = 0;
+            if (std::sscanf(p, "%u-%u:%u:%ld,%ld%n", &from, &to, &port, &x, &y, &used) != 5 || port < 1 || port > kPorts) {
+                break;
+            }
+            t.from = from;
+            t.to = to;
+            t.port = port - 1;
+            t.x = static_cast<int8_t>(std::clamp(x, -127L, 127L));
+            t.y = static_cast<int8_t>(std::clamp(y, -127L, 127L));
+            out.push_back(t);
+            p += used;
+            if (*p == ';') {
+                ++p;
+            }
+        }
+        return out;
+    }();
+    return s_sticks;
+}
+
+void ApplyTestSticks(PADStatus* statuses) {
+    static uint32_t s_reads = 0;
+    ++s_reads;
+    for (const TestStick& t : TestSticks()) {
+        if (s_reads >= t.from && s_reads <= t.to) {
+            statuses[t.port].stickX = t.x;
+            statuses[t.port].stickY = t.y;
+        }
+    }
+}
+
+float Axis(int8_t v) { return std::clamp(static_cast<float>(v) / 127.f, -1.f, 1.f); }
+
+// The trick's D-pad direction from the left stick: the dominant axis past kTrickStick; centred = up for a
+// kart, down for a bike (up on the ground would start a wheelie; the direction is cosmetic). A bike on
+// the ground never gets up, for the same reason.
+uint16_t TrickDirection(const PADStatus& s, bool bike, bool onGround) {
+    const float x = Axis(s.stickX), y = Axis(s.stickY);
+    uint16_t dir = bike ? PAD_BUTTON_DOWN : PAD_BUTTON_UP;
+    if (std::max(std::fabs(x), std::fabs(y)) >= kTrickStick) {
+        if (std::fabs(x) > std::fabs(y)) {
+            dir = x > 0 ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT;
+        } else {
+            dir = y > 0 ? PAD_BUTTON_UP : PAD_BUTTON_DOWN;
+        }
+    }
+    if (bike && onGround && dir == PAD_BUTTON_UP) {
+        dir = PAD_BUTTON_DOWN;
+    }
+    return dir;
+}
+
+const char* DirName(uint16_t dir) {
+    return dir == PAD_BUTTON_UP ? "up" : dir == PAD_BUTTON_DOWN ? "down" : dir == PAD_BUTTON_LEFT ? "left" : "right";
+}
+
+// LB uses the item on Simple, as LT does (MK8: L or ZL). Read from the pad itself: aurora's default
+// layouts leave LB unbound (RB is Z). GameCube pads have their real layout and no LB.
+bool LeftBumperHeld(uint32_t port) {
+    if (PAD_HLE_TestPadsActive()) {
+        return false;
+    }
+    const s32 index = PADGetIndexForPort(port);
+    SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
+    return gamepad != nullptr && !PAD_HLE_IsGameCubePad(gamepad) &&
+           aurora_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+}
+
+void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
+    Port& p = g_ports[port];
+    if (s.err != PAD_ERR_NONE) {
+        return;
+    }
+    // The layout (also while paused or before the karts exist): RT / RB hop, B brakes, LB is the item.
+    const bool hop = (s.button & (PAD_TRIGGER_R | PAD_TRIGGER_Z)) != 0;
+    s.button &= static_cast<u16>(~(PAD_TRIGGER_R | PAD_TRIGGER_Z));
+    s.triggerR = 0;
+    if ((s.button & PAD_BUTTON_B) != 0) {
+        s.button &= static_cast<u16>(~PAD_BUTTON_A); // a real brake, never a hop
+    }
+    if (LeftBumperHeld(port)) {
+        s.button |= PAD_TRIGGER_L;
+        s.triggerL = 255;
+    }
+
+    const KartStatus kart = mkw::KartObjectManager::Get().Status(static_cast<uint32_t>(p.racer));
+    const uint32_t frame = raceinfo.FrameCounter().Get();
+    const bool stepped = frame != p.frameWas;
+    p.frameWas = frame;
+    auto sendHop = [&](bool on) {
+        if (on) {
+            s.button |= PAD_TRIGGER_R;
+            s.triggerR = 255;
+        }
+    };
+    if (!kart.Valid()) {
+        sendHop(hop);
+        p.hopWas = hop;
+        return;
+    }
+    const uint32_t f0 = kart.Flags0().Get(), f1 = kart.Flags1().Get(), air = kart.Airtime().Get();
+    const uint32_t racer = static_cast<uint32_t>(p.racer);
+    if (!p.autoDriftChecked) {
+        p.autoDriftChecked = true;
+        const bool autoDrift = kart.Flags().Has(KartStatus::kFlagAutoDrift);
+        RT_LOGF("simple", "player %u (racer %u, %s) races with Simple controls; game drift %s%c", port + 1, racer + 1,
+                p.bike ? "bike" : "kart", autoDrift ? "AUTOMATIC (wrong)" : "manual", 10);
+    }
+    const bool onGround = air == 0;
+    const bool trickableNow = (f1 & KartStatus::kTrickable) != 0 || (f0 & KartStatus::kJumpPad) != 0;
+    const bool busy = (f1 & (KartStatus::kInAction | KartStatus::kOverZipper)) != 0;
+    const bool press = hop && !p.hopWas;
+    p.hopWas = hop;
+    if (!hop) {
+        p.used = false;
+    }
+    uint16_t pulse = 0;
+
+    if (stepped) {
+        // Takeoff / landing (one step behind).
+        const bool takeoff = !onGround && p.airWas == 0;
+        const bool landed = onGround && p.airWas > 0;
+        if (onGround) {
+            p.takeoffTrickable = false;
+        } else {
+            p.takeoffTrickable |= trickableNow;
+        }
+        if ((f1 & (KartStatus::kTrickStart | KartStatus::kInATrick)) != 0 && p.pending) {
+            p.pending = false;
+            p.resend = false;
+            RT_LOGF("simple", "player %u (racer %u): trick seen (air %u)%c", port + 1, racer + 1, air, 10);
+        }
+        if (landed) {
+            if (p.pending) {
+                RT_LOGF("simple", "player %u (racer %u): landed without the trick (air %u)%c", port + 1, racer + 1,
+                        p.airWas, 10);
+            }
+            p.pending = false;
+            p.resend = false;
+            if (p.used && hop) {
+                // Still held from the trick press: from now on it's R again, a fresh press, so the game hops
+                // into a drift (MK8's land-into-drift).
+                p.used = false;
+                RT_LOGF("simple", "player %u (racer %u): landed holding the button: hop%c", port + 1, racer + 1, 10);
+            }
+        }
+        if (takeoff && p.pending) {
+            p.resend = true; // a press older than the game's buffer: once more now the racer is in the air
+        }
+        p.airWas = air;
+    }
+
+    // A new press on a trick ramp, or in the trick window after a trickable takeoff: a trick, not a hop.
+    const bool trickWindow =
+        !busy && ((onGround && trickableNow) || (!onGround && air <= kTrickWindowLast && (p.takeoffTrickable || trickableNow)));
+    if (stepped && press && trickWindow && (f1 & KartStatus::kInATrick) == 0) {
+        p.used = true;
+        p.pending = true;
+        p.pendingDir = TrickDirection(s, p.bike, onGround);
+        p.resend = false;
+        if (p.sincePulse >= 2) {
+            pulse = p.pendingDir;
+        } else {
+            p.resend = true;
+        }
+        RT_LOGF("simple", "player %u (racer %u): trick %s sent (%s, air %u)%c", port + 1, racer + 1,
+                DirName(p.pendingDir), onGround ? "on the ramp" : "in the air", air, 10);
+    } else if (stepped && p.resend && p.pending && p.sincePulse >= 2 && !onGround && air <= kTrickWindowLast) {
+        p.resend = false;
+        pulse = p.pendingDir;
+        RT_LOGF("simple", "player %u (racer %u): trick %s sent again at takeoff (air %u)%c", port + 1, racer + 1,
+                DirName(pulse), air, 10);
+    }
+    sendHop(hop && !p.used);
+
+    // New drift (logged for the test; the game does it).
+    const bool drifting = (f0 & KartStatus::kDriftManual) != 0;
+    if (stepped && drifting && !p.drifting) {
+        RT_LOGF("simple", "player %u (racer %u): drifting%c", port + 1, racer + 1, 10);
+    }
+    if (stepped) {
+        p.drifting = drifting;
+    }
+
+    // Automatic wheelie (bikes): after a moment of going straight on the gas, on the ground.
+    if (p.bike && stepped && !busy) {
+        const bool wheelie = (f0 & KartStatus::kWheelie) != 0;
+        const float x = std::fabs(Axis(s.stickX));
+        const bool straight = onGround && (s.button & PAD_BUTTON_A) != 0 && !hop && !trickableNow && x < kStraightStick &&
+                              (f0 & (KartStatus::kWheelie | KartStatus::kHop | KartStatus::kDriftManual)) == 0;
+        p.straight = straight ? p.straight + 1 : 0;
+        if (p.wheelieWait > 0) {
+            --p.wheelieWait;
+        }
+        if (pulse == 0 && p.straight >= kWheelieAfter && p.wheelieWait == 0 && p.sincePulse >= 2) {
+            pulse = PAD_BUTTON_UP;
+            p.straight = 0;
+            p.wheelieWait = kWheelieRetry;
+            RT_LOGF("simple", "player %u (racer %u): automatic wheelie sent%c", port + 1, racer + 1, 10);
+        }
+        // Steering hard for a moment ends it, as the game's own automatic mode does for its wheelies.
+        p.hardSteer = wheelie && x > kHardSteer ? p.hardSteer + 1 : 0;
+        if (pulse == 0 && p.hardSteer >= kHardSteerReads && p.sincePulse >= 2) {
+            pulse = PAD_BUTTON_DOWN;
+            p.hardSteer = 0;
+            RT_LOGF("simple", "player %u (racer %u): wheelie ended (steering hard)%c", port + 1, racer + 1, 10);
+        }
+        if (wheelie && !p.wheelie) {
+            RT_LOGF("simple", "player %u (racer %u): wheelie on%c", port + 1, racer + 1, 10);
+        }
+        p.wheelie = wheelie;
+    }
+
+    // A pulse lasts one read, so the next read is its release (the game takes only new D-pad presses).
+    s.button |= pulse;
+    p.sincePulse = pulse != 0 ? 0 : std::min(p.sincePulse + 1, 99u);
+
+    static const bool s_log = EnvSwitches::Get("MKW_TEST_SIMPLE_LOG") != nullptr;
+    if (s_log && (++p.reads % 30) == 0) {
+        RT_LOGF("simple", "player %u: +4 %08X +8 %08X air %u ramp %d | buttons %04X stick %d,%d%c", port + 1, f0, f1, air,
+                kart.RampType().Get(), s.button, s.stickX, s.stickY, 10);
+    }
+}
+
+} // namespace
+
+void SetPortRacer(uint32_t port, uint32_t racer, bool simple, bool bike) {
+    if (port >= kPorts) {
+        return;
+    }
+    Port& p = g_ports[port];
+    p = {};
+    p.racer = static_cast<int32_t>(racer);
+    p.simple = simple || TestForcesSimple(port);
+    p.bike = bike;
+    if (p.simple) {
+        RT_LOGF("simple", "player %u drives racer %u with Simple controls (%s)%c", port + 1, racer + 1,
+                bike ? "bike" : "kart", 10);
+    }
+}
+
+void ClearPorts() { g_ports = {}; }
+
+bool TestForcesSimple(uint32_t port) { return port < kPorts && (TestSimpleMask() & (1u << port)) != 0; }
+
+void Apply(PADStatus* statuses) {
+    if (PAD_HLE_TestPadsActive() && !TestSticks().empty()) {
+        ApplyTestSticks(statuses);
+    }
+    bool any = false;
+    for (const Port& p : g_ports) {
+        any |= p.simple && p.racer >= 0;
+    }
+    if (!any) {
+        return;
+    }
+    // Countdown and race only: the menus (and the course flyover, the results) keep the normal layout.
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    const uint32_t stage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : mkw::Raceinfo::kStageIntro;
+    const bool racing = stage == mkw::Raceinfo::kStageCountdown || stage == mkw::Raceinfo::kStageRace;
+    for (uint32_t port = 0; port < kPorts; ++port) {
+        Port& p = g_ports[port];
+        if (!p.simple || p.racer < 0 || static_cast<uint32_t>(p.racer) >= mkw::kRacerCount) {
+            continue;
+        }
+        if (!racing) {
+            if (p.frameWas != 0 || p.hopWas) {
+                ResetRace(p);
+            }
+            continue;
+        }
+        try {
+            ApplyPort(port, statuses[port], raceinfo);
+        } catch (const Memory::AccessViolation&) {
+            ResetRace(p);
+        }
+    }
+}
+
+} // namespace SimpleControls

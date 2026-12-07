@@ -648,7 +648,47 @@ public:
     // 5-8 become local players or fall back to the CPU.
     static constexpr uint32_t kFlagCpu = 0x1;
     static constexpr uint32_t kFlagLocal = 0x2;
+    // Kinoko KartState bit 0x20 of this word: the game's automatic drift (Simple runs on Manual: must be clear).
+    static constexpr uint32_t kFlagAutoDrift = 0x20;
     GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x14); }
+
+    // The kart's state words (docs/8-player/43 section 2: Kinoko's KartState status bits, checked in game on
+    // Dec 6, 2026 with kart_flags_probe.cpp; "seen" = logged, "checked" = behaviour matched).
+    // u32 +0x4:
+    static constexpr uint32_t kAccelerate = 0x1;         // gas held (checked)
+    static constexpr uint32_t kDriftManual = 0x8;        // drifting (checked: follows Hop)
+    static constexpr uint32_t kGroundStart = 0x200;      // landed this frame (checked)
+    static constexpr uint32_t kTouchingGround = 0x40000; // on the ground; set exactly when Airtime() is 0 (checked)
+    static constexpr uint32_t kHop = 0x80000;            // hopping (checked, ground only)
+    static constexpr uint32_t kAirStart = 0x800000;      // left the ground this frame (checked: at airtime 1)
+    static constexpr uint32_t kWheelie = 0x20000000;     // bike wheelie (checked: on with a D-pad up press)
+    static constexpr uint32_t kJumpPad = 0x40000000;     // on a jump pad (Kinoko; not seen yet [verify])
+    GuestRef<uint32_t> Flags0() const noexcept { return Field<uint32_t>(0x4); }
+    // u32 +0x8:
+    static constexpr uint32_t kInAction = 0x1;           // hit, spinning (seen)
+    static constexpr uint32_t kTrickStart = 0x20;        // trick starting (set and cleared within one step)
+    static constexpr uint32_t kInATrick = 0x40;          // tricking (checked: on at airtime 3)
+    static constexpr uint32_t kOverZipper = 0x400;       // half-pipe zipper (Kinoko; not seen)
+    static constexpr uint32_t kTrickable = 0x40000000;   // on a trickable surface / takeoff (checked)
+    GuestRef<uint32_t> Flags1() const noexcept { return Field<uint32_t>(0x8); }
+    // u32 frames in the air, 0 on the ground (checked; Kinoko airtime).
+    GuestRef<uint32_t> Airtime() const noexcept { return Field<uint32_t>(0x1C); }
+    // s32 boost ramp type (Kinoko boostRampType): -1 none, 1 on Moo Moo Meadows' trick ramps (seen).
+    GuestRef<int32_t> RampType() const noexcept { return Field<int32_t>(0x74); }
+};
+
+// Kart::Trick (docs/8-player/43 section 2; first word = KartPointers*). Kart::Trick::TryStart (USA
+// 0x8056F518) gets it in r3. Not reached from KartPointers yet (its slot there is unverified).
+class KartTrick : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    uint32_t Pointers() const { return PointerAt(0x0); }
+    // u32 current trick, non-zero while tricking.
+    GuestRef<uint32_t> Current() const noexcept { return Field<uint32_t>(20); }
+    // u16 buffered direction (1 up 2 down 3 left 4 right).
+    GuestRef<uint16_t> NextDirection() const noexcept { return Field<uint16_t>(24); }
+    // s16 frames the buffered press stays (14 from the press; counts down only while a trick isn't allowed).
+    GuestRef<int16_t> LeniencyTimer() const noexcept { return Field<int16_t>(26); }
 };
 
 class KartPointers : public GuestObject {
@@ -1026,6 +1066,9 @@ public:
     // This frame's input and the last frame's (ControllerHolder::Update USA 0x8051CD24 moves one to the other).
     RaceInputState CurrentInput() const noexcept { return RaceInputState(Embedded(0x28)); }
     RaceInputState PreviousInput() const noexcept { return RaceInputState(Embedded(0x40)); }
+    // u8 the trick press the kart reads this frame: holder +58 = CurrentInput().Trick(), 1 up 2 down 3 left
+    // 4 right, for one update after a D-pad direction is newly pressed (docs/8-player/43, checked in game).
+    GuestRef<uint8_t> TrickPress() const noexcept { return CurrentInput().Trick(); }
 };
 
 // Input::RealControllerHolder, 236 bytes (eight_view_mode.cpp kRealHolderSize; ctor USA 0x8051DC48).
@@ -1035,6 +1078,10 @@ public:
     static constexpr uint32_t kSize = 236;
     // Input::Controller* SectionPad reads the controller id from (boot_race.cpp kHolderController).
     GuestRef<uint32_t> Controller() const noexcept { return Field<uint32_t>(0x8); }
+    // u16 drift type: 1 automatic, 0 manual (RealControllerHolder::SetDriftType USA 0x8051CAB8 writes it and
+    // passes it on to the controller; eight_view_picks.cpp kHolderDrift). Set it through that function.
+    static constexpr uint16_t kDriftAutomatic = 1, kDriftManual = 0;
+    GuestRef<uint16_t> DriftType() const noexcept { return Field<uint16_t>(192); }
 };
 
 class Manager : public GuestObject {

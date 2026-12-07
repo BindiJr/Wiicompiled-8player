@@ -113,6 +113,87 @@ extern "C" void RaceinfoPlayer_EndRace_805347f4(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x805347F4, RaceinfoPlayer_EndRace_805347f4, "RaceinfoPlayer_EndRace_805347f4");
 
 void EightViewPicksApplyDrift(CpuContext* ctx, uint32_t holder, uint32_t slot); // eight_view_picks.cpp
+namespace SimpleControls { // input/simple_controls.h
+void SetPortRacer(uint32_t port, uint32_t racer, bool simple, bool bike);
+void ClearPorts();
+bool TestForcesSimple(uint32_t port);
+} // namespace SimpleControls
+
+// "Simple" controls (docs/8-player/42 section 0): the drift page's first button (the game's Automatic) is
+// the Simple input scheme now, and the game itself always runs Manual drift. A player's pick reaches their
+// race holder as drift type 1 (players 1-4: SectionPad::SetDriftType from the drift page, kept in
+// SectionParams; players 5-8: EightViewPicksApplyDrift). Here, as the racer is set up and before its kart
+// reads the holder: a Simple player's holder goes to Manual (RealControllerHolder::SetDriftType), and the
+// player's port (0-7) is told it drives this racer with Simple (input/simple_controls.cpp does the rest).
+namespace {
+bool IsBike(uint32_t racer) {
+    const uint32_t scenario = RaceScenario();
+    if (scenario == 0) {
+        return false;
+    }
+    const uint32_t kart = mkw::RaceScenario(scenario).Player(racer).KartId().Get();
+    return kart >= 0x12 && kart < 0x24; // 0x00-0x11 karts, 0x12-0x23 bikes
+}
+
+void SetHolderManual(CpuContext* ctx, uint32_t holder) {
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = holder;
+    ctx->gpr[4] = mkw::input::RealControllerHolder::kDriftManual;
+    MKW_GUEST_FUNC(80520F2C)(ctx); // RealControllerHolder::SetDriftType
+    *ctx = saved;
+}
+
+// Takes the drift pick of the racer's holder: Simple when it says Automatic (then Manual from here on).
+// MKW_TEST_SIMPLE (input/simple_controls.cpp) plays the pick: the holder says Automatic first.
+bool TakeSimplePick(CpuContext* ctx, uint32_t holder, uint32_t port) {
+    const mkw::input::RealControllerHolder real(holder);
+    if (SimpleControls::TestForcesSimple(port)) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = holder;
+        ctx->gpr[4] = mkw::input::RealControllerHolder::kDriftAutomatic;
+        MKW_GUEST_FUNC(80520F2C)(ctx);
+        *ctx = saved;
+    }
+    const bool simple = real.DriftType().Get() == mkw::input::RealControllerHolder::kDriftAutomatic;
+    if (simple) {
+        SetHolderManual(ctx, holder);
+    }
+    return simple;
+}
+
+// Players 1-4: a local racer on a port, driven by one of Input::Manager's real holders (not the AI's).
+void SimpleForPortRacer(CpuContext* ctx, uint32_t info) {
+    const uint32_t racer = Memory::Read8(info + 8);
+    if (racer == 0) {
+        SimpleControls::ClearPorts(); // a new race (or the course flyover) is being set up
+    }
+    const uint32_t scenario = RaceScenario();
+    if (racer >= mkw::kRacerCount || scenario == 0) {
+        return;
+    }
+    const mkw::ScenarioPlayer player = mkw::RaceScenario(scenario).Player(racer);
+    const int32_t channel = player.ControllerChannel().Get();
+    const uint32_t holder = mkw::RaceinfoPlayer(info).ControllerHolder().Get();
+    const mkw::input::Manager manager = mkw::input::Manager::Get();
+    if (!player.IsLocal() || channel < 0 || channel >= static_cast<int32_t>(kNativeLocals) || !IsGuestPointer(holder) ||
+        !manager.Valid()) {
+        return;
+    }
+    const uint32_t first = manager.RealHolder(0).Address();
+    if (Memory::Read32(holder) != Memory::Read32(first)) {
+        return; // the AI's holder (solo testing) or another kind
+    }
+    // Players 1-4's drift page sets the holder of the menu player's index, and SectionParams keeps the pick
+    // (2 = the first button) for the next race, so a holder already set to Manual still reads as Simple.
+    const uint32_t index = (holder - first) / mkw::input::RealControllerHolder::kSize;
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    const bool picked = index < kNativeLocals && params.Valid() &&
+                        params.Drift(index).Get() == mkw::SectionParams::kDriftFirstButton;
+    const bool simple = TakeSimplePick(ctx, holder, static_cast<uint32_t>(channel)) || picked;
+    SimpleControls::SetPortRacer(static_cast<uint32_t>(channel), racer, simple, IsBike(racer));
+}
+} // namespace
+
 // RaceinfoPlayer::__ct(this, racer, ...) (USA 0x8052F390).
 extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     MKW_GUEST_NEXT(80533ED8)(ctx);
@@ -134,6 +215,9 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
                 RT_LOGF("eight-view", "solo testing: racer %u is driven by the CPU (AI holder)%c", racer + 1, 10);
             }
         }
+    }
+    if (IsGuestPointer(info)) {
+        SimpleForPortRacer(ctx, info);
     }
     if (!PadsForSpectators() || !IsGuestPointer(info)) {
         return;
@@ -201,6 +285,8 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     gcn.Channel().Set(4u + static_cast<uint32_t>(slot));
     *ctx = saved;
     EightViewPicksApplyDrift(ctx, holder, static_cast<uint32_t>(slot)); // the drift type player 5+slot picked
+    // Simple controls for player 5+slot (their pick is in the holder: Automatic = Simple).
+    const bool simple = TakeSimplePick(ctx, holder, kNativeLocals + static_cast<uint32_t>(slot));
     // MKW_EIGHT_VIEW_PADS_CPU=1 (test): the kart keeps its AI holder, so the CPU drives it while the
     // racer still becomes a local player.
     // (F10's solo testing too: the CPU drives players 2-8.)
@@ -217,6 +303,9 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     pad.info = s_cpu ? 0 : info; // the CPU test mode leaves +0x48 to the AI
     pad.aiHolder = AiHolderFor(racer);
     pad.racer = racer;
+    if (!s_cpu) {
+        SimpleControls::SetPortRacer(kNativeLocals + static_cast<uint32_t>(slot), racer, simple, IsBike(racer));
+    }
     if (flyover) {
         RT_LOGF("eight-view", "pads: racer %u has extra pad %d for the course flyover (player %d's pad in F10)%c",
                 racer + 1, slot + 1, slot + 5, 10);
