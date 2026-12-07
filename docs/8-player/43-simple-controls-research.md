@@ -177,7 +177,28 @@ Checked headless with [Test-SimpleControls.ps1](../../Launcher/Test-SimpleContro
 
 Section 7's open points: a press **before takeoff** works (above; the exact earliest step not measured). Still
 not checked: jump pads (`kJumpPad` / Mushroom Gorge), the bike-down-on-ramp case, LB on a real pad, the hard-steer
-wheelie end. To tune in playtest: wheelie after 30 reads straight (|stick x| < 0.35), retry 60 reads.
+wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0.45; round 2), retry 60 reads.
+
+### Round 2 (Dec 6, 2026, after the first playtest)
+
+- **Why tricks "didn't work" in the playtest:** Simple was off for the whole race. A 1-player race from the menus
+  restarts its scene after the course intro and sets its racers up again. The first setup had already put the
+  holder to Manual, and the 1-player drift page leaves no pick in `SectionParams`, so the second setup saw
+  Manual. The log showed it: one "drives racer 1 with Simple" line, then no "races with Simple controls" line.
+  Fix: a hook on `RealControllerHolder::SetDriftType` (PAL `0x80520F2C`) keeps the game's own pick per real
+  holder. Our own calls go through `MKW_GUEST_FUNC` (the base translation) and skip the hook, and so do players
+  5-8's round. The headless test missed it because a `--race` boot has no restart: it now sets every racer up
+  twice (`MKW_TEST_SIMPLE_RESETUP`).
+- **The test drives the real-pad route:** port 1 through `PAD__Read_HLE` with no virtual test pads, A from
+  `MKW_EXP_PAD_HOLD_A`, RT as trigger travel with aurora's click bit (`MKW_TEST_TRIGGER`), all before
+  `trigger_feel`. Note: a real controller plugged into the test PC sits on port 1 then, and `trigger_feel`
+  scales its travel under the click (150). An analog R without the click bit is never a press on a real pad,
+  as on a GameCube pad.
+- `MKW_SIMPLE_LOG=1` logs each action (trick sent / seen, hop sent, land into drift, drifting, wheelie);
+  `=2` adds kart state every 30 reads. The setup lines are always logged.
+- Wheelie: after 18 reads (~0.3 s) with |stick x| < 0.45.
+- A "Modern" tag on the race HUD: not done. It needs a new text pane per player screen on the race HUD
+  (`hud.part.h`, not this task's file). That's a few hours of layout work for 8 screens, so not cheap.
 
 ## Sources
 
