@@ -403,6 +403,45 @@ AIRSTEER (steering after the trick reaches the game: logged in the air during th
 up-flick on the jump tricks and doesn't wheelie); HOLD, FLICK, NOAUTO, NOMT (variant B wheelie on the road,
 unchanged). TRICK, PLAIN, HOPTRICK, BOOSTRAMP run with `MKW_SIMPLE_RT_TRICK=1`.
 
+## 11. Flick direction (round 8, Dec 7, 2026)
+
+Playtest of round 7: "I am getting a lot of down tricks when I mean to do up ones" (the user starts a flick by
+moving a little the other way first).
+
+### What the log showed
+
+The SimpleTest log of that playtest (one race, player 1 **on a bike**): 13 trick-surface takeoffs and 10 down
+tricks. **9 of the 10 were the round-7 bike rule**: "stick flick down: trick press down sent (on the ramp)", an
+up-flick on the ramp's ground sent as down so it couldn't start a wheelie. The 10th was a down flick in the air
+at airtime 3 right after takeoff, which fits a rebound or a wind-up (the log has no stick values to tell which).
+The other flicks were left / right, 34 of them "out and back" on the road (steering), harmless away from ramps.
+
+### The rules now
+
+- **On the ground the press waits for the takeoff.** A flick on a trick surface (or kept from the road, below)
+  isn't sent at once: its direction is held and sent at takeoff (airtime 1), and the game tricks at airtime 3
+  as before. The game can't trick on the ground anyway, so nothing is lost, and:
+  - a bike's up-flick on the ramp is sent as **up** (in the air it can't be a wheelie);
+  - the held direction can still change before the takeoff.
+- **Direction at the peak.** The direction is the stick's at the flick's furthest point, not the first step
+  past 70 %.
+- **Wind-up and rebound.** A flick the opposite way within 10 steps of the last one is compared with it by how
+  long each was held past 70 %. Held longer, it was a real flick after a wind-up and takes over
+  ("stick flick up over down (a wind-up)"). Otherwise it's a rebound and ignored. In the air, where the first
+  flick has already gone to the game, the opposite way within 10 steps is always ignored. A wind-up that stays
+  under 70 % never counted as a flick.
+- **Road flicks** (out and back) are kept 14 steps (the game's own buffer length) and become the held trick if a
+  trick surface comes within that time. Leaving a trick surface on the ground (driving off its side) drops a
+  held trick.
+- **In the air's window** a flick is still sent at once.
+- RT (`MKW_SIMPLE_RT_TRICK=1`) is unchanged: a bike's RT trick on the ground is still sent as down.
+
+### Tests
+
+New: WINDUP (2 reads down, then up held 5 reads: up wins), REBOUND (up on the ramp, bounce down in the air:
+ignored), REBOUNDROAD (up on the road, bounce down on the ramp: ignored). BIKEUP now expects an up trick held for
+the takeoff and no down. TRICKUP and TRICKRIGHT expect the press sent at takeoff.
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,

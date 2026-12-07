@@ -74,6 +74,14 @@ constexpr float kFlickTo = 0.7f;
 constexpr uint32_t kFlickSteps = 4;
 constexpr float kFlickBack = 0.4f;
 constexpr uint32_t kFlickBackSteps = 12;
+// Round 8 (doc 43 section 11, the playtest's "down tricks when I mean up"): on the ground a flick isn't sent at
+// once but held for the takeoff (the game can't trick before), so a bike's up stays up (no wheelie on the ramp)
+// and a flick the other way can still change it. A flick the other way within kOppositeSteps of the last one is a
+// wind-up if it's held longer (steps past kFlickTo) and takes over, else a rebound and ignored; in the air (where
+// the first flick is already with the game) it's always ignored. The direction is the stick's at the flick's
+// peak. A flick on the road is kept kFlickRemember steps (the game's own buffer) for a trick surface.
+constexpr uint32_t kOppositeSteps = 10;
+constexpr uint32_t kFlickRemember = 14;
 // RT (round 6, doc 43 section 9): with MKW_SIMPLE_RT_TRICK=1, every RT press that goes out as a hop also sends the
 // trick press, and on a trick surface or in the trick window RT is the trick alone. Off by default from round 7.
 // A trick the game starts within this many steps of a trick press is logged as that press's.
@@ -115,8 +123,20 @@ struct Port {
     uint32_t pressAge = 99;     // steps since a trick press was sent
     uint32_t centreAge = 99;    // steps since the stick was near the centre (under kFlickFrom)
     bool flickArmed = false;    // the stick came back near the centre since the last flick
-    uint16_t flickDir = 0;      // the last flick's direction, until it's sent or too old
-    uint32_t flickAge = 99;     // steps since that flick
+    // The flick under way (from crossing kFlickTo until the stick is back under kFlickBack).
+    enum class Ex : uint8_t { None, Road, Ramp, InAir, Rival, Ignored };
+    Ex ex = Ex::None;           // Road: placed when it ends; Ramp: held for takeoff now; InAir: sent;
+                                // Rival: the other way just after a flick; Ignored: a rebound in the air
+    uint16_t exDir = 0;         // its direction (the stick's at its peak)
+    float exPeak = 0.f;
+    uint32_t exSteps = 0;       // steps past kFlickTo
+    uint32_t exAge = 0;         // steps since it crossed
+    uint16_t lastDir = 0;       // the last flick that counted ...
+    uint32_t lastScore = 0;     // ... its steps past kFlickTo
+    uint32_t lastEndAge = 99;   // ... steps since it ended
+    uint16_t rememberDir = 0;   // a flick on the road, for a trick surface within kFlickRemember steps
+    uint32_t rememberAge = 99;
+    bool stickOpen = false;     // the pending trick is a stick flick's, held for the takeoff (not sent yet)
     bool airSteerLogged = false;
     bool surfaceWas = false;    // trickableNow last step (level-2 log)
     bool trickWas = false;      // TrickStart / InATrick last step
@@ -237,6 +257,13 @@ const char* DirName(uint16_t dir) {
     return dir == PAD_BUTTON_UP ? "up" : dir == PAD_BUTTON_DOWN ? "down" : dir == PAD_BUTTON_LEFT ? "left" : "right";
 }
 
+uint16_t Opposite(uint16_t dir) {
+    return dir == PAD_BUTTON_UP     ? PAD_BUTTON_DOWN
+           : dir == PAD_BUTTON_DOWN ? PAD_BUTTON_UP
+           : dir == PAD_BUTTON_LEFT ? PAD_BUTTON_RIGHT
+                                    : PAD_BUTTON_LEFT;
+}
+
 // LB uses the item on Simple, as LT does (MK8: L or ZL). Read from the pad itself: aurora's default
 // layouts leave LB unbound (RB is Z). GameCube pads have their real layout and no LB.
 bool LeftBumperHeld(uint32_t port) {
@@ -330,6 +357,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         if (trickOn && p.pending) {
             p.pending = false;
             p.resend = false;
+            p.stickOpen = false;
             // (A plain trickable surface: Trickable with no boost ramp type and no jump pad.)
             SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, %s)%c", port + 1, racer + 1, air,
                        (f0 & KartStatus::kJumpPad) != 0 ? "jump pad"
@@ -355,6 +383,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             }
             p.pending = false;
             p.resend = false;
+            p.stickOpen = false;
             if (p.used && hop) {
                 // Still held from the trick press: from now on it's R again, a fresh press, so the game hops
                 // into a drift (MK8's land-into-drift).
@@ -389,8 +418,14 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     } else if (stepped && p.resend && p.pending && p.sincePulse >= 2 && !onGround && air <= kTrickWindowLast) {
         p.resend = false;
         pulse = p.pendingDir;
-        SIMPLE_LOG("player %u (racer %u): trick %s sent again at takeoff (air %u)%c", port + 1, racer + 1,
-                DirName(pulse), air, 10);
+        if (p.stickOpen) {
+            p.stickOpen = false;
+            SIMPLE_LOG("player %u (racer %u): trick %s sent at takeoff (air %u, stick flick)%c", port + 1, racer + 1,
+                       DirName(pulse), air, 10);
+        } else {
+            SIMPLE_LOG("player %u (racer %u): trick %s sent again at takeoff (air %u)%c", port + 1, racer + 1,
+                       DirName(pulse), air, 10);
+        }
     }
     sendHop(hop && !p.used);
     const bool hopOut = hop && !p.used;
@@ -408,54 +443,148 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     }
     p.hopSent = hopOut;
 
-    // Tricks from the left stick (round 7). The stick itself always goes to the game untouched (steering, air
-    // control); a flick only adds the D-pad press. A bike on the ground never gets up (that's its wheelie, below):
-    // on a trick surface its up-flick is the trick (sent as down); on the road the wheelie's own D-pad up arms the
-    // game's trick buffer, so an up-flick just before a ramp tricks too.
+    // Tricks from the left stick (rounds 7-8, doc 43 sections 10-11). The stick itself always goes to the game
+    // untouched (steering, air control); a flick only adds the D-pad press. On the ground the press is held for the
+    // takeoff (pending + resend), so a bike's up is never a wheelie there and a wind-up can still be overruled.
     if (stepped) {
         const float sx = Axis(s.stickX), sy = Axis(s.stickY);
         const float mag = std::max(std::fabs(sx), std::fabs(sy));
+        const uint16_t dirNow = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT)
+                                                              : (sy > 0 ? PAD_BUTTON_UP : PAD_BUTTON_DOWN);
         p.centreAge = mag < kFlickFrom ? 0 : std::min(p.centreAge + 1, 99u);
         p.flickArmed = p.flickArmed || mag < kFlickFrom;
-        p.flickAge = std::min(p.flickAge + 1, 99u);
+        if (p.ex == Port::Ex::None) {
+            p.lastEndAge = std::min(p.lastEndAge + 1, 99u);
+        }
+        p.rememberAge = std::min(p.rememberAge + 1, 99u);
+        if (p.rememberAge > kFlickRemember) {
+            p.rememberDir = 0;
+        }
         const bool stickWindow = !busy && (f1 & KartStatus::kInATrick) == 0 &&
                                  ((onGround && trickableNow) ||
                                   (!onGround && air <= kTrickWindowLast && (p.takeoffTrickable || trickableNow)));
-        auto sendFlick = [&](const char* where) {
-            uint16_t dir = p.flickDir;
-            if (p.bike && onGround && dir == PAD_BUTTON_UP) {
-                dir = PAD_BUTTON_DOWN;
-            }
-            p.pressDir = dir;
-            p.pressWhy = "stick flick";
-            p.flickDir = 0;
-            if (stickWindow) {
-                // As an RT trick: seen or re-sent at takeoff (a press on a long ramp is older than the buffer).
+        if (p.stickOpen && onGround && !trickableNow) {
+            p.stickOpen = false; // off the trick surface without a takeoff: no trick
+            p.pending = false;
+            p.resend = false;
+        }
+        // The chosen flick's press: in the air's window sent now; on a trick surface held for the takeoff; on the
+        // road kept for a trick surface ahead.
+        auto place = [&](uint16_t dir, const char* where) {
+            if (stickWindow && !onGround) {
+                p.pressDir = dir;
+                p.pressWhy = "stick flick";
+                p.pending = true; // (for the log: seen, or landed without it)
+                p.pendingWhy = "stick flick";
+                p.pendingDir = dir;
+                p.resend = false;
+                p.stickOpen = false;
+                SIMPLE_LOG("player %u (racer %u): stick flick %s: trick press %s sent (in the air, air %u)%c", port + 1,
+                           racer + 1, DirName(dir), DirName(dir), air, 10);
+            } else if (stickWindow) {
                 p.pending = true;
                 p.pendingWhy = "stick flick";
                 p.pendingDir = dir;
                 p.resend = false;
+                p.stickOpen = true;
+                p.rememberDir = 0;
+                SIMPLE_LOG("player %u (racer %u): stick flick %s: trick %s held for the takeoff (%s)%c", port + 1,
+                           racer + 1, DirName(dir), DirName(dir), where, 10);
+            } else if (onGround) {
+                p.rememberDir = dir;
+                p.rememberAge = 0;
+                SIMPLE_LOG("player %u (racer %u): stick flick %s: kept for a trick surface (out and back)%c", port + 1,
+                           racer + 1, DirName(dir), 10);
             }
-            SIMPLE_LOG("player %u (racer %u): stick flick %s: trick press %s sent (%s, air %u)%c", port + 1, racer + 1,
-                       DirName(dir), DirName(dir), where, air, 10);
+        };
+        auto ended = [&] {
+            p.lastDir = p.exDir;
+            p.lastScore = p.exSteps;
+            p.lastEndAge = 0;
         };
         if (p.flickArmed && mag >= kFlickTo && p.centreAge <= kFlickSteps) {
             p.flickArmed = false;
-            p.flickAge = 0;
-            p.flickDir = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT)
-                                                       : (sy > 0 ? PAD_BUTTON_UP : PAD_BUTTON_DOWN);
-            if (stickWindow) {
-                sendFlick(onGround ? "on the ramp" : "in the air");
-            }
-        } else if (p.flickDir != 0 && mag < kFlickBack && p.flickAge <= kFlickBackSteps && !busy &&
-                   (onGround || stickWindow)) {
-            if (p.bike && p.flickDir == PAD_BUTTON_UP && onGround && !trickableNow) {
-                p.flickDir = 0; // the wheelie's (its D-pad up arms the trick buffer as well)
+            p.exDir = dirNow;
+            p.exPeak = mag;
+            p.exSteps = 1;
+            p.exAge = 0;
+            const bool opposite = p.lastDir != 0 && p.lastEndAge <= kOppositeSteps && dirNow == Opposite(p.lastDir);
+            if (opposite && !onGround) {
+                p.ex = Port::Ex::Ignored;
+                SIMPLE_LOG("player %u (racer %u): stick flick %s ignored (a rebound after %s, air %u)%c", port + 1,
+                           racer + 1, DirName(dirNow), DirName(p.lastDir), air, 10);
+            } else if (opposite) {
+                p.ex = Port::Ex::Rival;
+            } else if (stickWindow) {
+                p.ex = onGround ? Port::Ex::Ramp : Port::Ex::InAir;
+                place(dirNow, "on the ramp");
             } else {
-                sendFlick(stickWindow ? (onGround ? "on the ramp" : "in the air") : "out and back");
+                p.ex = Port::Ex::Road;
             }
-        } else if (p.flickDir != 0 && p.flickAge > kFlickBackSteps) {
-            p.flickDir = 0; // held: a steer, not a flick
+        } else if (p.ex != Port::Ex::None && mag >= kFlickBack) {
+            p.exAge = std::min(p.exAge + 1, 99u);
+            if (mag >= kFlickTo) {
+                ++p.exSteps;
+            }
+            if (mag > p.exPeak) {
+                p.exPeak = mag;
+                if (dirNow != p.exDir && p.ex != Port::Ex::InAir) {
+                    p.exDir = dirNow; // the direction at the peak, not the first past kFlickTo
+                    if (p.ex == Port::Ex::Ramp && p.stickOpen) {
+                        p.pendingDir = dirNow;
+                    }
+                }
+            }
+            if (p.ex == Port::Ex::Rival && p.exSteps > p.lastScore) {
+                // Held longer than the flick before it: that one was a wind-up.
+                SIMPLE_LOG("player %u (racer %u): stick flick %s over %s (a wind-up)%c", port + 1, racer + 1,
+                           DirName(p.exDir), DirName(p.lastDir), 10);
+                if (stickWindow) {
+                    p.ex = onGround ? Port::Ex::Ramp : Port::Ex::InAir;
+                    place(p.exDir, "on the ramp");
+                } else {
+                    p.ex = Port::Ex::Road;
+                    if (p.rememberDir == p.lastDir) {
+                        p.rememberDir = 0;
+                    }
+                }
+            }
+            if (p.exAge > kFlickBackSteps && (p.ex == Port::Ex::Road || p.ex == Port::Ex::Rival)) {
+                p.ex = Port::Ex::None; // held: a steer, not a flick
+            }
+        } else if (p.ex != Port::Ex::None) {
+            // Back under kFlickBack: the flick is over.
+            switch (p.ex) {
+            case Port::Ex::Road:
+                if (!busy) {
+                    place(p.exDir, "on the ramp");
+                }
+                ended();
+                break;
+            case Port::Ex::Ramp:
+            case Port::Ex::InAir:
+                ended();
+                break;
+            case Port::Ex::Rival:
+                SIMPLE_LOG("player %u (racer %u): stick flick %s ignored (a rebound after %s)%c", port + 1, racer + 1,
+                           DirName(p.exDir), DirName(p.lastDir), 10);
+                break;
+            default:
+                break;
+            }
+            p.ex = Port::Ex::None;
+        }
+        // A flick on the road just before a trick surface: held for its takeoff.
+        if (p.rememberDir != 0 && stickWindow && onGround && !p.pending) {
+            SIMPLE_LOG("player %u (racer %u): stick flick %s: trick %s held for the takeoff (out and back, %u steps "
+                       "before the ramp)%c",
+                       port + 1, racer + 1, DirName(p.rememberDir), DirName(p.rememberDir), p.rememberAge, 10);
+            p.pending = true;
+            p.pendingWhy = "stick flick";
+            p.pendingDir = p.rememberDir;
+            p.resend = false;
+            p.stickOpen = true;
+            p.rememberDir = 0;
         }
         if (!onGround && p.trickWas && std::fabs(sx) >= kTrickStick && !p.airSteerLogged) {
             p.airSteerLogged = true;
