@@ -247,6 +247,94 @@ automatic wheelie now runs on driving conditions (the stick flick stays as the m
   earlier there. The game's own floor for any wheelie is 0.3 in every class. Only 150cc can be tested headless
   (a `--race` boot is always 150cc; battle 50cc). The setup line logs the class and gate.
 
+## 9. Simple, as one system (round 5 design pass, Dec 7, 2026)
+
+Round 4's playtest: "feeling whack; the different systems are not flowing into each other". Tricks missed on
+the blue side ramps, trick timing felt stricter than the base game, and the automatic wheelie out of a drift got
+in the way of lining up the next turn. Rounds 1-4 added one helper per complaint; this section sets one rule set.
+
+### How Nintendo handled assists
+
+- **MKWii Automatic drift:** the assist takes a skill away (no mini-turbo) in exchange for ease. It never acts
+  on its own: you still press to drift.
+- **Wii Wheel:** one gesture, a shake, does a trick in the air or on a ramp and a wheelie on the ground. It goes
+  through the same 14-frame buffer as the button, so it is never stricter than the button.
+- **MK8 Deluxe Smart Steering / auto-accelerate:** they keep you on the track and hold the gas, nothing more.
+  They never start a move you didn't ask for, they're per player, and you can see they're on (the antenna).
+- **Principle:** one input, one predictable result. Context may pick *which* result (shake: trick or wheelie;
+  R: hop or trick), but the player always starts it.
+
+Rounds 3-4 broke that principle twice. The automatic wheelies start a move with no input, which is the opposite
+of Smart Steering. And RT near a ramp is stricter than the D-pad, which the Wheel never was.
+
+### The two trick bugs (evidence)
+
+**Timing.** The base game (Kinoko `KartJump::calcInput`, doc 43 section 2): a D-pad press arms a 14-frame
+buffer. The buffer counts down on every frame a trick isn't allowed, and the trick starts on the first allowed
+frame: airtime 3-10 after a Trickable / boost ramp / jump pad takeoff, not InAction. So a press counts from about
+11 steps **before takeoff, on any surface, even the plain road before the ramp**, up to airtime 10: about 21
+steps. Simple decides at the moment of the press, from the kart state one step behind. It's a trick only on
+Trickable ground (from the ramp's second step) or at airtime 10 or less after a trickable takeoff; anything
+earlier goes out as a **hop**. For a ramp the kart is on for 3 steps, that's about 12 steps against the game's
+21, and the missing part is exactly the "press at the lip" moment players aim for. On long ramps (Grumble
+Volcano, 20+ steps) Simple's window is wider than the game's. Probe (Grumble Volcano, RT every 12 reads,
+`MKW_EXP_KART_FLAGS`): an RT press 3 steps before the ramp surface became a hop (step 258). The hop landed on
+the ramp (Trickable on at step 261), the kart took off at 266, and only the *next* press (airtime 4) tricked.
+The game's own D-pad pressed at step 258 would have tricked at airtime 3 (step 268, inside its 14 frames).
+
+**Side ramps.** All-CPU races with the flag probe on 8 courses (Mario Circuit, Moo Moo Meadows, Mushroom
+Gorge, DK Summit, Wario's Gold Mine, Daisy Circuit, Maple Treeway, Rainbow Road): 2,700+ takeoffs. **Every CPU
+trick came off a takeoff Simple already recognises:** Trickable, RampBoost or JumpPad. There's no half-pipe,
+zipper or edge flag on these ramps (one Rainbow Road "trick without a surface" was a bounce mid-trick). What
+differs is how long the kart is on the ramp: many trickable takeoffs had only **1-3 or 4-8 ground steps** on
+the Trickable surface (Maple Treeway 16 of 41 at 1-3 steps; Mushroom Gorge's mushrooms 114 at 1-3). Side
+ramps are short, and you usually reach them steering or drifting, so the press lands on the road just before
+the ramp: Simple hops. The hop then carries the kart over most of a short ramp, so there's no trickable takeoff
+at all. The D-pad would have tricked. Same cause as the timing bug: Simple guesses at press time instead of
+letting the game's buffer decide. Not proven on a side ramp itself (no straight-from-the-start route reaches
+one), but the CPU data rules out a missing flag.
+
+**Fix (both):** every RT press that hops also sends the trick press (D-pad pulse, direction from the stick, never
+up for a bike on the ground). The game's own 14-frame buffer then decides, exactly as for the D-pad, so it can
+never be stricter than the base game. On a trick surface or in the trick window RT stays trick-only (no hop), as
+now. Vague Rant's MK8-style hack does the same (hop + trick down on one button) and is played that way.
+
+### What each input is for
+
+| Input | Result | Serves |
+|---|---|---|
+| RT / RB press | hop; held = drift. Near a ramp: trick (game's buffer). Held through a trick: drift on landing | everyone |
+| RT / RB release | ends the drift: the mini-turbo fires | everyone; MT play |
+| Stick up (push) | wheelie (bikes), as the Wii Wheel's shake on the ground | MT/wheelie play; anyone curious |
+| Stick down (push) | ends the wheelie | MT/wheelie play |
+| B | brake (never a hop) | everyone |
+| LB / LT | item | everyone |
+
+Handovers, all the game's own: a hop (RT) ends a wheelie and starts the next drift, so "wheelie down the
+straight, RT into the turn" is one motion. A trick ends a wheelie. Landing with RT held drifts. MT then stick up
+is the expert loop from the playtest (always wheelie or MT), with no wait for any timer.
+
+### Variants
+
+- **A: Plain.** The trick fix above. Wheelie only from the stick (push up / down). No automatic wheelie of any
+  kind. Casual players never get a move they didn't ask for; the expert loop costs one push up after each MT
+  (same thumb, no button change). Risk: casual bike players never wheelie and lose the straight-line speed.
+- **B: Plain + lean (recommended).** A, and the wheelie **stays on while the stick is held up**: when the game's
+  3 s limit ends it and the stick is still up (and straight, on the gas), it's sent again at once. A quick flick
+  is a normal wheelie; holding up keeps it going ("it should continue"); letting go lets the game end it;
+  pushing down or pressing RT ends it now. Still no automatic start. One input, one result: up = lean back, for
+  as long as you hold it. Risk: holding up while steering slightly reduces the steering (the stick is a circle);
+  a wheelie can't turn hard anyway.
+- **C: Plain + cruise.** A, and a gentle automatic wheelie only on long straights (~1.5 s really straight near
+  top speed, never within ~1 s after a drift ends, ends as soon as the stick turns). For casual bike players
+  who'd never push up. Risk: it is still a move nobody asked for, the thing this playtest disliked; per player,
+  it would need a menu option to be fair.
+
+**Recommendation: B.** It's the Wii Wheel's idea (the gesture is the wheelie) on a modern stick, it keeps the
+expert loop as fast as the D-pad (MT, push up), it makes the wheelie continue as asked, and it adds nothing
+that moves on its own. If casual bike players turn out to never wheelie, C's cruise can come later as a
+per-player option on the drift page.
+
 ### Ideas from other MK8-style layouts (user, Dec 6, 2026; not built)
 
 The user pointed at Vague Rant's 2024 "Mario Kart 8-style" Classic Controller hack (gbatemp): RT = hop / drift /
