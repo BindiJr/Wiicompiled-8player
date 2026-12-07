@@ -16,7 +16,7 @@
 #   -Configs ([ordered]@{ base = @{}; pgo = @{ EXE = 'C:\...\PgoUseTest\WiiCompiled.exe' } })
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Exe,
+    [string]$Exe = '',
     # name -> hashtable of environment variables for that configuration
     [System.Collections.IDictionary]$Configs = ([ordered]@{ default = @{} }),
     # environment shared by every configuration (default: 8 screens, racers 5-8 local and CPU-driven, 60 fps)
@@ -44,18 +44,23 @@ param(
     # and the lowest median CPU speed in % of base clock
     [double]$OtherCpuLimit = 50,
     [double]$SingleCpuLimit = 25,
-    [double]$MinPerformance = 95
+    [double]$MinPerformance = 95,
+    # Only summarize these existing console.log files (no runs; -Exe is then ignored)
+    [string[]]$MeasureLog = @()
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 
-if (-not (Test-Path -LiteralPath $Exe)) { throw "No executable at $Exe" }
-$Exe = (Resolve-Path -LiteralPath $Exe).Path
+if ($MeasureLog.Count -eq 0) {
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { throw "No executable at $Exe" }
+    $Exe = (Resolve-Path -LiteralPath $Exe).Path
+}
 if ($Exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 # The runtime's data folder (kApplicationDirectoryName in runtime_config.h); builds from before the
 # 8-player fork got its own product name log to WiiCompiled\Logs instead.
-$logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'
+# A portable build (portable.txt beside the exe) logs to <exe folder>\UserData\Logs instead; both are searched.
+$logRoots = @((Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'))
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $env:TEMP ("wiicompiled-bench-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
@@ -92,21 +97,61 @@ function Wait-Quiet {
     }
 }
 
-$lineRegex = [regex]('\[perf\] per frame: wall (?<wall>[\d.]+) \| game busy (?<busy>[\d.]+), waits: vi (?<vi>[\d.]+) ' +
-    'gx-mid (?<gxmid>[\d.]+) gx-end (?<gxend>[\d.]+) aurora [\d.]+ audio (?<audio>[\d.]+) \| gx worker busy (?<gxw>[\d.]+) ' +
-    '\(frame begin [\d.]+, end [\d.]+\) \| render worker busy (?<rw>[\d.]+) \| present (?<fps>[\d.]+) fps')
+# One 240-frame window is four lines (runtime/src/perf_stats.cpp, format of Dec 6, 2026):
+#   [perf] busy ms/frame over 240 frames: avg A median M p95 P max X
+#   [perf] waits/frame: <Site> <count>x <ms>ms ...        (EndFrameSync = frame-end join with the GX worker,
+#                                                          VI = pacing idle, FrameSlot, GXDrawDone, ...)
+#   [perf] cpu ms/frame: game G gx-worker W
+#   [perf] per frame: wall ... | game busy ... | gx worker busy B (frame begin b, end e) | render worker busy R |
+#          present F fps (...) | draws D
+# The per-frame line closes the window. Fields (ms per frame unless noted):
+#   busy/p95 game thread busy (avg, p95); efs EndFrameSync wait; vi VI wait (idle); slot FrameSlot wait;
+#   gcpu/wcpu thread CPU time of the game thread and GX worker; gxw GX worker busy; gxend its frame-end share
+#   (aurora_end_frame_gx: mostly waiting for aurora's command processor); rw render worker busy; fps presented.
+$busyRegex = [regex]'\[perf\] busy ms/frame over \d+ frames: avg (?<busy>[\d.]+) median [\d.]+ p95 (?<p95>[\d.]+)'
+$waitsRegex = [regex]'\[perf\] waits/frame:(?<rest>.*)$'
+$siteRegex = [regex]'(?<site>\w+) [\d.]+x (?<ms>[\d.]+)ms'
+$cpuRegex = [regex]'\[perf\] cpu ms/frame: game (?<gcpu>[\d.]+)(?: gx-worker (?<wcpu>[\d.]+))?'
+$lineRegex = [regex]('\[perf\] per frame: wall (?<wall>[\d.]+) \| game busy [\d.]+ \| gx worker busy (?<gxw>[\d.]+) ' +
+    '\(frame begin [\d.]+, end (?<gxend>[\d.]+)\) \| render worker busy (?<rw>[\d.]+) \| present (?<fps>[\d.]+) fps')
 $drawRegex = [regex]'\| draws (?<draws>\d+)'
-$fields = 'wall', 'busy', 'vi', 'gxmid', 'gxend', 'audio', 'gxw', 'rw', 'fps'
+$fields = 'wall', 'busy', 'p95', 'efs', 'vi', 'slot', 'gcpu', 'wcpu', 'gxw', 'gxend', 'rw', 'fps', 'draws'
 
 function Measure-Log([string]$Path) {
     $windows = @()
+    $pending = @{}
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $b = $busyRegex.Match($line)
+        if ($b.Success) { $pending = @{ busy = [double]$b.Groups['busy'].Value; p95 = [double]$b.Groups['p95'].Value }; continue }
+        $wm = $waitsRegex.Match($line)
+        if ($wm.Success) {
+            foreach ($s in $siteRegex.Matches($wm.Groups['rest'].Value)) {
+                switch ($s.Groups['site'].Value) {
+                    'EndFrameSync' { $pending.efs = [double]$s.Groups['ms'].Value }
+                    'VI' { $pending.vi = [double]$s.Groups['ms'].Value }
+                    'FrameSlot' { $pending.slot = [double]$s.Groups['ms'].Value }
+                }
+            }
+            continue
+        }
+        $c = $cpuRegex.Match($line)
+        if ($c.Success) {
+            $pending.gcpu = [double]$c.Groups['gcpu'].Value
+            if ($c.Groups['wcpu'].Success) { $pending.wcpu = [double]$c.Groups['wcpu'].Value }
+            continue
+        }
         $m = $lineRegex.Match($line)
         if (-not $m.Success) { continue }
         $d = $drawRegex.Match($line)
+        $window = $pending
+        $pending = @{}
         if (-not $d.Success -or [int]$d.Groups['draws'].Value -lt $MinDraws) { continue }
         $w = [ordered]@{}
-        foreach ($f in $fields) { $w[$f] = [double]$m.Groups[$f].Value }
+        foreach ($f in $fields) {
+            $w[$f] = if ($f -eq 'draws') { [double]$d.Groups['draws'].Value }
+                     elseif ($m.Groups[$f].Success) { [double]$m.Groups[$f].Value }
+                     elseif ($window.ContainsKey($f)) { $window[$f] } else { 0.0 }
+        }
         $windows += [pscustomobject]$w
     }
     $windows = @($windows | Select-Object -Skip $SkipWindows)
@@ -114,6 +159,15 @@ function Measure-Log([string]$Path) {
     $avg = [ordered]@{ windows = $windows.Count }
     foreach ($f in $fields) { $avg[$f] = [math]::Round(($windows | Measure-Object -Property $f -Average).Average, 2) }
     [pscustomobject]$avg
+}
+
+if ($MeasureLog.Count -gt 0) {
+    $MeasureLog | ForEach-Object {
+        $m = Measure-Log $_
+        if ($m) { $m | Add-Member -NotePropertyName log -NotePropertyValue $_ -PassThru } else { Write-Warning "no race windows in $_" }
+    } | Format-Table windows, wall, busy, p95, efs, vi, slot, gcpu, wcpu, gxw, gxend, rw, fps, draws, log -AutoSize |
+        Out-String -Width 400 | Write-Host
+    return
 }
 
 $results = @()
@@ -159,7 +213,8 @@ for ($run = 1; $run -le $Runs; ++$run) {
         $crashed = $proc.HasExited
         if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
         # Process ids get reused: take the folder for this id created after this run started.
-        $logDir = Get-ChildItem -LiteralPath $logRoot -Directory |
+        $runRoots = @(@($logRoots) + (Join-Path (Split-Path $runExe) 'UserData\Logs') | Where-Object { Test-Path -LiteralPath $_ })
+        $logDir = Get-ChildItem -LiteralPath $runRoots -Directory |
             Where-Object { $_.Name -like "*_pid$($proc.Id)" -and $_.CreationTime -ge $started.AddSeconds(-2) } |
             Sort-Object CreationTime | Select-Object -Last 1
         $log = if ($logDir) { Join-Path $logDir.FullName 'console.log' } else { $null }
@@ -189,8 +244,8 @@ for ($run = 1; $run -le $Runs; ++$run) {
         $flag = if ($row.disturbed) { "  DISTURBED: $(@($row.company, $row.guard | Where-Object { $_ }) -join '; ')" } elseif ($crashed) { '  EXITED EARLY' } else { '' }
         $flag += "  [others $($row.other_cpu)%, cpu speed $($row.cpu_speed)%]"
         if ($levels) { $flag += "  [levels: $levels]" }
-        Write-Host ("{0,-12} run {1}.{2}: busy {3} gx-mid {4} gx-end {5} idle {6} fps {7} ({8} windows){9}" -f
-            $name, $run, $attempt, $row.busy, $row.gxmid, $row.gxend, $row.vi, $row.fps, $row.windows, $flag)
+        Write-Host ("{0,-12} run {1}.{2}: busy {3} p95 {4} end-sync {5} idle {6} gx {7} gx-end {8} fps {9} ({10} windows){11}" -f
+            $name, $run, $attempt, $row.busy, $row.p95, $row.efs, $row.vi, $row.gxw, $row.gxend, $row.fps, $row.windows, $flag)
         if (-not $row.disturbed) { break }
       }
     }
@@ -208,5 +263,5 @@ $summary = foreach ($name in $names) {
 $summary | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir 'summary.csv')
 Write-Host ''
 Write-Host 'ms per frame, mean of undisturbed runs (vi = idle):'
-$summary | Format-Table config, runs, wall, busy, gxmid, gxend, vi, gxw, rw, fps -AutoSize | Out-String | Write-Host
+$summary | Format-Table config, runs, wall, busy, p95, efs, vi, gcpu, wcpu, gxw, gxend, rw, fps, draws -AutoSize | Out-String | Write-Host
 Write-Host "CSV: $OutDir"
