@@ -691,11 +691,21 @@ public:
     GuestRef<int16_t> LeniencyTimer() const noexcept { return Field<int16_t>(26); }
 };
 
+// Kart::Move (Kinoko KartMove), reached as KartPointers +40 (Kart::Link::GetSpeedRatioCapped, USA 0x8058A59C:
+// pointers +40 -> f32 +176; GetSpeedRatio 0x8058A5AC: +180).
+class KartMove : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // f32 speed / top speed, at most 1 (Simple's automatic wheelie: near top speed).
+    GuestRef<float> SpeedRatioCapped() const noexcept { return Field<float>(176); }
+};
+
 class KartPointers : public GuestObject {
 public:
     using GuestObject::GuestObject;
     KartParams Params() const { return KartParams(PointerAt(0x0)); }
     KartStatus Status() const { return KartStatus(PointerAt(0x4)); }
+    KartMove Move() const { return KartMove(PointerAt(40)); }
 };
 
 // Any kart sub-object whose first word is the KartPointers* (KartObject, DriverController,
@@ -753,6 +763,7 @@ public:
     }
     // The racer's KartStatus (eight_view_mode.cpp KartFlagsAddress returns Status().Flags().Address()).
     KartStatus Status(uint32_t racer) const { return Kart(racer).Pointers().Status(); }
+    KartMove Move(uint32_t racer) const { return Kart(racer).Pointers().Move(); }
 };
 
 // ---------------------------------------------------------------------------------------------
