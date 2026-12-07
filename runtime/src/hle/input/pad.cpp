@@ -492,6 +492,7 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
             }
         }
     }
+    SimpleControls::ApplyTestInput(statuses); // test switches MKW_TEST_STICK / MKW_TEST_TRIGGER (simple_controls.cpp)
     PAD_HLE_TriggerFeel(statuses); // L / R press at the click, as on a GameCube pad (trigger_feel.cpp)
     SimpleControls::Apply(statuses); // players on Simple controls, in a race (simple_controls.cpp)
     // When each port's pad comes and goes, in ms on SDL's clock (aurora logs the removal on the same one),

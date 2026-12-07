@@ -25,5 +25,10 @@ bool TestForcesSimple(uint32_t port);
 // The PAD read (pad.cpp): applies Simple to the 8 statuses (ports 1-4, then players 5-8's slots) once
 // per read, after the bindings and the trigger click, before they reach the game.
 void Apply(PADStatus* statuses);
+// Test switches MKW_TEST_STICK / MKW_TEST_TRIGGER (simple_controls.cpp), in the PAD read before the trigger click.
+void ApplyTestInput(PADStatus* statuses);
 
 } // namespace SimpleControls
+
+// MKW_SIMPLE_LOG is on (a line per Simple action).
+bool SimpleLogOn();
