@@ -231,8 +231,8 @@ wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0
 The user: a timer alone is the wrong basis; good play is nearly always either a wheelie or a mini-turbo. The
 automatic wheelie now runs on driving conditions (the stick flick stays as the manual override):
 - **Out of a mini-turbo:** a mini-turbo shows as Boost (`+4 0x100000`, with `+8 0x100000`) on the very step the
-  drift (DriftManual) ends: 18 of 18 and 16 of 16 such drift ends in all-CPU races on Wario's Gold Mine and DK
-  Summit. Within 40 steps of a drift's end, with Boost on and the stick back under 35 %, the wheelie is sent at
+  drift (DriftManual) ends: seen 19 times on Wario's Gold Mine and 16 on DK Summit in all-CPU races (most other
+  drift ends had no mini-turbo). Within 40 steps of a drift's end, with Boost on and the stick back under 35 %, the wheelie is sent at
   once: no straight-line wait, no speed gate, no cooldown. Test MINITURBO: boost on at step 305, wheelie on at 306.
 - **Again after the game's time limit:** the game ends a wheelie after 180 steps. When one ends after 178+ steps
   and the bike is still on the gas, on the ground, near straight and at least half speed, it's sent again at once
