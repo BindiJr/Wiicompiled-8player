@@ -336,6 +336,22 @@ expert loop as fast as the D-pad (MT, push up), it makes the wheelie continue as
 that moves on its own. If casual bike players turn out to never wheelie, C's cruise can come later as a
 per-player option on the drift page.
 
+### Built: variant B (round 6, Dec 7, 2026; the user's pick)
+
+- **Hop + trick press.** Every RT press that goes out as a hop also sends the trick D-pad press (direction from
+  the stick; a bike on the ground never gets up). Sent on the hop's read, or the next free read if a D-pad pulse
+  was just sent. On a trick surface or in the trick window RT is still the trick alone. Log: "hop sent (...;
+  trick press X with it)", and "trick seen (..., hop press)" when the game starts a trick within 30 steps.
+- **Wheelie = the stick up.** A flick up (past 0.75, after coming back under 0.4) sends it at once. While the
+  stick stays held up (y ≥ 0.75, |x| < 0.5) and the bike is free (on the ground, on the gas, no hop, drift,
+  trick surface or action) at speed ratio ≥ 0.3 (the game's floor), a wheelie that ended is sent again, at most
+  every 10 steps: the game's 3 s limit, a bump, a hop. A flick down or 15 steps of steering past 0.85 ends it.
+- **Gone:** the straight-line, mini-turbo and "again" automatic starts, and the per-class speed gate (the setup
+  log line no longer names the class).
+- Tests: HOPTRICK (one press on the road before the Grumble Volcano jump: hop, then the game's trick), HOLD,
+  FLICK, NOAUTO (straight, stick centred: no wheelie), NOMT (out of a mini-turbo: no wheelie) replace WHEELIE,
+  MINITURBO and AGAIN. DRIFT also refuses a trick seen (the trick press on flat ground does nothing).
+
 ### Ideas from other MK8-style layouts (user, Dec 6, 2026; not built)
 
 The user pointed at Vague Rant's 2024 "Mario Kart 8-style" Classic Controller hack (gbatemp): RT = hop / drift /

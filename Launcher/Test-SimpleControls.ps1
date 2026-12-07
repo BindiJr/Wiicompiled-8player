@@ -14,10 +14,10 @@
   Cases:
   - PLAIN: the same, with the presses 6 reads later, and the takeoff must be a plain trickable surface (Trickable,
     no boost ramp type, no jump pad).
-  - TRICK: RT pressed on or off a trick ramp (Grumble Volcano, straight from the start; every 12 reads, so on the
-    ramp or in the air depending on the run) gives a trick (InATrick).
-  - BOOSTRAMP: RT on or off a boost ramp (Bowser's Castle, straight from the start) gives a trick: the game sets
-    RampBoost there, not Trickable.
+  - TRICK: RT pressed every 12 reads through the Grumble Volcano jump (straight from the start) gives a trick
+    (InATrick): from a press on the ramp or in the air, or from a hop's trick press just before it.
+  - BOOSTRAMP: RT around a boost ramp (Bowser's Castle, straight from the start) gives a trick, logged as off a
+    boost ramp: the game sets RampBoost there, not Trickable.
   - HOPTRICK: one RT press on the road just before the Grumble Volcano jump goes out as a hop with the trick
     press, and the game's buffer tricks off the ramp (round 6: the side-ramp / "press at the lip" fix).
   - HOLD: a bike's stick held up wheelies, and when the game's 3 s limit ends it, wheelies again at once.
@@ -51,16 +51,22 @@ $setup = @('test: menu player 1 picked Modern (Simple)', 'races with Simple cont
 $cases = @(
     @{ Name = 'TRICK'; Course = '0x03'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
-       Expect = $setup + @('trick up sent', 'trick seen') }
+       Expect = $setup + @('trick seen') }
     # The same jump is a plain trickable surface (the playtest's "blue little surface"): Trickable (+8 0x40000000)
     # set, no boost ramp type, no jump pad. The trick has to come off it.
     @{ Name = 'PLAIN'; Course = '0x03'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 706 3000 12) }
        Expect = $setup + @('Trickable 1, ramp type -1', 'trick seen (air', 'plain trickable surface)') }
+    # The round-5 probe's press at read 784 lands on the road 3 steps before the ramp surface: it goes out as a hop
+    # (with the trick press), and the game's own buffer tricks at takeoff. No later press, so no trick-path press.
+    @{ Name = 'HOPTRICK'; Course = '0x03'; Seconds = 40
+       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 784 12) }
+       Expect = $setup + @('trick press up with it', 'hop press)')
+       Refuse = @('trick (up|down|left|right) sent') }
     # A boost ramp (dash ramp: RampBoost, ramp type >= 0, no Trickable): Bowser's Castle, straight from the start.
     @{ Name = 'BOOSTRAMP'; Course = '0x0C'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
-       Expect = $setup + @('boost ramp 1, jump pad 0)', ', boost ramp)') }
+       Expect = $setup + @(', boost ramp') }
     # The stick held up: a wheelie, and again as soon as the game's 3 s limit ends it (Luigi Circuit's straight).
     @{ Name = 'HOLD'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern + @{ MKW_TEST_STICK = '760-1300:1:0,127' }
