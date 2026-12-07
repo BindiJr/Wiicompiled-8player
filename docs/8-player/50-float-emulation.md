@@ -155,8 +155,9 @@ scope, and the machine was shared by other sessions' builds).
 
 ## Night A/B (to run in a quiet window)
 
-Two clean builds, no sampler patch, no line tables: base `2886e00`, new `w/float-emu` + the 3-line change (or
-its merge). Then, 8 screens at 60 fps, alternating, 4 runs each:
+Two clean builds, no sampler patch, no line tables, both PGO + thin LTO, are ready (portable folders):
+`FloatEmuBenchBase` (`2886e00`) and `FloatEmuBenchNew` (`w/float-emu` at `2e3a7b4` + the 3-line change), in
+`%LOCALAPPDATA%\Programs\WiiCompiled`. Then, 8 screens at 60 fps, alternating, 4 runs each:
 
 ```powershell
 .\Launcher\Bench-Race.ps1 -Exe "$env:LOCALAPPDATA\Programs\WiiCompiled\FloatEmuBenchBase\WiiCompiled.exe" -Configs ([ordered]@{ base = @{}; float = @{ EXE = "$env:LOCALAPPDATA\Programs\WiiCompiled\FloatEmuBenchNew\WiiCompiled.exe" } }) -Runs 4
