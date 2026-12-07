@@ -18,10 +18,12 @@
     ramp or in the air depending on the run) gives a trick (InATrick).
   - BOOSTRAMP: RT on or off a boost ramp (Bowser's Castle, straight from the start) gives a trick: the game sets
     RampBoost there, not Trickable.
-  - WHEELIE: a bike going straight near top speed for ~1 s wheelies by itself (Wheelie); turning ends it.
-  - MINITURBO: a bike's mini-turbo out of a drift starts a wheelie at once.
-  - AGAIN: a wheelie that runs out on the game's time limit while still straight starts again at once.
+  - HOPTRICK: one RT press on the road just before the Grumble Volcano jump goes out as a hop with the trick
+    press, and the game's buffer tricks off the ramp (round 6: the side-ramp / "press at the lip" fix).
+  - HOLD: a bike's stick held up wheelies, and when the game's 3 s limit ends it, wheelies again at once.
   - FLICK: a bike's stick flicked up wheelies at once; flicked down ends it.
+  - NOAUTO: a bike driving straight with the stick centred never wheelies by itself (variant B).
+  - NOMT: nor out of a mini-turbo.
   - DRIFT: RT on flat ground with the stick held hops into a drift (DriftManual), not a trick.
   - CLASSIC: the same RT presses without the pick: no Simple at all.
   Pad reads run at ~60 a second; the race starts (GO) around read 600-700 in a --race boot.
@@ -45,7 +47,7 @@ function RtPresses([int]$from, [int]$to, [int]$gap) {
 }
 $pad = @{ MKW_EXP_PAD_HOLD_A = '1'; MKW_SIMPLE_LOG = '1'; MKW_TEST_SIMPLE_RESETUP = '1' }
 $modern = $pad + @{ MKW_TEST_SIMPLE = '1' }
-$setup = @('test: menu player 1 picked Modern (Simple)', 'races with Simple controls; game drift manual; 150cc, wheelie speed 0.90')
+$setup = @('test: menu player 1 picked Modern (Simple)', 'races with Simple controls; game drift manual')
 $cases = @(
     @{ Name = 'TRICK'; Course = '0x03'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
@@ -59,27 +61,28 @@ $cases = @(
     @{ Name = 'BOOSTRAMP'; Course = '0x0C'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
        Expect = $setup + @('boost ramp 1, jump pad 0)', ', boost ramp)') }
-    @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
-       Env = $modern + @{ MKW_TEST_STICK = '850-870:1:60,0' }
-       Expect = $setup + @('automatic wheelie sent (straight line', 'wheelie on (straight line', 'wheelie ended (turning)') }
-    # Out of a mini-turbo: a short drift left (R and the stick, 70 reads), then the stick straight: the boost
-    # starts the wheelie at once (no 1 s wait).
-    @{ Name = 'MINITURBO'; Course = '0x08'; Seconds = 35; Bikes = $true
-       Env = $modern + @{ MKW_TEST_TRIGGER = '760-830:1:255'; MKW_TEST_STICK = '700-759:1:30,0;760-830:1:-127,0' }
-       Expect = $setup + @('drifting', 'automatic wheelie sent (mini-turbo', 'wheelie on (mini-turbo') }
-    # Straight on, the wheelie runs out on the game's time limit (180 steps) and goes on again at once.
-    @{ Name = 'AGAIN'; Course = '0x08'; Seconds = 40; Bikes = $true
-       Env = $modern
-       Expect = $setup + @('wheelie on (straight line', 'wheelie ran out after', 'wheelie on (again') }
-    # A flick of the stick up wheelies at once; a flick down ends it. The stick rests a little to the side
-    # (21 %, as a player's does) so the automatic wheelie (|x| under 20 %) stays out of it.
+    # The stick held up: a wheelie, and again as soon as the game's 3 s limit ends it (Luigi Circuit's straight).
+    @{ Name = 'HOLD'; Course = '0x08'; Seconds = 40; Bikes = $true
+       Env = $modern + @{ MKW_TEST_STICK = '760-1300:1:0,127' }
+       Expect = $setup + @('wheelie sent (stick', 'wheelie on (stick', 'held up: again', 'wheelie on (stick held up') }
+    # A flick of the stick up wheelies at once; a flick down ends it. The stick rests a little to the side.
     @{ Name = 'FLICK'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern + @{ MKW_TEST_STICK = '600-759:1:27,0;760-765:1:0,127;766-784:1:27,0;785-790:1:0,-127' }
-       Expect = $setup + @('wheelie sent (stick flicked up', 'wheelie on (player', 'wheelie ended (stick flicked down)') }
+       Expect = $setup + @('wheelie sent (stick flicked up', 'wheelie on (stick flicked up', 'wheelie ended (stick flicked down)') }
+    # Variant B starts no wheelie by itself: not on a straight line near top speed ...
+    @{ Name = 'NOAUTO'; Course = '0x08'; Seconds = 40; Bikes = $true
+       Env = $modern
+       Expect = $setup
+       Refuse = @('wheelie (sent|on)') }
+    # ... nor out of a mini-turbo (a short drift left: R and the stick, 70 reads, then straight).
+    @{ Name = 'NOMT'; Course = '0x08'; Seconds = 35; Bikes = $true
+       Env = $modern + @{ MKW_TEST_TRIGGER = '760-830:1:255'; MKW_TEST_STICK = '700-759:1:30,0;760-830:1:-127,0' }
+       Expect = $setup + @('drifting')
+       Refuse = @('wheelie (sent|on)') }
     @{ Name = 'DRIFT'; Course = '0x08'; Seconds = 40
        Env = $modern + @{ MKW_TEST_TRIGGER = '900-1000:1:255'; MKW_TEST_STICK = '880-1000:1:-127,0' }
-       Expect = $setup + @('hop sent (stick to the side: drift', 'drifting')
-       Refuse = @('trick (up|down|left|right) sent') }
+       Expect = $setup + @('hop sent (stick to the side: drift', 'trick press left with it', 'drifting')
+       Refuse = @('trick (up|down|left|right) sent', 'trick seen') }
     @{ Name = 'CLASSIC'; Course = '0x03'; Seconds = 30
        Env = $pad + @{ MKW_TEST_TRIGGER = (RtPresses 700 1500 12) }
        Expect = @()
