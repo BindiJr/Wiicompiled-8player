@@ -2,7 +2,8 @@
 
 Research for the **Simple** scheme decided in [42-controller-layout-proposals.md](42-controller-layout-proposals.md)
 §0. Goal (user): a player who knows **Mario Kart 8 Deluxe** picks Simple and it behaves the way their hands
-expect, so they don't feel like the losers at the couch. Design only; nothing is built.
+expect, so they don't feel like the losers at the couch. **Built Dec 6, 2026** (section 8); the drift page's
+buttons say **Modern** (this scheme) and **Classic** (the base game's layout), the user's names.
 
 ## 1. MK8 Deluxe habits and how Simple meets each one
 
@@ -145,6 +146,39 @@ Not checked yet (do it while building Simple, with a steered scripted drive or a
 - Bike kart ids: `0x12-0x14` are the standard bikes (boot_race.cpp); the full range still needs a check.
 
 Note: `--race-players=N` alone makes racer 1 CPU driven; `--race-human` gives it the (test) controller.
+## 8. Built (Dec 6, 2026, branch `w/simple-controls`)
+
+- Input: [simple_controls.cpp](../../runtime/src/hle/input/simple_controls.cpp), called from the PAD read
+  (`pad.cpp`) on all 8 statuses, so players 5-8 (their slots) go through the same code as ports 1-4. Only during
+  the countdown and the race; menus, flyover and results keep the normal layout. Manual (Classic) players'
+  input is not touched.
+- The pick: `RaceinfoPlayer_ct` ([race_input.part.h](../../runtime/src/hle/eight_view/race_input.part.h)). A
+  racer's holder that says Automatic (players 1-4: or `SectionParams` drift 2, which keeps the pick between
+  races) is set to Manual through `RealControllerHolder::SetDriftType`, and its port is marked Simple. The kart
+  reads its drift type after this: every test run logs "game drift manual" (KartStatus `+0x14 0x20` clear).
+- Labels: the drift page's buttons say "Modern" / "Classic" for players 1-8 (`menu_drift_select.part.h`).
+  The single-player drift page (1-player GP / TT) is not relabelled yet; its pick should still work (same holder path, unchecked).
+- Layout on Simple: GC R and GC Z (RB on aurora's default layouts) are the hop button; B clears A; LB (read
+  from the pad, unbound by default) is the item; X stays rear view.
+- Typed in `guest_types.h`: `KartStatus::Flags0/Flags1/Airtime/RampType` and the bit names of section 2,
+  `KartTrick`, `ControllerHolder::TrickPress()` (holder `+58` is `CurrentInput().Trick()`: the RaceInputState
+  trick byte), `RealControllerHolder::DriftType()`. `kart_flags_probe.cpp` and `eight_view_picks.cpp` still
+  use raw offsets (not this task's files).
+
+Checked headless with [Test-SimpleControls.ps1](../../Launcher/Test-SimpleControls.ps1) (player 1 scripted,
+`MKW_TEST_SIMPLE=1`):
+
+| Case | Course | Result |
+|---|---|---|
+| TRICK | Grumble Volcano (`0x03`), driving straight from the start, RT every 12 reads | RT **on the ramp, before takeoff** → trick sent on the ramp, game's InATrick at airtime 3, 66-frame trickable jump |
+| (scan) | GCN Waluigi Stadium (`0x12`) | RT in the air at airtime 1 → trick at airtime 3 (80-frame jump) |
+| WHEELIE | Luigi Circuit (`0x08`), bike, gas held | automatic wheelie sent after 30 reads straight, Wheelie on; again after each ends |
+| DRIFT | Luigi Circuit, RT with the stick left | hop into drift (DriftManual), no trick |
+
+Section 7's open points: a press **before takeoff** works (above; the exact earliest step not measured). Still
+not checked: jump pads (`kJumpPad` / Mushroom Gorge), the bike-down-on-ramp case, LB on a real pad, the hard-steer
+wheelie end. To tune in playtest: wheelie after 30 reads straight (|stick x| < 0.35), retry 60 reads.
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,
