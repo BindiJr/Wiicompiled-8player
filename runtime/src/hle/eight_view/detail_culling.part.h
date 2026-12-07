@@ -284,6 +284,58 @@ extern "C" void DriverController_HeldItemPlace_807d171c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807D171C, DriverController_HeldItemPlace_807d171c, "DriverController_HeldItemPlace_807d171c");
 
+// The throw's animations. The step starts them at their first frame (ModelTransformator::PlayAnmNoBlend,
+// USA 0x8055304C) and keeps the item in the hand for +1756 frames, so in the game the item leaves as the
+// arm reaches its release pose. Undoing the hand-off lets the item go at once, so the animations are moved
+// on by those frames: the arm is at its release pose as the item appears, and the swing plays on from there.
+namespace {
+// ModelTransformator* of a model (the driver's at DriverController +108, the kart's at KartModel +124).
+uint32_t ModelTransformator(uint32_t model) {
+    const uint32_t holder = IsGuestPointer(model) ? Memory::Read32(model + 40) : 0;
+    return IsGuestPointer(holder) ? holder : 0;
+}
+
+// The animation object (nw4r::g3d::AnmObj*) of animation `anim` when it is the one playing in its slot,
+// else 0. ModelTransformator::GetAnmHolderByIdx (PAL 0x80557234) gives the holder; its +4 is its slot,
+// ModelTransformator +36 the holder playing in each slot, holder +12 the AnmObj.
+uint32_t PlayingAnm(CpuContext* ctx, uint32_t transformator, uint32_t anim) {
+    if (transformator == 0) {
+        return 0;
+    }
+    ctx->gpr[3] = transformator;
+    ctx->gpr[4] = anim;
+    MKW_GUEST_FUNC(80557234)(ctx);
+    const uint32_t holder = ctx->gpr[3];
+    if (!IsGuestPointer(holder)) {
+        return 0;
+    }
+    const uint32_t slot = Memory::Read32(holder + 4);
+    const uint32_t playing = Memory::Read32(transformator + 36);
+    if (slot == 0xFFFFFFFFu || !IsGuestPointer(playing) || Memory::Read32(playing + 4 * slot) != holder) {
+        return 0;
+    }
+    const uint32_t anm = Memory::Read32(holder + 12);
+    return IsGuestPointer(anm) ? anm : 0;
+}
+
+// nw4r::g3d::AnmObj virtuals: +0x1C SetFrame(f1), +0x20 GetFrame() -> f1, +0x2C GetUpdateRate() -> f1.
+double AnmCall(CpuContext* ctx, uint32_t anm, uint32_t slot, double arg = 0.0) {
+    ctx->gpr[3] = anm;
+    ctx->fpr[1].d = arg;
+    InvokeIndirectCpu(Memory::Read32(Memory::Read32(anm) + slot), ctx);
+    return ctx->fpr[1].d;
+}
+
+void AdvanceAnm(CpuContext* ctx, uint32_t anm, uint32_t frames) {
+    const double rate = AnmCall(ctx, anm, 0x2C);
+    const double frame = AnmCall(ctx, anm, 0x20);
+    AnmCall(ctx, anm, 0x1C, frame + rate * static_cast<double>(frames));
+}
+
+// The kart model's throw animations (Kart::Link USA 0x8058A820 plays 1, 0x8058A82C plays 9).
+constexpr uint32_t kKartThrowAnims[] = {1, 9};
+} // namespace
+
 // USA 0x807C3D38: the driver's throw step (r3 = DriverController, r4 = the item).
 extern "C" void DriverController_ThrowStep_807d2798(CpuContext* ctx) {
     const mkw::DriverController driver(ctx->gpr[3]);
@@ -293,12 +345,46 @@ extern "C" void DriverController_ThrowStep_807d2798(CpuContext* ctx) {
     }
     // DriverController +1756 (frames the thrown item stays in the hand) and +1760 (that item).
     constexpr uint32_t kThrowHoldFrames = 1756, kThrowHoldItem = 1760;
+    constexpr uint32_t kDriverModel = 108, kDriverAnim = 250, kKartModel = 8, kKartTransformatorModel = 124;
     const uint32_t ctrl = driver.Address();
     const uint32_t frames = Memory::Read32(ctrl + kThrowHoldFrames);
     const uint32_t item = Memory::Read32(ctrl + kThrowHoldItem);
+
+    const CpuContext entry = *ctx;
+    const uint32_t pointers = Memory::Read32(ctrl);
+    const uint32_t kartModel = IsGuestPointer(pointers) ? Memory::Read32(pointers + kKartModel) : 0;
+    const uint32_t kartTransformator =
+        IsGuestPointer(kartModel) ? ModelTransformator(Memory::Read32(kartModel + kKartTransformatorModel)) : 0;
+    uint32_t kartAnmBefore[std::size(kKartThrowAnims)] = {};
+    double kartFrameBefore[std::size(kKartThrowAnims)] = {};
+    for (size_t i = 0; i < std::size(kKartThrowAnims); ++i) {
+        kartAnmBefore[i] = PlayingAnm(ctx, kartTransformator, kKartThrowAnims[i]);
+        kartFrameBefore[i] = kartAnmBefore[i] != 0 ? AnmCall(ctx, kartAnmBefore[i], 0x20) : 0.0;
+    }
+    *ctx = entry;
+
     MKW_GUEST_NEXT(807D2798)(ctx);
+    const uint32_t held = Memory::Read32(ctrl + kThrowHoldFrames);
+    const bool handedOff = Memory::Read32(ctrl + kThrowHoldItem) != item || held != frames;
     Memory::Write32(ctrl + kThrowHoldFrames, frames);
     Memory::Write32(ctrl + kThrowHoldItem, item);
+    if (!handedOff || held == 0 || held > 60) {
+        return; // the low-detail path: no swing to line up
+    }
+
+    const CpuContext done = *ctx;
+    const uint32_t driverTransformator = ModelTransformator(Memory::Read32(ctrl + kDriverModel));
+    if (const uint32_t anm = PlayingAnm(ctx, driverTransformator, Memory::Read16(ctrl + kDriverAnim))) {
+        AdvanceAnm(ctx, anm, held);
+    }
+    for (size_t i = 0; i < std::size(kKartThrowAnims); ++i) {
+        const uint32_t anm = PlayingAnm(ctx, kartTransformator, kKartThrowAnims[i]);
+        // Only an animation the step (re)started: a new one, or one sent back to an earlier frame.
+        if (anm != 0 && (anm != kartAnmBefore[i] || AnmCall(ctx, anm, 0x20) < kartFrameBefore[i])) {
+            AdvanceAnm(ctx, anm, held);
+        }
+    }
+    *ctx = done;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807D2798, DriverController_ThrowStep_807d2798, "DriverController_ThrowStep_807d2798");
 
