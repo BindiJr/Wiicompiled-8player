@@ -663,6 +663,9 @@ public:
     static constexpr uint32_t kAirStart = 0x800000;      // left the ground this frame (checked: at airtime 1)
     static constexpr uint32_t kWheelie = 0x20000000;     // bike wheelie (checked: on with a D-pad up press)
     static constexpr uint32_t kJumpPad = 0x40000000;     // on a jump pad (Kinoko; not seen yet [verify])
+    // Boost ramp (Kinoko RampBoost; checked Dec 6, 2026 on Wario's Gold Mine): on from the ramp until the middle of
+    // the jump, with RampType() >= 0. Trickable (+8) is never set there: the game tricks off this instead.
+    static constexpr uint32_t kRampBoost = 0x80000000;
     GuestRef<uint32_t> Flags0() const noexcept { return Field<uint32_t>(0x4); }
     // u32 +0x8:
     static constexpr uint32_t kInAction = 0x1;           // hit, spinning (seen)
