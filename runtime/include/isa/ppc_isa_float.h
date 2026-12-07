@@ -216,8 +216,33 @@ inline float PpcForceSingleValueSlowInline(double value)
 #endif
 }
 
+// MKW_FLOAT_FAST_PATHS (compile-time, default 1; docs/8-player/50-float-emulation.md): 0 builds
+// the reference forms of the fast paths in this header, for an A/B or to rule them out.
+#ifndef MKW_FLOAT_FAST_PATHS
+#define MKW_FLOAT_FAST_PATHS 1
+#endif
+
+// Below this magnitude a double may round to a single subnormal or +-FLT_MIN in any rounding mode:
+// FLT_MIN plus two float ulps, 2^-126 * (1 + 2^-22). From it up, every mode rounds to at least
+// FLT_MIN + 1 ulp.
+inline constexpr double kPpcForceSingleSlowBelow = 0x1.000004p-126;
+
 inline float PpcForceSingleValueInline(double value)
 {
+#if MKW_FLOAT_FAST_PATHS
+    // PpcForceSingleValueSlowInline is exact for every input; the plain conversion differs from it
+    // only for a result that is a single subnormal or +-FLT_MIN (see the reference form below). This
+    // picks the slow form for a superset of those, tested on the input with one double compare that
+    // runs beside the conversion: 0 < |value| < kPpcForceSingleSlowBelow. The reference form tested
+    // the converted bits, which moved the result to an integer register (vmovd) on every single op;
+    // the sampler put ~60% of this helper's samples on that check (doc 50). NaN fails both compares
+    // and converts, as before; a double subnormal that DAZ reads as zero converts to the same +-0
+    // the flush gives.
+    const double magnitude = std::fabs(value);
+    if (magnitude < kPpcForceSingleSlowBelow && magnitude != 0.0) [[unlikely]]
+        return PpcForceSingleValueSlowInline(value);
+    return static_cast<float>(value);
+#else
     // Convert first and take the exact pre-round check above only for a +-FLT_MIN or subnormal
     // result. A larger magnitude means |value| was at least 2^-126 (no rounding mode carries a
     // smaller one past FLT_MIN), +-0 is what the flush produces anyway, and NaN/infinity never
@@ -226,6 +251,7 @@ inline float PpcForceSingleValueInline(double value)
     if ((PpcBitCastToU32Inline(converted) & 0x7FFFFFFFu) - 1u < 0x00800000u) [[unlikely]]
         return PpcForceSingleValueSlowInline(value);
     return converted;
+#endif
 }
 
 inline float PpcFlushSingleForNiInline(float value)
@@ -1068,12 +1094,6 @@ inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
         return PpcBitCastToU64Inline(static_cast<double>(PpcBitCastToFloatInline(value)));
     return PpcConvertToDoubleBitsSlowInline(value);
 }
-
-// MKW_FLOAT_FAST_PATHS (compile-time, default 1; docs/8-player/50-float-emulation.md): 0 builds
-// the reference forms of the fast paths below, for an A/B or to rule them out.
-#ifndef MKW_FLOAT_FAST_PATHS
-#define MKW_FLOAT_FAST_PATHS 1
-#endif
 
 // lfs widening as a double: the same bits as PpcConvertToDoubleBitsInline. Returning the double
 // from both arms keeps the merge of the two arms in a vector register. With the bits form, clang
