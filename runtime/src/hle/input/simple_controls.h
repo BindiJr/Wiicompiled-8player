@@ -7,6 +7,8 @@
 // - Tricks (round 7): a flick of the left stick (centre to past 70 % in a few steps) is the trick press in its
 //   direction: at once on a trick surface or in the air's trick window, on the road when the stick comes straight
 //   back (so a held steer never tricks). The game's own trick buffer decides. The stick still steers.
+//   Round 8: on the ground the direction (the stick's at the flick's peak) is held and sent at takeoff, so a bike's
+//   up stays up; an opposite flick soon after is a wind-up if held longer, else a rebound and ignored.
 // - B always brakes (A is cleared while it's held). LB uses the item like LT.
 // - Bikes (variant B, "lean"): the stick up is the wheelie. A flick up starts one; held up, it's sent again
 //   whenever it ends (the game's 3 s limit, a bump, a hop). A flick down or steering hard ends it. Nothing
