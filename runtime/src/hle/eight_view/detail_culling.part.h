@@ -174,6 +174,125 @@ extern "C" void DriverMgr_IsPlayerComputer_807bd5bc(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807BD5BC, DriverMgr_IsPlayerComputer_807bd5bc, "DriverMgr_IsPlayerComputer_807bd5bc");
 
+// ---- Items held and thrown by spectated CPUs: as the 4-player game has them ----------------------
+// A full-detail driver changes where its racer's items are. Two places:
+//   - The held item's position. Item::Obj::UpdateWithClipping (USA 0x807995A4) places an item a racer
+//     holds or drags through USA 0x807C2CBC (PAL 0x807D171C; r3 = DriverController, r4 picks one of
+//     the two hold points), which reads the driver's hold points at DriverController +1728..+1748 (two
+//     Vec3s). DriverController::__ct sets them to fixed values ((0, 50, 50) and (0, 50, -50)). Load
+//     then poses a full-detail driver's model and stores the hands' places there, and the full-detail
+//     driver rewrites them from its animation every frame. A low-detail driver keeps the __ct values.
+//   - The throw. Item::Player::OnObjTetherEnd (USA 0x8078F91C) calls the driver's throw step (USA
+//     0x807C3D38, PAL 0x807D2798). For a full-detail driver (+168 clear) near a camera (+180 clear) it
+//     plays the throw animation and hands it the item (+1756 = 4, +1760 = the item), so the item
+//     leaves from the hand on the animation's frame. Any other driver lets go at once.
+// The 4-player game gives every CPU a low-detail driver, but 8-view gives the CPUs it spectates on
+// screens 5-8 full-detail ones (above), so their shells and bananas were held and thrown from other
+// places: on course 0x14 racer 8's green shell landed ~30 units away and hit racer 5 a tick later, and
+// in a balloon battle a banana from racer 6 was elsewhere, so the AI drew once more from the race's
+// random generator (Launcher/Test-SimDiff.ps1, Dec 7, 2026; docs/8-player/44-technical-audit.md
+// section 3). The race then played out differently from the 4-player game.
+//
+// So for a CPU on a spectator screen with a full-detail driver: while 0x807C2CBC runs, the hold points
+// read are the __ct values (saved when the controller is made), and the animated ones are put back
+// after; and the throw step runs with the low-detail byte set, then cleared again. What screens 5-8
+// show stays full detail: the driver model and its animation are untouched, except that a spectated
+// CPU's throw has no arm swing (as for every CPU in the 4-player game; the throw voice still plays).
+// Racers on screens 1-4 and players 5-8 on pads keep the game's own behaviour.
+//
+// Kill switch MKW_EIGHT_VIEW_ITEM_PARITY=0: spectated CPUs hold and throw from their full-detail
+// driver's hands, as before (their races then differ from the 4-player game's).
+namespace {
+bool ItemParity() {
+    static const bool s_off = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_ITEM_PARITY");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    return !s_off;
+}
+
+constexpr uint32_t kHoldPointsOffset = 1728; // DriverController +1728..+1748: two Vec3s
+constexpr uint32_t kHoldPointWords = 6;
+using HoldPoints = std::array<uint32_t, kHoldPointWords>;
+
+// Each DriverController's hold points as __ct left them, by controller address (made again per race).
+std::vector<std::pair<uint32_t, HoldPoints>> g_ctorHoldPoints;
+
+HoldPoints ReadHoldPoints(uint32_t ctrl) {
+    HoldPoints p{};
+    for (uint32_t i = 0; i < kHoldPointWords; ++i) {
+        p[i] = Memory::Read32(ctrl + kHoldPointsOffset + 4 * i);
+    }
+    return p;
+}
+
+void WriteHoldPoints(uint32_t ctrl, const HoldPoints& p) {
+    for (uint32_t i = 0; i < kHoldPointWords; ++i) {
+        Memory::Write32(ctrl + kHoldPointsOffset + 4 * i, p[i]);
+    }
+}
+
+// The driver of a CPU-type racer on a spectator screen that has a full-detail driver: the drivers whose
+// item handling differs from the 4-player game's.
+bool SpectatedCpuFullDriver(const mkw::DriverController& driver) {
+    if (!g_state.active || !ItemParity() || !driver.Valid() || driver.LowDetail().Get() != 0) {
+        return false;
+    }
+    const mkw::KartParams params = driver.Pointers().Params();
+    const uint32_t player = params.Valid() ? params.PlayerIndex().Get() : 0xFFu;
+    const uint32_t scenario = RaceScenario();
+    return player < kPlayerCount && scenario != 0 && FullDetailDriver(player) &&
+           mkw::RaceScenario(scenario).Player(player).IsCpu();
+}
+} // namespace
+
+// DriverController::__ct (PAL 0x807C7364): keep the hold points it sets.
+extern "C" void DriverController_ct_807c7364(CpuContext* ctx) {
+    const uint32_t ctrl = ctx->gpr[3];
+    MKW_GUEST_NEXT(807C7364)(ctx);
+    if (!IsGuestPointer(ctrl)) {
+        return;
+    }
+    const HoldPoints p = ReadHoldPoints(ctrl);
+    for (auto& entry : g_ctorHoldPoints) {
+        if (entry.first == ctrl) {
+            entry.second = p;
+            return;
+        }
+    }
+    g_ctorHoldPoints.emplace_back(ctrl, p);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807C7364, DriverController_ct_807c7364, "DriverController_ct_807c7364");
+
+// USA 0x807C2CBC: a held item's place from the driver's hold points.
+extern "C" void DriverController_HeldItemPlace_807d171c(CpuContext* ctx) {
+    const mkw::DriverController driver(ctx->gpr[3]);
+    const auto it = std::find_if(g_ctorHoldPoints.begin(), g_ctorHoldPoints.end(),
+                                 [&](const auto& entry) { return entry.first == driver.Address(); });
+    if (it == g_ctorHoldPoints.end() || !SpectatedCpuFullDriver(driver)) {
+        MKW_GUEST_NEXT(807D171C)(ctx);
+        return;
+    }
+    const uint32_t ctrl = driver.Address();
+    const HoldPoints animated = ReadHoldPoints(ctrl);
+    WriteHoldPoints(ctrl, it->second);
+    MKW_GUEST_NEXT(807D171C)(ctx);
+    WriteHoldPoints(ctrl, animated);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807D171C, DriverController_HeldItemPlace_807d171c, "DriverController_HeldItemPlace_807d171c");
+
+// USA 0x807C3D38: the driver's throw step (r3 = DriverController, r4 = the item).
+extern "C" void DriverController_ThrowStep_807d2798(CpuContext* ctx) {
+    const mkw::DriverController driver(ctx->gpr[3]);
+    if (!SpectatedCpuFullDriver(driver)) {
+        MKW_GUEST_NEXT(807D2798)(ctx);
+        return;
+    }
+    const mkw::ScopedGuestWrite<uint8_t> lowDetail(driver.LowDetail(), 1);
+    MKW_GUEST_NEXT(807D2798)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807D2798, DriverController_ThrowStep_807d2798, "DriverController_ThrowStep_807d2798");
+
 // A full-detail driver comes as a pair of ModelDirectors (DriverController +0xD8 / +0xDC), flagged
 // 0x100 (drawn on screens whose bit 0x10000 << screen is set: its owner's) and 0x200 (drawn where
 // that bit is clear). Screens 4-7 have no usable bit (it collides with other flags), and three
