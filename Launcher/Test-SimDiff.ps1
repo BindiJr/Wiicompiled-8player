@@ -5,8 +5,8 @@
 #   ... -BootSection 2B -GameArgs '--headless','--race-players=4','--race-cpu','--race-battle=balloon'
 #   ... -ExtraEnv @{ MKW_TEST_MENU_PLAYERS = '5' }                                 # 6 screens with a TV
 #
-# Races the same seeded, all-CPU race three times headless and records every racer's race completion, place
-# and the input its kart read on every input tick (MKW_RACE_STATE_TRACE, race_determinism.cpp):
+# Races the same seeded, all-CPU race three times headless and records every racer's race completion, place,
+# the input its kart read and its position on every input tick (MKW_RACE_STATE_TRACE, race_determinism.cpp):
 #   on   8-view on (4 player screens + 4 spectated CPUs on screens 5-8)
 #   on2  the same again: the control. If on and on2 differ, the race is not deterministic and the
 #        comparison below says nothing (MKW_RACE_DETERMINISTIC should prevent that).
@@ -27,7 +27,10 @@ param(
     # both runs (8-view's own switch is set by the script)
     [string]$BootSection = '23',
     [string[]]$GameArgs = @('--headless', '--race-players=4', '--race-cpu'),
-    [hashtable]$ExtraEnv = @{}
+    [hashtable]$ExtraEnv = @{},
+    # names an environment variable that each run gets set to "<OutDir>\<run>.probe" (for a probe build
+    # that writes its own per-run file, e.g. MKW_SIMDIFF_PROBE)
+    [string]$ProbeEnv = ''
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath (Join-Path $ExeDir 'WiiCompiled.exe')).Path
@@ -56,6 +59,7 @@ function Invoke-Race([string]$Name, [string]$EightView) {
         MKW_RACE_DETERMINISTIC = '1'; MKW_RACE_STATE_TRACE = $trace
     }
     foreach ($k in $ExtraEnv.Keys) { $vars[$k] = [string]$ExtraEnv[$k] }
+    if ($ProbeEnv) { $vars[$ProbeEnv] = Join-Path $OutDir "$Name.probe" }
     Wait-Quiet
     $saved = @{}
     foreach ($k in $vars.Keys) {
@@ -87,6 +91,16 @@ function Invoke-Race([string]$Name, [string]$EightView) {
     return , $lines
 }
 
+# "x y z" from a trace's 24 hex digits of f32 bits.
+function Format-Position([string]$Hex) {
+    if ($Hex.Length -ne 24) { return $Hex }
+    $v = for ($k = 0; $k -lt 3; ++$k) {
+        $bits = [Convert]::ToUInt32($Hex.Substring($k * 8, 8), 16)
+        '{0:0.###}' -f [BitConverter]::ToSingle([BitConverter]::GetBytes($bits), 0)
+    }
+    return '(' + ($v -join ' ') + ')'
+}
+
 # The first tick where two traces differ, as a sentence; '' when they match over the ticks both have.
 function Compare-Traces([string[]]$A, [string[]]$B, [string]$NameA, [string]$NameB) {
     $n = [Math]::Min($A.Count, $B.Count)
@@ -110,6 +124,11 @@ function Compare-Traces([string[]]$A, [string[]]$B, [string]$NameA, [string]$Nam
             $ia = if ($pa.Count -gt 2 -and $pa[2].Length -ge 8) { $pa[2].Substring(0, $pa[2].Length - 8) } else { $pa[2] }
             $ib = if ($pb.Count -gt 2 -and $pb[2].Length -ge 8) { $pb[2].Substring(0, $pb[2].Length - 8) } else { $pb[2] }
             if ($ia -ne $ib) { $what += "input $($pa[2]) vs $($pb[2])" }
+            # The kart's position (x y z, f32 bits; traces from Dec 7, 2026 on). In battle the completion is
+            # always 0, so this is what shows two runs parting there.
+            if ($pa.Count -gt 3 -and $pb.Count -gt 3 -and $pa[3] -ne $pb[3]) {
+                $what += "position $(Format-Position $pa[3]) vs $(Format-Position $pb[3])"
+            }
             if ($what.Count -eq 0) { continue }
             return "$head, racer $($r - 2): " + ($what -join '; ')
         }
