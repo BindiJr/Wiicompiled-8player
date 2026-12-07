@@ -16,6 +16,8 @@
     no boost ramp type, no jump pad).
   - TRICK: RT pressed on or off a trick ramp (Grumble Volcano, straight from the start; every 12 reads, so on the
     ramp or in the air depending on the run) gives a trick (InATrick).
+  - BOOSTRAMP: RT on or off a boost ramp (Bowser's Castle, straight from the start) gives a trick: the game sets
+    RampBoost there, not Trickable.
   - WHEELIE: a bike going straight near top speed for ~1 s wheelies by itself (Wheelie).
   - FLICK: a bike's stick flicked up wheelies at once; flicked down ends it.
   - DRIFT: RT on flat ground with the stick held hops into a drift (DriftManual), not a trick.
@@ -51,6 +53,10 @@ $cases = @(
     @{ Name = 'PLAIN'; Course = '0x03'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 706 3000 12) }
        Expect = $setup + @('Trickable 1, ramp type -1', 'trick seen (air', 'plain trickable surface)') }
+    # A boost ramp (dash ramp: RampBoost, ramp type >= 0, no Trickable): Bowser's Castle, straight from the start.
+    @{ Name = 'BOOSTRAMP'; Course = '0x0C'; Seconds = 50
+       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
+       Expect = $setup + @('boost ramp 1, jump pad 0)', ', boost ramp)') }
     @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern
        Expect = $setup + @('automatic wheelie sent (speed', 'wheelie on (automatic') }
