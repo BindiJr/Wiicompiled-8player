@@ -18,7 +18,7 @@
     ramp or in the air depending on the run) gives a trick (InATrick).
   - BOOSTRAMP: RT on or off a boost ramp (Bowser's Castle, straight from the start) gives a trick: the game sets
     RampBoost there, not Trickable.
-  - WHEELIE: a bike going straight near top speed for ~1 s wheelies by itself (Wheelie).
+  - WHEELIE: a bike going straight near top speed for ~1 s wheelies by itself (Wheelie); turning ends it.
   - FLICK: a bike's stick flicked up wheelies at once; flicked down ends it.
   - DRIFT: RT on flat ground with the stick held hops into a drift (DriftManual), not a trick.
   - CLASSIC: the same RT presses without the pick: no Simple at all.
@@ -58,12 +58,12 @@ $cases = @(
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
        Expect = $setup + @('boost ramp 1, jump pad 0)', ', boost ramp)') }
     @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
-       Env = $modern
-       Expect = $setup + @('automatic wheelie sent (speed', 'wheelie on (automatic') }
-    # A flick of the stick up wheelies at once (before the automatic one could: ~1 s straight at top speed);
-    # a flick down ends it.
+       Env = $modern + @{ MKW_TEST_STICK = '850-870:1:60,0' }
+       Expect = $setup + @('automatic wheelie sent (speed', 'wheelie on (automatic', 'wheelie ended (turning)') }
+    # A flick of the stick up wheelies at once; a flick down ends it. The stick rests a little to the side
+    # (21 %, as a player's does) so the automatic wheelie (|x| under 20 %) stays out of it.
     @{ Name = 'FLICK'; Course = '0x08'; Seconds = 40; Bikes = $true
-       Env = $modern + @{ MKW_TEST_STICK = '760-765:1:0,127;860-865:1:0,-127' }
+       Env = $modern + @{ MKW_TEST_STICK = '600-759:1:27,0;760-765:1:0,127;766-784:1:27,0;785-790:1:0,-127' }
        Expect = $setup + @('wheelie sent (stick flicked up', 'wheelie on (player', 'wheelie ended (stick flicked down)') }
     @{ Name = 'DRIFT'; Course = '0x08'; Seconds = 40
        Env = $modern + @{ MKW_TEST_TRIGGER = '900-1000:1:255'; MKW_TEST_STICK = '880-1000:1:-127,0' }
