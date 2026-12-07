@@ -89,6 +89,108 @@ we do something to the bottom also needs to be done to the top." Leads 3 and 4 b
 count (FrameSlot 0.07), per-frame allocations (tiny), the sound prefetch, game-thread `OnFifoWrite` (at its floor),
 draw replay v1/v2 as they stand (no net gain), light maps once per frame (~0.1).
 
+## Game-thread profile (Dec 7)
+
+**How it was measured:**
+- **Races:** M8 headless races on `PgoOld`: the `eight-player-split-screen` head 2886e00 with the shipping (Dec 3) profile.
+- **Sampler:** `MKW_PERF_SAMPLE=1` at 1,000 Hz with a 30 s window; the game thread registers itself, so no
+  `_THREAD` switch is needed.
+- **Names** come from `projects/mkwii-ntsc-u/MAP.txt`.
+- **Runs used:** the tables average run 1 (one window) and run 2 (two windows), about 58,000 samples.
+- **Run 3 was dropped from the averages.** Its shares agreed, but the user's game (Muck) used about 3 CPUs during
+  it. It was used only for the focus splits.
+
+**How loaded the PC was** (other programs' CPU during each sample window):
+- run 1: 144% of a CPU, including another test game (41%) and a build (13%);
+- run 2: 141%, mostly the Claude app (79%);
+- run 3: 404%, with Muck 325%.
+
+**Why shares, not ms:** sampling slows the game thread. Busy was 11.5 and 15.6 ms with the sampler against ~8.4
+without it, and run 2 fell to 54 fps. So the tables give each function's **share of game-thread samples**, and the
+ms figures are scaled. About **79% of samples are work**: busy plus the end-of-frame wait, ≈9.4 ms unsampled. The
+other ~20% is host idle, which shows on the guest sound thread's stack inside
+`SelectThread`/`OSReceiveMessage`. So **1% ≈ 0.12 ms per frame**.
+
+### Where the frame goes (grouped, inclusive)
+
+| Group | Share | ≈ ms/frame | Notes |
+|---|---|---|---|
+| **Drawing** (`EGG::SceneManager::draw`) | 50.2% | 6.0 | |
+| ‣ 3D models (`RendererRaceModels::Draw`, all screens) | 43.9% | 5.3 | doc 32: repeats for other screens ≈ 2 ms of this |
+| ‣ ‣ opaque (`ScnRoot::DrawOpa`) | 28.2% | 3.4 | per-shape draw loop `func_80064F30` 24.3%; `LoadMaterial` 11.1% |
+| ‣ ‣ translucent (`ScnRoot::DrawXlu`) | 7.3% | 0.9 | includes effects drawn as scene procs |
+| ‣ ‣ scene procs (`ScnRoot::G3dProc`) | 6.6% | 0.8 | |
+| ‣ effects (`nw4r::ef::EffectSystem::Draw`, inside the above) | 4.4% | 0.5 | stripes/trails `DrawTubeSegment`, billboards |
+| ‣ HUD (`Section::Draw`; `ControlGroup::Draw` 5.3%) | 5.6% | 0.7 | doc 32 said ~0.8 |
+| ‣ frame end (`EGG::AsyncDisplay::endRender`, `GXCopyDisp`) | 3.0% | 0.4 | includes the join's wait |
+| **Game logic** (`EGG::SceneManager::calc`) | 17.9% | 2.1 | |
+| ‣ race (`RaceScene::OnCalc`; `Kart::Manager::Update` 4.9%) | 8.6% | 1.0 | karts, collision (`KCLController`), items |
+| ‣ scene graph (`ScnMgr::CalcAll`; `UpdateScnRoot` 5.8%) | 6.2% | 0.7 | world matrices, view calc, per-screen culling |
+| **Sound frame** (`SoundThread::FrameProcess` minus its message wait) | ≈4% | ≈0.5 | voices, sequence tracks, mutexes |
+| Runtime code under all of the above (GX recording, hooks) | ≈20% of leaves | ≈2.4 | already spread across the rows above |
+
+### Top 30 by self time (innermost named function; mean of 3 windows)
+
+| # | Share | Function |
+|---|---|---|
+| 1 | 5.87% | `func_800637D0` (unnamed g3d, next to the `G3DState` loaders; inclusive 7.9%) |
+| 2 | 3.37% | `func_80063620` (unnamed g3d, same area) |
+| 3 | 1.77% | `nw4r::g3d::G3DState::LoadResMatChan` |
+| 4 | 1.73% | `func_80064F30` (g3d per-shape draw loop, inclusive 24.3%) |
+| 5 | 1.30% | `ScnRoot::CalcView` (hook) |
+| 6 | 1.27% | `nw4r::snd::detail::VoiceManager::NotifyVoiceUpdate` |
+| 7 | 1.13% | `G3DState::LoadResTexSrt` |
+| 8 | 1.13% | `GXCallDisplayList` (hook) |
+| 9 | 1.00% | `PSMTXConcat` |
+| 10 | 1.00% | `G3DState::LoadResMatTevColor` |
+| 11 | 0.93% | `nw4r::snd::detail::SeqTrack::UpdateChannelParam` |
+| 12 | 0.83% | `nw4r::g3d::DrawResMdlLoop` |
+| 13 | 0.83% | `G3DState::LoadResMatPix` |
+| 14 | 0.83% | `G3DState::LoadResMatTexCoordGen` |
+| 15 | 0.80% | `GXLoadPosMtxIndx` (hook) |
+| 16 | 0.80% | `nw4r::ef::DrawStripeStrategy::DrawTubeSegment` |
+| 17 | 0.73% | `nw4r::g3d::ScnGroup::DefG3dProcScnGroup` |
+| 18 | 0.73% | `func_80066A00` (unnamed g3d) |
+| 19 | 0.70% | `nw4r::snd::detail::Voice::CalcMixParam` |
+| 20 | 0.70% | `ControlGroup::Draw` (hook) |
+| 21 | 0.70% | `nw4r::g3d::detail::LoadMaterial` |
+| 22 | 0.67% | `nw4r::g3d::LightSetting::ApplyViewMtx` |
+| 23 | 0.67% | `GXLoadTexMtxImm` (hook) |
+| 24 | 0.63% | `ScnMgr::DrawModelsImpl` |
+| 25 | 0.60% | `OSUnlockMutex` (hook) |
+| 26 | 0.57% | `OSLockMutex` (hook) |
+| 27 | 0.57% | `G3DState::LoadResTev` |
+| 28 | 0.53% | `nw4r::ef::DrawBillboardStrategy::DrawNormalBillboard` |
+| 29 | 0.53% | `GXLoadTexObj` (hook) |
+| 30 | 0.47% | `func_800681B0` (unnamed g3d) |
+
+The self list is flat:
+- No function outside g3d's two unnamed helpers passes 2%.
+- The `G3DState::LoadResMat*` loaders together are ~7.5% (≈0.9 ms), and `func_800637D0` + `func_80063620` another
+  ~9% (≈1.1 ms).
+- That is what drawing a model costs per screen, mostly GX output. The native loaders of Dec 3 matched it exactly
+  and gained nothing ([36](36-performance-attempts.md)).
+
+### What it changes in the ranking (equal-screens rule applied)
+
+The game thread spends **≈5.3 of its ≈9.4 ms drawing 3D models**, at about the same cost per screen. Everything else
+is small: game logic 2.1 ms, HUD 0.7, effects 0.5, sound 0.5. Re-ranked leads 2–10:
+
+| New # | Lead (old #) | Pool it can reach (measured above) | Verdict |
+|---|---|---|---|
+| 1 | Native g3d material/shape path (10) | opaque draw 3.4 + translucent 0.9; material loads ≈2 ms | The only lead aimed at the biggest pool. The Dec 3 native loaders show that faster logic alone gains nothing; it pays only if it sets aurora state directly and skips the GX output. Weeks of work, all screens alike |
+| 2 | Draw replay + native texture-matrix loaders (7) | repeats ≈2 ms of the 5.3 | Same pool from the replay side; owned by the draw-replay session, parked until the texture-matrix loaders exist |
+| 3 | HUD shared parts drawn once (8) | 0.7 ms | Ceiling now measured lower (0.7, not 0.8); no exact design yet |
+| 4 | Native leaf functions (9) | `PSMTXConcat`, `CalcView`, `ApplyViewMtx`, `VEC3TransformNormal`: ≈3.4% ≈ 0.4 ms | Small; only worth it if a native version is ≥2× faster (check one first) |
+| 5 | Sound frame (new) | ≈0.5 ms | Native voice already shipped; the rest is spread thin. Low priority |
+| 6 | Distance culling (4) | part of 5.3 ms | **User dislikes** as a 5–8-only change; an all-screens version changes screens 1–4 too, so it's an option only |
+| — | Half-rate on 5–8 (3) | — | **Withdrawn** (equal-screens rule; nothing ≥0.2 ms found) |
+| — | PGO retrain (2) | — | **Measured Dec 7: no gain** (idle −0.2 ms with the new profile); the Dec 3 profile stays |
+| — | Pipelined frame end (5), aurora register filter (6) | FIFO-thread work, not game thread | Unchanged; they follow brief 1's results |
+
+**Bottom line:** past the FIFO work in brief 1, the next real saving on the game thread is in how g3d's model draws
+become GX output. Nothing quick is left there: the cheap leads each reach 0.5 ms or less.
+
 ## Three ready-to-assign briefs
 
 ### Brief 1: aurora FIFO processor (pipe switches on, then KZ2-03)
