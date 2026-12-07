@@ -184,8 +184,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x807BD5BC, DriverMgr_IsPlayerComputer_807bd5bc, "Dri
 //     driver rewrites them from its animation every frame. A low-detail driver keeps the __ct values.
 //   - The throw. Item::Player::OnObjTetherEnd (USA 0x8078F91C) calls the driver's throw step (USA
 //     0x807C3D38, PAL 0x807D2798). For a full-detail driver (+168 clear) near a camera (+180 clear) it
-//     plays the throw animation and hands it the item (+1756 = 4, +1760 = the item), so the item
-//     leaves from the hand on the animation's frame. Any other driver lets go at once.
+//     plays the throw animation and hands it the item (+1756 = 4, +1760 = the item): the item stays
+//     in the hand (the item code checks those two) until the driver's update (USA 0x807BD714) has
+//     counted +1756 down to 0 and cleared +1760, so it leaves on the animation's frame. Any other
+//     driver only plays the throw voice and lets go at once.
 // The 4-player game gives every CPU a low-detail driver, but 8-view gives the CPUs it spectates on
 // screens 5-8 full-detail ones (above), so their shells and bananas were held and thrown from other
 // places: on course 0x14 racer 8's green shell landed ~30 units away and hit racer 5 a tick later, and
@@ -195,9 +197,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x807BD5BC, DriverMgr_IsPlayerComputer_807bd5bc, "Dri
 //
 // So for a CPU on a spectator screen with a full-detail driver: while 0x807C2CBC runs, the hold points
 // read are the __ct values (saved when the controller is made), and the animated ones are put back
-// after; and the throw step runs with the low-detail byte set, then cleared again. What screens 5-8
-// show stays full detail: the driver model and its animation are untouched, except that a spectated
-// CPU's throw has no arm swing (as for every CPU in the 4-player game; the throw voice still plays).
+// after; and the throw step runs in full (voice and the arm-swing animations on the driver and kart
+// models), but the hand-off is undone: +1756 and +1760 get back the values they had before the step,
+// which is all the low-detail path leaves. So the driver swings its arm on screens 5-8 while the item
+// is let go at once, as in the 4-player game. What screens 5-8 show stays full detail.
 // Racers on screens 1-4 and players 5-8 on pads keep the game's own behaviour.
 //
 // Kill switch MKW_EIGHT_VIEW_ITEM_PARITY=0: spectated CPUs hold and throw from their full-detail
@@ -288,8 +291,14 @@ extern "C" void DriverController_ThrowStep_807d2798(CpuContext* ctx) {
         MKW_GUEST_NEXT(807D2798)(ctx);
         return;
     }
-    const mkw::ScopedGuestWrite<uint8_t> lowDetail(driver.LowDetail(), 1);
+    // DriverController +1756 (frames the thrown item stays in the hand) and +1760 (that item).
+    constexpr uint32_t kThrowHoldFrames = 1756, kThrowHoldItem = 1760;
+    const uint32_t ctrl = driver.Address();
+    const uint32_t frames = Memory::Read32(ctrl + kThrowHoldFrames);
+    const uint32_t item = Memory::Read32(ctrl + kThrowHoldItem);
     MKW_GUEST_NEXT(807D2798)(ctx);
+    Memory::Write32(ctrl + kThrowHoldFrames, frames);
+    Memory::Write32(ctrl + kThrowHoldItem, item);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807D2798, DriverController_ThrowStep_807d2798, "DriverController_ThrowStep_807d2798");
 
