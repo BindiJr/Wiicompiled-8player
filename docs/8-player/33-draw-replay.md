@@ -663,7 +663,7 @@ With all five runs, slow starts included, the busy medians are 9.56, 9.05 and 8.
 - The slow state lasts the whole race: every window of a slow run is slow (10.6 to 12.4), none of a fast run is. It is decided in the first seconds, when the threads get their cores.
 - The `group` slow start is not explained by this: its four threads were limited to one cache. Windows CPU sets are a preference, not a guarantee, and that log could not show where the threads really ran. The new log lines (below) can.
 - Why one in five: the default rule takes "the emptiest free core" with no regard for the cache. A core where one of our own not-yet-placed threads happens to run looks busy, so the next thread is sent elsewhere, sometimes to the other cache. `ranked` has a same-cache preference and fell into the same hole for the same reason.
-- Not yet compared between fast and slow starts: Windows priority, timer resolution and parked CPUs. Last night's logs did not record them. The one start logged with the new lines shows process priority above normal, all four threads at normal, timer 1.00 ms, no parked CPUs; tonight's count logs them for every start. The clock per core that Windows reports was the nominal 3701 MHz throughout that start, so it probably says nothing on this processor. With placement off (10 starts, 5 quiet and 5 loaded) no start was slow.
+- With placement off (10 starts, 5 quiet and 5 loaded) no start was slow. Priority, timer resolution and core parking are compared in the count below.
 
 **The fix** (`runtime/src/core_placement.cpp`, built, on by default in this branch; `MKW_CORE_PLACEMENT=flat` or `flatlog` is the old rule). The placed threads are kept under one cache, the game thread's:
 
@@ -673,7 +673,22 @@ With all five runs, slow starts included, the busy medians are 9.56, 9.05 and 8.
 
 It only applies to processors with more than one last-level cache; `group` and `ranked` keep their own rules. Changes where threads run, nothing they compute.
 
-**What is checked.** One 8-screen start on the new build: the FIFO processor first landed under cache 0, was moved over two seconds later, and the log then reads "one cache" for the rest of the race. `Pre-Playtest-Check -Only M8` passes. **Not benchmarked yet:** the count of slow starts with and without the rule. Twenty alternating starts of each are armed for the night of Dec 7 to 8 after the replay A/B; the daytime run was not allowed in this session.
+**What is checked.** One 8-screen start on the new build: the FIFO processor first landed under cache 0, was moved over two seconds later, and the log then reads "one cache" for the rest of the race. `Pre-Playtest-Check -Only M8` passes.
+
+**The count: 40 starts, old rule against the new one** (Dec 7, 17:40 to 18:25, by day on the user's word; 8 screens, 60 s each, alternating, the `Slow` build under `replay-out`). Other sessions' builds ran the whole time (other programs used about two logical CPUs' worth in every run), so every run is marked disturbed and the absolute numbers are about 0.4 ms higher than on a quiet PC. The slow state is seven times larger than that.
+
+| Rule | Where the threads were | Starts | Game busy, median (range) | Busy + end-of-frame wait | Idle |
+|---|---|---|---|---|---|
+| old (`flatlog`) | GX worker away from the game thread | **9** | 12.62 (12.06 to 12.68) | 12.7 | 3.6 |
+| old (`flatlog`) | GX worker with the game thread, render worker or FIFO processor away | 11 | 9.28 (9.22 to 9.38) | 10.33 | 6.07 |
+| new (default) | all four under one cache | 20 | 9.66 (9.51 to 9.74, one at 11.99) | 10.35 | 6.07 |
+
+- **Slow starts: 9 of 20 with the old rule, 0 of 20 with the new one.** Every slow start had the GX worker under the other cache; no start with the GX worker at home was slow.
+- The one new-rule start at 11.99 is not the slow state: other programs used 4.7 logical CPUs during it (2.0 in the others), its windows run from 10.0 to 17.4, and its threads were under one cache.
+- The fast state costs nothing: busy plus wait and idle time are the same as the old rule's fast starts. The game thread itself reads 0.4 ms busier with all four under one cache than with the render worker away, and waits that much less at the end of the frame. Whether sending the render worker to the other cache on purpose would shorten the frame is not shown by these numbers (same busy plus wait) and was not tried.
+- The slow state held for the whole race in every slow start (lowest window 11.4, highest 14.2).
+- Same in all 40 starts, fast or slow, so ruled out as causes: no parked CPUs, timer resolution 1.00 ms, process priority above normal, all four threads at normal priority. The clock per core that Windows reports was the nominal 3701 MHz always; it says nothing on this processor.
+- Nine of 20 is more than the "one in five" of the quiet nights: with builds running on the preferred cores the emptiest-core rule splits the threads more often.
 
 **New in the log** (`MKW_CORE_PLACEMENT=log`, every ten seconds):
 
