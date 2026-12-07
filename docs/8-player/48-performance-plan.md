@@ -67,12 +67,16 @@ Ranked by expected **critical-path** ms (game busy + EndFrameSync) against effor
 picture and traces must stay identical (checked with `Visual-Check.ps1`); "visual" changes what players see and
 needs the user's OK. Estimates are guesses unless the source column says measured.
 
+**Rule: every screen is treated the same (the user, Dec 7).** A saving that changes what players see, or how often
+something updates, must apply to all screens equally. Nothing applies to screens 5–8 only. In the user's words: "if
+we do something to the bottom also needs to be done to the top." Leads 3 and 4 below break this rule as written.
+
 | # | Lead | Source | Expected saving | Effort | Risk | What confirms it |
 |---|---|---|---|---|---|---|
 | 1 | **aurora FIFO processor: turn on `AURORA_PIPE_INCREMENTAL` + `AURORA_PIPE_FRONT` by default, then KZ2-03** (pipeline identity from per-block versions) | aurora 1a15477 counters (pipeline work per draw 2,320–2,410 → 1,030–1,080 cycles); draw-replay session | FIFO thread 0.3–0.6 + 0.1–0.3; critical path up to ~0.5 (EndFrameSync is ~1) | S then M | Low: both are exact with `check` modes | Tonight's recheck (off / part 1 / both); then `Bench-Race` EndFrameSync and GX frame end down, `check` mode 0 mismatches |
 | 2 | **PGO retrain** | `runtime/pgo/mkwii-ntsc-u.json` trained Dec 3 from ba1b836; 49 runtime/aurora commits since, edited functions lost their profile | 0.2–0.5 across game, GX worker and FIFO threads | S (a night run of `Train-Pgo.ps1`) | Low | Night A/B: old profile vs new, same commit |
-| 3 | **Half-rate work for screens 5–8** (spectator shadows, minimap, effect updates every other frame) | [25](25-performance-roadmap.md) 3a, [28](28-wild-performance-ideas.md) G5 | 0.5–1.5 guessed; spectator culling itself is only 0.045 (measured), light maps ~0.1 (measured), so it rests on shadows/effects | M | Medium: visual on 5–8 at 30 Hz updates, needs the user's OK | Game-thread sampler profile first (names the guest functions); then switch A/B at night |
-| 4 | Distance culling on screens 5–8 | [28](28-wild-performance-ideas.md) B3 | 0.5–1.5 guessed | M | Visual (pop-in), needs OK | Draw count and busy A/B with a distance switch |
+| 3 | **Half-rate work for screens 5–8** (spectator shadows, minimap, effect updates every other frame) | [25](25-performance-roadmap.md) 3a, [28](28-wild-performance-ideas.md) G5 | 0.5–1.5 guessed; spectator culling itself is only 0.045 (measured), light maps ~0.1 (measured), so it rests on shadows/effects | M | **User dislikes: makes screens 5–8 worse than 1–4.** Only an all-screens version could be considered | Done as a study (`w/half-rate`): no piece on screens 5–8 costs 0.2 ms or more, so there is nothing to save |
+| 4 | Distance culling on screens 5–8 | [28](28-wild-performance-ideas.md) B3 | 0.5–1.5 guessed | M | **User dislikes: makes screens 5–8 worse than 1–4.** Kept as an option only; only a version for all screens equally could be considered | Draw count and busy A/B with a distance switch |
 | 5 | Pipelined frame end (copy what `fifo::drain()` reads, let the next frame start) | [33](33-draw-replay.md) | ≤ ~1 (all of EndFrameSync), less once lead 1 lands | L | High: guest-memory races | Only worth it if EndFrameSync stays ≥1 ms after lead 1 |
 | 6 | Repeated register writes filtered in aurora | draw-replay session | ≤0.3 ceiling | S–M | Low | FIFO sampler; the runtime version was rejected ([36](36-performance-attempts.md)) |
 | 7 | Native camera-dependent texture-matrix loaders (makes draw replay pay) | [33](33-draw-replay.md) | 0.15–0.2 alone; with replay v2 maybe 0.5 | M | Low (exact) | Draw-replay session's call; it owns this |
@@ -115,6 +119,10 @@ draw replay v1/v2 as they stand (no net gain), light maps once per frame (~0.1).
    worker report.
 
 ### Brief 3: half-rate spectator work on screens 5–8
+
+> **Withdrawn (Dec 7).** This brief breaks the rule that every screen is treated the same (the user dislikes changes
+> that make screens 5–8 worse than 1–4). Its study, on `w/half-rate`, also found no piece on screens 5–8 costing 0.2 ms
+> or more. It's kept below as a record only.
 
 1. **Goal:** screens 5–8 update their slow-changing parts (spectator shadows, minimap, effect updates) every other
    frame, saving game-thread time, behind an off-by-default switch until the user OKs the look.
