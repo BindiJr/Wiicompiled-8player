@@ -299,27 +299,13 @@ bool EightViewMenuDriftShared(uint32_t page) {
     return ExtraPlayers() > 0 && page != 0 && page == g_drift.page;
 }
 
-// Pages::MultiDriftSelect::OnInit(page) (USA 0x808552A8).
-extern "C" void MultiDriftSelect_OnInit_8084aac4(CpuContext* ctx) {
-    const uint32_t page = ctx->gpr[3];
-    g_drift = {};
-    static const bool s_shared = EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
-                                 std::strcmp(EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
-    g_drift.building = s_shared && InFiveToEightMenus() && !EightViewPicksRoundActive();
-    MKW_GUEST_NEXT(8084AAC4)(ctx);
-    const bool build = g_drift.building;
-    g_drift.building = false;
-    if (build) {
-        g_drift.page = page;
-        BuildDriftControls(ctx, page);
-    }
-}
-REGISTER_NATIVE_WRAPPER_AS(0x8084AAC4, MultiDriftSelect_OnInit_8084aac4, "MultiDriftSelect_OnInit_8084aac4");
-
 // "Simple" controls (docs/8-player/42 section 0): the first button (the game's Automatic) picks the Simple
 // input scheme and the second the base game's layout. The user named them (Dec 6, 2026): "Modern" and
-// "Classic", for players 1-8. (The pick itself: eight_view/race_input.part.h.) The texts have the style of
-// the game's instruction line (kInstructionStyleMessage).
+// "Classic", on every drift page: the 1-player DriftSelect, the 2-4 player MultiDriftSelect and players 5-8's
+// boxes. (The pick itself: eight_view/race_input.part.h.) The game's buttons are found as the pages load them
+// (PushButton::Load with the variant "ButtonAuto" / "ButtonManual", reported from main_menu.part.h's hook),
+// labelled then and again when the page activates. The texts have the style of the game's instruction line
+// (kInstructionStyleMessage).
 namespace {
 void LabelButton(CpuContext* ctx, uint32_t button, const char* text) {
     if (!IsGuestPointer(button)) {
@@ -333,22 +319,36 @@ void LabelButton(CpuContext* ctx, uint32_t button, const char* text) {
     *ctx = saved;
 }
 
-// The box's child control `sub` (its buttons: UIControl::AddControl(box, sub, button)).
-uint32_t ButtonOf(uint32_t box, uint32_t sub) {
-    const uint32_t controls = IsGuestPointer(box) ? Memory::Read32(box + 104) : 0;
-    return IsGuestPointer(controls) && Memory::Read32(box + 104 + 16) > sub ? Memory::Read32(controls + sub * 4) : 0;
-}
-
 constexpr const char* kSchemeNames[2] = {"Modern", "Classic"}; // first button (Simple), second (Manual)
 
+struct SchemeButton {
+    uint32_t page = 0, button = 0, sub = 0;
+};
+struct SchemeButtons {
+    uint32_t loadingPage = 0;              // a drift page being built (its OnInit), else 0
+    std::vector<SchemeButton> buttons;     // the drift pages' own buttons, from their OnInit
+};
+SchemeButtons g_scheme;
+
+// Around a drift page's OnInit: the buttons it loads are its scheme buttons (a page built again starts over).
+class SchemeLoadScope {
+public:
+    explicit SchemeLoadScope(uint32_t page) {
+        auto& v = g_scheme.buttons;
+        v.erase(std::remove_if(v.begin(), v.end(), [page](const SchemeButton& b) { return b.page == page; }), v.end());
+        g_scheme.loadingPage = page;
+    }
+    ~SchemeLoadScope() { g_scheme.loadingPage = 0; }
+    SchemeLoadScope(const SchemeLoadScope&) = delete;
+    SchemeLoadScope& operator=(const SchemeLoadScope&) = delete;
+};
+
 void LabelDriftPage(CpuContext* ctx, uint32_t page) {
-    const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
     uint32_t labelled = 0;
-    for (uint32_t p = 0; p < kNativeLocals && IsGuestPointer(boxes); ++p) {
-        for (uint32_t sub = 0; sub < 2; ++sub) {
-            const uint32_t button = ButtonOf(boxes + p * kKartBoxSize, sub);
-            LabelButton(ctx, button, kSchemeNames[sub]);
-            labelled += IsGuestPointer(button) ? 1 : 0;
+    for (const SchemeButton& b : g_scheme.buttons) {
+        if (b.page == page) {
+            LabelButton(ctx, b.button, kSchemeNames[b.sub]);
+            ++labelled;
         }
     }
     if (page == g_drift.page) {
@@ -359,9 +359,67 @@ void LabelDriftPage(CpuContext* ctx, uint32_t page) {
             }
         }
     }
-    RT_LOGF("eight-view", "menu: drift page: %u buttons say Modern / Classic%c", labelled, 10);
+    RT_LOGF("eight-view", "menu: drift page %08X: %u buttons say Modern / Classic%c", page, labelled, 10);
 }
 } // namespace
+
+// PushButton::Load(button, dir, ctrl, variant, ...) just ran (main_menu.part.h's hook, eight_view_mode.cpp):
+// while a drift page is being built, its "ButtonAuto" / "ButtonManual" buttons get the scheme names.
+void EightViewMenuDriftButtonLoaded(CpuContext* ctx, uint32_t button, uint32_t variant) {
+    if (g_scheme.loadingPage == 0 || !IsGuestPointer(button) || !IsGuestPointer(variant)) {
+        return;
+    }
+    char name[24] = {};
+    for (uint32_t k = 0; k + 1 < sizeof(name); ++k) {
+        name[k] = static_cast<char>(Memory::Read8(variant + k));
+        if (name[k] == 0) {
+            break;
+        }
+    }
+    const int32_t sub = std::strcmp(name, "ButtonAuto") == 0 ? 0 : std::strcmp(name, "ButtonManual") == 0 ? 1 : -1;
+    if (sub < 0) {
+        return;
+    }
+    g_scheme.buttons.push_back({g_scheme.loadingPage, button, static_cast<uint32_t>(sub)});
+    LabelButton(ctx, button, kSchemeNames[sub]);
+}
+
+// Pages::DriftSelect::OnInit(page) (USA 0x8082E7E8): the 1-player drift page.
+extern "C" void DriftSelect_OnInit_8084ddfc(CpuContext* ctx) {
+    const SchemeLoadScope scope(ctx->gpr[3]);
+    MKW_GUEST_NEXT(8084DDFC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8084DDFC, DriftSelect_OnInit_8084ddfc, "DriftSelect_OnInit_8084ddfc");
+
+// Pages::DriftSelect::OnActivate(page) (USA 0x8082EB28).
+extern "C" void DriftSelect_OnActivate_8084e13c(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    MKW_GUEST_NEXT(8084E13C)(ctx);
+    if (IsGuestPointer(page)) {
+        LabelDriftPage(ctx, page);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8084E13C, DriftSelect_OnActivate_8084e13c, "DriftSelect_OnActivate_8084e13c");
+
+// Pages::MultiDriftSelect::OnInit(page) (USA 0x808552A8).
+extern "C" void MultiDriftSelect_OnInit_8084aac4(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    g_drift = {};
+    static const bool s_shared = EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS") == nullptr ||
+                                 std::strcmp(EnvSwitches::Get("MKW_EIGHT_VIEW_SHARED_KARTS"), "0") != 0;
+    g_drift.building = s_shared && InFiveToEightMenus() && !EightViewPicksRoundActive();
+    {
+        const SchemeLoadScope scope(page); // (below: the scheme buttons' names)
+        MKW_GUEST_NEXT(8084AAC4)(ctx);
+    }
+    const bool build = g_drift.building;
+    g_drift.building = false;
+    if (build) {
+        g_drift.page = page;
+        BuildDriftControls(ctx, page);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8084AAC4, MultiDriftSelect_OnInit_8084aac4, "MultiDriftSelect_OnInit_8084aac4");
 
 // Pages::MultiDriftSelect::OnActivate(page) (USA 0x80855A64).
 extern "C" void MultiDriftSelect_OnActivate_8084b280(CpuContext* ctx) {
