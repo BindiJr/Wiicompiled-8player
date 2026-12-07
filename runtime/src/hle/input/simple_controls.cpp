@@ -258,7 +258,10 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                 p.bike ? "bike" : "kart", autoDrift ? "AUTOMATIC (wrong)" : "manual", 10);
     }
     const bool onGround = air == 0;
-    const bool trickableNow = (f1 & KartStatus::kTrickable) != 0 || (f0 & KartStatus::kJumpPad) != 0;
+    // A trick can come off a trickable surface, a jump pad or a boost ramp (RampBoost: the game sets no Trickable
+    // there; the round 2 playtest's missing boost ramp tricks).
+    const bool trickableNow =
+        (f1 & KartStatus::kTrickable) != 0 || (f0 & (KartStatus::kJumpPad | KartStatus::kRampBoost)) != 0;
     const bool busy = (f1 & (KartStatus::kInAction | KartStatus::kOverZipper)) != 0;
     const bool press = hop && !p.hopWas;
     p.hopWas = hop;
@@ -322,9 +325,10 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         } else {
             p.resend = true;
         }
-        SIMPLE_LOG("player %u (racer %u): trick %s sent (%s, air %u; +8 %08X Trickable %d, ramp type %d)%c", port + 1,
-                   racer + 1, DirName(p.pendingDir), onGround ? "on the ramp" : "in the air", air, f1,
-                   (f1 & KartStatus::kTrickable) != 0 ? 1 : 0, kart.RampType().Get(), 10);
+        SIMPLE_LOG("player %u (racer %u): trick %s sent (%s, air %u; +8 %08X Trickable %d, ramp type %d, boost ramp %d, jump pad %d)%c",
+                   port + 1, racer + 1, DirName(p.pendingDir), onGround ? "on the ramp" : "in the air", air, f1,
+                   (f1 & KartStatus::kTrickable) != 0 ? 1 : 0, kart.RampType().Get(),
+                   (f0 & KartStatus::kRampBoost) != 0 ? 1 : 0, (f0 & KartStatus::kJumpPad) != 0 ? 1 : 0, 10);
     } else if (stepped && p.resend && p.pending && p.sincePulse >= 2 && !onGround && air <= kTrickWindowLast) {
         p.resend = false;
         pulse = p.pendingDir;
