@@ -6,6 +6,7 @@
 #include "input_bindings.h"
 #include "motion_trick.h"
 #include "runtime_config.h"
+#include "simple_controls.h"
 
 #include <algorithm>
 #include <cmath>
@@ -492,6 +493,7 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
         }
     }
     PAD_HLE_TriggerFeel(statuses); // L / R press at the click, as on a GameCube pad (trigger_feel.cpp)
+    SimpleControls::Apply(statuses); // players on Simple controls, in a race (simple_controls.cpp)
     // When each port's pad comes and goes, in ms on SDL's clock (aurora logs the removal on the same one),
     // to see where the time goes between a pad turning off and the reconnect screen.
     static std::array<int8_t, PAD_MAX_CONTROLLERS> s_present{};
