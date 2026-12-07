@@ -82,6 +82,7 @@ struct Port {
     uint16_t pendingDir = 0;    // its D-pad direction, for a re-send at takeoff
     bool resend = false;        // re-send as soon as the last pulse has been released
     bool takeoffTrickable = false;
+    int32_t takeoffRamp = -1;   // highest boost ramp type (RampType) seen around the takeoff, -1 none
     bool drifting = false;      // DriftManual last read (to log a new drift)
     bool wheelie = false;       // Wheelie last read
     bool autoDriftChecked = false;
@@ -260,15 +261,23 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         // Takeoff / landing (one step behind).
         const bool takeoff = !onGround && p.airWas == 0;
         const bool landed = onGround && p.airWas > 0;
+        const int32_t ramp = kart.RampType().Get();
         if (onGround) {
             p.takeoffTrickable = false;
+            p.takeoffRamp = trickableNow ? std::max(-1, ramp) : -1; // (on the takeoff surface)
         } else {
             p.takeoffTrickable |= trickableNow;
+            p.takeoffRamp = std::max(p.takeoffRamp, ramp);
         }
         if ((f1 & (KartStatus::kTrickStart | KartStatus::kInATrick)) != 0 && p.pending) {
             p.pending = false;
             p.resend = false;
-            SIMPLE_LOG("player %u (racer %u): trick seen (air %u)%c", port + 1, racer + 1, air, 10);
+            // (A plain trickable surface: Trickable with no boost ramp type and no jump pad.)
+            SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s)%c", port + 1, racer + 1, air,
+                       (f0 & KartStatus::kJumpPad) != 0 ? "jump pad"
+                       : p.takeoffRamp >= 0             ? "boost ramp"
+                                                        : "plain trickable surface",
+                       10);
         }
         if (landed) {
             if (p.pending) {
@@ -303,8 +312,9 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         } else {
             p.resend = true;
         }
-        SIMPLE_LOG("player %u (racer %u): trick %s sent (%s, air %u)%c", port + 1, racer + 1,
-                DirName(p.pendingDir), onGround ? "on the ramp" : "in the air", air, 10);
+        SIMPLE_LOG("player %u (racer %u): trick %s sent (%s, air %u; +8 %08X Trickable %d, ramp type %d)%c", port + 1,
+                   racer + 1, DirName(p.pendingDir), onGround ? "on the ramp" : "in the air", air, f1,
+                   (f1 & KartStatus::kTrickable) != 0 ? 1 : 0, kart.RampType().Get(), 10);
     } else if (stepped && p.resend && p.pending && p.sincePulse >= 2 && !onGround && air <= kTrickWindowLast) {
         p.resend = false;
         pulse = p.pendingDir;

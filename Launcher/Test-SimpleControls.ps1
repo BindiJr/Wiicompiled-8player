@@ -12,6 +12,8 @@
   race from the menus does when its scene restarts (the playtest bug of Dec 6, 2026: the second setup lost
   Simple). MKW_SIMPLE_LOG=1 logs each Simple action.
   Cases:
+  - PLAIN: the same, with the presses 6 reads later, and the takeoff must be a plain trickable surface (Trickable,
+    no boost ramp type, no jump pad).
   - TRICK: RT pressed on or off a trick ramp (Grumble Volcano, straight from the start; every 12 reads, so on the
     ramp or in the air depending on the run) gives a trick (InATrick).
   - WHEELIE: a bike going straight on the gas wheelies by itself (Wheelie).
@@ -43,6 +45,11 @@ $cases = @(
     @{ Name = 'TRICK'; Course = '0x03'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
        Expect = $setup + @('trick up sent', 'trick seen') }
+    # The same jump is a plain trickable surface (the playtest's "blue little surface"): Trickable (+8 0x40000000)
+    # set, no boost ramp type, no jump pad. The trick has to come off it.
+    @{ Name = 'PLAIN'; Course = '0x03'; Seconds = 50
+       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 706 3000 12) }
+       Expect = $setup + @('Trickable 1, ramp type -1', 'trick seen (air', 'plain trickable surface)') }
     @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern
        Expect = $setup + @('automatic wheelie sent', 'wheelie on') }
