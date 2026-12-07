@@ -250,7 +250,7 @@ void UpdateDriftPlayers(CpuContext* ctx) {
             PlayGroupAnim(ctx, dp.button[dp.hover], 2, 0);
             PlayGroupAnim(ctx, dp.button[dp.hover], 3, 0);
             ExtraSound(ctx, dp.button[dp.hover], Memory::Read32(dp.button[dp.hover] + 592), i);
-            RT_LOGF("eight-view", "menu: player %u picks drift %s%c", 5 + i, dp.hover == 0 ? "auto" : "manual", 10);
+            RT_LOGF("eight-view", "menu: player %u picks drift %s%c", 5 + i, dp.hover == 0 ? "auto (Modern)" : "manual (Classic)", 10);
         } else if (press.b && dp.slot.picked) {
             dp.slot.picked = false;
             EightViewPickUndo(ExtraPick::kDrift, i);
@@ -316,10 +316,60 @@ extern "C" void MultiDriftSelect_OnInit_8084aac4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8084AAC4, MultiDriftSelect_OnInit_8084aac4, "MultiDriftSelect_OnInit_8084aac4");
 
+// "Simple" controls (docs/8-player/42 section 0): the first button (the game's Automatic) picks the Simple
+// input scheme and the second the base game's layout. The user named them (Dec 6, 2026): "Modern" and
+// "Classic", for players 1-8. (The pick itself: eight_view/race_input.part.h.) The texts have the style of
+// the game's instruction line (kInstructionStyleMessage).
+namespace {
+void LabelButton(CpuContext* ctx, uint32_t button, const char* text) {
+    if (!IsGuestPointer(button)) {
+        return;
+    }
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = button;
+    ctx->gpr[4] = CustomMessage(kInstructionStyleMessage, text);
+    ctx->gpr[5] = 0;
+    MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+    *ctx = saved;
+}
+
+// The box's child control `sub` (its buttons: UIControl::AddControl(box, sub, button)).
+uint32_t ButtonOf(uint32_t box, uint32_t sub) {
+    const uint32_t controls = IsGuestPointer(box) ? Memory::Read32(box + 104) : 0;
+    return IsGuestPointer(controls) && Memory::Read32(box + 104 + 16) > sub ? Memory::Read32(controls + sub * 4) : 0;
+}
+
+constexpr const char* kSchemeNames[2] = {"Modern", "Classic"}; // first button (Simple), second (Manual)
+
+void LabelDriftPage(CpuContext* ctx, uint32_t page) {
+    const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
+    uint32_t labelled = 0;
+    for (uint32_t p = 0; p < kNativeLocals && IsGuestPointer(boxes); ++p) {
+        for (uint32_t sub = 0; sub < 2; ++sub) {
+            const uint32_t button = ButtonOf(boxes + p * kKartBoxSize, sub);
+            LabelButton(ctx, button, kSchemeNames[sub]);
+            labelled += IsGuestPointer(button) ? 1 : 0;
+        }
+    }
+    if (page == g_drift.page) {
+        for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
+            for (uint32_t sub = 0; sub < 2; ++sub) {
+                LabelButton(ctx, g_drift.player[i].button[sub], kSchemeNames[sub]);
+                labelled += IsGuestPointer(g_drift.player[i].button[sub]) ? 1 : 0;
+            }
+        }
+    }
+    RT_LOGF("eight-view", "menu: drift page: %u buttons say Modern / Classic%c", labelled, 10);
+}
+} // namespace
+
 // Pages::MultiDriftSelect::OnActivate(page) (USA 0x80855A64).
 extern "C" void MultiDriftSelect_OnActivate_8084b280(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(8084B280)(ctx);
+    if (IsGuestPointer(page)) {
+        LabelDriftPage(ctx, page);
+    }
     if (page != g_drift.page || page == 0 || EightViewPicksRoundActive()) {
         return;
     }
