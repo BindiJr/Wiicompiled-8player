@@ -185,6 +185,87 @@ anything within ±0.25 ms is noise (doc 28).
 - **MXCSR reads on thread switches** (0.3%): `SwitchToThread` reads MXCSR (`stmxcsr`) each switch; the mirrored
   NI flag could stand in for it (`ppc_isa_fpenv.h`, outside this task).
 
+## Second pass: shadow singles (Dec 7, 2026, branch `w/float-emu2`)
+
+The user asked for a further crack at bit-identical savings in the translator's output, on top of the first pass.
+
+**What costs.** The first pass left the structural cost in place: an FPR holds a double, so every `lfs` widens
+(cvtss2sd plus a class test), every single op rounds its double result to single and widens it back (cvtsd2ss,
+cvtss2sd), and every `stfs` narrows again. In the matrix code that dominates the game thread (`func_80085A10`,
+`PSMTXConcat` and friends: lfs, fmuls, fadds, stfs) that is two conversions per op and one per load and store, all
+on the dependency chain.
+
+**The change: shadow singles.** The translator already proves which FPRs hold an exact single at each point
+(`KnownSingleFpr.cs`: an `lfs` result, a single-precision result, `frsp`, or a move/sign op of one; a forward
+must-analysis over the CFG, cleared at calls, FPSCR writes and joins that disagree). Beside each resident FPR local
+`fN` the generated body now declares a float local `fsN`. Every definition that makes `fN` known single also
+writes `fsN` with the float `fN.d` is the exact widening of; the double is still written at every definition, so
+every other reader (double ops, `stfd`, compares, calls, the context write-back) is unchanged, and clang drops the
+widening where nothing reads it. Consumers:
+
+- `fadds`/`fsubs`/`fmuls`/`fdivs` with both operands known single run in float on the shadows:
+  `fsN = PpcShadowFaddsInline(fsA, fsB); fN.d = static_cast<double>(fsN);`
+- `stfs` of a known single stores the shadow's bits: `FlatWriteSingle(addr, fsN)` (and the Ram, resolved and
+  stack forms).
+- `lfs`: `fsN = FlatReadSingle(addr); fN.d = PpcWidenSingleExactInline(fsN);` (the widening is the first pass's
+  `PpcConvertToDoubleInline`, now only computed when the double is actually read).
+- Single ops with an unknown operand keep the double forms but define the shadow from the float they rounded
+  (`PpcFmulsToSingleInline` and kin, `PpcForceSingleValueInline(a + b)` directly), so the next op can be in float.
+
+`PpcShadow*Inline` (ppc_isa_float.h): the float op, then `|result| >= 2^-100` (one compare and branch, false for
+NaN too) or, for `fdivs`, also finite; anything else recomputes with the double form on the exactly widened
+operands, which is what the generated code ran before. Why this is exact for every input is written above the
+helpers: for normal, zero, infinite and NaN operands the float op and the double-then-single rounding agree
+(53 >= 2 * 24 + 2; a single NaN operand is quieted with its payload either way); a single subnormal operand under
+FPSCR[NI] (host DAZ) is read as zero by the float op but not by the double form, and every case where that changes
+the rounded result produces a result below 2^-100, zero, infinite or NaN, which the test sends to the slow path.
+The runtime never leaves round-to-nearest (FPSCR[RN] is not modelled), which the sum argument relies on.
+
+**Kill switch.** `--no-shadow-singles` on the translate commands (`translate-recursive`, `translate-mod`): add it
+to the translator arguments in a work folder's copy of `LocalBuild.ps1` and the whole game is regenerated with
+the double forms. A command-line option rather than an environment variable, so the build's step provenance
+records it (a changed option re-runs the translate step). The runtime helpers stay in the header either way.
+
+**Reach** (sites in the regenerated base game):
+
+| Form | Before | After |
+|---|---|---|
+| single ops in float (`PpcShadow*`) | 0 | 32,446 (fadds 8,876, fsubs 6,811, fmuls 15,048, fdivs 1,711) |
+| single ops keeping a double form | 36,138 (18,524 `PpcForceSingleValueInline`, 15,090 single-multiplier fmuls, 2,524 generic fmuls) | 10,268 (5,965 rounding sites, 1,782 single-multiplier, 2,521 generic) |
+| `lfs` as a float (`FlatReadSingle`, `ReadResolvedSingle`) | 0 | 77,745 |
+| `stfs` as bits (`*WriteSingle`) | 0 | 45,041 of 56,989 (the rest: unknown values) |
+
+**Checks.**
+- Old-vs-new, bit for bit ([ppc_float_shadow_single_tests.cpp](../../runtime/tests/ppc_float_shadow_single_tests.cpp),
+  built by hand like the first pass's test): both FPSCR[NI] host modes; all 2^32 singles for the exact widening
+  (against `PpcConvertToDoubleInline` and the bits form) and for the store of a shadow (the stfs narrowing of the
+  widened double gives the float's bits back); 40 M random triples for the fused family's shadow capture; per op
+  144,715,072 operand pairs (every exponent with mantissa edges and random mantissas, both signs, zeros, denormals,
+  infinities, NaNs, the values around 2^-100 and FLT_MIN; mantissa grids that land on rounding ties; 60 M random
+  pairs biased to the small-magnitude range) against the double form the generated code used, against the stfs
+  narrowing of that result, against the first pass's known-single form where it applied, and (fmuls) against the
+  generic form. **0 mismatches, 1.2 billion checks.**
+- The test caught one real bug on the way: with the bits read through a plain bit cast, LLVM rewrote the
+  widening's exponent test into a floating-point class test (`llvm.is.fpclass`), which under DAZ reads a subnormal
+  as zero, so every subnormal `lfs` value widened to 0.0 in NI mode. `PpcSingleBitsOpaqueInline` moves the bits
+  with an opaque `movd`.
+- The host does flush on `cvtsd2ss` under FTZ (the test prints it: 2^-140 converts to 0 with the flush bits set),
+  contrary to an older comment in the header; nothing in either pass depends on it, since every tiny result takes
+  the software path.
+- Translator unit tests: the known-single suite extended with the shadow forms (shapes for loads, each op, sign ops,
+  moves, resolved and stack forms, joins and calls); the suites asserting the double forms run with the shadows
+  off. 1113 pass; `RepositoryWrapperNativesCallThroughToTheNextTranslation` fails on the base branch as well
+  (`Kart_BRRESHandle_ct_80576b3c` in `detail_culling.part.h` never calls `MKW_GUEST_NEXT`; not this task).
+- In the game: (pending, PC busy with the draw-replay benchmarks) race traces vs `w/float-emu`, Visual-Check,
+  `Pre-Playtest-Check -Only M8`, sampler shares.
+
+**Mods.** Nothing here assumes the stock game's data or code. The known-single facts are derived from the
+instructions the translator is given (a re-translated modded executable gets its own), every fast path is exact
+for every bit pattern (the exhaustive tests above include denormals, NaNs with payloads, infinities and the
+rounding ties custom data could contain), and quantized loads and stores (`psq_l`/`psq_st`, the GQR formats and
+scales) are untouched by this pass. The first pass's assumptions are the same: bit-exact for all 2^32 singles and
+the sampled doubles, no data assumptions.
+
 ## Files
 
 - `runtime/include/isa/ppc_isa_float.h`: the two fast paths, `MKW_FLOAT_FAST_PATHS`.
@@ -192,3 +273,13 @@ anything within ±0.25 ms is noise (doc 28).
 - With the conductor's OK: `runtime/include/guest_abi/memory_access.h` (2 lines), `runtime/src/memory.cpp`
   (1 line): the `lfs` callers.
 - No translator change and no `env_switches.cpp` row were needed.
+
+Second pass (`w/float-emu2`):
+- `runtime/include/isa/ppc_isa_float.h`: the shadow-single helpers (`PpcShadow*Inline`, `PpcWidenSingleExactInline`,
+  `PpcSingleBitsOpaqueInline`, the `*ToSingleInline` forms).
+- `runtime/include/guest_abi/memory_access.h`: `FlatReadSingle`, `ReadResolvedSingle`, `FlatWriteSingle`,
+  `FlatWriteRamSingle`, `WriteResolvedSingle` (conductor's OK for the float store path).
+- `translator/src/Translator.Core/CodeGen/CxxLinearCodeGenerator.KnownSingleFpr.cs` (the shadow plumbing),
+  `.EmitInstruction.cs`, `.Inlines.cs`, `.RegisterResidency.cs`; `Translator.Cli/Program.cs` (`--no-shadow-singles`).
+- `runtime/tests/ppc_float_shadow_single_tests.cpp`; `translator/tests/Translator.Tests/KnownSingleFprCodeGenTests.cs`,
+  `ShadowSinglesTestScope.cs`.
