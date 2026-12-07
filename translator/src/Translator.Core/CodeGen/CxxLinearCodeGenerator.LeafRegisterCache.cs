@@ -1004,6 +1004,13 @@ public sealed partial class CxxLinearCodeGenerator
             sb.AppendLine($"    PPC_FPR cached_f{fpr} = {initializer};");
         }
 
+        if (ShadowSinglesConfigured)
+        {
+            // Shadow singles (KnownSingleFpr.cs) beside the cached FPRs; the body was emitted with them.
+            foreach (var fpr in registers.Fprs)
+                sb.AppendLine($"    [[maybe_unused]] float {FprShadowSingleName(fpr)} = 0.0f;");
+        }
+
         if (!registers.IsEmpty)
         {
             sb.AppendLine();

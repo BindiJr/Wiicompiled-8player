@@ -336,7 +336,16 @@ public sealed partial class CxxLinearCodeGenerator
 
     private static bool ShadowSinglesConfigured => ShadowSinglesOverride ?? ShadowSinglesEnabled;
 
-    private static bool ShadowSinglesActive => ShadowSinglesConfigured && _activeResidency is not null;
+    /// <summary>
+    /// The context-addressed primary body of a state-free leaf variant is rewritten by the leaf register
+    /// cache (<c>ctx->fpr[N]</c> becomes <c>cached_fN</c>) and the cache pass declares the shadows for these
+    /// FPRs (bit N = fN), so the shadows work there too. Zero outside that emission.
+    /// </summary>
+    [ThreadStatic]
+    private static uint _ctxShadowFprMask;
+
+    private static bool ShadowSinglesActive =>
+        ShadowSinglesConfigured && (_activeResidency is not null || _ctxShadowFprMask != 0);
 
     /// <summary>The float forms of the single-precision ops, taking and returning shadows (ppc_isa_float.h).</summary>
     private static readonly Dictionary<string, string> ShadowSingleHelpers = new(StringComparer.OrdinalIgnoreCase)
@@ -354,15 +363,26 @@ public sealed partial class CxxLinearCodeGenerator
     private static string? ShadowSingleOf(string? registerName)
     {
         var bit = KnownSingleFprBit(registerName);
-        return bit < 0 ? null : FprShadowSingleName(bit);
+        if (bit < 0)
+        {
+            return null;
+        }
+
+        // Without residency only the leaf-cached FPRs have a shadow local.
+        if (_activeResidency is null && (_ctxShadowFprMask & (1u << bit)) == 0)
+        {
+            return null;
+        }
+
+        return FprShadowSingleName(bit);
     }
 
     /// <summary>
     /// Whether an operand of the instruction being emitted can be read from its shadow local:
-    /// shadows are active and the operand is a known single held as a scalar.
+    /// shadows are active, the operand has one, and it is a known single held as a scalar.
     /// </summary>
     private static bool IsShadowedSingleOperand(IrValue value, IReadOnlyDictionary<string, bool> localPaired) =>
-        ShadowSinglesActive && IsKnownSingleOperand(value, localPaired);
+        ShadowSinglesActive && IsKnownSingleOperand(value, localPaired) && ShadowSingleOf(value.RegisterName) is not null;
 
     /// <summary>
     /// The shadow-single spelling of a float32 memory helper: <c>FlatReadFloat32</c> becomes

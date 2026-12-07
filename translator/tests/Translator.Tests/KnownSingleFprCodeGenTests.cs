@@ -472,6 +472,53 @@ public sealed class KnownSingleFprCodeGenTests
         Assert.Contains("fs5 = PpcForceSingleValueInline(f1.d + f1.d);", code, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ShadowSinglesReachTheStateFreeLeafVariant()
+    {
+        // The state-free clone is cut from the leaf-cached (ctx-addressed, then rewritten) body, which has no
+        // residency; the cache pass declares the shadows for the cached FPRs and the body uses them.
+        var function = Function(Block("entry",
+            Lfs("f1"),
+            Lfs("f2", 4),
+            Single("PPC_Fmuls", "f3", "f1", "f2"),
+            Stfs("f3"),
+            new IrReturn(null)));
+        var representations = new Dictionary<string, ValueRepresentation>();
+        for (var i = 0; i < 32; i++)
+        {
+            representations[$"f{i}"] = ValueRepresentation.Float64;
+            representations[$"r{i}"] = ValueRepresentation.UInt32;
+        }
+
+        var previousOverride = CxxLinearCodeGenerator.ShadowSinglesOverride;
+        CxxLinearCodeGenerator.ShadowSinglesOverride = true;
+        string code;
+        try
+        {
+            code = new CxxLinearCodeGenerator().Emit(
+                0x80040000,
+                new SsaTransformer().Convert(function),
+                new FunctionAbiClassification(function.Name, ValueRepresentation.Void),
+                new RepresentationEnvironment(representations),
+                emitStateFreeLeafVariant: true,
+                stateFreeCallSymbols: new Dictionary<uint, string> { [0x80040000] = "known_single_probe_native" });
+        }
+        finally
+        {
+            CxxLinearCodeGenerator.ShadowSinglesOverride = previousOverride;
+        }
+
+        var start = code.IndexOf("known_single_probe_native(", StringComparison.Ordinal);
+        Assert.True(start >= 0, code);
+        var variant = code[start..code.IndexOf("RECOMP_STATE_FREE_ABI", start, StringComparison.Ordinal)];
+        Assert.Contains("[[maybe_unused]] float fs1 = 0.0f;", variant, StringComparison.Ordinal);
+        Assert.Contains("fs1 = MemoryInline::FlatReadSingle(", variant, StringComparison.Ordinal);
+        Assert.Contains("cached_f1.d = PpcWidenSingleExactInline(fs1);", variant, StringComparison.Ordinal);
+        Assert.Contains("fs3 = PpcShadowFmulsInline(fs1, fs2);", variant, StringComparison.Ordinal);
+        Assert.Contains("MemoryInline::FlatWriteSingle(", variant, StringComparison.Ordinal);
+        Assert.DoesNotContain("ctx", variant, StringComparison.Ordinal);
+    }
+
     private static string Emit(IrFunction function, IReadOnlySet<uint>? lrContinuationCallTargets = null, bool shadowSingles = false)
     {
         var representations = new Dictionary<string, ValueRepresentation>();

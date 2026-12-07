@@ -679,7 +679,29 @@ public sealed partial class CxxLinearCodeGenerator
         }
 
         sb.AppendLine(FunctionDefinitionSignature(implementationName));
-        sb.AppendLine(EmitFunctionBody(residencyOwnsPrimaryBody ? residency : null, bodyBufferBaseLength));
+        if (residencyOwnsPrimaryBody)
+        {
+            sb.AppendLine(EmitFunctionBody(residency, bodyBufferBaseLength));
+        }
+        else
+        {
+            // The leaf register cache rewrites this body's ctx->fpr[N] into cached_fN and declares a
+            // shadow single beside each (KnownSingleFpr.cs), so the shadows are emitted for those FPRs.
+            // (Only when residency found registers: otherwise the un-cached text of this body is the
+            // state-free fallback, which has no shadow declarations.)
+            var previousMask = _ctxShadowFprMask;
+            _ctxShadowFprMask = residency is null
+                ? 0u
+                : cachedRegisters.Fprs.Aggregate(0u, static (mask, fpr) => mask | (1u << fpr));
+            try
+            {
+                sb.AppendLine(EmitFunctionBody(null, bodyBufferBaseLength));
+            }
+            finally
+            {
+                _ctxShadowFprMask = previousMask;
+            }
+        }
 
         var aliasName = $"func_{entryPoint:X8}";
         if (!emitModRegistration && !cxxName.Equals(aliasName, StringComparison.OrdinalIgnoreCase))
