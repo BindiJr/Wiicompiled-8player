@@ -226,6 +226,18 @@ wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0
     right), and it puts the player in charge. The careful automatic one keeps the speed a bike gets from
     wheelies on long straights for a player who never flicks, and it now stays out of the way in turns.
 
+### Ideas from other MK8-style layouts (user, Dec 6, 2026; not built)
+
+The user pointed at Vague Rant's 2024 "Mario Kart 8-style" Classic Controller hack (gbatemp): RT = hop / drift /
+trick, LT = item, **RB = start wheelie, LB = cancel wheelie**, Y = rear view. It combines drift with a trick
+**down** (not up), so a landing can't start a wheelie; Simple already sends down for a bike with the stick
+centred, for the same reason. Where Simple differs: RB is a second hop button and LB a second item button, and
+wheelies come from a stick flick (or the careful automatic one). Options for a later round, each a decision:
+- a "wheelie on the bumpers" variant (RB start, LB cancel) for players who want a button, not a flick;
+- three presets on the drift page or the controller screen (Classic = original, Modern = Simple, Custom =
+  per-action bindings), with menu inputs kept apart from race inputs and the on-screen button prompts to match.
+  Custom needs a bindings screen and saved per-player settings, so it's a project of its own.
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,
