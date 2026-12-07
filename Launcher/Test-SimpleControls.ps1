@@ -19,6 +19,8 @@
   - BOOSTRAMP: RT on or off a boost ramp (Bowser's Castle, straight from the start) gives a trick: the game sets
     RampBoost there, not Trickable.
   - WHEELIE: a bike going straight near top speed for ~1 s wheelies by itself (Wheelie); turning ends it.
+  - MINITURBO: a bike's mini-turbo out of a drift starts a wheelie at once.
+  - AGAIN: a wheelie that runs out on the game's time limit while still straight starts again at once.
   - FLICK: a bike's stick flicked up wheelies at once; flicked down ends it.
   - DRIFT: RT on flat ground with the stick held hops into a drift (DriftManual), not a trick.
   - CLASSIC: the same RT presses without the pick: no Simple at all.
@@ -43,7 +45,7 @@ function RtPresses([int]$from, [int]$to, [int]$gap) {
 }
 $pad = @{ MKW_EXP_PAD_HOLD_A = '1'; MKW_SIMPLE_LOG = '1'; MKW_TEST_SIMPLE_RESETUP = '1' }
 $modern = $pad + @{ MKW_TEST_SIMPLE = '1' }
-$setup = @('test: menu player 1 picked Modern (Simple)', 'races with Simple controls; game drift manual')
+$setup = @('test: menu player 1 picked Modern (Simple)', 'races with Simple controls; game drift manual; 150cc, wheelie speed 0.90')
 $cases = @(
     @{ Name = 'TRICK'; Course = '0x03'; Seconds = 50
        Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
@@ -60,6 +62,15 @@ $cases = @(
     @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern + @{ MKW_TEST_STICK = '850-870:1:60,0' }
        Expect = $setup + @('automatic wheelie sent (speed', 'wheelie on (automatic', 'wheelie ended (turning)') }
+    # Out of a mini-turbo: a short drift left (R and the stick, 70 reads), then the stick straight: the boost
+    # starts the wheelie at once (no 1 s wait).
+    @{ Name = 'MINITURBO'; Course = '0x08'; Seconds = 35; Bikes = $true
+       Env = $modern + @{ MKW_TEST_TRIGGER = '760-830:1:255'; MKW_TEST_STICK = '700-759:1:30,0;760-830:1:-127,0' }
+       Expect = $setup + @('drifting', 'automatic wheelie sent (mini-turbo', 'wheelie on (mini-turbo') }
+    # Straight on, the wheelie runs out on the game's time limit (180 steps) and goes on again at once.
+    @{ Name = 'AGAIN'; Course = '0x08'; Seconds = 40; Bikes = $true
+       Env = $modern
+       Expect = $setup + @('wheelie on (straight line', 'wheelie ran out after', 'wheelie on (again') }
     # A flick of the stick up wheelies at once; a flick down ends it. The stick rests a little to the side
     # (21 %, as a player's does) so the automatic wheelie (|x| under 20 %) stays out of it.
     @{ Name = 'FLICK'; Course = '0x08'; Seconds = 40; Bikes = $true
