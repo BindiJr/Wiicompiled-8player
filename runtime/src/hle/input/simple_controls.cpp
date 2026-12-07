@@ -64,10 +64,20 @@ using mkw::KartStatus;
 // Tuning (docs/8-player/43 sections 3-4; to tune in playtest).
 constexpr uint32_t kTrickWindowLast = 10;   // the game allows a trick at airtime 3-10
 constexpr float kTrickStick = 0.5f;         // a stick past this picks the trick's direction
-// Hop + trick (round 6, doc 43 section 9): every RT press that goes out as a hop also sends the trick press, so
-// the game's own 14-frame trick buffer decides (a press on the road just before a short ramp tricks, as the
-// D-pad would). Logged as a trick from a hop press when the game starts one within this many steps.
-constexpr uint32_t kHopTrickSeen = 30;
+// Tricks from the left stick (round 7, doc 43 section 10): a flick, from near the centre past kFlickTo within
+// kFlickSteps steps, is the trick press in its direction (up flip, left / right spin, down). On a trick surface or
+// in the air's trick window it's sent at once; on the road only when the stick comes straight back (under
+// kFlickBack within kFlickBackSteps steps of the flick), so a held steer never tricks. The game's own 14-frame
+// trick buffer decides whether a trick comes of it, as for the D-pad.
+constexpr float kFlickFrom = 0.3f;
+constexpr float kFlickTo = 0.7f;
+constexpr uint32_t kFlickSteps = 4;
+constexpr float kFlickBack = 0.4f;
+constexpr uint32_t kFlickBackSteps = 12;
+// RT (round 6, doc 43 section 9): with MKW_SIMPLE_RT_TRICK=1, every RT press that goes out as a hop also sends the
+// trick press, and on a trick surface or in the trick window RT is the trick alone. Off by default from round 7.
+// A trick the game starts within this many steps of a trick press is logged as that press's.
+constexpr uint32_t kTrickPressSeen = 30;
 // Wheelie (bikes), variant B "lean" (doc 43 section 9): the stick up is the wheelie, for as long as it's held.
 // Nothing starts one on its own.
 constexpr float kFlickUp = 0.75f;           // stick pushed up past this (|x| under kFlickSide): wheelie now
@@ -99,8 +109,15 @@ struct Port {
     bool autoDriftChecked = false;
     uint32_t airWas = 0;
     uint32_t sincePulse = 99;   // reads since a D-pad pulse was sent
-    uint16_t hopTrickDir = 0;   // a hop press's trick press still to send (the last pulse wasn't released yet)
-    uint32_t hopTrickAge = 99;  // steps since a hop press's trick press was sent
+    uint16_t pressDir = 0;      // a trick press (hop or stick flick) still to send (the last pulse not released yet)
+    const char* pressWhy = "";  // its source, for the log: hop press / stick flick
+    uint32_t pressAge = 99;     // steps since a trick press was sent
+    uint32_t centreAge = 99;    // steps since the stick was near the centre (under kFlickFrom)
+    bool flickArmed = false;    // the stick came back near the centre since the last flick
+    uint16_t flickDir = 0;      // the last flick's direction, until it's sent or too old
+    uint32_t flickAge = 99;     // steps since that flick
+    bool airSteerLogged = false;
+    bool surfaceWas = false;    // trickableNow last step (level-2 log)
     bool trickWas = false;      // TrickStart / InATrick last step
     uint32_t turn = 0;
     uint32_t upAge = 99;        // steps since a wheelie press (D-pad up) was sent
@@ -111,6 +128,7 @@ struct Port {
     uint32_t reads = 0;
 };
 std::array<Port, kPorts> g_ports{};
+uint32_t g_reads = 0; // PAD reads so far (the test switches' read numbers)
 
 void ResetRace(Port& p) {
     const int32_t racer = p.racer;
@@ -185,6 +203,15 @@ const std::vector<TestInput>& TestInputs() {
 }
 
 float Axis(int8_t v) { return std::clamp(static_cast<float>(v) / 127.f, -1.f, 1.f); }
+
+// MKW_SIMPLE_RT_TRICK=1: RT tricks too (round 6); off, RT only hops and drifts.
+bool RtTricks() {
+    static const bool s_on = [] {
+        const char* v = EnvSwitches::Get("MKW_SIMPLE_RT_TRICK");
+        return v != nullptr && v[0] != 0 && v[0] != '0';
+    }();
+    return s_on;
+}
 
 // The trick's D-pad direction from the left stick: the dominant axis past kTrickStick; centred = up for a
 // kart, down for a bike (up on the ground would start a wheelie; the direction is cosmetic). A bike on
@@ -290,6 +317,11 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.takeoffTrickable |= trickableNow;
             p.takeoffRamp = std::max(p.takeoffRamp, ramp);
         }
+        if (SimpleLogLevel() >= 2 && trickableNow != p.surfaceWas) {
+            RT_LOGF("simple", "player %u: trick surface %s (read %u, air %u)%c", port + 1, trickableNow ? "on" : "off",
+                    g_reads, air, 10);
+        }
+        p.surfaceWas = trickableNow;
         const bool trickOn = (f1 & (KartStatus::kTrickStart | KartStatus::kInATrick)) != 0;
         if (trickOn && p.pending) {
             p.pending = false;
@@ -300,18 +332,19 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                        : p.takeoffRamp >= 0             ? "boost ramp"
                                                         : "plain trickable surface",
                        10);
-        } else if (trickOn && !p.trickWas && p.hopTrickAge <= kHopTrickSeen) {
-            // The game's buffer took a hop press's trick press (pressed before the ramp, a hop went out).
-            p.hopTrickAge = 99;
-            SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, hop press)%c", port + 1, racer + 1, air,
+        } else if (trickOn && !p.trickWas && p.pressAge <= kTrickPressSeen) {
+            // The game's buffer took a trick press (a hop's, or a stick flick's).
+            p.pressAge = 99;
+            SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, %s)%c", port + 1, racer + 1, air,
                        (f0 & KartStatus::kJumpPad) != 0 ? "jump pad"
                        : p.takeoffRamp >= 0             ? "boost ramp"
                                                         : "plain trickable surface",
-                       10);
+                       p.pressWhy, 10);
         }
-        p.hopTrickAge = std::min(p.hopTrickAge + 1, 99u);
+        p.pressAge = std::min(p.pressAge + 1, 99u);
         p.trickWas = trickOn;
         if (landed) {
+            p.airSteerLogged = false;
             if (p.pending) {
                 SIMPLE_LOG("player %u (racer %u): landed without the trick (air %u)%c", port + 1, racer + 1,
                         p.airWas, 10);
@@ -334,7 +367,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     // A new press on a trick ramp, or in the trick window after a trickable takeoff: a trick, not a hop.
     const bool trickWindow =
         !busy && ((onGround && trickableNow) || (!onGround && air <= kTrickWindowLast && (p.takeoffTrickable || trickableNow)));
-    if (stepped && press && trickWindow && (f1 & KartStatus::kInATrick) == 0) {
+    if (stepped && press && trickWindow && (f1 & KartStatus::kInATrick) == 0 && RtTricks()) {
         p.used = true;
         p.pending = true;
         p.pendingDir = TrickDirection(s, p.bike, onGround);
@@ -357,17 +390,70 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     sendHop(hop && !p.used);
     const bool hopOut = hop && !p.used;
     if (hopOut && !p.hopSent) {
-        // The trick press goes with it: the game keeps it 14 frames, so a ramp right after the press tricks.
-        p.hopTrickDir = TrickDirection(s, p.bike, onGround);
-        SIMPLE_LOG("player %u (racer %u): hop sent (%s, air %u; trick press %s with it)%c", port + 1, racer + 1,
-                   std::fabs(Axis(s.stickX)) >= kTrickStick ? "stick to the side: drift" : "stick centred", air,
-                   DirName(p.hopTrickDir), 10);
+        const char* side = std::fabs(Axis(s.stickX)) >= kTrickStick ? "stick to the side: drift" : "stick centred";
+        if (RtTricks()) {
+            // The trick press goes with it: the game keeps it 14 frames, so a ramp right after the press tricks.
+            p.pressDir = TrickDirection(s, p.bike, onGround);
+            p.pressWhy = "hop press";
+            SIMPLE_LOG("player %u (racer %u): hop sent (%s, air %u; trick press %s with it)%c", port + 1, racer + 1,
+                       side, air, DirName(p.pressDir), 10);
+        } else {
+            SIMPLE_LOG("player %u (racer %u): hop sent (%s, air %u)%c", port + 1, racer + 1, side, air, 10);
+        }
     }
     p.hopSent = hopOut;
-    if (p.hopTrickDir != 0 && pulse == 0 && p.sincePulse >= 2) {
-        pulse = p.hopTrickDir;
-        p.hopTrickDir = 0;
-        p.hopTrickAge = 0;
+
+    // Tricks from the left stick (round 7). The stick itself always goes to the game untouched (steering, air
+    // control); a flick only adds the D-pad press. A bike on the ground never gets up (that's its wheelie, below):
+    // on a trick surface its up-flick is the trick (sent as down); on the road the wheelie's own D-pad up arms the
+    // game's trick buffer, so an up-flick just before a ramp tricks too.
+    if (stepped) {
+        const float sx = Axis(s.stickX), sy = Axis(s.stickY);
+        const float mag = std::max(std::fabs(sx), std::fabs(sy));
+        p.centreAge = mag < kFlickFrom ? 0 : std::min(p.centreAge + 1, 99u);
+        p.flickArmed = p.flickArmed || mag < kFlickFrom;
+        p.flickAge = std::min(p.flickAge + 1, 99u);
+        const bool stickWindow = !busy && (f1 & KartStatus::kInATrick) == 0 &&
+                                 ((onGround && trickableNow) ||
+                                  (!onGround && air <= kTrickWindowLast && (p.takeoffTrickable || trickableNow)));
+        auto sendFlick = [&](const char* where) {
+            uint16_t dir = p.flickDir;
+            if (p.bike && onGround && dir == PAD_BUTTON_UP) {
+                dir = PAD_BUTTON_DOWN;
+            }
+            p.pressDir = dir;
+            p.pressWhy = "stick flick";
+            p.flickDir = 0;
+            SIMPLE_LOG("player %u (racer %u): stick flick %s: trick press %s sent (%s, air %u)%c", port + 1, racer + 1,
+                       DirName(dir), DirName(dir), where, air, 10);
+        };
+        if (p.flickArmed && mag >= kFlickTo && p.centreAge <= kFlickSteps) {
+            p.flickArmed = false;
+            p.flickAge = 0;
+            p.flickDir = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT)
+                                                       : (sy > 0 ? PAD_BUTTON_UP : PAD_BUTTON_DOWN);
+            if (stickWindow) {
+                sendFlick(onGround ? "on the ramp" : "in the air");
+            }
+        } else if (p.flickDir != 0 && mag < kFlickBack && p.flickAge <= kFlickBackSteps && !busy) {
+            if (p.bike && p.flickDir == PAD_BUTTON_UP && onGround && !trickableNow) {
+                p.flickDir = 0; // the wheelie's (its D-pad up arms the trick buffer as well)
+            } else {
+                sendFlick(stickWindow ? (onGround ? "on the ramp" : "in the air") : "out and back");
+            }
+        } else if (p.flickDir != 0 && p.flickAge > kFlickBackSteps) {
+            p.flickDir = 0; // held: a steer, not a flick
+        }
+        if (!onGround && p.trickWas && std::fabs(sx) >= kTrickStick && !p.airSteerLogged) {
+            p.airSteerLogged = true;
+            SIMPLE_LOG("player %u (racer %u): steering in the trick (air %u, stick x %d to the game)%c", port + 1,
+                       racer + 1, air, s.stickX, 10);
+        }
+    }
+    if (p.pressDir != 0 && pulse == 0 && p.sincePulse >= 2) {
+        pulse = p.pressDir;
+        p.pressDir = 0;
+        p.pressAge = 0;
     }
 
     // New drift (logged for the test; the game does it).
@@ -466,11 +552,10 @@ void ClearPorts() { g_ports = {}; }
 bool TestForcesSimple(uint32_t port) { return port < kPorts && (TestSimpleMask() & (1u << port)) != 0; }
 
 void ApplyTestInput(PADStatus* statuses) {
+    const uint32_t s_reads = ++g_reads;
     if (TestInputs().empty()) {
         return;
     }
-    static uint32_t s_reads = 0;
-    ++s_reads;
     for (const TestInput& t : TestInputs()) {
         if (s_reads < t.from || s_reads > t.to) {
             continue;
