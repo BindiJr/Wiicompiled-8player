@@ -19,7 +19,8 @@
   - HELDSTEER: a slow push to a full steer, held over the jump: the kart takes off the trick surface, no trick.
   - AIRSTEER: after a flicked trick, steering in the air reaches the game during the trick.
   - BIKEUP: a bike's flick up on the jump tricks up (held for the takeoff) and doesn't wheelie (round 8).
-  - WINDUP: a short pull down just before a longer flick up: the up flick wins, the trick is up (round 8).
+  - WINDUP: a short pull down, back to the centre, then a longer flick up: the up flick wins (round 8).
+  - WINDUPFAST: a one-step pull down swung straight on to up: the peak window picks up, no down at all.
   - REBOUND / REBOUNDROAD: the stick bouncing past the centre after an up flick (in the air, on the ground) is
     ignored, the trick is up (round 8).
   - RTONLY: without the switch, RT presses through the jump only hop: no trick.
@@ -85,7 +86,8 @@ $cases = @(
     @{ Name = 'TRICKUP'; Course = '0x03'; Seconds = 35
        Env = $modern + @{ MKW_TEST_STICK = '785-788:1:0,127' }
        Expect = $setup + @('stick flick up: trick up held for the takeoff (on the ramp', 'trick up sent at takeoff',
-                           'trick seen (', 'stick flick)') }
+                           'trick seen (', 'stick flick)', 'stick path, flick up (x,y per step; it crossed at #5): 0,0')
+       }
     @{ Name = 'TRICKLEFT'; Course = '0x03'; Seconds = 35
        Env = $modern + @{ MKW_TEST_STICK = '793-796:1:-127,0' }
        Expect = $setup + @('stick flick left: trick press left sent (in the air', 'trick seen (', 'stick flick)') }
@@ -118,6 +120,10 @@ $cases = @(
        Env = $modern + @{ MKW_TEST_STICK = '780-781:1:0,-110;782:1:0,0;783-787:1:0,127' }
        Expect = $setup + @('stick flick up over down (a wind-up)', 'trick up sent at takeoff', 'trick seen (')
        Refuse = @('trick down sent') }
+    @{ Name = 'WINDUPFAST'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '781:1:0,-110;782-786:1:0,127' }
+       Expect = $setup + @('stick flick up: trick up held for the takeoff', 'trick up sent at takeoff', 'trick seen (')
+       Refuse = @('flick down', 'trick down') }
     # Round 8: the stick bouncing back past the centre after a flick up on the ramp: in the air (read ~790) ...
     @{ Name = 'REBOUND'; Course = '0x03'; Seconds = 35
        Env = $modern + @{ MKW_TEST_STICK = '785-788:1:0,127;789:1:0,0;790-791:1:0,-100' }
