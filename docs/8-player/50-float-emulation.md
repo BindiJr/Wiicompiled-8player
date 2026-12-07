@@ -21,8 +21,8 @@ known.
   3.1% of busy samples, single rounding 3.5% to 3.3%), but the float header as a whole stayed at 10%: part of the
   time moved to the next instructions. Only the night A/B below can say whether frames got faster. Expect a small
   gain at best (well under 0.3 ms per frame), not the large one doc 25 hoped for.
-- **Needs a 3-line change outside this task's files** (`memory_access.h`, `memory.cpp`), see below. Without it
-  fast path 1 does nothing.
+- **A 3-line change outside this task's files** (`memory_access.h`, `memory.cpp`, approved by the conductor) makes
+  the `lfs` callers use fast path 1.
 
 ## Step 1: the measurement
 
@@ -91,8 +91,8 @@ the new function:
 | `runtime/include/guest_abi/memory_access.h` | `FlatReadFloat32` | `return PpcConvertToDoubleInline(FlatRead32(address));` |
 | `runtime/src/memory.cpp` | `ReadResolvedFallbackFloat32` | `return PpcConvertToDoubleInline(Memory::Read32(addr));` |
 
-These files are outside this task's files: asked the conductor; the measurements and checks here were made with
-the change applied in the worker's build folder only.
+These files are outside this task's files; the conductor approved the change (Dec 7). The call sites are behind
+the same kill switch: with `MKW_FLOAT_FAST_PATHS=0`, `PpcConvertToDoubleInline` is the old bit-cast form.
 
 **2. Single rounding, range check on the input.** `PpcForceSingleValueSlowInline` (the masked conversion that
 models the NI flush) is exact for every input; the plain `static_cast<float>` differs from it only when the result
@@ -156,7 +156,7 @@ scope, and the machine was shared by other sessions' builds).
 ## Night A/B (to run in a quiet window)
 
 Two clean builds, no sampler patch, no line tables, both PGO + thin LTO, are ready (portable folders):
-`FloatEmuBenchBase` (`2886e00`) and `FloatEmuBenchNew` (`w/float-emu` at `2e3a7b4` + the 3-line change), in
+`FloatEmuBenchBase` (`2886e00`) and `FloatEmuBenchNew` (`w/float-emu` with the 3-line change; same code as the branch head), in
 `%LOCALAPPDATA%\Programs\WiiCompiled`. Then, 8 screens at 60 fps, alternating, 4 runs each:
 
 ```powershell
@@ -189,6 +189,6 @@ anything within ±0.25 ms is noise (doc 28).
 
 - `runtime/include/isa/ppc_isa_float.h`: the two fast paths, `MKW_FLOAT_FAST_PATHS`.
 - `runtime/tests/ppc_float_fast_path_tests.cpp`: the old-vs-new tests.
-- Pending the conductor's OK: `runtime/include/guest_abi/memory_access.h` (2 lines), `runtime/src/memory.cpp`
-  (1 line); the patch is `float-emu/lfs-callers.patch` in the shared notes folder.
+- With the conductor's OK: `runtime/include/guest_abi/memory_access.h` (2 lines), `runtime/src/memory.cpp`
+  (1 line): the `lfs` callers.
 - No translator change and no `env_switches.cpp` row were needed.
