@@ -55,8 +55,8 @@ void StockBytesAllMatch() {
     guest.code[0x80001000] = {0x94, 0x21, 0xFF, 0xF0, 0x4E, 0x80, 0x00, 0x20};  // stwu r1,-16(r1); blr
     guest.code[0x80002000] = {0x38, 0x60, 0x00, 0x01, 0x4E, 0x80, 0x00, 0x20};  // li r3,1; blr
     const Row rows[] = {
-        {0x80001000, 8, HookFingerprints::Fnv1a64(guest.code[0x80001000].data(), 8), true, "Hooked8P"},
-        {0x80002000, 8, HookFingerprints::Fnv1a64(guest.code[0x80002000].data(), 8), false, "HookedOs"},
+        {0x80001000, 8, HookFingerprints::Fnv1a64(guest.code[0x80001000].data(), 8), true, true, "Hooked8P"},
+        {0x80002000, 8, HookFingerprints::Fnv1a64(guest.code[0x80002000].data(), 8), false, false, "HookedOs"},
     };
     const auto mismatches = HookFingerprints::Compare(rows, 2, guest.Map(), guest.Read());
     Check(mismatches.empty(), "stock bytes: every hook matches");
@@ -66,7 +66,7 @@ void ChangedConstantIsReportedAsConflict() {
     FakeGuest guest;
     guest.code[0x80002000] = {0x38, 0x60, 0x00, 0x01, 0x4E, 0x80, 0x00, 0x20};
     const Row rows[] = {
-        {0x80002000, 8, HookFingerprints::Fnv1a64(guest.code[0x80002000].data(), 8), true, "RaceThing"},
+        {0x80002000, 8, HookFingerprints::Fnv1a64(guest.code[0x80002000].data(), 8), true, false, "RaceThing"},
     };
     guest.code[0x80002000][3] = 0x02;  // a mod changes li r3,1 to li r3,2
     const auto mismatches = HookFingerprints::Compare(rows, 1, guest.Map(), guest.Read());
@@ -77,14 +77,15 @@ void ChangedConstantIsReportedAsConflict() {
         Check(line.find("0x80002000") != std::string::npos, "the line names the address");
         Check(line.find("RaceThing") != std::string::npos, "the line names the hook");
         Check(line.find("8-player hook") != std::string::npos, "the line says it is an 8-player hook");
+        Check(line.find("lost") != std::string::npos, "a replaced function says the mod's change is lost");
     }
 }
 
 void UnmappedOrUnreadableIsNotAConflict() {
     FakeGuest guest;
     const Row rows[] = {
-        {0xDEAD0000u, 8, 0, true, "NotInRegion"},
-        {0x80003000u, 8, 0, false, "NoBytes"},
+        {0xDEAD0000u, 8, 0, true, false, "NotInRegion"},
+        {0x80003000u, 8, 0, false, false, "NoBytes"},
     };
     const auto mismatches = HookFingerprints::Compare(rows, 2, guest.Map(), guest.Read());
     Check(mismatches.size() == 2 && mismatches[0].unreadable && mismatches[1].unreadable,
@@ -92,10 +93,11 @@ void UnmappedOrUnreadableIsNotAConflict() {
 }
 
 // The committed PAL table: sorted, unique, non-empty sizes. Empty is allowed (not generated yet).
-#define MKW_HOOK_FP(pal, size, hash, eightPlayer, name) {0x##pal##u, size##u, 0x##hash##ull, eightPlayer != 0, name},
+#define MKW_HOOK_FP(pal, size, hash, eightPlayer, wrapper, name) \
+    {0x##pal##u, size##u, 0x##hash##ull, eightPlayer != 0, wrapper != 0, name},
 const Row kPalRows[] = {
 #include "hook_fingerprints_pal.inc"
-    {0, 0, 0, false, nullptr}};
+    {0, 0, 0, false, false, nullptr}};
 #undef MKW_HOOK_FP
 
 void CommittedTableIsWellFormed() {

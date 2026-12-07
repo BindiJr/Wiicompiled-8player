@@ -209,6 +209,7 @@ try
         "translate-mod" => RunTranslateMod(),
         "emit-build-shards" => RunEmitBuildShards(),
         "emit-native-index" => RunEmitNativeIndex(),
+        "emit-hook-fingerprints" => RunEmitHookFingerprints(),
         "emit-base-manifest" => RunEmitBaseManifest(),
         "check-base-mod-awareness" => RunCheckBaseModAwareness(),
         "validate-retro-wfc-payload" => RunValidateRetroWfcPayload(),
@@ -421,6 +422,46 @@ int RunEmitNativeIndex()
     Console.WriteLine($"  registrations/void-stub ABIs/effects: {index.Registrations.Length:N0}/{index.VoidStubAbis.Length:N0}/{index.Effects.Length:N0}");
     Console.WriteLine($"  source digest: {digest}");
     return 0;
+}
+
+// docs/8-player/51-mod-support.md section 3: the start-up hook fingerprint table, or (--compare) the offline
+// "this image changes hook X" report against a committed table.
+int RunEmitHookFingerprints()
+{
+    var loadedProject = RequireProject();
+    var output = optionValues.GetValueOrDefault("--out");
+    var compare = optionValues.GetValueOrDefault("--compare");
+    if (string.IsNullOrWhiteSpace(output) == string.IsNullOrWhiteSpace(compare))
+    {
+        Console.Error.WriteLine("[translator] emit-hook-fingerprints needs exactly one of --out or --compare.");
+        return 1;
+    }
+    if (functionMap is null)
+    {
+        Console.Error.WriteLine("[translator] emit-hook-fingerprints needs the project's function map.");
+        return 1;
+    }
+    var nativeSourcePath = Path.GetFullPath(
+        optionValues.GetValueOrDefault("--native-source-dir") ?? loadedProject.Runtime.NativeRegistrationRoot);
+    var palIndex = RuntimeNativeIndexBuilder.Build(nativeSourcePath);
+    var region = GuestRegions.FromGameId(loadedProject.Identity.GameId);
+    var tablePath = GuestAddressTable.DefaultPath(nativeSourcePath);
+    var table = TrackedFs.FileExists(tablePath) ? GuestAddressTable.Load(tablePath) : null;
+    if (region != GuestRegion.Pal && table is null)
+    {
+        Console.Error.WriteLine($"[translator] no region address table at {tablePath}");
+        return 1;
+    }
+    return HookFingerprintEmitter.Run(
+        loadedProject.Inputs.Dol.Path,
+        loadedProject.Inputs.Rel?.Path,
+        loadedProject.Inputs.Rel?.LoadAddress ?? 0,
+        functionMap,
+        palIndex,
+        region,
+        table,
+        string.IsNullOrWhiteSpace(output) ? "" : Path.GetFullPath(output),
+        string.IsNullOrWhiteSpace(compare) ? null : Path.GetFullPath(compare));
 }
 
 byte[] LoadBinaryInput(string spec, string outDir, string downloadFileName)
@@ -3771,6 +3812,7 @@ static string[] KnownCommands() => new[]
     "emit-base-manifest",
     "emit-build-shards",
     "emit-native-index",
+    "emit-hook-fingerprints",
     "check-base-mod-awareness",
     "validate-retro-wfc-payload",
     "list-translation-inputs"
@@ -3852,6 +3894,12 @@ static (string? Positional, CommandOption[] Options)? CommandSpec(string command
     {
         new("--native-source-dir", "path"),
         new("--out", "path", Required: true)
+    }),
+    "emit-hook-fingerprints" => (null, new CommandOption[]
+    {
+        new("--native-source-dir", "path"),
+        new("--out", "path"),
+        new("--compare", "path/to/committed.inc")
     }),
     _ => null
 };

@@ -22,6 +22,7 @@ struct Row {
     uint32_t size;        // bytes hashed: up to the next function start in MAP.txt
     uint64_t hash;        // FNV-1a 64 of those bytes in this region's clean image
     bool eightPlayer;     // registered from an 8-player source file
+    bool wrapper;         // REGISTER_NATIVE_WRAPPER_AS: a mod's version still runs inside the hook
     const char* name;     // registered symbol
 };
 

@@ -42,8 +42,10 @@ std::string Describe(const Mismatch& m) {
     } else {
         std::snprintf(line, sizeof(line),
                       "CONFLICT: the code at 0x%08" PRIX32 " (%s, %s) differs from the stock game (a mod changed "
-                      "it); our hook runs instead of or around the mod's version",
-                      m.address, m.row->name, m.row->eightPlayer ? "8-player hook" : "runtime hook");
+                      "it); %s",
+                      m.address, m.row->name, m.row->eightPlayer ? "8-player hook" : "runtime hook",
+                      m.row->wrapper ? "the mod's version runs inside our wrapper"
+                                     : "our hook replaces the function, so the mod's change is lost");
     }
     return line;
 }
