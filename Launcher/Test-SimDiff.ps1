@@ -142,6 +142,23 @@ $on = Invoke-Race 'on' '1'
 $on2 = Invoke-Race 'on2' '1'
 $off = Invoke-Race 'off' '0'
 
+# Only the racing itself is compared: the ticks before any run leaves stage 2. MKW_TEST_END_RACE ends the
+# race a number of seconds of real time after GO, and a headless run without 8-view runs faster than real
+# time, so the runs are ended at different ticks of the race (Dec 7, 2026: on at tick 2811, off at 6111).
+# From there one run shows the finish and the other is still racing, which is the test's doing, not 8-view's.
+function Get-RacingTicks([string[]]$Lines) {
+    for ($i = 0; $i -lt $Lines.Count; ++$i) {
+        if ($Lines[$i] -match '^\S+ \S+ (\d+) ' -and [int]$Matches[1] -ge 3) { return $i }
+    }
+    return $Lines.Count
+}
+$racing = (@($on, $on2, $off) | ForEach-Object { Get-RacingTicks $_ } | Measure-Object -Minimum).Minimum
+if ($racing -lt 600) { Write-Host "  only $racing ticks before a run left the race: too few to mean much" -ForegroundColor Yellow }
+$on = @($on | Select-Object -First $racing)
+$on2 = @($on2 | Select-Object -First $racing)
+$off = @($off | Select-Object -First $racing)
+Write-Host "  comparing the first $racing ticks (up to the first run's race end)"
+
 $control = Compare-Traces $on $on2 'on' 'on2'
 $diff = Compare-Traces $on $off 'on' 'off'
 $ok = $true

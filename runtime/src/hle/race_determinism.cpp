@@ -129,6 +129,43 @@ extern "C" void Random_Reset_805554d0(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x805554D0, Random_Reset_805554d0, "Random_Reset_805554d0");
 
+// The race timer's own generator (the Random inside RaceTimerMgr, +40; its draws jitter the race clock's
+// milliseconds every tick). RaceTimerMgrBase::Reset and RaceTimerMgr::Reset seed it straight from the time
+// base (an inlined OS::GetTick, not Random::Reset), so the two hooks above never saw it: it came out
+// different in every configuration even with MKW_RACE_DETERMINISTIC=1 (Launcher/Test-SimDiff.ps1, Dec 7,
+// 2026: generator 8052DE88.0 differed between 8-view on and off from tick 0). Its seed now comes from a
+// counter of timer resets, separate from s_seedCount so the seeds of every other generator, and so old
+// race files, stay as they were.
+namespace {
+void ReseedRaceTimer(uint32_t timer) {
+    static uint32_t s_resets = 0;
+    if (!Deterministic() || !mkw::IsGuestPointer(timer)) {
+        return;
+    }
+    ++s_resets;
+    const uint32_t seed = (s_resets * 0x2545F491u + 0x7F4A7C15u) & 0x0FFFFFFFu;
+    const mkw::Random r(timer + 40);
+    r.StateHigh().Set(0);
+    r.StateLow().Set(seed);
+    r.SeedHigh().Set(0);
+    r.SeedLow().Set(seed);
+}
+} // namespace
+
+extern "C" void RaceTimerMgrBase_Reset_80532d44(CpuContext* ctx) {
+    const uint32_t timer = ctx->gpr[3];
+    MKW_GUEST_NEXT(80532D44)(ctx);
+    ReseedRaceTimer(timer);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80532D44, RaceTimerMgrBase_Reset_80532d44, "RaceTimerMgrBase_Reset_80532d44");
+
+extern "C" void RaceTimerMgr_Reset_80535864(CpuContext* ctx) {
+    const uint32_t timer = ctx->gpr[3];
+    MKW_GUEST_NEXT(80535864)(ctx);
+    ReseedRaceTimer(timer);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80535864, RaceTimerMgr_Reset_80535864, "RaceTimerMgr_Reset_80535864");
+
 // Recording and playing back the human racers' inputs (docs/8-player/29-race-replays.md).
 //
 // The boundary is the one the game's own ghosts use: each racer's controller holder (RaceinfoPlayer

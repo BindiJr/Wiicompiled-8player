@@ -120,9 +120,42 @@ REGISTER_NATIVE_WRAPPER_AS(0x80540E3C, ArchiveMgr_LoadKartArchive_80540e3c, "Arc
 // It answers 0 for a CPU-type racer with no screen, and the spectated racers only get their screens
 // after the drivers are built. With 0, DriverController::Load sets the driver up for the low-detail
 // model (+168) and the full model from the full archive is left unanimated (arms straight out).
+//
+// The game asks the same question in one other place: Item::Player::Init (USA 0x8078E6D4) stores the
+// answer at Item::Player +25, and Item::Player::DecideItem (USA 0x8078FC2C) then rolls the racer's
+// item from the players' odds table instead of the CPUs'. Answering 1 there gave the spectated CPU
+// racers a human's item odds, so the race ran differently with 8-view on (Launcher/Test-SimDiff.ps1,
+// Dec 7, 2026: racer 6 rolled a Triple Mushroom where the 4-player game gives it one Mushroom, and
+// used it at tick 1690; every random generator still matched). So during Item::Player::Init a
+// CPU-type racer on a spectator screen gets 0, as it does with no screen, and keeps CPU odds; every
+// other racer gets the game's own answer (a player-type racer, pads 5-8 included, gets 1).
+namespace {
+bool g_inItemPlayerInit = false;
+} // namespace
+
+extern "C" void ItemPlayer_Init_807976e0(CpuContext* ctx) {
+    struct Scope {
+        Scope() { g_inItemPlayerInit = true; }
+        ~Scope() { g_inItemPlayerInit = false; }
+    } scope;
+    MKW_GUEST_NEXT(807976E0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807976E0, ItemPlayer_Init_807976e0, "ItemPlayer_Init_807976e0");
+
 extern "C" void DriverMgr_IsPlayerComputer_807bd5bc(CpuContext* ctx) {
     const uint32_t player = ctx->gpr[3];
     MKW_GUEST_NEXT(807BD5BC)(ctx);
+    if (g_inItemPlayerInit) {
+        // The item odds question. By now a spectated racer has its screen, and the game says 1 for any
+        // racer with a screen. For a CPU-type racer that 8-view put on a screen, the answer the game
+        // gives it with no screen: 0.
+        const uint32_t scenario = RaceScenario();
+        if (g_state.active && IsSpectated(player) && scenario != 0 && player < kPlayerCount &&
+            mkw::RaceScenario(scenario).Player(player).IsCpu()) {
+            ctx->gpr[3] = 0;
+        }
+        return;
+    }
     // Also before 8-view is on: a race from the menus first plays the course flyover in a scene
     // built before Activate (screen count 1), with the racers it will spectate already given their
     // full archives (ArchiveMgr_LoadKartArchive, WillBeSpectated). Set up as low-detail there, their

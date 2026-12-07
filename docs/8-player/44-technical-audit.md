@@ -709,6 +709,81 @@ off, and compares a per-tick trace (`MKW_RACE_STATE_TRACE`).
     +48/+52/+56/+60) through `Raceinfo::sInstance`. The writer therefore uses `this` (r3) in a Raceinfo
     member function, or receives the Random* (Raceinfo+40) as an argument.
 
+### Sim diff (Dec 7)
+
+The overnight task finished the hunt on the default race. **`Launcher\Test-SimDiff.ps1` now passes on the
+default race** (on = on2 = off for all 2,811 racing ticks). Two of the four wider cases still differ.
+
+**What was found**
+
+- **The real cause of tick 1690: spectated CPUs rolled items from the players' odds table.** It was never
+  the dice. With every random generator matching, racer 6 still held a Triple Mushroom with 8-view on and a
+  single Mushroom with it off.
+  - `DriverMgr::IsPlayerComputer` (USA 0x807AEB5C; despite the name, 1 = "has a screen or is a player")
+    has two callers. `DriverController::Load` uses it for the full-detail driver. `Item::Player::Init`
+    (USA 0x8078E6D4) stores it at Item::Player +25, and `Item::Player::DecideItem` (USA 0x8078FC2C) then
+    picks the players' item table instead of the CPUs'.
+  - With 8-view on, the spectated CPU racers have screens 4-7 by the time the item code asks, so the game
+    itself answers 1 (and our hook forced 1 as well).
+  - Found by dumping every racer's Item::Player (584 bytes) per tick in both runs and diffing them.
+- **The timer's generator (`8052DE88.0`).** It is not in Raceinfo: it is the Random inside the race timer
+  (`RaceTimerMgr` +40, the object at Raceinfo +20). `RaceTimerMgrBase::Reset` (USA 0x8052E1FC) and
+  `RaceTimerMgr::Reset` (USA 0x80530D1C) seed it from an inlined `OS::GetTick`, so the determinism hooks on
+  `Random::__ct` / `Random::Reset` never saw it. It jitters the race clock's milliseconds each tick.
+- **The Seed2 generator (RI2) is clean.** A probe that hooked the four `Random` draw functions and logged
+  each caller showed every real RI2 draw is the same with 8-view on and off; the only extra draws are the
+  driver animation ones, and those land on the private state as intended. The Dec 6 numbers (175 against
+  207 distinct states) compared whole runs of different lengths, so they were not a real difference.
+- **The only generators that still draw differently are sound pickers** (`Audio::RandomSoundPicker`, trace
+  name `80864D50.n`). Sound only; the test prints them as "random draws first differ" but they do not touch
+  the race.
+- **The test itself ended the two runs at different ticks.** `MKW_TEST_END_RACE` counts real seconds, and
+  the headless run without 8-view runs faster than real time (on ended at tick 2811, off at 6111). After
+  that tick one run showed the finish while the other still raced.
+
+**What was fixed (main tree, uncommitted)**
+
+| File | Change |
+|---|---|
+| `runtime/src/hle/eight_view/detail_culling.part.h` | New hook `ItemPlayer_Init_807976e0` (PAL 0x807976E0). While it runs, `DriverMgr_IsPlayerComputer_807bd5bc` answers 0 for a CPU-type racer on a spectator screen, so it keeps CPU item odds. Player-type racers (pads 5-8 included) keep the game's answer. No kill switch was added. |
+| `runtime/src/hle/race_determinism.cpp` | New hooks `RaceTimerMgrBase_Reset_80532d44` and `RaceTimerMgr_Reset_80535864`: with `MKW_RACE_DETERMINISTIC=1` the timer's generator is seeded from a counter of timer resets (its own counter, so other generators' seeds and old race files are unchanged). |
+| `Launcher/Test-SimDiff.ps1` | Compares only the ticks before any run leaves stage 2 (the racing itself), and says how many. |
+
+Both runtime changes add hooks, so they need a full LocalBuild. The temporary probes are out of
+BuildWorkspace (last full build Dec 7, from the main tree).
+
+**Results per case** (build in `RngProbe`, 2,811 ticks compared each, control on = on2 in all five)
+
+| Case | Result |
+|---|---|
+| Default race | **Pass** |
+| Course 0x05 | **Pass** |
+| 6 screens (`MKW_TEST_MENU_PLAYERS=5`) | **Pass**, but see the first open point |
+| Course 0x14 | **Differs** at tick 997, racer 5 (a spectated CPU): it changes its input one tick later with 8-view on |
+| Balloon battle (boot 2B) | **Differs** at tick 1089, racer 4; the Seed1 generator (RI1) first differs at tick 1069 |
+
+**What remains open**
+
+- **The 6-screen case may not test anything.** Its "off" run had the same tick count and the same sound
+  draws as "on", which the other cases never show. `MKW_TEST_MENU_PLAYERS=5` probably turns 8-view on even
+  with `MKW_EIGHT_VIEW=0`. Check the log of the off run before trusting this pass.
+- **Course 0x14.** No generator differs before tick 997. Racer 5's Item::Player flag word (+12) differs at
+  tick 995 (0x02000000 on, 0x04000000 off) and its position from tick 996, so something happens to that
+  racer's item or hit state at 995 that depends on 8-view. Next step: the same per-tick Item::Player dump,
+  ticks 900-1000, plus a dump of the item objects near racer 5, to see what touches it.
+- **Balloon battle.** At tick 1069 the 8-view run makes one extra RI1 draw inside the AI function at USA
+  0x8072CAC0 (called from 0x8073D104; it asks `EntityManager::PrepareFromSphere` for collidable things near
+  the kart and rolls when one is in range). Racer 2's position differs from tick 1070. Either an extra
+  entity is near that kart with 8-view on, or the karts had already drifted apart: the trace compares
+  race completion, which is always 0 in battle, so positions are not checked there. Next step: add kart
+  positions to the trace (they are at Item::Player +36/+40/+44), then rerun.
+- **Not checked on screen.** Whether anything on the spectator screens relied on Item::Player +25 being 1
+  for a spectated CPU (the item window's roulette on screens 5-8, for example). Worth a look in the next
+  playtest: do screens 5-8 still show a CPU's item roulette.
+- **Item luck changes for spectated CPUs** compared with earlier 8-view builds: they now get the CPU odds
+  the 4-player game gives them.
+- Row 11a in the table above still has the Dec 6 text.
+
 ## 4. Prioritized remediation backlog
 
 | # | Item | Findings | Effort | Why now |
