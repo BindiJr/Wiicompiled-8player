@@ -101,6 +101,7 @@ struct Port {
     bool used = false;          // this press went out as a trick: GC R is held back while it lasts
     bool pending = false;       // a trick was sent and not seen yet
     uint16_t pendingDir = 0;    // its D-pad direction, for a re-send at takeoff
+    const char* pendingWhy = "";// its source, for the log: RT / stick flick
     bool resend = false;        // re-send as soon as the last pulse has been released
     bool takeoffTrickable = false;
     int32_t takeoffRamp = -1;   // highest boost ramp type (RampType) seen around the takeoff, -1 none
@@ -317,6 +318,9 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.takeoffTrickable |= trickableNow;
             p.takeoffRamp = std::max(p.takeoffRamp, ramp);
         }
+        if (takeoff && (trickableNow || p.surfaceWas)) {
+            SIMPLE_LOG("player %u (racer %u): took off a trick surface (read %u)%c", port + 1, racer + 1, g_reads, 10);
+        }
         if (SimpleLogLevel() >= 2 && trickableNow != p.surfaceWas) {
             RT_LOGF("simple", "player %u: trick surface %s (read %u, air %u)%c", port + 1, trickableNow ? "on" : "off",
                     g_reads, air, 10);
@@ -327,11 +331,11 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.pending = false;
             p.resend = false;
             // (A plain trickable surface: Trickable with no boost ramp type and no jump pad.)
-            SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s)%c", port + 1, racer + 1, air,
+            SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, %s)%c", port + 1, racer + 1, air,
                        (f0 & KartStatus::kJumpPad) != 0 ? "jump pad"
                        : p.takeoffRamp >= 0             ? "boost ramp"
                                                         : "plain trickable surface",
-                       10);
+                       p.pendingWhy, 10);
         } else if (trickOn && !p.trickWas && p.pressAge <= kTrickPressSeen) {
             // The game's buffer took a trick press (a hop's, or a stick flick's).
             p.pressAge = 99;
@@ -370,6 +374,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     if (stepped && press && trickWindow && (f1 & KartStatus::kInATrick) == 0 && RtTricks()) {
         p.used = true;
         p.pending = true;
+        p.pendingWhy = "RT";
         p.pendingDir = TrickDirection(s, p.bike, onGround);
         p.resend = false;
         if (p.sincePulse >= 2) {
@@ -424,6 +429,13 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.pressDir = dir;
             p.pressWhy = "stick flick";
             p.flickDir = 0;
+            if (stickWindow) {
+                // As an RT trick: seen or re-sent at takeoff (a press on a long ramp is older than the buffer).
+                p.pending = true;
+                p.pendingWhy = "stick flick";
+                p.pendingDir = dir;
+                p.resend = false;
+            }
             SIMPLE_LOG("player %u (racer %u): stick flick %s: trick press %s sent (%s, air %u)%c", port + 1, racer + 1,
                        DirName(dir), DirName(dir), where, air, 10);
         };
@@ -435,7 +447,8 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             if (stickWindow) {
                 sendFlick(onGround ? "on the ramp" : "in the air");
             }
-        } else if (p.flickDir != 0 && mag < kFlickBack && p.flickAge <= kFlickBackSteps && !busy) {
+        } else if (p.flickDir != 0 && mag < kFlickBack && p.flickAge <= kFlickBackSteps && !busy &&
+                   (onGround || stickWindow)) {
             if (p.bike && p.flickDir == PAD_BUTTON_UP && onGround && !trickableNow) {
                 p.flickDir = 0; // the wheelie's (its D-pad up arms the trick buffer as well)
             } else {
