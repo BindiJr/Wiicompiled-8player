@@ -200,6 +200,28 @@ wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0
 - A "Modern" tag on the race HUD: not done. It needs a new text pane per player screen on the race HUD
   (`hud.part.h`, not this task's file). That's a few hours of layout work for 8 screens, so not cheap.
 
+### Round 3 (Dec 6, 2026, after the second playtest)
+
+- **Boost ramps didn't trick:** a boost ramp (dash ramp) sets **RampBoost** (`+4 0x80000000`) and a ramp type
+  `>= 0`, but never Trickable (`+8 0x40000000`). Simple only looked at Trickable and the jump pad bit, so RT on a
+  boost ramp went out as a hop. Seen with `MKW_EXP_KART_FLAGS` in an all-CPU race on Wario's Gold Mine
+  (`0x07`): RampBoost from the ramp until the middle of the jump, CPU trick press at airtime 1, InATrick at 3.
+  RT now counts RampBoost like Trickable, with the same timing as the D-pad trick (on the ramp, buffered, or in
+  the air up to airtime 10, re-sent at takeoff).
+- **Wheelie, reworked** ("too sudden, not intelligent enough"): two parts.
+  - The player's own: **flick the stick up** to wheelie, flick it down to end it (the D-pad up / down the game
+    reads, one per flick: the stick must come back under 40 % first). Holding the stick up while turning
+    doesn't count (|x| < 50 %). A flicked wheelie ends on a flick down, the game's own end, or steering hard
+    (|x| > 85 % for 15 steps).
+  - The automatic one, careful: only after ~1 s (60 steps) of a really straight line (|x| < 20 %) on the gas,
+    on the ground, near top speed (speed ratio >= 0.9, `Kart::Move` `+176`, reached as kart pointers `+40`),
+    not drifting, hopping, hit or on a ramp; any of those starts the count again, so never just after a landing
+    or a hit. It ends as soon as the stick turns past 35 % for 4 steps, and no automatic wheelie for 2 s after
+    any wheelie ends.
+  - Why both: the flick is the natural one (MK8 has no wheelie button, and pushing "up" to lean back reads
+    right), and it puts the player in charge. The careful automatic one keeps the speed a bike gets from
+    wheelies on long straights for a player who never flicks, and it now stays out of the way in turns.
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,
