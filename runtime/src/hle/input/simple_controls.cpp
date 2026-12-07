@@ -64,11 +64,18 @@ using mkw::KartStatus;
 // Tuning (docs/8-player/43 sections 3-4; to tune in playtest).
 constexpr uint32_t kTrickWindowLast = 10;   // the game allows a trick at airtime 3-10
 constexpr float kTrickStick = 0.5f;         // a stick past this picks the trick's direction
-constexpr uint32_t kWheelieAfter = 18;      // reads of going straight before an automatic wheelie (~0.3 s)
-constexpr uint32_t kWheelieRetry = 60;      // reads before trying again (the game may refuse: too slow, cooldown)
-constexpr float kStraightStick = 0.45f;     // |stick x| under this counts as straight
-constexpr float kHardSteer = 0.85f;         // |stick x| over this for kHardSteerReads ends a wheelie
-constexpr uint32_t kHardSteerReads = 15;
+// Wheelie (bikes), round 3: the player's stick flick, plus a careful automatic one.
+constexpr float kFlickUp = 0.75f;           // stick pushed up past this (|x| under kFlickSide): wheelie now
+constexpr float kFlickRest = 0.4f;          // ... after it came back under this (one wheelie per flick)
+constexpr float kFlickSide = 0.5f;
+constexpr float kWheelieSpeed = 0.9f;       // automatic: speed ratio (Kart::Move) at least this, near top speed
+constexpr uint32_t kWheelieAfter = 60;      // automatic: steps of a really straight line first (~1 s)
+constexpr float kStraightStick = 0.2f;      // |stick x| under this counts as really straight
+constexpr uint32_t kWheelieCooldown = 120;  // automatic: steps after any wheelie ends before the next (~2 s)
+constexpr float kWheelieTurn = 0.35f;       // an automatic wheelie ends when the stick turns past this ...
+constexpr uint32_t kWheelieTurnReads = 4;   // ... for this many steps (before the game's own end)
+constexpr float kHardSteer = 0.85f;         // a flicked wheelie ends only on steering this hard ...
+constexpr uint32_t kHardSteerReads = 15;    // ... for this many steps (or a flick down)
 
 struct Port {
     // Set at race setup.
@@ -88,7 +95,10 @@ struct Port {
     bool autoDriftChecked = false;
     uint32_t airWas = 0;
     uint32_t sincePulse = 99;   // reads since a D-pad pulse was sent
-    uint32_t straight = 0, wheelieWait = 0, hardSteer = 0;
+    uint32_t straight = 0, wheelieCooldown = 0, turn = 0;
+    uint32_t autoAge = 99;      // steps since an automatic wheelie pulse
+    bool autoWheelie = false;   // the wheelie on now was the automatic one
+    bool upArmed = false, downArmed = false; // the stick came back from up / down since the last flick
     uint32_t frameWas = 0;      // Raceinfo's frame counter last read: unchanged = no physics step ran (pause)
     uint32_t reads = 0;
 };
@@ -338,31 +348,56 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         p.drifting = drifting;
     }
 
-    // Automatic wheelie (bikes): after a moment of going straight on the gas, on the ground.
-    if (p.bike && stepped && !busy) {
+    // Wheelie (bikes; docs/8-player/43 section 4). The player's own: flick the stick up (D-pad up for them);
+    // flick it down to end it. The automatic one only on a really straight line near top speed, ended early
+    // as soon as the stick turns, with a cooldown after every wheelie.
+    if (p.bike && stepped) {
         const bool wheelie = (f0 & KartStatus::kWheelie) != 0;
-        const float x = std::fabs(Axis(s.stickX));
-        const bool straight = onGround && (s.button & PAD_BUTTON_A) != 0 && !hop && !trickableNow && x < kStraightStick &&
-                              (f0 & (KartStatus::kWheelie | KartStatus::kHop | KartStatus::kDriftManual)) == 0;
-        p.straight = straight ? p.straight + 1 : 0;
-        if (p.wheelieWait > 0) {
-            --p.wheelieWait;
-        }
-        if (pulse == 0 && p.straight >= kWheelieAfter && p.wheelieWait == 0 && p.sincePulse >= 2) {
-            pulse = PAD_BUTTON_UP;
-            p.straight = 0;
-            p.wheelieWait = kWheelieRetry;
-            SIMPLE_LOG("player %u (racer %u): automatic wheelie sent%c", port + 1, racer + 1, 10);
-        }
-        // Steering hard for a moment ends it, as the game's own automatic mode does for its wheelies.
-        p.hardSteer = wheelie && x > kHardSteer ? p.hardSteer + 1 : 0;
-        if (pulse == 0 && p.hardSteer >= kHardSteerReads && p.sincePulse >= 2) {
-            pulse = PAD_BUTTON_DOWN;
-            p.hardSteer = 0;
-            SIMPLE_LOG("player %u (racer %u): wheelie ended (steering hard)%c", port + 1, racer + 1, 10);
+        const float x = std::fabs(Axis(s.stickX)), y = Axis(s.stickY);
+        const bool flickUp = p.upArmed && y >= kFlickUp && x < kFlickSide;
+        const bool flickDown = p.downArmed && y <= -kFlickUp && x < kFlickSide;
+        p.upArmed = flickUp ? false : (p.upArmed || y < kFlickRest);
+        p.downArmed = flickDown ? false : (p.downArmed || y > -kFlickRest);
+        const mkw::KartMove move = mkw::KartObjectManager::Get().Move(racer);
+        const float speed = move.Valid() ? move.SpeedRatioCapped().Get() : 0.f;
+        p.autoAge = std::min(p.autoAge + 1, 99u);
+        if (p.wheelieCooldown > 0) {
+            --p.wheelieCooldown;
         }
         if (wheelie && !p.wheelie) {
-            SIMPLE_LOG("player %u (racer %u): wheelie on%c", port + 1, racer + 1, 10);
+            p.autoWheelie = p.autoAge < 10;
+            SIMPLE_LOG("player %u (racer %u): wheelie on (%s, speed %.2f)%c", port + 1, racer + 1,
+                       p.autoWheelie ? "automatic" : "player", speed, 10);
+        } else if (!wheelie && p.wheelie) {
+            p.wheelieCooldown = kWheelieCooldown;
+            p.autoWheelie = false;
+        }
+        // Really straight: gas, on the ground, |x| small, near top speed, nothing else going on. Any hit, jump,
+        // drift or hop starts the count again, so it never fires just after landing or a hit.
+        const bool straight = !busy && onGround && (s.button & PAD_BUTTON_A) != 0 && !hop && !trickableNow &&
+                              x < kStraightStick && speed >= kWheelieSpeed &&
+                              (f0 & (KartStatus::kWheelie | KartStatus::kHop | KartStatus::kDriftManual)) == 0;
+        p.straight = straight ? p.straight + 1 : 0;
+        if (pulse == 0 && p.sincePulse >= 2 && !busy && !wheelie && onGround && !trickableNow && flickUp) {
+            pulse = PAD_BUTTON_UP;
+            SIMPLE_LOG("player %u (racer %u): wheelie sent (stick flicked up, speed %.2f)%c", port + 1, racer + 1,
+                       speed, 10);
+        } else if (pulse == 0 && p.sincePulse >= 2 && p.straight >= kWheelieAfter && p.wheelieCooldown == 0) {
+            pulse = PAD_BUTTON_UP;
+            p.straight = 0;
+            p.autoAge = 0;
+            SIMPLE_LOG("player %u (racer %u): automatic wheelie sent (speed %.2f)%c", port + 1, racer + 1, speed, 10);
+        }
+        // Ending it: a flick down; turning, for the automatic one (before the game's own end, up to 3 s);
+        // steering hard for a moment, for the player's own.
+        const float turnAt = p.autoWheelie ? kWheelieTurn : kHardSteer;
+        p.turn = wheelie && x > turnAt ? p.turn + 1 : 0;
+        if (pulse == 0 && p.sincePulse >= 2 && wheelie &&
+            (flickDown || p.turn >= (p.autoWheelie ? kWheelieTurnReads : kHardSteerReads))) {
+            pulse = PAD_BUTTON_DOWN;
+            SIMPLE_LOG("player %u (racer %u): wheelie ended (%s)%c", port + 1, racer + 1,
+                       flickDown ? "stick flicked down" : p.autoWheelie ? "turning" : "steering hard", 10);
+            p.turn = 0;
         }
         p.wheelie = wheelie;
     }
@@ -372,8 +407,10 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     p.sincePulse = pulse != 0 ? 0 : std::min(p.sincePulse + 1, 99u);
 
     if (SimpleLogLevel() >= 2 && (++p.reads % 30) == 0) {
-        RT_LOGF("simple", "player %u: +4 %08X +8 %08X air %u ramp %d | buttons %04X stick %d,%d%c", port + 1, f0, f1, air,
-                kart.RampType().Get(), s.button, s.stickX, s.stickY, 10);
+        const mkw::KartMove move = mkw::KartObjectManager::Get().Move(racer);
+        RT_LOGF("simple", "player %u: +4 %08X +8 %08X air %u ramp %d speed %.2f | buttons %04X stick %d,%d%c", port + 1,
+                f0, f1, air, kart.RampType().Get(), move.Valid() ? move.SpeedRatioCapped().Get() : -1.f, s.button,
+                s.stickX, s.stickY, 10);
     }
 }
 

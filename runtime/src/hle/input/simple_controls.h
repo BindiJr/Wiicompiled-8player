@@ -5,7 +5,8 @@
 // - RT (GC R) and RB (GC Z): hop / drift. On a trick ramp or in the trick window in the air, that press is
 //   sent as a D-pad trick instead (direction from the left stick), and still drifts on landing if held.
 // - B always brakes (A is cleared while it's held). LB uses the item like LT.
-// - Bikes wheelie on their own after a moment of going straight; D-pad up still works.
+// - Bikes: a flick of the stick up wheelies (down ends it); an automatic wheelie only after about a second of a
+//   really straight line near top speed, ended as soon as the stick turns. D-pad up still works.
 // Manual players' input is not touched.
 
 #include <cstdint>
