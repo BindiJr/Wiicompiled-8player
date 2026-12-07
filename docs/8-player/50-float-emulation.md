@@ -89,7 +89,7 @@ the new function:
 |---|---|---|
 | `runtime/include/guest_abi/memory_access.h` | `ReadResolvedFloat32` | `return PpcConvertToDoubleInline(bits);` |
 | `runtime/include/guest_abi/memory_access.h` | `FlatReadFloat32` | `return PpcConvertToDoubleInline(FlatRead32(address));` |
-| `runtime/src/memory.cpp` | `Memory::ReadFloat32` | `return PpcConvertToDoubleInline(Memory::Read32(addr));` |
+| `runtime/src/memory.cpp` | `ReadResolvedFallbackFloat32` | `return PpcConvertToDoubleInline(Memory::Read32(addr));` |
 
 These files are outside this task's files: asked the conductor; the measurements and checks here were made with
 the change applied in the worker's build folder only.
@@ -189,5 +189,5 @@ anything within ±0.25 ms is noise (doc 28).
 - `runtime/include/isa/ppc_isa_float.h`: the two fast paths, `MKW_FLOAT_FAST_PATHS`.
 - `runtime/tests/ppc_float_fast_path_tests.cpp`: the old-vs-new tests.
 - Pending the conductor's OK: `runtime/include/guest_abi/memory_access.h` (2 lines), `runtime/src/memory.cpp`
-  (1 line).
+  (1 line); the patch is `float-emu/lfs-callers.patch` in the shared notes folder.
 - No translator change and no `env_switches.cpp` row were needed.
