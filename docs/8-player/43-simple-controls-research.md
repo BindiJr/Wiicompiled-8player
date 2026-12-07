@@ -364,6 +364,45 @@ wheelies come from a stick flick (or the careful automatic one). Options for a l
   per-action bindings), with menu inputs kept apart from race inputs and the on-screen button prompts to match.
   Custom needs a bindings screen and saved per-player settings, so it's a project of its own.
 
+## 10. Tricks on the left stick (round 7, Dec 7, 2026)
+
+The user on variant B: "Feels better". Next, in their words: "moving everything to the left stick, so tricks
+too ... obviously left stick still needs to be able to do air control after you choose trick direction".
+
+### Rules (settled)
+
+- **A flick is the only trick input on the stick.** The stick goes from near the centre (under 30 %, the larger
+  axis) to past 70 % within **4 steps**. Its direction is the larger axis at that moment: up = flip, left / right
+  = spin, down. A slow push (more than 4 steps from 30 % to 70 %) is steering, never a flick. One flick per
+  return to the centre.
+- **Where it counts.** On a trick surface (Trickable, a boost ramp or a jump pad) or in the trick window in the
+  air (airtime up to 10 after a trickable takeoff), the flick's D-pad press is sent **at once**. On the road it
+  is sent only if the stick **comes straight back** (under 40 % within 12 steps of the flick); a stick still out
+  after 12 steps was a steer, and nothing is sent. So a held steer, even a fast one into a ramp, never tricks;
+  a quick out-and-back flick just before the lip does, through the game's buffer.
+- **The game decides.** Only the D-pad press is added, as in round 6. The game's own 14-frame trick buffer
+  starts the trick or doesn't. The stick itself always goes to the game unchanged, so it steers on the ramp and
+  in the air during and after the trick (air control). The flick also steers for its few frames, as any stick
+  move does.
+- **Stick up: wheelie or trick.** The game's trick state decides. On the road an up-flick is the bike's wheelie
+  (variant B, unchanged); the wheelie's D-pad up also arms the game's trick buffer, so an up-flick just before
+  a ramp tricks too (the trick ends the wheelie, as in the base game). On a trick surface or in the air an
+  up-flick is the trick, never a wheelie (the wheelie needs the road: no trick surface, on the ground). A bike on
+  the ground is sent down instead of up (round 3: up on the ground is the wheelie). Holding the stick up isn't a
+  flick, and the lean doesn't fire on a trick surface; a lean re-send on the road in the last few steps before a
+  ramp still arms the game's buffer, exactly as the D-pad up would.
+- **RT.** Hop and drift only by default. The round-6 RT tricks (a trick on a trick surface / in the window, and
+  the trick press with every hop) are behind `MKW_SIMPLE_RT_TRICK=1` (opt-in switch), so this round tests the
+  stick on its own.
+
+### Tests
+
+TRICKUP, TRICKLEFT, TRICKRIGHT, TRICKDOWN (a flick on the Grumble Volcano jump gives a trick, the log names the
+direction and "stick flick"); HELDSTEER (a slow push to a full steer held through the jump: no trick);
+AIRSTEER (steering after the trick reaches the game: logged in the air during the trick); BIKEUP (a bike's
+up-flick on the jump tricks and doesn't wheelie); HOLD, FLICK, NOAUTO, NOMT (variant B wheelie on the road,
+unchanged). TRICK, PLAIN, HOPTRICK, BOOSTRAMP run with `MKW_SIMPLE_RT_TRICK=1`.
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,

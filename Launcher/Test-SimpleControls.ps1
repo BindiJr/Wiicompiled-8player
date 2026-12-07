@@ -11,7 +11,15 @@
   page does (the holder says Automatic), and MKW_TEST_SIMPLE_RESETUP=1 sets every racer up twice, as a 1-player
   race from the menus does when its scene restarts (the playtest bug of Dec 6, 2026: the second setup lost
   Simple). MKW_SIMPLE_LOG=1 logs each Simple action.
-  Cases:
+  Cases (round 7: tricks come from a flick of the left stick; RT tricks only with MKW_SIMPLE_RT_TRICK=1, which the
+  RT trick cases below set). Driving straight from the start without hops, a kart reaches the Grumble Volcano
+  jump's trick surface at read ~784 and takes off at ~789 (a bike ~780 and ~786).
+  - TRICKUP / TRICKLEFT / TRICKRIGHT / TRICKDOWN: a flick of the stick gives a trick in its direction: on the
+    ramp, in the air, and out and back on the road just before it.
+  - HELDSTEER: a slow push to a full steer, held over the jump: the kart takes off the trick surface, no trick.
+  - AIRSTEER: after a flicked trick, steering in the air reaches the game during the trick.
+  - BIKEUP: a bike's flick up on the jump tricks and doesn't wheelie.
+  - RTONLY: without the switch, RT presses through the jump only hop: no trick.
   - PLAIN: the same, with the presses 6 reads later, and the takeoff must be a plain trickable surface (Trickable,
     no boost ramp type, no jump pad).
   - TRICK: RT pressed every 12 reads through the Grumble Volcano jump (straight from the start) gives a trick
@@ -47,26 +55,61 @@ function RtPresses([int]$from, [int]$to, [int]$gap) {
 }
 $pad = @{ MKW_EXP_PAD_HOLD_A = '1'; MKW_SIMPLE_LOG = '1'; MKW_TEST_SIMPLE_RESETUP = '1' }
 $modern = $pad + @{ MKW_TEST_SIMPLE = '1' }
+$rt = $modern + @{ MKW_SIMPLE_RT_TRICK = '1' }
 $setup = @('test: menu player 1 picked Modern (Simple)', 'races with Simple controls; game drift manual')
 $cases = @(
     @{ Name = 'TRICK'; Course = '0x03'; Seconds = 50
-       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
+       Env = $rt + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
        Expect = $setup + @('trick seen') }
     # The same jump is a plain trickable surface (the playtest's "blue little surface"): Trickable (+8 0x40000000)
     # set, no boost ramp type, no jump pad. The trick has to come off it.
     @{ Name = 'PLAIN'; Course = '0x03'; Seconds = 50
-       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 706 3000 12) }
-       Expect = $setup + @('Trickable 1, ramp type -1', 'trick seen (air', 'plain trickable surface)') }
+       Env = $rt + @{ MKW_TEST_TRIGGER = (RtPresses 706 3000 12) }
+       Expect = $setup + @('Trickable 1, ramp type -1', 'trick seen (air', 'plain trickable surface, RT)') }
     # The round-5 probe's press at read 784 lands on the road 3 steps before the ramp surface: it goes out as a hop
     # (with the trick press), and the game's own buffer tricks at takeoff. No later press, so no trick-path press.
     @{ Name = 'HOPTRICK'; Course = '0x03'; Seconds = 40
-       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 784 12) }
+       Env = $rt + @{ MKW_TEST_TRIGGER = (RtPresses 700 784 12) }
        Expect = $setup + @('trick press up with it', 'hop press)')
        Refuse = @('trick (up|down|left|right) sent') }
     # A boost ramp (dash ramp: RampBoost, ramp type >= 0, no Trickable): Bowser's Castle, straight from the start.
     @{ Name = 'BOOSTRAMP'; Course = '0x0C'; Seconds = 50
-       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
+       Env = $rt + @{ MKW_TEST_TRIGGER = (RtPresses 700 3000 12) }
        Expect = $setup + @(', boost ramp') }
+    # Tricks from the stick: a flick (4 reads out, then back to the centre) in each direction: up on the ramp (a kart
+    # is on it from read ~784 and takes off at ~789), left and down in the air's trick window, right on the road
+    # just before the ramp (out and back: the game's buffer keeps it to the takeoff).
+    @{ Name = 'TRICKUP'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '785-788:1:0,127' }
+       Expect = $setup + @('stick flick up: trick press up sent (on the ramp', 'trick seen (', 'stick flick)') }
+    @{ Name = 'TRICKLEFT'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '793-796:1:-127,0' }
+       Expect = $setup + @('stick flick left: trick press left sent (in the air', 'trick seen (', 'stick flick)') }
+    @{ Name = 'TRICKRIGHT'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '776-779:1:127,0' }
+       Expect = $setup + @('stick flick right: trick press right sent (out and back', 'trick seen (', 'stick flick)') }
+    @{ Name = 'TRICKDOWN'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '794-797:1:0,-127' }
+       Expect = $setup + @('stick flick down: trick press down sent (in the air', 'trick seen (', 'stick flick)') }
+    # A held steer: pushed slowly (30 % to 70 % over more than 4 reads) and held over the jump. No trick.
+    @{ Name = 'HELDSTEER'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '770-772:1:40,0;773-775:1:60,0;776-778:1:80,0;779-800:1:100,0' }
+       Expect = $setup + @('took off a trick surface')
+       Refuse = @('stick flick', 'trick seen') }
+    # After a flicked trick, the stick steers in the air: it reaches the game during the trick.
+    @{ Name = 'AIRSTEER'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '793-796:1:0,127;800-802:1:-40,0;803-805:1:-70,0;806-830:1:-100,0' }
+       Expect = $setup + @('stick flick)', 'steering in the trick') }
+    # A bike's flick up on the jump is the trick (sent as down on the ground), never the wheelie.
+    @{ Name = 'BIKEUP'; Course = '0x03'; Seconds = 35; Bikes = $true
+       Env = $modern + @{ MKW_TEST_STICK = '781-784:1:0,127' }
+       Expect = $setup + @('stick flick down: trick press down sent (on the ramp', 'trick seen (')
+       Refuse = @('wheelie (sent|on)') }
+    # Without MKW_SIMPLE_RT_TRICK, RT through the jump only hops.
+    @{ Name = 'RTONLY'; Course = '0x03'; Seconds = 40
+       Env = $modern + @{ MKW_TEST_TRIGGER = (RtPresses 700 1500 12) }
+       Expect = $setup + @('hop sent (stick centred, air 0)')
+       Refuse = @('trick seen', 'trick press', 'trick (up|down|left|right) sent') }
     # The stick held up: a wheelie, and again as soon as the game's 3 s limit ends it (Luigi Circuit's straight).
     @{ Name = 'HOLD'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern + @{ MKW_TEST_STICK = '760-1300:1:0,127' }
@@ -87,7 +130,7 @@ $cases = @(
        Refuse = @('wheelie (sent|on)') }
     @{ Name = 'DRIFT'; Course = '0x08'; Seconds = 40
        Env = $modern + @{ MKW_TEST_TRIGGER = '900-1000:1:255'; MKW_TEST_STICK = '880-1000:1:-127,0' }
-       Expect = $setup + @('hop sent (stick to the side: drift', 'trick press left with it', 'drifting')
+       Expect = $setup + @('hop sent (stick to the side: drift', 'drifting')
        Refuse = @('trick (up|down|left|right) sent', 'trick seen') }
     @{ Name = 'CLASSIC'; Course = '0x03'; Seconds = 30
        Env = $pad + @{ MKW_TEST_TRIGGER = (RtPresses 700 1500 12) }
