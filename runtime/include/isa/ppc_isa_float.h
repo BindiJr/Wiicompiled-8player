@@ -1027,18 +1027,19 @@ inline uint32_t PpcConvertToSingleFTZInline(uint64_t value)
     return static_cast<uint32_t>((value >> 32) & 0x80000000ULL);
 }
 
-inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
+// Whether a single's bits take the host's one-instruction widening (cvtss2sd): normal singles
+// and signed zeros widen exactly whatever the host DAZ/FTZ state. Denormals (DAZ would flush
+// them) and Inf/NaN (the host would quiet an SNaN) take PpcConvertToDoubleBitsSlowInline.
+inline bool PpcSingleWidensOnHostInline(uint32_t value)
 {
-    // Normal singles and signed zeros widen exactly whatever the host DAZ/FTZ
-    // state, so the host conversion (one cvtss2sd) gives the same bits as the
-    // integer path below. Denormals (DAZ would flush them) and Inf/NaN (the
-    // host would quiet an SNaN) stay on the integer path.
     const uint32_t expBits = value & 0x7F800000u;
-    if ((expBits != 0 && expBits != 0x7F800000u) || (value & 0x7FFFFFFFu) == 0)
-    {
-        return PpcBitCastToU64Inline(static_cast<double>(PpcBitCastToFloatInline(value)));
-    }
+    return (expBits != 0 && expBits != 0x7F800000u) || (value & 0x7FFFFFFFu) == 0;
+}
 
+// The lfs widening for the singles PpcSingleWidensOnHostInline rejects (denormals, Inf, NaN); only
+// valid for those.
+inline uint64_t PpcConvertToDoubleBitsSlowInline(uint32_t value)
+{
     uint64_t x = value;
     uint64_t exp = (x >> 23) & 0xFFu;
     uint64_t frac = x & 0x007FFFFFu;
@@ -1058,6 +1059,37 @@ inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
     const uint64_t y = exp >> 7;
     const uint64_t z = (y << 61) | (y << 60) | (y << 59);
     return ((x & 0xC0000000ULL) << 32) | z | ((x & 0x3FFFFFFFULL) << 29);
+}
+
+// lfs widening as bits (the reference form; PpcConvertToDoubleInline gives the same bits).
+inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
+{
+    if (PpcSingleWidensOnHostInline(value))
+        return PpcBitCastToU64Inline(static_cast<double>(PpcBitCastToFloatInline(value)));
+    return PpcConvertToDoubleBitsSlowInline(value);
+}
+
+// MKW_FLOAT_FAST_PATHS (compile-time, default 1; docs/8-player/50-float-emulation.md): 0 builds
+// the reference forms of the fast paths below, for an A/B or to rule them out.
+#ifndef MKW_FLOAT_FAST_PATHS
+#define MKW_FLOAT_FAST_PATHS 1
+#endif
+
+// lfs widening as a double: the same bits as PpcConvertToDoubleBitsInline. Returning the double
+// from both arms keeps the merge of the two arms in a vector register. With the bits form, clang
+// merges them in an integer register, so every lfs paid xmm->gpr->xmm (two domain crossings)
+// after its cvtss2sd; measured at ~3% of the game thread for the lfs widening in all (doc 50).
+// Wrapping this in the bits form brings the integer merge back, so callers that want a double
+// must call this one.
+inline double PpcConvertToDoubleInline(uint32_t value)
+{
+#if MKW_FLOAT_FAST_PATHS
+    if (PpcSingleWidensOnHostInline(value)) [[likely]]
+        return static_cast<double>(PpcBitCastToFloatInline(value));
+    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsSlowInline(value));
+#else
+    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(value));
+#endif
 }
 
 inline double PpcPackPairedBitsInline(uint32_t ps0, uint32_t ps1)
