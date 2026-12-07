@@ -61,7 +61,7 @@ $cases = @(
        Expect = $setup + @('boost ramp 1, jump pad 0)', ', boost ramp)') }
     @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern + @{ MKW_TEST_STICK = '850-870:1:60,0' }
-       Expect = $setup + @('automatic wheelie sent (speed', 'wheelie on (automatic', 'wheelie ended (turning)') }
+       Expect = $setup + @('automatic wheelie sent (straight line', 'wheelie on (straight line', 'wheelie ended (turning)') }
     # Out of a mini-turbo: a short drift left (R and the stick, 70 reads), then the stick straight: the boost
     # starts the wheelie at once (no 1 s wait).
     @{ Name = 'MINITURBO'; Course = '0x08'; Seconds = 35; Bikes = $true
