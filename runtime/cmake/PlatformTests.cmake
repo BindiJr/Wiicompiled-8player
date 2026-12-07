@@ -146,6 +146,22 @@ target_include_directories(mkw_region_address_tests PRIVATE "${MKW_TEST_RUNTIME_
 target_compile_features(mkw_region_address_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_region_address_tests COMMAND mkw_region_address_tests "${MKW_TEST_RUNTIME_DIR}/..")
 
+# Mod support groundwork (docs/8-player/51-mod-support.md): hook fingerprints and the MKW_MODS_DIR survey.
+add_executable(mkw_hook_fingerprint_tests
+    "${MKW_TEST_RUNTIME_DIR}/tests/hook_fingerprint_tests.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/mods/hook_fingerprints_core.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/mods/mods_dir.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/env_switches.cpp")
+target_include_directories(mkw_hook_fingerprint_tests PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/include"
+    "${MKW_TEST_RUNTIME_DIR}/src/mods"
+    "${MKW_TEST_RUNTIME_DIR}/third_party/toml11")
+target_compile_features(mkw_hook_fingerprint_tests PRIVATE cxx_std_20)
+if(WIN32)
+    target_link_libraries(mkw_hook_fingerprint_tests PRIVATE advapi32)
+endif()
+add_test(NAME mkw_hook_fingerprint_tests COMMAND mkw_hook_fingerprint_tests)
+
 add_executable(mkw_runtime_config_io_tests "${MKW_TEST_RUNTIME_DIR}/tests/runtime_config_io_tests.cpp")
 target_include_directories(mkw_runtime_config_io_tests PRIVATE
     "${MKW_TEST_RUNTIME_DIR}/include" "${MKW_TEST_RUNTIME_DIR}/third_party/toml11")
