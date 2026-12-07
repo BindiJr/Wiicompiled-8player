@@ -654,9 +654,10 @@ bool RaceReplayPadThere(uint32_t racer, bool live) {
 // MKW_RACE_STATE_TRACE=<file>: one text line per input tick of every race, for comparing two runs of the
 // same race step by step (Launcher/Test-SimDiff.ps1: the same seeded race with 8-view on and off, which
 // must simulate identically, as 8-view only adds screens; docs/8-player/44-technical-audit.md section 3).
-// Line: "<race> <tick> <stage>", then per racer " <completion f32 bits>/<place>/<20 input bytes>" (the
+// Line: "<race> <tick> <stage>", then per racer " <completion f32 bits>/<place>/<20 input bytes>/<x y z>" (the
 // input its kart read this tick, from whatever holder: a CPU's is the AI's decision, so a diverging AI
-// shows on the tick it happens), then " |" and every time-seeded random generator that drew (or was made
+// shows on the tick it happens; then its position as three f32 bits, which battle needs as its completion is
+// always 0), then " |" and every time-seeded random generator that drew (or was made
 // or reseeded) since the last line, as " <caller>.<n>=<state high><state low>" sorted by name (see
 // TracedRandom). Two runs whose racers part ways can then be told apart: did the random draws differ
 // first (an extra draw somewhere, e.g. cosmetic code for the extra screens), or did a decision differ
@@ -696,6 +697,13 @@ void WriteStateTrace(const InputTape& tape, int32_t stage, const mkw::Raceinfo& 
         const std::array<uint8_t, kStateBytes> bytes = ReadInput(state);
         for (const uint8_t b : bytes) {
             std::fprintf(out, "%02X", b);
+        }
+        // The kart's position (Item::Player +36/+40/+44, the copy the item code keeps each tick), as f32
+        // bits. Race completion is always 0 in battle, so this is what shows two battle runs parting.
+        const mkw::item::Player items = mkw::item::Manager::Get().PlayerFor(i);
+        if (items) {
+            std::fprintf(out, "/%08X%08X%08X", Memory::Read32(items.Address() + 36), Memory::Read32(items.Address() + 40),
+                         Memory::Read32(items.Address() + 44));
         }
     }
     std::fputs(" |", out);
