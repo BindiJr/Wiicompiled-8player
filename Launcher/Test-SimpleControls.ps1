@@ -16,7 +16,8 @@
     no boost ramp type, no jump pad).
   - TRICK: RT pressed on or off a trick ramp (Grumble Volcano, straight from the start; every 12 reads, so on the
     ramp or in the air depending on the run) gives a trick (InATrick).
-  - WHEELIE: a bike going straight on the gas wheelies by itself (Wheelie).
+  - WHEELIE: a bike going straight near top speed for ~1 s wheelies by itself (Wheelie).
+  - FLICK: a bike's stick flicked up wheelies at once; flicked down ends it.
   - DRIFT: RT on flat ground with the stick held hops into a drift (DriftManual), not a trick.
   - CLASSIC: the same RT presses without the pick: no Simple at all.
   Pad reads run at ~60 a second; the race starts (GO) around read 600-700 in a --race boot.
@@ -52,7 +53,12 @@ $cases = @(
        Expect = $setup + @('Trickable 1, ramp type -1', 'trick seen (air', 'plain trickable surface)') }
     @{ Name = 'WHEELIE'; Course = '0x08'; Seconds = 40; Bikes = $true
        Env = $modern
-       Expect = $setup + @('automatic wheelie sent', 'wheelie on') }
+       Expect = $setup + @('automatic wheelie sent (speed', 'wheelie on (automatic') }
+    # A flick of the stick up wheelies at once (before the automatic one could: ~1 s straight at top speed);
+    # a flick down ends it.
+    @{ Name = 'FLICK'; Course = '0x08'; Seconds = 40; Bikes = $true
+       Env = $modern + @{ MKW_TEST_STICK = '760-765:1:0,127;860-865:1:0,-127' }
+       Expect = $setup + @('wheelie sent (stick flicked up', 'wheelie on (player', 'wheelie ended (stick flicked down)') }
     @{ Name = 'DRIFT'; Course = '0x08'; Seconds = 40
        Env = $modern + @{ MKW_TEST_TRIGGER = '900-1000:1:255'; MKW_TEST_STICK = '880-1000:1:-127,0' }
        Expect = $setup + @('hop sent (stick to the side: drift', 'drifting')
