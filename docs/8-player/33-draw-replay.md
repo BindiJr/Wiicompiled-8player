@@ -533,6 +533,45 @@ One script (scratchpad `night_exp.ps1`), deterministic 8-screen races unless not
 - **Thread timing:** only 4 of the 21 runs were in the fast state, because of the placement problem above. Those four: command processor 42.4% of a core with both changes off, 39.6% with part 1, 35.2% and 37.8% with both; end-of-frame wait 1.59, 1.06, 0.41 and 0.86 ms. Among the 17 slow-state runs: 49.1%, 47.3%, 47.4% (medians). The direction agrees with the counters; the size is not established.
 - **Owed:** the same three-way comparison with `MKW_CORE_PLACEMENT=flat`, six rounds.
 
+## Night of Dec 6 to 7: the recheck
+
+One script (scratchpad `night_recheck.ps1`), 01:00 to 02:53 on a PC with nothing else running. Deterministic 8-screen races unless noted, 90 s runs, order randomized in every round, warm-up runs first. Every switch was set explicitly in every run. Figures are medians over the rounds; the range of the single runs is in brackets.
+
+### The pipeline switches: about 0.7 ms of frame headroom
+
+Own build of aurora `1a15477` with main `a15b539`, `MKW_CORE_PLACEMENT=flat`, seven rounds.
+
+| 8 screens, quiet PC | Both off | Part 1 (`AURORA_PIPE_INCREMENTAL=1`) | Parts 1 and 2 (also `AURORA_PIPE_FRONT=1`) |
+|---|---|---|---|
+| Command processor thread, share of a core | 42.0% (41.2 to 43.2) | 40.0% (39.6 to 42.6) | **36.0%** (35.2 to 36.4) |
+| End-of-frame wait, ms | 0.74 (0.61 to 1.06) | 0.48 (0.39 to 0.85) | **0.05** (0.04 to 0.08) |
+| Game busy, median ms | 9.06 | 9.00 | 9.02 |
+| Game busy, p95 ms | 9.90 | 9.73 | 9.89 |
+| GX worker, CPU ms | 6.31 | 6.26 | 6.28 |
+
+- **The command processor does about 1.0 ms less per frame with both on** (6 points of a core at 60 fps). The seven "both" runs and the seven "off" runs do not overlap.
+- **The game no longer waits at the end of the frame.** Busy plus wait falls from 9.80 to 9.07 ms: about 0.7 ms of headroom. Game busy itself does not change.
+- Part 1 alone is a third of it (2 points, wait down 0.26 ms). The earlier daytime "about 0.5 ms" for part 1 was too high.
+- With the wait gone, the frame's limit at 8 screens on this PC is the game thread alone. Work the GX worker or the command processor gains from a game-thread saving (draw replay's extra state) no longer costs frame time while they stay under it.
+- The defaults flip on `w/fifo-pipe` (doc [48](48-performance-plan.md), brief 1).
+
+### Core placement: `group` is no better than `flat`; every mode can still start slow on a quiet PC
+
+Playtest build #18 (a private copy), five rounds, game busy.
+
+| 8 screens | Off | `flat` (default) | `ranked` | `group` |
+|---|---|---|---|---|
+| Quiet PC, median ms | 8.42 | 8.38 | 8.57 | 8.43 |
+| Quiet PC, slow runs of 5 | 0 | 1 (10.96) | 1 (11.64) | 1 (11.82) |
+| Six background threads, median ms | 9.84 | 9.55 | 9.56 | 9.55 |
+| Six background threads, p95 ms | 12.66 | 10.98 | 10.68 | 10.64 |
+
+- **Under load any placement beats none:** about 0.3 ms at the median and 1.7 to 2.0 ms at the p95. `flat`, `ranked` and `group` are within run variance of each other. No win for `group`; it stays opt-in.
+- **On a quiet PC each placement mode had one slow run in five** (11 to 12 ms, the state described above: end-of-frame wait 0.05 ms, GX worker 8.7 to 9.4 ms of CPU). Placement off had none, here or the night before (0 of 8 in all).
+- **The cause is not only the cache split.** The slow `flat` and `ranked` runs had the chain under both caches, but the slow `group` run had all its threads under one. Two chain threads on the two halves of one physical core would fit (`group` limits threads to a cache, not to a core each). Not looked into. Not settled.
+- One screen: 2.46 to 2.52 ms in every mode. The 1-screen runs use boot section `0x20` now and no longer crash.
+- `flat` stays the default. What it buys under load is measured; what it costs is a slow start about one time in five on a quiet PC, which still holds 60 fps here.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
