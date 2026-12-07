@@ -181,6 +181,21 @@ public sealed partial class CxxLinearCodeGenerator
                           Argument(1) is { } multiplier && IsKnownSingleOperand(multiplier, localPaired)
                             ? scalarSpec.SingleMultiplierHelper
                             : null;
+                // Shadow singles (KnownSingleFpr.cs): both operands known single, so the op runs in float
+                // on the shadows; the FPR gets the plain widening of the rounded result.
+                if (ShadowSinglesActive &&
+                    ShadowSingleHelpers.TryGetValue(target, out var shadowHelper) &&
+                    ShadowSingleOf(call.Destination) is not null &&
+                    Argument(0) is { } shadowLeft && IsShadowedSingleOperand(shadowLeft, localPaired) &&
+                    Argument(1) is { } shadowRight && IsShadowedSingleOperand(shadowRight, localPaired))
+                {
+                    TryEmitShadowSingleDefinition(
+                        sb, pad, call.Destination, dest!,
+                        $"{shadowHelper}({ShadowSingleOf(shadowLeft.RegisterName)}, {ShadowSingleOf(shadowRight.RegisterName)})",
+                        exactWiden: false);
+                    return true;
+                }
+
                 var expression = knownSingleHelper is not null
                     ? $"{knownSingleHelper}({string.Join(", ", arguments)})"
                     : scalarSpec.Kind switch
@@ -194,6 +209,25 @@ public sealed partial class CxxLinearCodeGenerator
                     _ => throw new InvalidOperationException(
                         $"Unknown scalar inline kind '{scalarSpec.Kind}'.")
                 };
+                // With shadows on, a single-precision result also defines its shadow, from the float the
+                // helper rounded (the *ToSingleInline forms) so no second conversion is needed.
+                if (ShadowSinglesActive && KnownSingleProducerTargets.Contains(target) && ShadowSingleOf(call.Destination) is not null)
+                {
+                    var singleExpression = knownSingleHelper is not null
+                        ? knownSingleHelper == scalarSpec.SingleMultiplierHelper
+                            ? $"{knownSingleHelper.Replace("Inline", "ToSingleInline", StringComparison.Ordinal)}({string.Join(", ", arguments)})"
+                            : $"static_cast<float>({knownSingleHelper}({string.Join(", ", arguments)}))"
+                        : scalarSpec.Kind switch
+                        {
+                            ScalarInlineKind.HelperCall =>
+                                $"{scalarSpec.Helper!.Replace("Inline", "ToSingleInline", StringComparison.Ordinal)}({string.Join(", ", arguments)})",
+                            _ => scalarSpec.NoNiVariant
+                                ? $"static_cast<float>({arguments[0]} {scalarSpec.Operator} {arguments[1]})"
+                                : $"PpcForceSingleValueInline({arguments[0]} {scalarSpec.Operator} {arguments[1]})"
+                        };
+                    TryEmitShadowSingleDefinition(sb, pad, call.Destination, dest!, singleExpression, exactWiden: false);
+                    return true;
+                }
                 sb.AppendLine($"{pad}{dest} = {expression};");
             }
 

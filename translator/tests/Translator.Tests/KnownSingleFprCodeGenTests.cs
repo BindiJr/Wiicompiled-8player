@@ -375,7 +375,104 @@ public sealed class KnownSingleFprCodeGenTests
         Assert.Equal(!resumable, code.Contains("PpcFmulsSingleMultiplierInline(", StringComparison.Ordinal));
     }
 
-    private static string Emit(IrFunction function, IReadOnlySet<uint>? lrContinuationCallTargets = null)
+    // Shadow singles (KnownSingleFpr.cs): a float local beside each FPR, written by every known-single
+    // definition, read by single-precision arithmetic on two known singles and by stfs of one.
+
+    [Fact]
+    public void ShadowSinglesCarryLoadsThroughArithmeticToTheStore()
+    {
+        var code = Emit(Function(Block("entry",
+            Lfs("f1"),
+            Lfs("f2", 4),
+            Frsp("f8", "f9"),
+            Single("PPC_Fadds", "f3", "f1", "f2"),
+            Single("PPC_Fsubs", "f4", "f3", "f8"),
+            Single("PPC_Fmuls", "f5", "f4", "f1"),
+            Single("PPC_Fdivs", "f6", "f5", "f4"),
+            new IrBinary("f7", IrValue.Register("f6"), IrValue.Imm(0), "fneg"),
+            new IrBinary("f10", IrValue.Register("f7"), IrValue.Imm(0), "fabs"),
+            new IrAssign("f11", IrValue.Register("f10")),
+            Stfs("f11"),
+            Stfs("f1", 4),
+            new IrReturn(null))), shadowSingles: true);
+
+        Assert.Contains("[[maybe_unused]] float fs1 = 0.0f;", code, StringComparison.Ordinal);
+        Assert.Contains("fs1 = MemoryInline::FlatReadSingle(r3);\n    f1.d = PpcWidenSingleExactInline(fs1);", code.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("fs8 = PpcForceSingleValueInline(f9.d);\n    f8.d = static_cast<double>(fs8);", code.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("fs3 = PpcShadowFaddsInline(fs1, fs2);\n    f3.d = static_cast<double>(fs3);", code.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("fs4 = PpcShadowFsubsInline(fs3, fs8);", code, StringComparison.Ordinal);
+        Assert.Contains("fs5 = PpcShadowFmulsInline(fs4, fs1);", code, StringComparison.Ordinal);
+        Assert.Contains("fs6 = PpcShadowFdivsInline(fs5, fs4);", code, StringComparison.Ordinal);
+        Assert.Contains("f7.d = (-(f6.d));\n    fs7 = (-(fs6));", code.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("f10.d = std::fabs(f7.d);\n    fs10 = std::fabs(fs7);", code.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("f11.d = f10.d;\n    fs11 = fs10;", code.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("MemoryInline::FlatWriteSingle(r4, fs11);", code, StringComparison.Ordinal);
+        Assert.Contains("MemoryInline::FlatWriteSingle((r4 + 4), fs1);", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("KnownSingle", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShadowSinglesKeepTheDoubleFormsForUnknownOperandsButStillDefineTheShadow()
+    {
+        var code = Emit(Function(Block("entry",
+            Lfs("f2"),
+            Single("PPC_Fadds", "f3", "f1", "f2"),
+            Single("PPC_Fmuls", "f4", "f1", "f2"),
+            Single("PPC_Fmuls", "f5", "f2", "f1"),
+            new IrCall("f6", "PPC_Fmadds", new[] { IrValue.Register("f1"), IrValue.Register("f2"), IrValue.Register("f9") }),
+            new IrBinary("f7", IrValue.Register("f1"), IrValue.Imm(0), "fneg"),
+            Stfs("f1"),
+            Stfs("f9", 4),
+            new IrReturn(null))), shadowSingles: true);
+
+        var normalized = code.Replace("\r\n", "\n");
+        // f1 arrives from the caller: the double forms, with the rounded float kept as the shadow.
+        Assert.Contains("fs3 = PpcForceSingleValueInline(f1.d + f2.d);\n    f3.d = static_cast<double>(fs3);", normalized, StringComparison.Ordinal);
+        Assert.Contains("fs4 = PpcFmulsSingleMultiplierToSingleInline(f1.d, f2.d);\n    f4.d = static_cast<double>(fs4);", normalized, StringComparison.Ordinal);
+        Assert.Contains("fs5 = PpcFmulsToSingleInline(f2.d, f1.d);\n    f5.d = static_cast<double>(fs5);", normalized, StringComparison.Ordinal);
+        Assert.Contains("f6.d = PPC_Fmadds(f1.d, f2.d, f9.d);\n    fs6 = static_cast<float>(f6.d);", normalized, StringComparison.Ordinal);
+        // fneg of an unknown value defines no shadow; stores of unknown values keep the double form.
+        Assert.Contains("f7.d = (-(f1.d));\n    MemoryInline::FlatWriteFloat32(r4, f1.d);", normalized, StringComparison.Ordinal);
+        Assert.DoesNotContain("fs7", normalized.Substring(normalized.IndexOf("goto loc_entry;", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains("MemoryInline::FlatWriteFloat32((r4 + 4), f9.d);", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShadowSinglesUseTheResolvedAndStackSingleForms()
+    {
+        var code = Emit(Function(Block("entry",
+            new IrResolveGuestMemoryRange("guest_range_0", IrValue.Register("r4"), 0, 32, true, true),
+            new IrResolvedLoad("f1", "guest_range_0", new IrAddress("r4", 0), 0, 4),
+            new IrResolvedStore("guest_range_0", new IrAddress("r4", 16), 16, IrValue.Register("f1"), 4),
+            new IrResolvedStore("guest_range_0", new IrAddress("r4", 8), 8, IrValue.Register("f9"), 4),
+            new IrReturn(null))), shadowSingles: true);
+
+        var normalized = code.Replace("\r\n", "\n");
+        Assert.Contains("fs1 = MemoryInline::ReadResolvedSingle(guest_range_0, 0u, r4);\n    f1.d = PpcWidenSingleExactInline(fs1);", normalized, StringComparison.Ordinal);
+        Assert.Contains("MemoryInline::WriteResolvedSingle(guest_range_0, 16u, (r4 + 16), fs1);", code, StringComparison.Ordinal);
+        Assert.Contains("MemoryInline::WriteResolvedFloat32(guest_range_0, 8u, (r4 + 8), f9.d);", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShadowSinglesStopAtAJoinWithAnUnknownInputAndAtACall()
+    {
+        var code = Emit(Function(
+            Block("entry", Lfs("f1"), new IrBranch("beq", "single", "double")),
+            Block("single", Lfs("f2"), new IrJump("merge")),
+            Block("double", Lfd("f2"), new IrJump("merge")),
+            Block("merge",
+                Single("PPC_Fadds", "f3", "f1", "f2"),
+                Single("PPC_Fadds", "f4", "f1", "f1"),
+                new IrCall("lr", "0x80001000", Array.Empty<IrValue>()),
+                Single("PPC_Fadds", "f5", "f1", "f1"),
+                new IrReturn(null))), shadowSingles: true);
+
+        Assert.Contains("fs3 = PpcForceSingleValueInline(f1.d + f2.d);", code, StringComparison.Ordinal);
+        Assert.Contains("fs4 = PpcShadowFaddsInline(fs1, fs1);", code, StringComparison.Ordinal);
+        Assert.Contains("fs5 = PpcForceSingleValueInline(f1.d + f1.d);", code, StringComparison.Ordinal);
+    }
+
+    private static string Emit(IrFunction function, IReadOnlySet<uint>? lrContinuationCallTargets = null, bool shadowSingles = false)
     {
         var representations = new Dictionary<string, ValueRepresentation>();
         for (var i = 0; i < 32; i++)
@@ -385,11 +482,20 @@ public sealed class KnownSingleFprCodeGenTests
         }
         representations["cr0"] = ValueRepresentation.UInt32;
 
-        return new CxxLinearCodeGenerator().Emit(
-            0x80040000,
-            new SsaTransformer().Convert(function),
-            new FunctionAbiClassification(function.Name, ValueRepresentation.Void),
-            new RepresentationEnvironment(representations),
-            lrContinuationCallTargets: lrContinuationCallTargets);
+        var previousOverride = CxxLinearCodeGenerator.ShadowSinglesOverride;
+        CxxLinearCodeGenerator.ShadowSinglesOverride = shadowSingles;
+        try
+        {
+            return new CxxLinearCodeGenerator().Emit(
+                0x80040000,
+                new SsaTransformer().Convert(function),
+                new FunctionAbiClassification(function.Name, ValueRepresentation.Void),
+                new RepresentationEnvironment(representations),
+                lrContinuationCallTargets: lrContinuationCallTargets);
+        }
+        finally
+        {
+            CxxLinearCodeGenerator.ShadowSinglesOverride = previousOverride;
+        }
     }
 }
