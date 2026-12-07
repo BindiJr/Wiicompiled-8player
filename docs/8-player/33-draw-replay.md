@@ -612,6 +612,53 @@ D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokar
 
 About 30 minutes. Read game busy, its p95, the end-of-frame wait and GX worker busy. Replay is worth turning on by default only if "native" beats "off" on busy plus wait by more than the spread of the runs; within it, report no win. For the full picture run it again on a build with the pipe switches on (after `w/fifo-pipe` merges).
 
+## Slow starts: the GX worker under the other cache (Dec 7, 2026, branch `w/replay-loaders`)
+
+**The open point.** On a quiet PC about one 8-screen start in five ran the whole race 2.5 to 3.5 ms per frame slower (game busy about 11.5 ms instead of 8.4), with every placement mode (night of Dec 6 to 7).
+
+**What the slow runs have in common.** Read from that night's logs (`MKW_CORE_PLACEMENT=log` names each thread and the core it was given). The Ryzen 9 5900X has two last-level caches, six cores under each ("cache 0" and "cache 12" in the log).
+
+| Runs | Where the threads ended up | Game busy (median) | CPU per frame: game / GX worker |
+|---|---|---|---|
+| 19 quiet starts, pipe test | all four under cache 12 | 8.91 to 9.30 | 9.1 / 6.3 |
+| 2 quiet starts, pipe test | render worker alone under cache 0, the other three under cache 12 | 8.84, 8.84 | 9.0 / 6.2 |
+| slow start, default rule (02:06) | game thread and FIFO processor under cache 12, **GX worker under cache 0** | 10.96 | 11.1 / 8.7 |
+| slow start, `ranked` (01:56) | game thread and FIFO processor under cache 0, **GX worker under cache 12** | 11.64 | 11.8 / 9.3 |
+| slow start, `group` (02:02) | all four limited to cache 12 with CPU sets, after the group moved there from cache 0 | 11.86 | 11.9 / 9.4 |
+
+- In both slow starts where each thread had a fixed core, the GX worker sat under the other cache than the game thread. The game thread fills the command tape and the vertex data, the GX worker reads them straight away; across two caches every such line is fetched from the other half of the processor. Both threads then burn more CPU for the same work (game +35%, GX worker +50%), which is exactly the slow state's signature. The end-of-frame wait drops to 0.05 ms because the game thread itself is the slower one.
+- The render worker alone under the other cache is harmless (two starts, both at the fast end). Whether it is even slightly better there is not settled.
+- The slow state lasts the whole race: every window of a slow run is slow (10.6 to 12.4), none of a fast run is. It is decided in the first seconds, when the threads get their cores.
+- The `group` slow start is not explained by this: its four threads were limited to one cache. Windows CPU sets are a preference, not a guarantee, and that log could not show where the threads really ran. The new log lines (below) can.
+- Why one in five: the default rule takes "the emptiest free core" with no regard for the cache. A core where one of our own not-yet-placed threads happens to run looks busy, so the next thread is sent elsewhere, sometimes to the other cache. `ranked` has a same-cache preference and fell into the same hole for the same reason.
+- Ruled out by the logs so far: Windows priority (process above normal, all four threads normal in every run), timer resolution (1.00 ms in every run), parked CPUs (none). The clock per core that Windows reports is the nominal 3701 MHz always on this processor, so it says nothing. With placement off (10 starts) no start was slow: Windows itself keeps the threads together.
+
+**The fix** (`runtime/src/core_placement.cpp`, built, on by default in this branch; `MKW_CORE_PLACEMENT=flat` or `flatlog` is the old rule). The placed threads are kept under one cache, the game thread's:
+
+- a thread that gets a core gets one under that cache when one is free there;
+- a thread that ended up under the other cache is moved over as soon as a core under the home cache is free (once the others are pinned, usually the next second);
+- if a stray finds no room for three seconds and another cache has room for all placed threads, the whole set moves there.
+
+It only applies to processors with more than one last-level cache; `group` and `ranked` keep their own rules. Changes where threads run, nothing they compute.
+
+**What is checked.** One 8-screen start on the new build: the FIFO processor first landed under cache 0, was moved over two seconds later, and the log then reads "one cache" for the rest of the race. `Pre-Playtest-Check -Only M8` passes. **Not benchmarked yet:** the count of slow starts with and without the rule. Twenty alternating starts of each are armed for the night of Dec 7 to 8 after the replay A/B; the daytime run was not allowed in this session.
+
+**New in the log** (`MKW_CORE_PLACEMENT=log`, every ten seconds):
+
+```
+core placement: where: 'GX worker' cache 12 mask 0x3000 prio 0 42% | 'Aurora FIFO processor' cache 12 mask 0xc0000 prio 0 47% | 'Aurora render worker' cache 12 mask 0x30000 prio 0 30% | 'Main thread' cache 12 mask 0xc00000 prio 0 60% | one cache
+core placement: busy cpus: cache 0: cpu0 11% cpu3 22% | cache 12: cpu12 40% cpu14 32% cpu16 32% cpu19 47% cpu22 57%
+core placement: state: parked cpus none | MHz per core 3701 ... (limit 3701 of 3701) | timer 1.00 ms | priority class 0x8000
+```
+
+The first line ends in `SPLIT over caches` when the placed threads are not under one cache. `busy cpus` lists every logical CPU that did work in the last second, ours and everybody else's.
+
+**Bench-Race reads the logs again.** `Launcher/Bench-Race.ps1` parsed a perf line format that no longer exists and returned nothing. It now reads the current block (busy median and p95, the waits, CPU per thread, the per-frame line) and still reads old logs. New: per run the lowest and highest window (does the speed hold?), the last `where:` line and how often the log saw a split; in the summary the median, lowest and highest run and every run's busy; `-KeepDisturbed` runs each start once without waiting for a quiet PC and keeps disturbed runs, marked. The count of slow starts:
+
+```powershell
+D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokart_8_player\replay-out\Slow\WiiCompiled.exe -Runs 20 -Seconds 60 -SkipWindows 3 -KeepDisturbed -OutDir D:\mariokart_8_player\replay-out\slowstart -Configs ([ordered]@{ flat = @{ MKW_CORE_PLACEMENT = 'flatlog' }; together = @{ MKW_CORE_PLACEMENT = 'log' } })
+```
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
