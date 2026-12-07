@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" bool PAD_HLE_TestPadsActive();           // pad.cpp
@@ -64,33 +65,44 @@ using mkw::KartStatus;
 // Tuning (docs/8-player/43 sections 3-4; to tune in playtest).
 constexpr uint32_t kTrickWindowLast = 10;   // the game allows a trick at airtime 3-10
 constexpr float kTrickStick = 0.5f;         // a stick past this picks the trick's direction
-// Tricks from the left stick (round 7, doc 43 section 10): a flick, from near the centre past kFlickTo within
-// kFlickSteps steps, is the trick press in its direction (up flip, left / right spin, down). On a trick surface or
-// in the air's trick window it's sent at once; on the road only when the stick comes straight back (under
-// kFlickBack within kFlickBackSteps steps of the flick), so a held steer never tricks. The game's own 14-frame
-// trick buffer decides whether a trick comes of it, as for the D-pad.
+// Tricks from the left stick (round 7, doc 43 section 10; the detector reworked in round 8, section 11, to the
+// usual practice for stick gestures). One detector for the trick flicks and the bike's wheelie flicks:
+// - A flick starts when the stick is past kFlickTo having moved kFlickTravel within kFlickSteps steps (speed, not
+//   where it started: a wind-up from off the centre still counts), and the stick was back under kFlickBack since
+//   the last one.
+// - Its direction is decided over a short peak window (kPeakWindowGround / Air steps): each 90-degree sector's
+//   reach past kFlickTo, added up; the biggest wins, and another sector than the first needs kSectorStick more
+//   (stickiness on the diagonals).
+// - Snapback: after a flick the opposite way is locked out until the stick has settled near the centre
+//   (kSettleSteps under kFlickFrom) or kOppositeSteps after it ended. In the air it's ignored; on the ground it
+//   takes over only when held longer past kFlickTo (a wind-up just before the real flick), else it's ignored.
+// - Out past kFlickBack for more than kHoldSteps is a hold (a steer), not a flick.
+// - On the ground a trick press waits for the takeoff (the game can't trick before; a bike's up stays up, no
+//   wheelie on the ramp); a flick on the road is kept kFlickRemember steps (the game's own buffer) for a trick
+//   surface. In the air's trick window it's sent at once.
+// The game's own trick buffer decides whether a trick comes of it, as for the D-pad.
 constexpr float kFlickFrom = 0.3f;
 constexpr float kFlickTo = 0.7f;
+constexpr float kFlickTravel = 0.55f;
 constexpr uint32_t kFlickSteps = 4;
 constexpr float kFlickBack = 0.4f;
-constexpr uint32_t kFlickBackSteps = 12;
-// Round 8 (doc 43 section 11, the playtest's "down tricks when I mean up"): on the ground a flick isn't sent at
-// once but held for the takeoff (the game can't trick before), so a bike's up stays up (no wheelie on the ramp)
-// and a flick the other way can still change it. A flick the other way within kOppositeSteps of the last one is a
-// wind-up if it's held longer (steps past kFlickTo) and takes over, else a rebound and ignored; in the air (where
-// the first flick is already with the game) it's always ignored. The direction is the stick's at the flick's
-// peak. A flick on the road is kept kFlickRemember steps (the game's own buffer) for a trick surface.
-constexpr uint32_t kOppositeSteps = 10;
+constexpr uint32_t kPeakWindowGround = 4;
+constexpr uint32_t kPeakWindowAir = 2;
+constexpr float kSectorStick = 0.3f;
+constexpr uint32_t kSettleSteps = 3;
+constexpr uint32_t kOppositeSteps = 8;
+constexpr uint32_t kHoldSteps = 9;
 constexpr uint32_t kFlickRemember = 14;
+constexpr uint32_t kPathBefore = 4; // the raw stick logged around each flick: steps before its start ...
+constexpr uint32_t kPathAfter = 10; // ... and after
 // RT (round 6, doc 43 section 9): with MKW_SIMPLE_RT_TRICK=1, every RT press that goes out as a hop also sends the
 // trick press, and on a trick surface or in the trick window RT is the trick alone. Off by default from round 7.
 // A trick the game starts within this many steps of a trick press is logged as that press's.
 constexpr uint32_t kTrickPressSeen = 30;
 // Wheelie (bikes), variant B "lean" (doc 43 section 9): the stick up is the wheelie, for as long as it's held.
 // Nothing starts one on its own.
-constexpr float kFlickUp = 0.75f;           // stick pushed up past this (|x| under kFlickSide): wheelie now
-constexpr float kFlickRest = 0.4f;          // ... after it came back under this (one wheelie per flick)
-constexpr float kFlickSide = 0.5f;
+// A flick up (the detector above) starts one at once; a flick down ends it.
+constexpr float kFlickSide = 0.5f;          // held up: |x| under this
 constexpr float kHoldUp = 0.75f;            // held up past this (|x| under kFlickSide): a wheelie that ends
                                             // (the game's 3 s limit, a bump, a hop) is sent again ...
 constexpr float kHoldSpeed = 0.3f;          // ... at the game's own speed floor for a wheelie (Kart::Move ratio)
@@ -121,21 +133,27 @@ struct Port {
     uint16_t pressDir = 0;      // a trick press (hop or stick flick) still to send (the last pulse not released yet)
     const char* pressWhy = "";  // its source, for the log: hop press / stick flick
     uint32_t pressAge = 99;     // steps since a trick press was sent
-    uint32_t centreAge = 99;    // steps since the stick was near the centre (under kFlickFrom)
-    bool flickArmed = false;    // the stick came back near the centre since the last flick
-    // The flick under way (from crossing kFlickTo until the stick is back under kFlickBack).
-    enum class Ex : uint8_t { None, Road, Ramp, InAir, Rival, Ignored };
-    Ex ex = Ex::None;           // Road: placed when it ends; Ramp: held for takeoff now; InAir: sent;
-                                // Rival: the other way just after a flick; Ignored: a rebound in the air
-    uint16_t exDir = 0;         // its direction (the stick's at its peak)
-    float exPeak = 0.f;
-    uint32_t exSteps = 0;       // steps past kFlickTo
-    uint32_t exAge = 0;         // steps since it crossed
+    bool armed = true;          // the stick was under kFlickBack since the last flick started
+    uint32_t settled = 0;       // steps the stick has been under kFlickFrom
+    std::array<std::pair<int8_t, int8_t>, 32> hist{}; // the raw stick, a ring
+    uint32_t histN = 0;
+    // The flick under way: Window (its direction being decided), then Road (placed when it ends), Ramp (held for
+    // the takeoff), InAir (sent), Rival (the other way during the lockout, on the ground), Ignored (in the air).
+    enum class Ex : uint8_t { None, Window, Road, Ramp, InAir, Rival, Ignored };
+    Ex ex = Ex::None;
+    uint32_t winSteps = 0;
+    std::array<float, 4> winArea{}; // per sector (up, down, left, right): the reach past kFlickTo, added up
+    uint32_t winLead = 0;       // the sector it started in
+    uint16_t exDir = 0;
+    float exArea = 0.f;
+    uint32_t exOutSteps = 0;    // steps out past kFlickBack since it started
     uint16_t lastDir = 0;       // the last flick that counted ...
-    uint32_t lastScore = 0;     // ... its steps past kFlickTo
+    float lastArea = 0.f;       // ... its reach past kFlickTo, added up
     uint32_t lastEndAge = 99;   // ... steps since it ended
     uint16_t rememberDir = 0;   // a flick on the road, for a trick surface within kFlickRemember steps
     uint32_t rememberAge = 99;
+    uint32_t pathFrom = 0, pathCross = 0, pathDue = 0; // the raw-stick log line (hist numbers)
+    uint16_t pathDir = 0;
     bool stickOpen = false;     // the pending trick is a stick flick's, held for the takeoff (not sent yet)
     bool airSteerLogged = false;
     bool surfaceWas = false;    // trickableNow last step (level-2 log)
@@ -144,7 +162,6 @@ struct Port {
     uint32_t upAge = 99;        // steps since a wheelie press (D-pad up) was sent
     const char* upWhy = "";     // its cause (for the log): stick flicked up / held up
     uint32_t wheelieSteps = 0;  // steps the wheelie on now has lasted
-    bool upArmed = false, downArmed = false; // the stick came back from up / down since the last flick
     uint32_t frameWas = 0;      // Raceinfo's frame counter last read: unchanged = no physics step ran (pause)
     uint32_t reads = 0;
 };
@@ -255,6 +272,15 @@ uint16_t TrickDirection(const PADStatus& s, bool bike, bool onGround) {
 
 const char* DirName(uint16_t dir) {
     return dir == PAD_BUTTON_UP ? "up" : dir == PAD_BUTTON_DOWN ? "down" : dir == PAD_BUTTON_LEFT ? "left" : "right";
+}
+
+// The stick's 90-degree sector (dominant axis): 0 up, 1 down, 2 left, 3 right.
+uint32_t Sector(float x, float y) {
+    return std::fabs(x) > std::fabs(y) ? (x > 0 ? 3u : 2u) : (y > 0 ? 0u : 1u);
+}
+uint16_t SectorDir(uint32_t sector) {
+    constexpr uint16_t kDirs[4] = {PAD_BUTTON_UP, PAD_BUTTON_DOWN, PAD_BUTTON_LEFT, PAD_BUTTON_RIGHT};
+    return kDirs[sector & 3u];
 }
 
 uint16_t Opposite(uint16_t dir) {
@@ -443,16 +469,20 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     }
     p.hopSent = hopOut;
 
-    // Tricks from the left stick (rounds 7-8, doc 43 sections 10-11). The stick itself always goes to the game
-    // untouched (steering, air control); a flick only adds the D-pad press. On the ground the press is held for the
-    // takeoff (pending + resend), so a bike's up is never a wheelie there and a wind-up can still be overruled.
+    // Tricks from the left stick (rounds 7-8, doc 43 sections 10-11): one flick detector for the tricks and the
+    // bike's wheelie flicks. The stick itself always goes to the game untouched (steering, air control); a flick
+    // only adds a D-pad press. On the ground a trick press is held for the takeoff (pending + resend), so a bike's
+    // up is never a wheelie there and a wind-up can still be overruled.
+    uint16_t flickEvt = 0; // a flick decided this step (its direction), for the wheelie below
     if (stepped) {
         const float sx = Axis(s.stickX), sy = Axis(s.stickY);
         const float mag = std::max(std::fabs(sx), std::fabs(sy));
-        const uint16_t dirNow = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? PAD_BUTTON_RIGHT : PAD_BUTTON_LEFT)
-                                                              : (sy > 0 ? PAD_BUTTON_UP : PAD_BUTTON_DOWN);
-        p.centreAge = mag < kFlickFrom ? 0 : std::min(p.centreAge + 1, 99u);
-        p.flickArmed = p.flickArmed || mag < kFlickFrom;
+        const uint32_t sectorNow = Sector(sx, sy);
+        p.hist[p.histN % p.hist.size()] = {static_cast<int8_t>(std::clamp<int>(s.stickX, -127, 127)),
+                                           static_cast<int8_t>(std::clamp<int>(s.stickY, -127, 127))};
+        ++p.histN;
+        p.settled = mag < kFlickFrom ? std::min(p.settled + 1, 99u) : 0;
+        p.armed = p.armed || mag < kFlickBack;
         if (p.ex == Port::Ex::None) {
             p.lastEndAge = std::min(p.lastEndAge + 1, 99u);
         }
@@ -467,6 +497,21 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.stickOpen = false; // off the trick surface without a takeoff: no trick
             p.pending = false;
             p.resend = false;
+        }
+        // The raw stick around each flick (tuning from the playtest logs): logged kPathAfter steps after it.
+        auto logPath = [&] {
+            char line[kPathBefore * 12 + kPathAfter * 12 + 64];
+            int n = 0;
+            for (uint32_t k = p.pathFrom; k < p.histN && n < static_cast<int>(sizeof(line)) - 16; ++k) {
+                const auto& h = p.hist[k % p.hist.size()];
+                n += std::snprintf(line + n, sizeof(line) - n, "%s%d,%d", k == p.pathFrom ? "" : " ", h.first, h.second);
+            }
+            SIMPLE_LOG("player %u (racer %u): stick path, flick %s (x,y per step; it crossed at #%u): %s%c", port + 1,
+                       racer + 1, DirName(p.pathDir), p.pathCross - p.pathFrom + 1, line, 10);
+            p.pathDue = 0;
+        };
+        if (p.pathDue != 0 && p.histN >= p.pathDue) {
+            logPath();
         }
         // The chosen flick's press: in the air's window sent now; on a trick surface held for the takeoff; on the
         // road kept for a trick surface ahead.
@@ -499,61 +544,20 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         };
         auto ended = [&] {
             p.lastDir = p.exDir;
-            p.lastScore = p.exSteps;
+            p.lastArea = p.exArea;
             p.lastEndAge = 0;
         };
-        if (p.flickArmed && mag >= kFlickTo && p.centreAge <= kFlickSteps) {
-            p.flickArmed = false;
-            p.exDir = dirNow;
-            p.exPeak = mag;
-            p.exSteps = 1;
-            p.exAge = 0;
-            const bool opposite = p.lastDir != 0 && p.lastEndAge <= kOppositeSteps && dirNow == Opposite(p.lastDir);
-            if (opposite && !onGround) {
-                p.ex = Port::Ex::Ignored;
-                SIMPLE_LOG("player %u (racer %u): stick flick %s ignored (a rebound after %s, air %u)%c", port + 1,
-                           racer + 1, DirName(dirNow), DirName(p.lastDir), air, 10);
-            } else if (opposite) {
-                p.ex = Port::Ex::Rival;
-            } else if (stickWindow) {
-                p.ex = onGround ? Port::Ex::Ramp : Port::Ex::InAir;
-                place(dirNow, "on the ramp");
-            } else {
-                p.ex = Port::Ex::Road;
-            }
-        } else if (p.ex != Port::Ex::None && mag >= kFlickBack) {
-            p.exAge = std::min(p.exAge + 1, 99u);
-            if (mag >= kFlickTo) {
-                ++p.exSteps;
-            }
-            if (mag > p.exPeak) {
-                p.exPeak = mag;
-                if (dirNow != p.exDir && p.ex != Port::Ex::InAir) {
-                    p.exDir = dirNow; // the direction at the peak, not the first past kFlickTo
-                    if (p.ex == Port::Ex::Ramp && p.stickOpen) {
-                        p.pendingDir = dirNow;
-                    }
-                }
-            }
-            if (p.ex == Port::Ex::Rival && p.exSteps > p.lastScore) {
-                // Held longer than the flick before it: that one was a wind-up.
-                SIMPLE_LOG("player %u (racer %u): stick flick %s over %s (a wind-up)%c", port + 1, racer + 1,
-                           DirName(p.exDir), DirName(p.lastDir), 10);
-                if (stickWindow) {
-                    p.ex = onGround ? Port::Ex::Ramp : Port::Ex::InAir;
-                    place(p.exDir, "on the ramp");
-                } else {
-                    p.ex = Port::Ex::Road;
-                    if (p.rememberDir == p.lastDir) {
-                        p.rememberDir = 0;
-                    }
-                }
-            }
-            if (p.exAge > kFlickBackSteps && (p.ex == Port::Ex::Road || p.ex == Port::Ex::Rival)) {
-                p.ex = Port::Ex::None; // held: a steer, not a flick
-            }
-        } else if (p.ex != Port::Ex::None) {
-            // Back under kFlickBack: the flick is over.
+        // After a flick the opposite way is locked out (snapback) until the stick has settled near the centre or
+        // kOppositeSteps have passed since it ended.
+        const bool lockout = p.lastDir != 0 && p.lastEndAge <= kOppositeSteps && p.settled < kSettleSteps;
+        // A flick starts: past kFlickTo, having moved kFlickTravel within kFlickSteps (speed, not start position).
+        float travel = 0.f;
+        if (p.histN > kFlickSteps) {
+            const auto& old = p.hist[(p.histN - 1 - kFlickSteps) % p.hist.size()];
+            travel = std::max(std::fabs(sx - Axis(old.first)), std::fabs(sy - Axis(old.second)));
+        }
+        // A flick ends (back under kFlickBack, or the stick swung on to another sector).
+        auto finish = [&] {
             switch (p.ex) {
             case Port::Ex::Road:
                 if (!busy) {
@@ -573,6 +577,96 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                 break;
             }
             p.ex = Port::Ex::None;
+        };
+        // A flick starts in this sector, with this much reach already counted.
+        auto start = [&](uint32_t sector, float area, bool lockedOut) {
+            p.armed = false;
+            p.exOutSteps = 0;
+            p.exArea = area;
+            p.exDir = SectorDir(sector);
+            if (p.pathDue != 0) {
+                logPath();
+            }
+            p.pathCross = p.histN - 1;
+            p.pathFrom = p.pathCross >= kPathBefore ? p.pathCross - kPathBefore : 0;
+            p.pathDue = p.pathCross + 1 + kPathAfter;
+            p.pathDir = p.exDir;
+            const bool opposite = lockedOut && p.exDir == Opposite(p.lastDir);
+            if (opposite && !onGround) {
+                p.ex = Port::Ex::Ignored;
+                SIMPLE_LOG("player %u (racer %u): stick flick %s ignored (a rebound after %s, air %u)%c", port + 1,
+                           racer + 1, DirName(p.exDir), DirName(p.lastDir), air, 10);
+            } else if (opposite) {
+                p.ex = Port::Ex::Rival;
+            } else {
+                p.ex = Port::Ex::Window;
+                p.winSteps = 0;
+                p.winArea = {};
+                p.winLead = sector;
+            }
+        };
+        if (p.ex == Port::Ex::None && p.armed && mag >= kFlickTo && travel >= kFlickTravel) {
+            start(sectorNow, 0.f, lockout);
+        }
+        if (p.ex == Port::Ex::Window) {
+            // The peak window: each sector's reach past kFlickTo, added up; the biggest wins, with stickiness
+            // (another sector needs kSectorStick more than the first one's).
+            ++p.winSteps;
+            if (mag >= kFlickTo) {
+                p.winArea[sectorNow] += mag;
+            }
+            if (p.winSteps >= (onGround ? kPeakWindowGround : kPeakWindowAir)) {
+                uint32_t best = p.winLead;
+                for (uint32_t k = 0; k < 4; ++k) {
+                    if (k != best && p.winArea[k] > p.winArea[best] + kSectorStick) {
+                        best = k;
+                    }
+                }
+                p.exDir = SectorDir(best);
+                p.exArea = p.winArea[best];
+                p.pathDir = p.exDir;
+                flickEvt = p.exDir;
+                if (stickWindow) {
+                    p.ex = onGround ? Port::Ex::Ramp : Port::Ex::InAir;
+                    place(p.exDir, "on the ramp");
+                } else {
+                    p.ex = Port::Ex::Road;
+                }
+                if (mag >= kFlickTo && sectorNow != best) {
+                    // The stick has already swung on to another sector (a wind-up the window didn't outweigh):
+                    // this flick is over and the swing is a new one, its reach so far counted.
+                    const float area = p.winArea[sectorNow];
+                    finish();
+                    start(sectorNow, area, true);
+                    p.winArea[sectorNow] = area;
+                }
+            }
+        } else if (p.ex != Port::Ex::None && mag >= kFlickBack) {
+            p.exOutSteps = std::min(p.exOutSteps + 1, 99u);
+            if (p.ex == Port::Ex::Rival && mag >= kFlickTo && SectorDir(sectorNow) == p.exDir) {
+                p.exArea += mag;
+                if (p.exArea > p.lastArea) {
+                    // Held longer than the flick before it: that one was a wind-up.
+                    SIMPLE_LOG("player %u (racer %u): stick flick %s over %s (a wind-up)%c", port + 1, racer + 1,
+                               DirName(p.exDir), DirName(p.lastDir), 10);
+                    flickEvt = p.exDir;
+                    if (stickWindow) {
+                        p.ex = onGround ? Port::Ex::Ramp : Port::Ex::InAir;
+                        place(p.exDir, "on the ramp");
+                    } else {
+                        p.ex = Port::Ex::Road;
+                        if (p.rememberDir == p.lastDir) {
+                            p.rememberDir = 0;
+                        }
+                    }
+                }
+            }
+            if (p.exOutSteps > kHoldSteps && (p.ex == Port::Ex::Road || p.ex == Port::Ex::Rival)) {
+                p.ex = Port::Ex::None; // held: a steer, not a flick
+            }
+        }
+        if (p.ex != Port::Ex::None && p.ex != Port::Ex::Window && mag < kFlickBack) {
+            finish(); // back under kFlickBack: the flick is over
         }
         // A flick on the road just before a trick surface: held for its takeoff.
         if (p.rememberDir != 0 && stickWindow && onGround && !p.pending) {
@@ -614,11 +708,10 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     if (p.bike && stepped) {
         const bool wheelie = (f0 & KartStatus::kWheelie) != 0;
         const float x = std::fabs(Axis(s.stickX)), y = Axis(s.stickY);
-        const bool flickUp = p.upArmed && y >= kFlickUp && x < kFlickSide;
-        const bool flickDown = p.downArmed && y <= -kFlickUp && x < kFlickSide;
+        // Flicks from the one detector above (its peak window, its snapback lockout).
+        const bool flickUp = flickEvt == PAD_BUTTON_UP;
+        const bool flickDown = flickEvt == PAD_BUTTON_DOWN;
         const bool heldUp = y >= kHoldUp && x < kFlickSide;
-        p.upArmed = flickUp ? false : (p.upArmed || y < kFlickRest);
-        p.downArmed = flickDown ? false : (p.downArmed || y > -kFlickRest);
         const mkw::KartMove move = mkw::KartObjectManager::Get().Move(racer);
         const float speed = move.Valid() ? move.SpeedRatioCapped().Get() : 0.f;
         p.upAge = std::min(p.upAge + 1, 99u);

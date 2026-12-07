@@ -313,7 +313,10 @@ void LabelButton(CpuContext* ctx, uint32_t button, const char* text) {
     }
     const CpuContext saved = *ctx;
     ctx->gpr[3] = button;
-    ctx->gpr[4] = CustomMessage(kInstructionStyleMessage, text);
+    // A positive index (EightViewCustomMessage): the buttons' text panes go through Text::PaneHandler's
+    // GetBMGInfo, which takes the menus' negative custom index as "not found" and hides the pane (round 8: the
+    // 8-player drift page's blank buttons).
+    ctx->gpr[4] = EightViewCustomMessage(kInstructionStyleMessage, text);
     ctx->gpr[5] = 0;
     MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
     *ctx = saved;
@@ -384,6 +387,27 @@ void EightViewMenuDriftButtonLoaded(CpuContext* ctx, uint32_t button, uint32_t v
     LabelButton(ctx, button, kSchemeNames[sub]);
 }
 
+void FrameCaptureNamed(const char* name); // frame_capture.cpp
+
+// Test switch MKW_CAPTURE_DRIFT_PAGE=1: frames of the 8-player drift page 20, 45 and 90 updates after it
+// activates (drift-page-NNN.bmp in MKW_CAPTURE_DIR), to check the buttons' labels.
+void CaptureDriftPage(bool activated) {
+    static const bool s_on = [] {
+        const char* v = EnvSwitches::Get("MKW_CAPTURE_DRIFT_PAGE");
+        return v != nullptr && v[0] != 0 && v[0] != '0';
+    }();
+    static uint32_t s_updates = 0;
+    if (!s_on) {
+        return;
+    }
+    s_updates = activated ? 0 : s_updates + 1;
+    if (s_updates == 20 || s_updates == 45 || s_updates == 90) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "drift-page-%03u", s_updates);
+        FrameCaptureNamed(name);
+    }
+}
+
 // Pages::DriftSelect::OnInit(page) (USA 0x8082E7E8): the 1-player drift page.
 extern "C" void DriftSelect_OnInit_8084ddfc(CpuContext* ctx) {
     const SchemeLoadScope scope(ctx->gpr[3]);
@@ -432,6 +456,7 @@ extern "C" void MultiDriftSelect_OnActivate_8084b280(CpuContext* ctx) {
         return;
     }
     g_drift.next = {};
+    CaptureDriftPage(true);
     EightViewPicksNewPass(ExtraPick::kDrift); // everyone picks again, as players 1-4 do
     for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
         DriftPlayer& dp = g_drift.player[i];
@@ -456,6 +481,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x8084B280, MultiDriftSelect_OnActivate_8084b280, "Mu
 extern "C" void MultiDriftSelect_AfterControlUpdate_8084b388(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(8084B388)(ctx);
+    if (page == g_drift.page && page != 0) {
+        CaptureDriftPage(false);
+    }
     if (page == g_drift.page && page != 0 && !EightViewPicksRoundActive()) {
         LayOutDriftPage(ctx, page);
         UpdateDriftPlayers(ctx);
