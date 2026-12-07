@@ -283,11 +283,12 @@ the ramp (Trickable on at step 261), the kart took off at 266, and only the *nex
 The game's own D-pad pressed at step 258 would have tricked at airtime 3 (step 268, inside its 14 frames).
 
 **Side ramps.** All-CPU races with the flag probe on 8 courses (Mario Circuit, Moo Moo Meadows, Mushroom
-Gorge, DK Summit, Wario's Gold Mine, Daisy Circuit, Maple Treeway, Rainbow Road): 2,700+ takeoffs. **Every CPU
+Gorge, DK Summit, Wario's Gold Mine, Daisy Circuit, Maple Treeway, Rainbow Road): about 5,950 takeoffs, 664 off
+a trick surface (none on Mario Circuit or Daisy Circuit in these runs). **Every CPU
 trick came off a takeoff Simple already recognises:** Trickable, RampBoost or JumpPad. There's no half-pipe,
 zipper or edge flag on these ramps (one Rainbow Road "trick without a surface" was a bounce mid-trick). What
 differs is how long the kart is on the ramp: many trickable takeoffs had only **1-3 or 4-8 ground steps** on
-the Trickable surface (Maple Treeway 16 of 41 at 1-3 steps; Mushroom Gorge's mushrooms 114 at 1-3). Side
+the Trickable surface (Maple Treeway 16 of 69 at 1-3 steps; Mushroom Gorge's mushrooms 115 of 243). Side
 ramps are short, and you usually reach them steering or drifting, so the press lands on the road just before
 the ramp: Simple hops. The hop then carries the kart over most of a short ramp, so there's no trickable takeoff
 at all. The D-pad would have tricked. Same cause as the timing bug: Simple guesses at press time instead of
