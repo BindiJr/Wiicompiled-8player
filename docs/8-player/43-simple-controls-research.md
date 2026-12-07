@@ -416,31 +416,49 @@ up-flick on the ramp's ground sent as down so it couldn't start a wheelie. The 1
 at airtime 3 right after takeoff, which fits a rebound or a wind-up (the log has no stick values to tell which).
 The other flicks were left / right, 34 of them "out and back" on the road (steering), harmless away from ramps.
 
-### The rules now
+### The detector (one for every flick: tricks and the bike's wheelie)
 
-- **On the ground the press waits for the takeoff.** A flick on a trick surface (or kept from the road, below)
-  isn't sent at once: its direction is held and sent at takeoff (airtime 1), and the game tricks at airtime 3
-  as before. The game can't trick on the ground anyway, so nothing is lost, and:
-  - a bike's up-flick on the ramp is sent as **up** (in the air it can't be a wheelie);
-  - the held direction can still change before the takeoff.
-- **Direction at the peak.** The direction is the stick's at the flick's furthest point, not the first step
-  past 70 %.
-- **Wind-up and rebound.** A flick the opposite way within 10 steps of the last one is compared with it by how
-  long each was held past 70 %. Held longer, it was a real flick after a wind-up and takes over
-  ("stick flick up over down (a wind-up)"). Otherwise it's a rebound and ignored. In the air, where the first
-  flick has already gone to the game, the opposite way within 10 steps is always ignored. A wind-up that stays
-  under 70 % never counted as a flick.
-- **Road flicks** (out and back) are kept 14 steps (the game's own buffer length) and become the held trick if a
-  trick surface comes within that time. Leaving a trick surface on the ground (driving off its side) drops a
-  held trick.
-- **In the air's window** a flick is still sent at once.
-- RT (`MKW_SIMPLE_RT_TRICK=1`) is unchanged: a bike's RT trick on the ground is still sent as down.
+Built to the usual practice for stick gestures (conductor's brief, Dec 7, 2026). Each rule, where it comes from,
+and its number in `simple_controls.cpp`:
+
+| Rule | Practice it follows | Setting |
+|---|---|---|
+| A flick starts when the stick is past 70 % having moved 55 % of its travel within 4 steps (~67 ms). Where it started doesn't matter, so a wind-up from off the centre still counts. | Smash Bros' smash input: speed, not start position (a tilt is the same stick position reached slowly) | `kFlickTo` 0.7, `kFlickTravel` 0.55, `kFlickSteps` 4 |
+| The direction is decided over a short peak window: each 90° sector's reach past 70 %, added up over the window; the biggest wins. Never the first step past the line. | Skate's flick-it (the gesture's whole path, not its first sample) | `kPeakWindowGround` 4 steps, `kPeakWindowAir` 2 (the air's trick window is only airtime 3-10) |
+| Four ±45° sectors, with stickiness: another sector than the first needs 0.3 more reach, so a diagonal doesn't flip between two. | Common d-pad-from-stick practice (sector hysteresis) | `kSectorStick` 0.3 |
+| Snapback lockout: after a flick, the opposite way is locked out until the stick has settled near the centre (3 steps under 30 %) or 8 steps (~133 ms) after it ended. | Smash's snapback (GameCube pads bounce back past the centre after a release) | `kSettleSteps` 3, `kOppositeSteps` 8 |
+| During the lockout, on the ground an opposite flick held longer than the first takes over (the first was a wind-up); otherwise it's ignored. In the air (the first flick is already with the game) it's always ignored. | Ours, from this playtest ("I start by flicking in another direction") | |
+| Out past 40 % for more than 9 steps (~150 ms) is a hold, not a flick: a held steer never tricks, and a held stick up is the bike's lean. | Tilt vs smash / tap vs hold, ~150 ms | `kHoldSteps` 9 |
+| The wheelie takes its flicks up and down from the same detector (it used its own thresholds before), so a rebound down after a flick up no longer ends the wheelie. | One gesture model for the whole scheme | |
+| The raw stick is logged around every flick (4 steps before to 10 after, 60 a second): "stick path, flick up (x,y per step; it crossed at #5): ...". | Tune from data | `kPathBefore`, `kPathAfter` |
+
+Where the press goes is unchanged from the first round-8 fix: on the ground it waits for the takeoff (sent at
+airtime 1; a bike's up stays up, no wheelie on the ramp), a flick on the road is kept 14 steps (the game's own
+buffer) for a trick surface, and a flick in the air's window is sent once decided. Driving off a trick surface
+on the ground drops a held trick. RT (`MKW_SIMPLE_RT_TRICK=1`) is unchanged.
+
+**Not tuned from the user's own flicks yet.** Today's log has only the decisions ("stick flick left: ..."), not
+the stick values, so the thresholds are the round-7 ones turned into the new form. The next playtest's log has
+the raw path of every flick. GameCube pads bounce more than Xbox or Switch Pro pads; there is one set of
+thresholds for now, and per-type ones (like the dead zone table) only if the logs show the need.
 
 ### Tests
 
-New: WINDUP (2 reads down, then up held 5 reads: up wins), REBOUND (up on the ramp, bounce down in the air:
-ignored), REBOUNDROAD (up on the road, bounce down on the ramp: ignored). BIKEUP now expects an up trick held for
-the takeoff and no down. TRICKUP and TRICKRIGHT expect the press sent at takeoff.
+New: WINDUP (2 reads down, back to the centre, then up held 5 reads: up wins as a wind-up), WINDUPFAST (one read
+down swung straight on to up: the peak window picks up, no down at all), REBOUND (up on the ramp, bounce down
+in the air: ignored), REBOUNDROAD (up on the road, bounce down on the ramp: ignored). BIKEUP now expects an up
+trick held for the takeoff and no down. TRICKUP and TRICKRIGHT expect the press sent at takeoff; TRICKUP also
+expects the raw stick path line.
+
+### The 8-player drift page's labels (same round)
+
+The playtest: the 8-player drift buttons showed no text. Commit 8104208 set them with
+`LayoutUIControl::SetMessage` and a custom message whose BMG index is the menus' negative tag. The buttons' text
+panes go through `Text::PaneHandler::GetBMGInfo`, which takes a negative index as "not found" and hides the
+pane: the same trap the TV caption title hit, and fixed the same way (`EightViewCustomMessage`, a positive index).
+Checked with `MKW_CAPTURE_DRIFT_PAGE=1` (frames of the page 20, 45 and 90 updates after it opens). The
+1-player drift page's labels are pictures (the base game's automatic / manual image) and stay as they are; its
+buttons aren't found by name (`0 buttons` in the log), so nothing there changed.
 
 ## Sources
 
