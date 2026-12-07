@@ -40,6 +40,9 @@ GameCube", default **Original**, so nothing changes for anyone until they opt in
 
 ### Simple (replaces Automatic)
 
+**Built Dec 6, 2026; on the drift page the buttons are labelled "Modern" (Simple) and "Classic" (Manual),
+the user's names.** What was built and checked: [43](43-simple-controls-research.md) section 8.
+
 Allowed to drop advanced techniques; the game is still fine.
 
 | Action | Xbox | How |
