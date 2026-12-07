@@ -572,6 +572,46 @@ Playtest build #18 (a private copy), five rounds, game busy.
 - One screen: 2.46 to 2.52 ms in every mode. The 1-screen runs use boot section `0x20` now and no longer crash.
 - `flat` stays the default. What it buys under load is measured; what it costs is a slow start about one time in five on a quiet PC, which still holds 60 fps here.
 
+## Replay without the game's per-shape code (Dec 7, 2026, branch `w/replay-loaders`)
+
+**What the three "texture-matrix loaders" really are.** Reading their translated code (USA addresses):
+
+| Loader | What it does | Depends on the camera |
+|---|---|---|
+| A: `G3DState::LoadResTexSrt` (`0x80063370`) | a material's texture matrices, from its scale, rotation and offset | only where a texture matrix has a mapping mode (camera, light, projection) |
+| B (`0x80063620`) | texture scales and GenMode, then the material's display list | no |
+| C (`0x800637D0`) | **the per-shape matrix code:** the shape's current position and normal matrix, its environment-map texture matrices, texture scales and GenMode, then the shape's display list | always: it loads the shape's position matrix from the screen's array |
+
+So what a replay "called again" about 1,400 times per frame was loader C, once per shape, each time with a 592-byte `G3DState` restore. Check mode's new per-loader lines show it: C "differs at `GXLoadPosMtxIndx`" for every shape, A and B "same as recorded".
+
+**What was built** (`draw_replay.cpp`; `MKW_DRAW_REPLAY_NATIVE=0` is the old path):
+- **Loader C is no longer called in a replay.** Its recorded output is sent op by op. Matrix loads from a view matrix array are made again from this screen's array, as for the rest of the tape. Each environment-map matrix (a `GXLoadTexMtxImm` of a 3x4 the game builds on its stack) is made again by `LoadEnvMtx`: the shape's 3x3 from this screen's normal array, or without a normal array the inverse transpose of its position matrix. The inverse is `nw4r::math::MTX34InvTranspose` as the translator emits it, the same helper calls in the same order.
+- A load C that holds a position or normal matrix the caller computed on the stack is still called as before, and so is every load of a model whose check failed.
+- **Fix: a camera-mapped texture matrix is never sent as recorded.** A load was trusted after 8 equal outputs. On the start grid all cameras look the same way, so a camera-mapped load could be trusted wrongly; check mode found it on course `0x0D` (2 mismatches). Whether a material's texture matrices use the camera or a light is now read from its data (`TexSrtUsesCamera`). This costs about 70 loader A calls per frame on Luigi Circuit that were sent as recorded before.
+- **Fix: a replay no longer drops the game thread's vertex-state copy.** Since audit C4, every recorded GX call a replay sent dropped the copy, and the next `GXGetVtxDesc` (the particle code) waited for the GX worker: about 15 waits and 1.4 to 1.9 ms of waiting per frame with replay on. Only calls recorded in `gx_vertex.cpp` change what the copy holds; the copy is now dropped only for those.
+
+**Exact:**
+- `MKW_DRAW_REPLAY=check`, 8 screens, about 75 s each: 0 mismatches on Luigi Circuit and courses `0x0D`, `0x02`, `0x14`, `0x1A` (190 to 290 checked repeats per frame).
+- `MKW_GX_VTX_SHADOW=check` with replay on: 3.2 million queries, 0 mismatches, the copy dropped once.
+- `Visual-Check.ps1`, replay on against off: 7 of 7 identical on Luigi Circuit and on `0x0D`.
+- `Pre-Playtest-Check -Only M8`: pass.
+- `Test-SimDiff` (default race) fails on this build and the same way on the branch head without these changes (8-view on and off draw different random numbers from tick 0). It runs with replay off. Not from this work.
+
+**Speed: not benchmarked.** Single daytime runs for diagnosis only, Luigi Circuit, 8 screens:
+- The wrapper's own timers: a replayed draw about 1.4 µs against 2.6 with the loaders called (212 replays per frame: 0.30 against 0.54 ms). The loader calls were 0.275 ms per frame; the indexed matrix loads and environment matrices that replace them are 0.075.
+- Game-thread sampler (`MKW_PERF_SAMPLE=1`, two 30 s windows each, after both fixes), share of samples under `ScnRoot::DrawOpa` plus `DrawXlu`: replay off 24.0 and 24.3%; replay with the loaders called 23.7 and 23.8%; replay native **21.5 and 21.1%**. The draw wrapper itself: 16.1 and 15.9% with the loaders called, 13.3 and 13.0% native. At doc 48's scale (1% is about 0.12 ms) that is about 0.35 ms per frame off model drawing. The sampler slows the game thread, so the night run decides.
+- The extra work replay gives the GX worker (whole state per recording) no longer costs frame time while the end-of-frame wait is near zero, which the pipe switches achieve (above).
+
+**What is left in a replay frame** (wrapper timers, per frame): 52 to 65 recorded first draws at about 11 µs against 5 for a plain draw (0.3 to 0.4 ms of overhead: the full state after `Invalidate`, the tape, 13 load marks per draw); 3 to 4 checks (0.12 ms); about 230 fog loads still call the game's `LoadFog` (0.02 ms). The recorded first draw is the next thing to cut.
+
+**Night A/B for the conductor to schedule** (my build; replay off, replay with the loaders called, replay native; alternating; quiet-machine guard on):
+
+```powershell
+D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokart_8_player\replay-out\New\WiiCompiled.exe -Runs 5 -OutDir D:\mariokart_8_player\replay-out\bench -Configs ([ordered]@{ off = @{}; called = @{ MKW_DRAW_REPLAY = '1'; MKW_DRAW_REPLAY_NATIVE = '0' }; native = @{ MKW_DRAW_REPLAY = '1' } })
+```
+
+About 30 minutes. Read game busy, its p95, the end-of-frame wait and GX worker busy. Replay is worth turning on by default only if "native" beats "off" on busy plus wait by more than the spread of the runs; within it, report no win. For the full picture run it again on a build with the pipe switches on (after `w/fifo-pipe` merges).
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
