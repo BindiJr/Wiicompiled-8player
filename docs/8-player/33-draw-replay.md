@@ -612,6 +612,37 @@ D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokar
 
 About 30 minutes. Read game busy, its p95, the end-of-frame wait and GX worker busy. Replay is worth turning on by default only if "native" beats "off" on busy plus wait by more than the spread of the runs; within it, report no win. For the full picture run it again on a build with the pipe switches on (after `w/fifo-pipe` merges).
 
+## The replay A/B: the game thread is faster, the frame is not (Dec 7, 2026)
+
+Run by day on the user's word, 16:30 to 17:27, build `3fc28a1` (the `New` folder under `replay-out`), 8 screens, 90 s per run, the first 40 s of race dropped, order shuffled per round, each run after a quiet check (whole PC under 10% CPU for 20 s, no build, no other game; no run was tagged not quiet). Check mismatches: 0 in 23 runs. Placement was the old rule, so some starts were slow starts (next section); those are left out of the first table.
+
+**Part A, pipe switches off, five rounds.** Median and range of the four fast-state runs of each, ms per frame:
+
+| | Game busy | End-of-frame wait | Busy + wait | Idle | GX worker busy |
+|---|---|---|---|---|---|
+| Replay off | 9.42 (9.11 to 9.80) | 0.83 | 10.26 (10.22 to 10.32) | 6.13 | 5.2 |
+| Old replay (`MKW_DRAW_REPLAY_NATIVE=0`) | 8.99 (8.85 to 9.10) | 1.34 | 10.33 (10.16 to 10.52) | 5.81 | 6.0 |
+| Native replay | 8.56 (8.28 to 8.66) | 1.71 | 10.26 (9.82 to 10.51) | 6.08 | 6.1 |
+
+With all five runs, slow starts included, the busy medians are 9.56, 9.05 and 8.60.
+
+**Part B, both pipe switches on, four rounds.** Usable runs only:
+
+| | Game busy | End-of-frame wait | Busy + wait | Idle |
+|---|---|---|---|---|
+| Replay off (2 runs) | 9.08, 9.12 | 0.15, 0.15 | 9.23, 9.27 | 7.11, 6.89 |
+| Native replay (3 runs) | 9.11, 8.72, 8.54 | 0.56, 0.82, 0.83 | 9.67, 9.54, 9.37 | 6.65, 6.77, 6.92 |
+
+**Reading.**
+
+- Native replay takes 0.86 ms off the game thread (the ranges do not overlap), about twice what the old replay did. That part worked.
+- The frame is no shorter. Busy plus the end-of-frame wait is 10.26 with and without replay, and idle time is the same. The time moved from the game thread into waiting for the GX worker.
+- The GX worker's busy time goes up by about 1 ms with replay (5.2 to 6.1). Why is not looked into yet. This, not the cost of the recorded first draw, is the next thing to cut.
+- With the pipe switches on replay is no better either, and possibly 0.2 to 0.3 ms worse on busy plus wait. Two and three runs: not settled.
+- So replay stays off. No win on the critical path.
+
+**Runs left out.** Five slow starts (off round 2, old round 3, native round 4, pipe native round 1, pipe off round 2). Pipe off round 3 (17:15): another session's build started during it, the frame rate dipped to 44. Three part B runs started 17:22 to 17:26, inside the window another session reported a build for (17:20 to 17:35), after the quiet check had held the script for five minutes; their windows are tight and in line with the rest, so they are kept (pipe native rounds 3 and 4, pipe off round 4).
+
 ## Slow starts: the GX worker under the other cache (Dec 7, 2026, branch `w/replay-loaders`)
 
 **The open point.** On a quiet PC about one 8-screen start in five ran the whole race 2.5 to 3.5 ms per frame slower (game busy about 11.5 ms instead of 8.4), with every placement mode (night of Dec 6 to 7).
@@ -627,7 +658,8 @@ About 30 minutes. Read game busy, its p95, the end-of-frame wait and GX worker b
 | slow start, `group` (02:02) | all four limited to cache 12 with CPU sets, after the group moved there from cache 0 | 11.86 | 11.9 / 9.4 |
 
 - In both slow starts where each thread had a fixed core, the GX worker sat under the other cache than the game thread. The game thread fills the command tape and the vertex data, the GX worker reads them straight away; across two caches every such line is fetched from the other half of the processor. Both threads then burn more CPU for the same work (game +35%, GX worker +50%), which is exactly the slow state's signature. The end-of-frame wait drops to 0.05 ms because the game thread itself is the slower one.
-- The render worker alone under the other cache is harmless (two starts, both at the fast end). Whether it is even slightly better there is not settled.
+- **Confirmed on Dec 7 by the 23 starts of the replay A/B** (old rule, logs name every thread's core): all 5 slow starts had the GX worker under the other cache than the game thread; none of the 17 undisturbed fast starts did.
+- The FIFO processor under the other cache is harmless (5 fast starts), and so is the render worker (9 fast starts, plus the two above). So it is the game thread and the GX worker that must share a cache.
 - The slow state lasts the whole race: every window of a slow run is slow (10.6 to 12.4), none of a fast run is. It is decided in the first seconds, when the threads get their cores.
 - The `group` slow start is not explained by this: its four threads were limited to one cache. Windows CPU sets are a preference, not a guarantee, and that log could not show where the threads really ran. The new log lines (below) can.
 - Why one in five: the default rule takes "the emptiest free core" with no regard for the cache. A core where one of our own not-yet-placed threads happens to run looks busy, so the next thread is sent elsewhere, sometimes to the other cache. `ranked` has a same-cache preference and fell into the same hole for the same reason.
