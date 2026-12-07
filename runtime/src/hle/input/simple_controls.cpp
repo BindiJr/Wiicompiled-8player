@@ -76,7 +76,8 @@ constexpr float kWheelieSpeed150 = 0.90f;   // 150cc and mirror
 constexpr uint32_t kWheelieAfter = 60;      // automatic: steps of a really straight line first (~1 s)
 constexpr float kStraightStick = 0.2f;      // |stick x| under this counts as really straight
 constexpr uint32_t kWheelieCooldown = 120;  // automatic: steps after a wheelie ended by turning, a hit, a hop...
-constexpr uint32_t kWheelieRanOut = 150;    // a wheelie this many steps long ended on the game's time limit (180)
+constexpr uint32_t kWheelieRanOut = 178;    // a wheelie this many steps long ended on the game's time limit (180)
+constexpr float kAgainSpeed = 0.5f;         // ... and only while still this fast (a wall hit at 174 steps isn't it)
 constexpr uint32_t kAgainWindow = 30;       // ... then it's sent again for this many steps while still straight
 constexpr uint32_t kMiniTurboWindow = 40;   // steps after a drift ends in which its mini-turbo starts a wheelie
 constexpr float kWheelieTurn = 0.35f;       // an automatic wheelie ends when the stick turns past this ...
@@ -417,7 +418,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             SIMPLE_LOG("player %u (racer %u): wheelie on (%s, speed %.2f)%c", port + 1, racer + 1,
                        p.autoWheelie ? p.autoWhy : "player", speed, 10);
         } else if (!wheelie && p.wheelie) {
-            if (p.wheelieSteps >= kWheelieRanOut && free && x < kWheelieTurn) {
+            if (p.wheelieSteps >= kWheelieRanOut && free && x < kWheelieTurn && speed >= kAgainSpeed) {
                 // The game's time limit, not the player: keep it going.
                 p.again = kAgainWindow;
                 SIMPLE_LOG("player %u (racer %u): wheelie ran out after %u steps: again%c", port + 1, racer + 1,
@@ -437,7 +438,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         if (!wheelie && free && pulse == 0 && p.sincePulse >= 2) {
             if (flickUp) {
                 why = "player";
-            } else if (p.again > 0 && x < kWheelieTurn && (p.again % 4) == 0) {
+            } else if (p.again > 0 && x < kWheelieTurn && speed >= kAgainSpeed && (p.again % 4) == 0) {
                 why = "again";
             } else if (miniTurbo && x < kWheelieTurn && p.autoAge >= 4) {
                 why = "mini-turbo";
