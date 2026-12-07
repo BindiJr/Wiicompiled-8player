@@ -390,6 +390,23 @@ const char* WhereName(Where w) {
     }
 }
 
+// Whether a recorded GX call type was recorded in gx_vertex.cpp (or can't be told).
+bool ClosureTouchesVertexState(uint32_t typeIndex) {
+    static std::vector<int8_t> s_known; // -1 not looked up, 0 no, 1 yes (game thread only)
+    if (typeIndex >= s_known.size()) {
+        s_known.resize(typeIndex + 1, -1);
+    }
+    if (s_known[typeIndex] < 0) {
+        const auto& names = GxRecord::SubmitNames();
+        const char* name = typeIndex < names.size() ? names[typeIndex] : nullptr;
+        s_known[typeIndex] = name == nullptr || std::strstr(name, "lambda at ") == nullptr ||
+                                     std::strstr(name, "gx_vertex") != nullptr
+                                 ? 1
+                                 : 0;
+    }
+    return s_known[typeIndex] != 0;
+}
+
 // Sends the closure stored at c (type index, size, run, hash, bytes) again as recorded.
 void SendClosure(const uint32_t* c, bool dry) {
     if (c[0] == 0xFFFFFFFFu) {
@@ -400,9 +417,14 @@ void SendClosure(const uint32_t* c, bool dry) {
     if (dry) {
         GxRecord::TapeClosure(c[0], run, c + kTapeClosureHeaderWords, c[1], true);
     } else {
-        // A recorded GX call (GXSetVtxDesc, GXBegin, ...) reaches the worker without passing the
-        // setter hooks, so the game thread's vertex-state copy can't follow it (audit C4).
-        GxVtxShadow::Invalidate();
+        // A recorded GX call reaches the worker without passing the setter hooks, so the game
+        // thread's vertex-state copy can't follow it (audit C4). Only the setters in gx_vertex.cpp
+        // change what the copy holds (descriptor, attribute formats, the open primitive); a call
+        // recorded anywhere else (GXSetZCompLoc, a matrix or texture load) leaves the copy right.
+        // Dropping it for those cost a worker sync at the next GXGetVtxDesc: about 15 a frame.
+        if (ClosureTouchesVertexState(c[0])) {
+            GxVtxShadow::Invalidate();
+        }
         GxWorker::SubmitRecorded(run, c + kTapeClosureHeaderWords, c[1]);
     }
 }
@@ -639,6 +661,24 @@ void LoadEnvMtx(CpuContext* ctx, uint32_t shape, uint32_t id, uint32_t type, con
         Memory::Write32(mtx + 16u * row + 12u, pad);
     }
     GX__LoadTexMtxImm_80173234(mtx, id, type);
+}
+
+// Whether LoadResTexSrt computes any of this material's texture matrices from the camera or a
+// light: an enabled texture matrix (4 flag bits each in the data's first word) with a mapping mode
+// other than plain texture coordinates (the byte at +170 of its 52-byte entry; USA 0x80063370).
+// Such a load is never sent as recorded, however often its output was the same: cameras that
+// look the same way (all screens on the start grid) give the same matrices until they turn.
+bool TexSrtUsesCamera(uint32_t texSrt) {
+    if (texSrt == 0) {
+        return false;
+    }
+    const uint32_t flags = Memory::Read32(texSrt);
+    for (uint32_t i = 0; i < 8; ++i) {
+        if (((flags >> (4u * i)) & 1u) != 0 && Memory::Read8(texSrt + 52u * i + 170u) != 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Set on a program's burst op: the worker reads the bytes from the program itself (see Compile).
@@ -1561,6 +1601,9 @@ void MarkedGuestLoad(CpuContext* ctx, Tape* tape, uint32_t id, uint32_t argument
     const uint32_t r4 = more ? ctx->gpr[4] : 0, r5 = more ? ctx->gpr[5] : 0;
     // The state is kept unless this load is known not to be called again in a replay.
     const uint64_t signature = LoadSignature(id, argument, r4, r5);
+    if (id == kGuestLoadResTexSrt && TexSrtUsesCamera(argument)) {
+        g.loads[signature].dependent = true;
+    }
     const bool withState = id == kGuestLoadFog || !(LoadTrusted(signature) || NativeLoad(id, signature));
     const uint32_t word0 = kTapeGuest | (id << 8) | (withState ? kGuestHasState : 0);
     const uint32_t header = GuestWords(word0);
