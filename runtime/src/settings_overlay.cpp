@@ -164,6 +164,13 @@ const bool g_perPixelLightingAtStart = [] {
     return enabled;
 }();
 bool g_perPixelLighting = g_perPixelLightingAtStart;
+// Softer shadow edges (doc 55): blur radius of the game's shadow mask, in Wii pixels.
+constexpr float kShadowSoftRadius = 2.0f;
+bool g_shadowSoftEdges = [] {
+    const bool enabled = RuntimeConfigFile::ShadowSoftEdges(false);
+    aurora_set_shadow_soft_edges(enabled ? kShadowSoftRadius : 0.f);
+    return enabled;
+}();
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
@@ -1882,6 +1889,11 @@ void DrawGraphicsSettings() {
     }
     if (g_perPixelLighting != g_perPixelLightingAtStart) {
         ImGui::TextDisabled("Takes effect after restarting the game.");
+    }
+    if (ImGui::Checkbox("Softer shadow edges", &g_shadowSoftEdges)) {
+        GX_SYNC_INLINE();
+        aurora_set_shadow_soft_edges(g_shadowSoftEdges ? kShadowSoftRadius : 0.f);
+        RuntimeConfigFile::SetShadowSoftEdges(g_shadowSoftEdges);
     }
     // The debug overlay builds on the FPS readout, so it holds the checkbox on without
     // touching the saved show_fps value.
