@@ -171,6 +171,8 @@ bool g_shadowSoftEdges = [] {
     aurora_set_shadow_soft_edges(enabled ? kShadowSoftRadius : 0.f);
     return enabled;
 }();
+// Bloom strength in percent of the game's own (doc 57; read by the bloom hook, gx_bloom.cpp).
+int g_bloomStrength = static_cast<int>(RuntimeConfigFile::BloomStrength(100u));
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
 // Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
@@ -1747,6 +1749,16 @@ void DrawGraphicsSettings() {
         }
     }
     ImGui::TextDisabled("Applied when the next scene renderer is created.");
+    {
+        static constexpr const char* kBloomStrengths[] = {"Game's own", "Half", "None"};
+        static constexpr int kBloomPercents[] = {100, 50, 0};
+        int choice = g_bloomStrength >= 100 ? 0 : g_bloomStrength > 0 ? 1 : 2;
+        if (ImGui::Combo("Bloom strength", &choice, kBloomStrengths, static_cast<int>(std::size(kBloomStrengths)))) {
+            g_bloomStrength = kBloomPercents[choice];
+            RuntimeConfigFile::SetBloomStrength(static_cast<uint32_t>(g_bloomStrength));
+        }
+        ImGui::TextDisabled("How much the game's glow around bright things shows; same on every screen.");
+    }
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
         "Windowed",
