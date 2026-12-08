@@ -107,3 +107,56 @@ $env:AURORA_PRESENT_AREA = '1'   # with Resolution 6x or 8x
 
 `AURORA_CAPTURE_PRESENTED=1` (testing only) makes `MKW_CAPTURE_STEPS` save the frame as shown in the window
 instead of the rendered frame, so captures at different internal resolutions compare at one size.
+
+## Shadow models (study, Dec 8, 2026)
+
+**Why they were out of scope at first:** the brief excluded new shadows. The game's shadows are its own art and
+technique, though, so improving them without new art is in scope. Full study with model tables and the
+draw sequence: `shadow-study.md` in the shared session notes (decoded from the disc's archives and the
+translated code; items marked there as verified or not).
+
+### How they are made and drawn
+
+- **Shadow volumes, not blobs.** Each shadow is a small closed mesh hanging below its owner (kart shadows: an
+  MDL0 named `shadow` inside each kart's `kart_model.brres`, 72-388 triangles, reaching 200 units below the
+  kart; objects: `<name>-shadow` or `*_s` models, e.g. item box 44 triangles, shells 54). No textures, UVs or
+  colours.
+- `ShadowModelsMgr::Draw/Draw2` draw every volume twice (back faces, then front faces, Z test on, no Z write,
+  blend ONE+ONE add then subtract), counting into the EFB alpha. `EGG::DrawPathShadowVolume::DrawImpl` then
+  copies that alpha as a mask (A8/R8), restores the saved colour and depth, and draws **one full-screen tint
+  quad through the mask**. So every shadowed pixel gets the same tint, and overlapping shadows don't darken
+  further.
+- **No fade anywhere** (`Object::UpdateShadowScale` copies the scale only). A kart shadow is hidden beyond
+  4,000 units (doc 34; `MKW_LOD_SCALE` moves this), object shadows disappear with their ClipInfo culling,
+  and a kart more than ~200 units above the ground loses its shadow at once (the volume stops reaching the
+  ground).
+- **No distance models.** `_4` (4-player) archives carry the same shadow as 1-player; `_2` archives carry a
+  2-4x lighter one.
+
+### Where they look worst
+
+- **Hard, faceted edges** (`gfx-captures/shadows/luigi-2400-screen1.png`): the outline is the volume's
+  silhouette, so a low-polygon shape with a hard step between lit and shadowed, at any resolution.
+- **Walls and ledges:** a volume darkens every surface inside it, so near a wall the shadow climbs the wall;
+  at a ledge it wraps down onto the lower ground.
+- **Popping:** shadows switch off whole at 4,000 units, on culling, and at the top of jumps. These are changes
+  over time; stills don't show them, a playtest does.
+
+### What could improve them without new art
+
+| Goal | How | Where | Size |
+|---|---|---|---|
+| Softer edges | Blur the shadow mask copy before the tint samples it (a few taps, stopping at depth edges so the kart gets no halo); radius scaled by depth for a wider soft edge far away | aurora, plus a runtime hook on `DrawImpl` step 2 to mark which copy is the mask | low-medium |
+| No popping | Fade instead of switching off: per-shadow strength (the alpha each pass adds) from distance to the camera (3,000-4,000) and height above the ground | runtime hook at `ShadowModelsMgr::Draw`, where 8-view already recomputes shadow views | medium |
+| Wall and ledge fade | Fade the tint where the surface faces sideways (normal from depth); ledge wrap needs the same per-shadow strength or a shorter volume | aurora (walls); runtime (ledges) | medium / medium-high |
+| More detail where `_2` archives are loaded | Use the base archive's `shadow` model (same art, 2-4x more triangles) | runtime | low |
+
+### Real shadows for moving things (later opt-in)
+
+A shadow map for karts, drivers and items only (about 12 casters), shared by all 8 screens and resolved once
+per screen, is affordable on the GPU (estimated under 0.5 ms), but aurora only sees GX draws. It would need
+the runtime to mark the kart, driver and item draws, each screen's camera, a light direction per course, and
+the game's own volumes for those objects switched off. That is a project of its own. Ray tracing isn't
+possible: aurora runs on WebGPU (Dawn), which has no ray-tracing API.
+
+**Suggested order:** softer edges first (most visible, all screens), then fading instead of popping.
