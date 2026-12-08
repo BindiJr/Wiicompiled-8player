@@ -533,6 +533,210 @@ One script (scratchpad `night_exp.ps1`), deterministic 8-screen races unless not
 - **Thread timing:** only 4 of the 21 runs were in the fast state, because of the placement problem above. Those four: command processor 42.4% of a core with both changes off, 39.6% with part 1, 35.2% and 37.8% with both; end-of-frame wait 1.59, 1.06, 0.41 and 0.86 ms. Among the 17 slow-state runs: 49.1%, 47.3%, 47.4% (medians). The direction agrees with the counters; the size is not established.
 - **Owed:** the same three-way comparison with `MKW_CORE_PLACEMENT=flat`, six rounds.
 
+## Night of Dec 6 to 7: the recheck
+
+One script (scratchpad `night_recheck.ps1`), 01:00 to 02:53 on a PC with nothing else running. Deterministic 8-screen races unless noted, 90 s runs, order randomized in every round, warm-up runs first. Every switch was set explicitly in every run. Figures are medians over the rounds; the range of the single runs is in brackets.
+
+### The pipeline switches: about 0.7 ms of frame headroom
+
+Own build of aurora `1a15477` with main `a15b539`, `MKW_CORE_PLACEMENT=flat`, seven rounds.
+
+| 8 screens, quiet PC | Both off | Part 1 (`AURORA_PIPE_INCREMENTAL=1`) | Parts 1 and 2 (also `AURORA_PIPE_FRONT=1`) |
+|---|---|---|---|
+| Command processor thread, share of a core | 42.0% (41.2 to 43.2) | 40.0% (39.6 to 42.6) | **36.0%** (35.2 to 36.4) |
+| End-of-frame wait, ms | 0.74 (0.61 to 1.06) | 0.48 (0.39 to 0.85) | **0.05** (0.04 to 0.08) |
+| Game busy, median ms | 9.06 | 9.00 | 9.02 |
+| Game busy, p95 ms | 9.90 | 9.73 | 9.89 |
+| GX worker, CPU ms | 6.31 | 6.26 | 6.28 |
+
+- **The command processor does about 1.0 ms less per frame with both on** (6 points of a core at 60 fps). The seven "both" runs and the seven "off" runs do not overlap.
+- **The game no longer waits at the end of the frame.** Busy plus wait falls from 9.80 to 9.07 ms: about 0.7 ms of headroom. Game busy itself does not change.
+- Part 1 alone is a third of it (2 points, wait down 0.26 ms). The earlier daytime "about 0.5 ms" for part 1 was too high.
+- With the wait gone, the frame's limit at 8 screens on this PC is the game thread alone. Work the GX worker or the command processor gains from a game-thread saving (draw replay's extra state) no longer costs frame time while they stay under it.
+- The defaults flip on `w/fifo-pipe` (doc [48](48-performance-plan.md), brief 1).
+
+### Core placement: `group` is no better than `flat`; every mode can still start slow on a quiet PC
+
+Playtest build #18 (a private copy), five rounds, game busy.
+
+| 8 screens | Off | `flat` (default) | `ranked` | `group` |
+|---|---|---|---|---|
+| Quiet PC, median ms | 8.42 | 8.38 | 8.57 | 8.43 |
+| Quiet PC, slow runs of 5 | 0 | 1 (10.96) | 1 (11.64) | 1 (11.82) |
+| Six background threads, median ms | 9.84 | 9.55 | 9.56 | 9.55 |
+| Six background threads, p95 ms | 12.66 | 10.98 | 10.68 | 10.64 |
+
+- **Under load any placement beats none:** about 0.3 ms at the median and 1.7 to 2.0 ms at the p95. `flat`, `ranked` and `group` are within run variance of each other. No win for `group`; it stays opt-in.
+- **On a quiet PC each placement mode had one slow run in five** (11 to 12 ms, the state described above: end-of-frame wait 0.05 ms, GX worker 8.7 to 9.4 ms of CPU). Placement off had none, here or the night before (0 of 8 in all).
+- **The cause is not only the cache split.** The slow `flat` and `ranked` runs had the chain under both caches, but the slow `group` run had all its threads under one. Two chain threads on the two halves of one physical core would fit (`group` limits threads to a cache, not to a core each). Not looked into. Not settled.
+- One screen: 2.46 to 2.52 ms in every mode. The 1-screen runs use boot section `0x20` now and no longer crash.
+- `flat` stays the default. What it buys under load is measured; what it costs is a slow start about one time in five on a quiet PC, which still holds 60 fps here.
+
+## Replay without the game's per-shape code (Dec 7, 2026, branch `w/replay-loaders`)
+
+**What the three "texture-matrix loaders" really are.** Reading their translated code (USA addresses):
+
+| Loader | What it does | Depends on the camera |
+|---|---|---|
+| A: `G3DState::LoadResTexSrt` (`0x80063370`) | a material's texture matrices, from its scale, rotation and offset | only where a texture matrix has a mapping mode (camera, light, projection) |
+| B (`0x80063620`) | texture scales and GenMode, then the material's display list | no |
+| C (`0x800637D0`) | **the per-shape matrix code:** the shape's current position and normal matrix, its environment-map texture matrices, texture scales and GenMode, then the shape's display list | always: it loads the shape's position matrix from the screen's array |
+
+So what a replay "called again" about 1,400 times per frame was loader C, once per shape, each time with a 592-byte `G3DState` restore. Check mode's new per-loader lines show it: C "differs at `GXLoadPosMtxIndx`" for every shape, A and B "same as recorded".
+
+**What was built** (`draw_replay.cpp`; `MKW_DRAW_REPLAY_NATIVE=0` is the old path):
+- **Loader C is no longer called in a replay.** Its recorded output is sent op by op. Matrix loads from a view matrix array are made again from this screen's array, as for the rest of the tape. Each environment-map matrix (a `GXLoadTexMtxImm` of a 3x4 the game builds on its stack) is made again by `LoadEnvMtx`: the shape's 3x3 from this screen's normal array, or without a normal array the inverse transpose of its position matrix. The inverse is `nw4r::math::MTX34InvTranspose` as the translator emits it, the same helper calls in the same order.
+- A load C that holds a position or normal matrix the caller computed on the stack is still called as before, and so is every load of a model whose check failed.
+- **Fix: a camera-mapped texture matrix is never sent as recorded.** A load was trusted after 8 equal outputs. On the start grid all cameras look the same way, so a camera-mapped load could be trusted wrongly; check mode found it on course `0x0D` (2 mismatches). Whether a material's texture matrices use the camera or a light is now read from its data (`TexSrtUsesCamera`). This costs about 70 loader A calls per frame on Luigi Circuit that were sent as recorded before.
+- **Fix: a replay no longer drops the game thread's vertex-state copy.** Since audit C4, every recorded GX call a replay sent dropped the copy, and the next `GXGetVtxDesc` (the particle code) waited for the GX worker: about 15 waits and 1.4 to 1.9 ms of waiting per frame with replay on. Only calls recorded in `gx_vertex.cpp` change what the copy holds; the copy is now dropped only for those.
+
+**Exact:**
+- `MKW_DRAW_REPLAY=check`, 8 screens, about 75 s each: 0 mismatches on Luigi Circuit and courses `0x0D`, `0x02`, `0x14`, `0x1A` (190 to 290 checked repeats per frame).
+- `MKW_GX_VTX_SHADOW=check` with replay on: 3.2 million queries, 0 mismatches, the copy dropped once.
+- `Visual-Check.ps1`, replay on against off: 7 of 7 identical on Luigi Circuit and on `0x0D`.
+- `Pre-Playtest-Check -Only M8`: pass.
+- `Test-SimDiff` (default race) fails on this build and the same way on the branch head without these changes (8-view on and off draw different random numbers from tick 0). It runs with replay off. Not from this work.
+
+**Speed: not benchmarked.** Single daytime runs for diagnosis only, Luigi Circuit, 8 screens:
+- The wrapper's own timers: a replayed draw about 1.4 µs against 2.6 with the loaders called (212 replays per frame: 0.30 against 0.54 ms). The loader calls were 0.275 ms per frame; the indexed matrix loads and environment matrices that replace them are 0.075.
+- Game-thread sampler (`MKW_PERF_SAMPLE=1`, two 30 s windows each, after both fixes), share of samples under `ScnRoot::DrawOpa` plus `DrawXlu`: replay off 24.0 and 24.3%; replay with the loaders called 23.7 and 23.8%; replay native **21.5 and 21.1%**. The draw wrapper itself: 16.1 and 15.9% with the loaders called, 13.3 and 13.0% native. At doc 48's scale (1% is about 0.12 ms) that is about 0.35 ms per frame off model drawing. The sampler slows the game thread, so the night run decides.
+- The extra work replay gives the GX worker (whole state per recording) no longer costs frame time while the end-of-frame wait is near zero, which the pipe switches achieve (above).
+
+**What is left in a replay frame** (wrapper timers, per frame): 52 to 65 recorded first draws at about 11 µs against 5 for a plain draw (0.3 to 0.4 ms of overhead: the full state after `Invalidate`, the tape, 13 load marks per draw); 3 to 4 checks (0.12 ms); about 230 fog loads still call the game's `LoadFog` (0.02 ms). The recorded first draw is the next thing to cut.
+
+**Night A/B for the conductor to schedule** (my build; replay off, replay with the loaders called, replay native; alternating; quiet-machine guard on):
+
+```powershell
+D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokart_8_player\replay-out\New\WiiCompiled.exe -Runs 5 -OutDir D:\mariokart_8_player\replay-out\bench -Configs ([ordered]@{ off = @{}; called = @{ MKW_DRAW_REPLAY = '1'; MKW_DRAW_REPLAY_NATIVE = '0' }; native = @{ MKW_DRAW_REPLAY = '1' } })
+```
+
+About 30 minutes. Read game busy, its p95, the end-of-frame wait and GX worker busy. Replay is worth turning on by default only if "native" beats "off" on busy plus wait by more than the spread of the runs; within it, report no win. For the full picture run it again on a build with the pipe switches on (after `w/fifo-pipe` merges).
+
+## The replay A/B: the game thread is faster, the frame is not (Dec 7, 2026)
+
+Run by day on the user's word, 16:30 to 17:27, build `3fc28a1` (the `New` folder under `replay-out`), 8 screens, 90 s per run, the first 40 s of race dropped, order shuffled per round, each run after a quiet check (whole PC under 10% CPU for 20 s, no build, no other game; no run was tagged not quiet). Check mismatches: 0 in 23 runs. Placement was the old rule, so some starts were slow starts (next section); those are left out of the first table.
+
+**Part A, pipe switches off, five rounds.** Median and range of the four fast-state runs of each, ms per frame:
+
+| | Game busy | End-of-frame wait | Busy + wait | Idle | GX worker busy |
+|---|---|---|---|---|---|
+| Replay off | 9.42 (9.11 to 9.80) | 0.83 | 10.26 (10.22 to 10.32) | 6.13 | 5.2 |
+| Old replay (`MKW_DRAW_REPLAY_NATIVE=0`) | 8.99 (8.85 to 9.10) | 1.34 | 10.33 (10.16 to 10.52) | 5.81 | 6.0 |
+| Native replay | 8.56 (8.28 to 8.66) | 1.71 | 10.26 (9.82 to 10.51) | 6.08 | 6.1 |
+
+With all five runs, slow starts included, the busy medians are 9.56, 9.05 and 8.60.
+
+**Part B, both pipe switches on, four rounds.** Usable runs only:
+
+| | Game busy | End-of-frame wait | Busy + wait | Idle |
+|---|---|---|---|---|
+| Replay off (2 runs) | 9.08, 9.12 | 0.15, 0.15 | 9.23, 9.27 | 7.11, 6.89 |
+| Native replay (3 runs) | 9.11, 8.72, 8.54 | 0.56, 0.82, 0.83 | 9.67, 9.54, 9.37 | 6.65, 6.77, 6.92 |
+
+**Reading.**
+
+- Native replay takes 0.86 ms off the game thread (the ranges do not overlap), about twice what the old replay did. That part worked.
+- The frame is no shorter. Busy plus the end-of-frame wait is 10.26 with and without replay, and idle time is the same. The time moved from the game thread into waiting for the GX worker.
+- The GX worker's busy time goes up by about 1 ms with replay (5.2 to 6.1). That is a wait, not work: see "Replay round 2" below.
+- With the pipe switches on replay is no better either, and possibly 0.2 to 0.3 ms worse on busy plus wait. Two and three runs: not settled.
+- So replay stays off. No win on the critical path.
+
+**Runs left out.** Five slow starts (off round 2, old round 3, native round 4, pipe native round 1, pipe off round 2). Pipe off round 3 (17:15): another session's build started during it, the frame rate dipped to 44. Three part B runs started 17:22 to 17:26, inside the window another session reported a build for (17:20 to 17:35), after the quiet check had held the script for five minutes; their windows are tight and in line with the rest, so they are kept (pipe native rounds 3 and 4, pipe off round 4).
+
+## Replay round 2: the extra GX worker time is a wait for the FIFO processor (Dec 7, 2026)
+
+**Question.** In the A/B above the GX worker's busy time rose by about 1 ms with replay. Where does it go, and can replay be made cheaper for the worker?
+
+**Answer: the worker does no extra work. No-go for making replay cheaper on the worker; the limit is aurora's FIFO processor.**
+
+The worker's busy time has a part of its own in the stats line: the time inside aurora's end of frame (`GxWorkerEndFrame`, which calls `aurora_end_frame_gx`; that drains the FIFO, so it waits until the FIFO processor has finished the frame's commands). Split that way, from the 17 fast-state A/B runs and two sampler runs (ms per frame):
+
+| | Worker busy | of it: aurora frame end | the rest (its own work) |
+|---|---|---|---|
+| Replay off, pipe switches off (4 runs) | 5.03 to 5.40 | 0.56 to 1.19 | 4.21 to 4.47 |
+| Native replay, pipe switches off (4 runs) | 5.97 to 6.82 | 1.59 to 1.91 | 4.13 to 4.91 |
+| Replay off, pipe switches on (2 runs + sampler run) | 4.44 to 5.13 | 0.14 to 0.16 | 4.30 to 4.97 |
+| Native replay, pipe switches on (3 runs + sampler run) | 5.09 to 5.79 | 0.68 to 0.89 | 4.25 to 4.90 |
+
+- The worker's own work is the same with and without replay (about 4.2 to 4.9). Its CPU time per frame is even slightly lower with replay (6.3 against 6.7 in the sampler runs).
+- All of the rise is the wait at the end of the frame. It is the same time the game thread sees as its end-of-frame wait.
+- So the chain is: the game thread finishes earlier with replay, the GX worker keeps up, and both then wait for the FIFO processor, which has the same commands to get through as before and finishes when it did before. With the pipe switches on and replay off the three already finish within 0.15 ms of each other. Any time taken off the game thread's drawing beyond that 0.15 ms shows up as waiting, whatever saves it.
+
+**What replay adds on the FIFO processor.** Sampler, pipe switches on, one run each (so sizes are rough): the FIFO processor's code in the exe takes about 0.4 ms per frame more with replay, in two places: `push_gx_draw` (0.11 to 0.32) and `resolve_sampled_textures` (0.15 to 0.27). Its time in other modules (the graphics library) was lower by about as much in that run, and its total share of a CPU was the same (34.5%), so whether the frame's tail really grows by this is not settled; the A/B's part B (busy plus wait 9.25 against 9.37 to 9.67) points the same way.
+
+Why those two: a replayed draw sends its whole recorded material state every time (texture loads, TEV and blend registers), where the game's own code skips state that the previous draw already set. Aurora marks its texture bindings and its pipeline state dirty on every such write, even when the value is the one already loaded, and then does the work again per draw: `resolve_sampled_textures` plus `build_bind_groups`, and in `push_gx_draw` the rebuild-and-compare of the pipeline config (`aurora-main/lib/gx/command_processor.cpp`).
+
+**What would have to change for replay to pay.**
+
+1. The FIFO processor has to get faster or start earlier by about as much as replay saves (0.9 ms), or its work has to be split over threads. Until then replay can gain at most the 0.15 ms of slack.
+2. Cheap and useful with or without replay: in aurora, do not mark textures or pipeline state dirty when a write repeats the value already loaded (doc 33's "Repeated register writes" note). That is in `command_processor.cpp` and `gx.cpp`, which `w/fifo-pipe` owns; nothing was changed there.
+3. Further out: let the FIFO processor reuse its own result for a replayed burst (the bytes are the same every frame), so replay saves time on that thread too. A design job in aurora.
+
+Nothing was built in this round. Replay stays off.
+
+## Slow starts: the GX worker under the other cache (Dec 7, 2026, branch `w/replay-loaders`)
+
+**The open point.** On a quiet PC about one 8-screen start in five ran the whole race 2.5 to 3.5 ms per frame slower (game busy about 11.5 ms instead of 8.4), with every placement mode (night of Dec 6 to 7).
+
+**What the slow runs have in common.** Read from that night's logs (`MKW_CORE_PLACEMENT=log` names each thread and the core it was given). The Ryzen 9 5900X has two last-level caches, six cores under each ("cache 0" and "cache 12" in the log).
+
+| Runs | Where the threads ended up | Game busy (median) | CPU per frame: game / GX worker |
+|---|---|---|---|
+| 19 quiet starts, pipe test | all four under cache 12 | 8.91 to 9.30 | 9.1 / 6.3 |
+| 2 quiet starts, pipe test | render worker alone under cache 0, the other three under cache 12 | 8.84, 8.84 | 9.0 / 6.2 |
+| slow start, default rule (02:06) | game thread and FIFO processor under cache 12, **GX worker under cache 0** | 10.96 | 11.1 / 8.7 |
+| slow start, `ranked` (01:56) | game thread and FIFO processor under cache 0, **GX worker under cache 12** | 11.64 | 11.8 / 9.3 |
+| slow start, `group` (02:02) | all four limited to cache 12 with CPU sets, after the group moved there from cache 0 | 11.86 | 11.9 / 9.4 |
+
+- In both slow starts where each thread had a fixed core, the GX worker sat under the other cache than the game thread. The game thread fills the command tape and the vertex data, the GX worker reads them straight away; across two caches every such line is fetched from the other half of the processor. Both threads then burn more CPU for the same work (game +35%, GX worker +50%), which is exactly the slow state's signature. The end-of-frame wait drops to 0.05 ms because the game thread itself is the slower one.
+- **Confirmed on Dec 7 by the 23 starts of the replay A/B** (old rule, logs name every thread's core): all 5 slow starts had the GX worker under the other cache than the game thread; none of the 17 undisturbed fast starts did.
+- The FIFO processor under the other cache is harmless (5 fast starts), and so is the render worker (9 fast starts, plus the two above). So it is the game thread and the GX worker that must share a cache.
+- The slow state lasts the whole race: every window of a slow run is slow (10.6 to 12.4), none of a fast run is. It is decided in the first seconds, when the threads get their cores.
+- The `group` slow start is not explained by this: its four threads were limited to one cache. Windows CPU sets are a preference, not a guarantee, and that log could not show where the threads really ran. The new log lines (below) can.
+- Why one in five: the default rule takes "the emptiest free core" with no regard for the cache. A core where one of our own not-yet-placed threads happens to run looks busy, so the next thread is sent elsewhere, sometimes to the other cache. `ranked` has a same-cache preference and fell into the same hole for the same reason.
+- With placement off (10 starts, 5 quiet and 5 loaded) no start was slow. Priority, timer resolution and core parking are compared in the count below.
+
+**The fix** (`runtime/src/core_placement.cpp`, built, on by default in this branch; `MKW_CORE_PLACEMENT=flat` or `flatlog` is the old rule). The placed threads are kept under one cache, the game thread's:
+
+- a thread that gets a core gets one under that cache when one is free there;
+- a thread that ended up under the other cache is moved over as soon as a core under the home cache is free (once the others are pinned, usually the next second);
+- if a stray finds no room for three seconds and another cache has room for all placed threads, the whole set moves there.
+
+It only applies to processors with more than one last-level cache; `group` and `ranked` keep their own rules. Changes where threads run, nothing they compute.
+
+**What is checked.** One 8-screen start on the new build: the FIFO processor first landed under cache 0, was moved over two seconds later, and the log then reads "one cache" for the rest of the race. `Pre-Playtest-Check -Only M8` passes.
+
+**The count: 40 starts, old rule against the new one** (Dec 7, 17:40 to 18:25, by day on the user's word; 8 screens, 60 s each, alternating, the `Slow` build under `replay-out`). Other sessions' builds ran the whole time (other programs used about two logical CPUs' worth in every run), so every run is marked disturbed and the absolute numbers are about 0.4 ms higher than on a quiet PC. The slow state is seven times larger than that.
+
+| Rule | Where the threads were | Starts | Game busy, median (range) | Busy + end-of-frame wait | Idle |
+|---|---|---|---|---|---|
+| old (`flatlog`) | GX worker away from the game thread | **9** | 12.62 (12.06 to 12.68) | 12.7 | 3.6 |
+| old (`flatlog`) | GX worker with the game thread, render worker or FIFO processor away | 11 | 9.28 (9.22 to 9.38) | 10.33 | 6.07 |
+| new (default) | all four under one cache | 20 | 9.66 (9.51 to 9.74, one at 11.99) | 10.35 | 6.07 |
+
+- **Slow starts: 9 of 20 with the old rule, 0 of 20 with the new one.** Every slow start had the GX worker under the other cache; no start with the GX worker at home was slow.
+- The one new-rule start at 11.99 is not the slow state: other programs used 4.7 logical CPUs during it (2.0 in the others), its windows run from 10.0 to 17.4, and its threads were under one cache.
+- The fast state costs nothing: busy plus wait and idle time are the same as the old rule's fast starts. The game thread itself reads 0.4 ms busier with all four under one cache than with the render worker away, and waits that much less at the end of the frame. Whether sending the render worker to the other cache on purpose would shorten the frame is not shown by these numbers (same busy plus wait) and was not tried.
+- The slow state held for the whole race in every slow start (lowest window 11.4, highest 14.2).
+- Same in all 40 starts, fast or slow, so ruled out as causes: no parked CPUs, timer resolution 1.00 ms, process priority above normal, all four threads at normal priority. The clock per core that Windows reports was the nominal 3701 MHz always; it says nothing on this processor.
+- Nine of 20 is more than the "one in five" of the quiet nights: with builds running on the preferred cores the emptiest-core rule splits the threads more often.
+
+**New in the log** (`MKW_CORE_PLACEMENT=log`, every ten seconds):
+
+```
+core placement: where: 'GX worker' cache 12 mask 0x3000 prio 0 42% | 'Aurora FIFO processor' cache 12 mask 0xc0000 prio 0 47% | 'Aurora render worker' cache 12 mask 0x30000 prio 0 30% | 'Main thread' cache 12 mask 0xc00000 prio 0 60% | one cache
+core placement: busy cpus: cache 0: cpu0 11% cpu3 22% | cache 12: cpu12 40% cpu14 32% cpu16 32% cpu19 47% cpu22 57%
+core placement: state: parked cpus none | MHz per core 3701 ... (limit 3701 of 3701) | timer 1.00 ms | priority class 0x8000
+```
+
+The first line ends in `SPLIT over caches` when the placed threads are not under one cache. `busy cpus` lists every logical CPU that did work in the last second, ours and everybody else's.
+
+**Bench-Race reads the logs again.** `Launcher/Bench-Race.ps1` parsed a perf line format that no longer exists and returned nothing. It now reads the current block (busy median and p95, the waits, CPU per thread, the per-frame line) and still reads old logs. New: per run the lowest and highest window (does the speed hold?), the last `where:` line and how often the log saw a split; in the summary the median, lowest and highest run and every run's busy; `-KeepDisturbed` runs each start once without waiting for a quiet PC and keeps disturbed runs, marked. The count of slow starts:
+
+```powershell
+D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokart_8_player\replay-out\Slow\WiiCompiled.exe -Runs 20 -Seconds 60 -SkipWindows 3 -KeepDisturbed -OutDir D:\mariokart_8_player\replay-out\slowstart -Configs ([ordered]@{ flat = @{ MKW_CORE_PLACEMENT = 'flatlog' }; together = @{ MKW_CORE_PLACEMENT = 'log' } })
+```
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.

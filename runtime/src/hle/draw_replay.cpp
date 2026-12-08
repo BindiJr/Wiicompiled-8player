@@ -11,6 +11,8 @@
 //   1        replay: a repeat is replayed once its model has passed enough checks; every so often
 //            a repeat is checked again instead
 // MKW_DRAW_REPLAY_PROFILE=1 adds where a replay's time goes, by kind of op, to the log.
+// MKW_DRAW_REPLAY_NATIVE=0: a replay calls the game's per-shape matrix code again, as before
+// (default: it sends that code's recorded output with this screen's matrices, see NativeLoad).
 // USA build only (G3DState's small-data offsets are read from its code).
 //
 // One wrapper on nw4r::g3d::DrawResMdlDirectly (PAL 0x80069000; one call draws one model's opaque
@@ -33,6 +35,7 @@
 
 #include "abi_bridge.h"
 #include "env_switches.h"
+#include "guest_abi/guest_abi.h"
 #include "guest_function_imports.h"
 #include "gx_record.h"
 #include "gx/gx_vtx_shadow.h"
@@ -205,6 +208,8 @@ struct Recording {
 struct LoadInfo {
     uint32_t same = 0;
     bool dependent = false;
+    // Its recorded output can't be sent again with another screen's matrices (see NativeLoad).
+    bool nativeBad = false;
 };
 // A load is sent as recorded once it was the same this many times and never differed.
 constexpr uint32_t kTrustLoad = 8;
@@ -241,7 +246,7 @@ struct State {
     uint32_t poolUsed = 0;
     std::unordered_map<Key, KeyState, KeyHash> keys;
     std::unordered_map<uint64_t, LoadInfo> loads;
-    uint64_t loadsAsRecorded = 0, loadsCalled = 0;
+    uint64_t loadsAsRecorded = 0, loadsCalled = 0, loadsNative = 0;
     uint64_t marksWithState = 0, marksWithout = 0;
     Tape predicted, real;
     bool inDraw = false;
@@ -253,6 +258,8 @@ struct State {
     uint64_t tapeWords = 0;
     std::map<std::string, uint64_t> causes;
     uint32_t causeLogs = 0;
+    // Per loader: loads compared with the recording in a check, and what first differed.
+    std::map<std::string, uint64_t> loadCauses;
     // Survey.
     std::map<std::string, uint64_t> opCounts;
     std::map<uint32_t, uint64_t> memWrites; // guest address (word) -> draws that changed it
@@ -266,10 +273,11 @@ State g;
 
 // MKW_DRAW_REPLAY_PROFILE=1: where a replay's time goes, by kind of op (time-stamp counter).
 enum ProfileSlot { kProfFifo, kProfClosure, kProfSetArray, kProfDisplayList, kProfMtxIndx, kProfMtxImm, kProfTexObj,
-                   kProfLight, kProfVerbatim, kProfRestore, kProfFog, kProfTexSrt, kProfSlotCount };
+                   kProfLight, kProfVerbatim, kProfRestore, kProfFog, kProfTexSrt, kProfEnvMtx, kProfSlotCount };
 const char* const kProfNames[kProfSlotCount] = {"gather pipe", "GX calls", "GXSetArray", "display lists", "indexed matrices",
                                                 "immediate matrices", "texture objects", "lights", "as recorded",
-                                                "state restore", "fog load", "texture-matrix loads"};
+                                                "state restore", "fog load", "texture-matrix loads",
+                                                "environment matrices"};
 uint64_t g_profTicks[kProfSlotCount];
 uint64_t g_profCount[kProfSlotCount];
 uint64_t g_profStartTsc = 0;
@@ -294,6 +302,11 @@ struct Prof {
 };
 uint32_t ClosureWords(const uint32_t* c) { return kTapeClosureHeaderWords + (c[1] + 3) / 4; }
 
+// An op only a program holds (Compile): an environment-map texture matrix the per-shape matrix
+// code loaded, made again for this screen. Words: op, the shape's data, the matrix id, its type.
+constexpr uint32_t kTapeEnvMtx = 0x40;
+constexpr uint32_t kEnvMtxWords = 4;
+
 // Words of the op at w (0: not an op).
 uint32_t OpWords(const uint32_t* w) {
     switch (w[0] & 0xFF) {
@@ -302,6 +315,7 @@ uint32_t OpWords(const uint32_t* w) {
     case kTapeClosure: return 1 + ClosureWords(w + 1);
     case kTapeNative: return kTapeNativeHeaderWords + ClosureWords(w + kTapeNativeHeaderWords);
     case kTapeGuest: return GuestWords(w[0]);
+    case kTapeEnvMtx: return kEnvMtxWords;
     default: return 0;
     }
 }
@@ -376,6 +390,23 @@ const char* WhereName(Where w) {
     }
 }
 
+// Whether a recorded GX call type was recorded in gx_vertex.cpp (or can't be told).
+bool ClosureTouchesVertexState(uint32_t typeIndex) {
+    static std::vector<int8_t> s_known; // -1 not looked up, 0 no, 1 yes (game thread only)
+    if (typeIndex >= s_known.size()) {
+        s_known.resize(typeIndex + 1, -1);
+    }
+    if (s_known[typeIndex] < 0) {
+        const auto& names = GxRecord::SubmitNames();
+        const char* name = typeIndex < names.size() ? names[typeIndex] : nullptr;
+        s_known[typeIndex] = name == nullptr || std::strstr(name, "lambda at ") == nullptr ||
+                                     std::strstr(name, "gx_vertex") != nullptr
+                                 ? 1
+                                 : 0;
+    }
+    return s_known[typeIndex] != 0;
+}
+
 // Sends the closure stored at c (type index, size, run, hash, bytes) again as recorded.
 void SendClosure(const uint32_t* c, bool dry) {
     if (c[0] == 0xFFFFFFFFu) {
@@ -386,9 +417,14 @@ void SendClosure(const uint32_t* c, bool dry) {
     if (dry) {
         GxRecord::TapeClosure(c[0], run, c + kTapeClosureHeaderWords, c[1], true);
     } else {
-        // A recorded GX call (GXSetVtxDesc, GXBegin, ...) reaches the worker without passing the
-        // setter hooks, so the game thread's vertex-state copy can't follow it (audit C4).
-        GxVtxShadow::Invalidate();
+        // A recorded GX call reaches the worker without passing the setter hooks, so the game
+        // thread's vertex-state copy can't follow it (audit C4). Only the setters in gx_vertex.cpp
+        // change what the copy holds (descriptor, attribute formats, the open primitive); a call
+        // recorded anywhere else (GXSetZCompLoc, a matrix or texture load) leaves the copy right.
+        // Dropping it for those cost a worker sync at the next GXGetVtxDesc: about 15 a frame.
+        if (ClosureTouchesVertexState(c[0])) {
+            GxVtxShadow::Invalidate();
+        }
         GxWorker::SubmitRecorded(run, c + kTapeClosureHeaderWords, c[1]);
     }
 }
@@ -481,6 +517,170 @@ bool LoadTrusted(uint64_t signature) {
     return known != g.loads.end() && !known->second.dependent && known->second.same >= kTrustLoad;
 }
 
+// MKW_DRAW_REPLAY_NATIVE=0 turns the native per-shape matrix replay off.
+bool NativeEnabled() {
+    static const bool s_on = [] {
+        const char* v = EnvSwitches::Get("MKW_DRAW_REPLAY_NATIVE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return s_on;
+}
+
+// The per-shape matrix code (loader C: USA 0x800637D0) sets a shape's current matrices, its
+// environment-map texture matrices and its texture scales, then calls the shape's display list.
+// Everything it sends that depends on the camera comes from this screen's view matrix arrays, so a
+// replay doesn't need the game's code for it: the recorded output is sent again op by op, with
+//   - matrix loads from a view matrix array made again from this screen's array (SendNative), and
+//   - each environment-map matrix (a GXLoadTexMtxImm of a matrix built on the stack) made again by
+//     LoadEnvMtx from this screen's normal array, the way the game's code builds it.
+// A load whose recorded output holds anything else from the stack is called again as before, and so
+// is any load of a model whose check failed (nativeBad).
+bool NativeLoad(uint32_t id, uint64_t signature) {
+    if (id != kGuestLoadTexSrtC || !NativeEnabled()) {
+        return false;
+    }
+    const auto known = g.loads.find(signature);
+    return known == g.loads.end() || !known->second.nativeBad;
+}
+
+// Whether the ops a load recorded (count words at w) can be sent again as NativeLoad describes.
+bool NativeEligible(const uint32_t* w, uint32_t count, const Args& first) {
+    for (uint32_t i = 0; i < count;) {
+        const uint32_t op = w[i] & 0xFF;
+        const uint32_t len = OpWords(w + i);
+        if (len == 0 || op == kTapeGuest) {
+            return false;
+        }
+        if (op == kTapeNative) {
+            const uint32_t id = w[i] >> 8;
+            if ((id == GxRecord::kNativeLoadPosMtxImm || id == GxRecord::kNativeLoadNrmMtxImm) &&
+                Classify(w[i + 1], first) == Where::Stack) {
+                return false; // a matrix the caller computed: only the game's code knows how
+            }
+        }
+        i += len;
+    }
+    return true;
+}
+
+// nw4r::math::MTX34InvTranspose (USA 0x800855D0) exactly as the translator emits it where the
+// per-shape matrix code calls it: the same helper calls in the same order, so the same bits.
+// out and in are guest addresses (a 3x3 and a 3x4). False: the matrix has no inverse.
+bool InvTransposeAsTranslated(CpuContext* ctx, uint32_t r3, uint32_t r4) {
+    PPC_FPR f0{}, f1{}, f2{}, f3{}, f4{}, f5{}, f6{}, f7{}, f8{}, f9{}, f10{}, f11{}, f12{}, f13{};
+    uint32_t cr = 0;
+    const uint32_t mkw_gqr0 = ctx->gqr[0];
+    PpcSetPairedFprInline(f0, PPC_PsqLGqrInline<1u, 0u>(ctx, mkw_gqr0, r4));
+    PpcSetPairedFprInline(f1, PPC_PsqLGqrInline<0u, 0u>(ctx, mkw_gqr0, r4 + 4));
+    PpcSetPairedFprInline(f2, PPC_PsqLGqrInline<1u, 0u>(ctx, mkw_gqr0, r4 + 16));
+    PpcSetPairedFprInline(f6, PPC_PsMerge10Inline(f1.d, f0.d));
+    PpcSetPairedFprInline(f3, PPC_PsqLGqrInline<0u, 0u>(ctx, mkw_gqr0, r4 + 20));
+    PpcSetPairedFprInline(f4, PPC_PsqLGqrInline<1u, 0u>(ctx, mkw_gqr0, r4 + 32));
+    PpcSetPairedFprInline(f7, PPC_PsMerge10Inline(f3.d, f2.d));
+    PpcSetPairedFprInline(f5, PPC_PsqLGqrInline<0u, 0u>(ctx, mkw_gqr0, r4 + 36));
+    PpcSetPairedFprInline(f11, PPC_PsMulInline(f3.d, f6.d));
+    PpcSetPairedFprInline(f8, PPC_PsMerge10Inline(f5.d, f4.d));
+    PpcSetPairedFprInline(f13, PPC_PsMulInline(f5.d, f7.d));
+    PpcSetPairedFprInline(f11, PPC_PsMsubInline(f1.d, f7.d, f11.d));
+    PpcSetPairedFprInline(f12, PPC_PsMulInline(f1.d, f8.d));
+    PpcSetPairedFprInline(f13, PPC_PsMsubInline(f3.d, f8.d, f13.d));
+    PpcSetPairedFprInline(f12, PPC_PsMsubInline(f5.d, f6.d, f12.d));
+    PpcSetPairedFprInline(f10, PPC_PsMulInline(f3.d, f4.d));
+    PpcSetPairedFprInline(f9, PPC_PsMulInline(f0.d, f5.d));
+    PpcSetPairedFprInline(f8, PPC_PsMulInline(f1.d, f2.d));
+    PpcSetPairedFprInline(f10, PPC_PsMsubInline(f2.d, f5.d, f10.d));
+    PpcSetPairedFprInline(f9, PPC_PsMsubInline(f1.d, f4.d, f9.d));
+    PpcSetPairedFprInline(f8, PPC_PsMsubInline(f0.d, f3.d, f8.d));
+    PpcSetPairedFprInline(f7, PPC_PsMulInline(f0.d, f13.d));
+    PpcSetPairedFprInline(f1, PPC_PsSubInline(f1.d, f1.d));
+    PpcSetPairedFprInline(f7, PPC_PsMaddInline(f2.d, f12.d, f7.d));
+    PpcSetPairedFprInline(f7, PPC_PsMaddInline(f4.d, f11.d, f7.d));
+    SetCRFloatResident(cr, static_cast<uint32_t>(0) & 7u, PpcGetPs0Inline(f7.d), PpcGetPs0Inline(f1.d));
+    if ((cr & 0x20000000u) != 0) {
+        return false;
+    }
+    PpcSetPairedFprInline(f0, PPC_Fres(f7.d));
+    PpcSetPairedFprInline(f6, PPC_PsAddInline(f0.d, f0.d));
+    PpcSetPairedFprInline(f5, PPC_PsMulInline(f0.d, f0.d));
+    PpcSetPairedFprInline(f0, PPC_PsNmsubInline(f7.d, f5.d, f6.d));
+    PpcSetPairedFprInline(f6, PPC_PsAddInline(f0.d, f0.d));
+    PpcSetPairedFprInline(f5, PPC_PsMulInline(f0.d, f0.d));
+    PpcSetPairedFprInline(f0, PPC_PsNmsubInline(f7.d, f5.d, f6.d));
+    PpcSetPairedFprInline(f13, PPC_PsMuls0Inline(f13.d, f0.d));
+    PpcSetPairedFprInline(f12, PPC_PsMuls0Inline(f12.d, f0.d));
+    PPC_PsqStGqrInline<0u, 0u>(ctx, mkw_gqr0, r3, f13.d);
+    PpcSetPairedFprInline(f11, PPC_PsMuls0Inline(f11.d, f0.d));
+    PPC_PsqStGqrInline<0u, 0u>(ctx, mkw_gqr0, r3 + 12, f12.d);
+    PpcSetPairedFprInline(f10, PPC_PsMuls0Inline(f10.d, f0.d));
+    PPC_PsqStGqrInline<0u, 0u>(ctx, mkw_gqr0, r3 + 24, f11.d);
+    PpcSetPairedFprInline(f9, PPC_PsMuls0Inline(f9.d, f0.d));
+    PPC_PsqStGqrInline<1u, 0u>(ctx, mkw_gqr0, r3 + 8, f10.d);
+    PpcSetPairedFprInline(f8, PPC_PsMuls0Inline(f8.d, f0.d));
+    PPC_PsqStGqrInline<1u, 0u>(ctx, mkw_gqr0, r3 + 20, f9.d);
+    PPC_PsqStGqrInline<1u, 0u>(ctx, mkw_gqr0, r3 + 32, f8.d);
+    return true;
+}
+
+// r2-relative float constants of the USA build that the per-shape matrix code reads.
+constexpr int32_t kSda2One = -29512;     // 1.0f: the diagonal when a matrix has no inverse
+constexpr int32_t kSda2Zero = -29524;    // 0.0f: the rest of it
+constexpr int32_t kSda2PadZero = -29540; // 0.0f: the fourth column of the 3x4 that is loaded
+
+// One environment-map texture matrix of a shape, as the per-shape matrix code makes it (USA
+// 0x800637D0 with 0x800609C0): the shape's 3x3 from this screen's normal array, or without one the
+// inverse transpose of its position matrix, widened to 3x4 on the stack and loaded.
+void LoadEnvMtx(CpuContext* ctx, uint32_t shape, uint32_t id, uint32_t type, const Args& now) {
+    const uint32_t index = Memory::Read32(shape + 8) & 0xFFFFu;
+    const uint32_t sp = ctx->gpr[1];
+    const uint32_t mtx = sp - 56; // where the game's own frame keeps it
+    uint32_t m[9];
+    if (now.nrm != 0) {
+        const uint32_t from = now.nrm + index * 36u;
+        for (uint32_t k = 0; k < 9; ++k) {
+            m[k] = Memory::Read32(from + 4u * k);
+        }
+    } else {
+        const uint32_t tmp = sp - 96;
+        if (InvTransposeAsTranslated(ctx, tmp, now.pos + index * 48u)) {
+            for (uint32_t k = 0; k < 9; ++k) {
+                m[k] = Memory::Read32(tmp + 4u * k);
+            }
+        } else {
+            const uint32_t one = Memory::Read32(ctx->gpr[2] + kSda2One);
+            const uint32_t zero = Memory::Read32(ctx->gpr[2] + kSda2Zero);
+            for (uint32_t k = 0; k < 9; ++k) {
+                m[k] = (k % 4u) == 0 ? one : zero;
+            }
+        }
+    }
+    const uint32_t pad = Memory::Read32(ctx->gpr[2] + kSda2PadZero);
+    for (uint32_t row = 0; row < 3; ++row) {
+        for (uint32_t col = 0; col < 3; ++col) {
+            Memory::Write32(mtx + 16u * row + 4u * col, m[3u * row + col]);
+        }
+        Memory::Write32(mtx + 16u * row + 12u, pad);
+    }
+    GX__LoadTexMtxImm_80173234(mtx, id, type);
+}
+
+// Whether LoadResTexSrt computes any of this material's texture matrices from the camera or a
+// light: an enabled texture matrix (4 flag bits each in the data's first word) with a mapping mode
+// other than plain texture coordinates (the byte at +170 of its 52-byte entry; USA 0x80063370).
+// Such a load is never sent as recorded, however often its output was the same: cameras that
+// look the same way (all screens on the start grid) give the same matrices until they turn.
+bool TexSrtUsesCamera(uint32_t texSrt) {
+    if (texSrt == 0) {
+        return false;
+    }
+    const uint32_t flags = Memory::Read32(texSrt);
+    for (uint32_t i = 0; i < 8; ++i) {
+        if (((flags >> (4u * i)) & 1u) != 0 && Memory::Read8(texSrt + 52u * i + 170u) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Set on a program's burst op: the worker reads the bytes from the program itself (see Compile).
 constexpr uint32_t kBurstByRef = 0x100;
 // MKW_DRAW_REPLAY_BYREF=0: every burst is copied into the gather-pipe record as before.
@@ -554,6 +754,8 @@ void Compile(Recording& rec) {
     const uint32_t* words = rec.tape.words.data();
     const size_t n = rec.tape.words.size();
     size_t burstAt = SIZE_MAX; // index of the open burst op in out
+    size_t nativeEnd = 0;      // tape index after the ops of the load being sent natively
+    uint32_t nativeShape = 0;  // that load's argument
     std::vector<uint8_t>& bytes = g.scratchBytes;
     bool allClean = true;
     const auto closeBurst = [&] {
@@ -606,13 +808,32 @@ void Compile(Recording& rec) {
                 i += GuestWords(w[0]);
                 continue;
             }
+            const uint64_t signature = LoadSignature(w);
+            if (NativeLoad(GuestId(w[0]), signature)) {
+                if (NativeEligible(w + GuestWords(w[0]), w[2], rec.args)) {
+                    // Its recorded output goes out op by op, with this screen's matrices.
+                    ++g.loadsNative;
+                    nativeEnd = i + GuestWords(w[0]) + w[2];
+                    nativeShape = w[1];
+                    i += GuestWords(w[0]);
+                    continue;
+                }
+                g.loads[signature].nativeBad = true;
+            }
             ++g.loadsCalled;
             if ((w[0] & kGuestHasState) == 0) {
-                rec.unusable = true; // recorded as trusted, since found to depend on the camera
+                // Recorded as trusted or as native, since found to need the game's code.
+                rec.unusable = true;
                 return;
             }
         }
         closeBurst();
+        if (op == kTapeNative && i < nativeEnd && (w[0] >> 8) == GxRecord::kNativeLoadTexMtxImm &&
+            Classify(w[1], rec.args) == Where::Stack) {
+            out.insert(out.end(), {kTapeEnvMtx, nativeShape, w[2], w[3]});
+            i += OpWords(w);
+            continue;
+        }
         const uint32_t len = OpWords(w);
         const size_t at = out.size();
         out.insert(out.end(), w, w + len);
@@ -686,6 +907,12 @@ void Send(const Recording& rec, const Args& now, CpuContext* ctx, bool dry) {
             SendNative(w, rec.args, now, dry);
             i += kTapeNativeHeaderWords + ClosureWords(w + kTapeNativeHeaderWords);
             break;
+        case kTapeEnvMtx: {
+            Prof prof(kProfEnvMtx);
+            LoadEnvMtx(ctx, w[1], w[2], w[3], now);
+            i += kEnvMtxWords;
+            break;
+        }
         case kTapeGuest: {
             {
                 Prof prof(kProfRestore);
@@ -1049,6 +1276,7 @@ void ObserveLoads(const Tape& first, const Tape& real, const Args& now, bool fai
             continue;
         }
         LoadInfo& info = g.loads[LoadSignature(a)];
+        info.nativeBad = info.nativeBad || failed;
         if (failed || b == nullptr || GuestId(a[0]) != GuestId(b[0]) || a[1] != b[1] || a[3] != b[3] || a[4] != b[4]) {
             info.dependent = true; // the loads don't line up: don't trust any of them
             if (b == nullptr) {
@@ -1059,8 +1287,10 @@ void ObserveLoads(const Tape& first, const Tape& real, const Args& now, bool fai
         }
         if (Compare(a + GuestWords(a[0]), a[2], b + GuestWords(b[0]), b[2], now, cause, detail)) {
             ++info.same;
+            ++g.loadCauses[OpLabel(a, now) + ": same as recorded"];
         } else {
             info.dependent = true;
+            ++g.loadCauses[OpLabel(a, now) + ": differs at " + cause];
         }
     }
 }
@@ -1173,13 +1403,14 @@ void Report() {
         g_burstByRef = g_burstCopied = g_bytesByRef = g_bytesCopied = 0;
         g_compiled = g_compiledNotClean = g_burstsNeutral = g_burstsOther = 0;
     }
-    if (g.loadsAsRecorded + g.loadsCalled != 0) {
-        len += std::snprintf(line + len, sizeof(line) - len, " | texture-matrix loads: %.1f as recorded, %.1f called again",
-                             g.loadsAsRecorded / f, g.loadsCalled / f);
+    if (g.loadsAsRecorded + g.loadsCalled + g.loadsNative != 0) {
+        len += std::snprintf(line + len, sizeof(line) - len,
+                             " | texture-matrix loads: %.1f as recorded, %.1f native, %.1f called again",
+                             g.loadsAsRecorded / f, g.loadsNative / f, g.loadsCalled / f);
         len += std::snprintf(line + len, sizeof(line) - len, " | loads recorded: %.1f with state, %.1f without",
                              g.marksWithState / f, g.marksWithout / f);
         g.marksWithState = g.marksWithout = 0;
-        g.loadsAsRecorded = g.loadsCalled = 0;
+        g.loadsAsRecorded = g.loadsCalled = g.loadsNative = 0;
     }
     if (g.counts[kFirstRecorded] != 0) {
         len += std::snprintf(line + len, sizeof(line) - len, " | tape %.0f words/recording",
@@ -1192,6 +1423,10 @@ void Report() {
     for (size_t i = 0; i < causes.size() && i < 12; ++i) {
         RT_LOGF("draw-replay", "  mismatch cause: %.2f per frame  %s\n", causes[i].first / f, causes[i].second.c_str());
     }
+    for (const auto& [k, v] : g.loadCauses) {
+        RT_LOGF("draw-replay", "  checked load: %.2f per frame  %s\n", v / f, k.c_str());
+    }
+    g.loadCauses.clear();
     if (GetMode() == Mode::Survey) {
         std::vector<std::pair<uint64_t, std::string>> ops;
         for (const auto& [k, v] : g.opCounts) ops.emplace_back(v, k);
@@ -1336,6 +1571,9 @@ extern "C" void DrawResMdlDirectly_80069000(CpuContext* ctx) {
         Plain(ctx, kPlainUnsupported);
     } else if (rec.unusable) {
         Plain(ctx, kPlainUnsupported);
+    } else if ((now.pos == 0) != (rec.args.pos == 0) || (now.nrm == 0) != (rec.args.nrm == 0) ||
+               (now.tex == 0) != (rec.args.tex == 0)) {
+        Plain(ctx, kPlainUnsupported); // this screen passes other view arrays than the recorded one
     } else if (ks.okChecks < kTrustChecks || ++ks.sinceVerify >= kVerifyEvery) {
         ks.sinceVerify = 0;
         if (CheckedRepeat(ctx, rec, now, key)) {
@@ -1362,7 +1600,11 @@ void MarkedGuestLoad(CpuContext* ctx, Tape* tape, uint32_t id, uint32_t argument
     const bool more = id == kGuestLoadTexSrtC; // the only one with further arguments
     const uint32_t r4 = more ? ctx->gpr[4] : 0, r5 = more ? ctx->gpr[5] : 0;
     // The state is kept unless this load is known not to be called again in a replay.
-    const bool withState = id == kGuestLoadFog || !LoadTrusted(LoadSignature(id, argument, r4, r5));
+    const uint64_t signature = LoadSignature(id, argument, r4, r5);
+    if (id == kGuestLoadResTexSrt && TexSrtUsesCamera(argument)) {
+        g.loads[signature].dependent = true;
+    }
+    const bool withState = id == kGuestLoadFog || !(LoadTrusted(signature) || NativeLoad(id, signature));
     const uint32_t word0 = kTapeGuest | (id << 8) | (withState ? kGuestHasState : 0);
     const uint32_t header = GuestWords(word0);
     tape->words.resize(at + header);

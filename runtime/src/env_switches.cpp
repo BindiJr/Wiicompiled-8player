@@ -37,6 +37,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_CORE_PLACEMENT", Tier::Setting},
     {"MKW_DRAW_REPLAY", Tier::OptIn},
     {"MKW_DRAW_REPLAY_BYREF", Tier::Kill},
+    {"MKW_DRAW_REPLAY_NATIVE", Tier::Kill},
     {"MKW_DRAW_REPLAY_PROFILE", Tier::Diagnostic},
     {"MKW_DRAW_REPLAY_STUDY", Tier::Diagnostic},
     {"MKW_DUMP_FST", Tier::Diagnostic},
