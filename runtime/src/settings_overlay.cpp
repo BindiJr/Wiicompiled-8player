@@ -157,6 +157,41 @@ int g_msaaChoice = [] {
 }();
 const int g_msaaAtStart = g_msaaChoice;
 bool g_forceAnisotropy = RuntimeConfigFile::ForceAnisotropy();
+// Per-pixel lighting (doc 55): applied before the first pipeline is built; a change takes effect at the next start.
+const bool g_perPixelLightingAtStart = [] {
+    const bool enabled = RuntimeConfigFile::PerPixelLighting(false);
+    aurora_set_per_pixel_lighting(enabled);
+    return enabled;
+}();
+bool g_perPixelLighting = g_perPixelLightingAtStart;
+// Softer shadow edges (doc 55): blur radius of the game's shadow mask, in Wii pixels.
+constexpr float kShadowSoftRadius = 2.0f;
+bool g_shadowSoftEdges = [] {
+    const bool enabled = RuntimeConfigFile::ShadowSoftEdges(false);
+    aurora_set_shadow_soft_edges(enabled ? kShadowSoftRadius : 0.f);
+    return enabled;
+}();
+// Bloom strength in percent of the game's own (doc 57; read by the bloom hook, gx_bloom.cpp).
+int g_bloomStrength = static_cast<int>(RuntimeConfigFile::BloomStrength(100u));
+// Bloom threshold and blur (doc 57; aurora redraws the game's glow textures).
+bool g_bloomSoftThreshold = [] {
+    const bool enabled = RuntimeConfigFile::BloomSoftThreshold(false);
+    aurora_set_bloom_soft_threshold(enabled);
+    return enabled;
+}();
+bool g_bloomModernBlur = [] {
+    const bool enabled = RuntimeConfigFile::BloomModernBlur(false);
+    aurora_set_bloom_modern_blur(enabled);
+    return enabled;
+}();
+// Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
+bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
+// Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
+bool g_shadowWallFade = [] {
+    const bool enabled = RuntimeConfigFile::ShadowWallFade(false);
+    aurora_set_shadow_wall_fade(enabled);
+    return enabled;
+}();
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
@@ -236,6 +271,20 @@ constexpr std::array<ResolutionItem, 8> kResolutions = {{
     {"Auto (window size)", 0.0f}, {"Native (1x)", 1.0f}, {"1.5x", 1.5f}, {"2x", 2.0f},
     {"3x", 3.0f}, {"4x", 4.0f}, {"6x", 6.0f}, {"8x", 8.0f},
 }};
+
+// The resolution the menu marks as recommended: about twice the window's width (supersampling, shrunk
+// with the area downscale), capped at the largest choice. Event PCs vary, so it is a hint, not the default.
+float RecommendedResolutionScale() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const float windowWidth = io.DisplaySize.x * (io.DisplayFramebufferScale.x > 0.f ? io.DisplayFramebufferScale.x : 1.f);
+    constexpr float kWiiWidth = 640.f;
+    for (const auto& item : kResolutions) {
+        if (item.scale > 0.f && kWiiWidth * item.scale >= 2.f * windowWidth - 1.f) {
+            return item.scale;
+        }
+    }
+    return kResolutions.back().scale;
+}
 
 constexpr std::array<uint32_t, 6> kFrameInterpolationTargetFps{0, 120, 180, 240, 300, 360};
 
@@ -1711,6 +1760,26 @@ void DrawGraphicsSettings() {
         }
     }
     ImGui::TextDisabled("Applied when the next scene renderer is created.");
+    {
+        static constexpr const char* kBloomStrengths[] = {"Game's own", "Half", "None"};
+        static constexpr int kBloomPercents[] = {100, 50, 0};
+        int choice = g_bloomStrength >= 100 ? 0 : g_bloomStrength > 0 ? 1 : 2;
+        if (ImGui::Combo("Bloom strength", &choice, kBloomStrengths, static_cast<int>(std::size(kBloomStrengths)))) {
+            g_bloomStrength = kBloomPercents[choice];
+            RuntimeConfigFile::SetBloomStrength(static_cast<uint32_t>(g_bloomStrength));
+        }
+        ImGui::TextDisabled("How much the game's glow around bright things shows; same on every screen.");
+        if (ImGui::Checkbox("Bloom only on real highlights (soft threshold)", &g_bloomSoftThreshold)) {
+            GX_SYNC_INLINE();
+            aurora_set_bloom_soft_threshold(g_bloomSoftThreshold);
+            RuntimeConfigFile::SetBloomSoftThreshold(g_bloomSoftThreshold);
+        }
+        if (ImGui::Checkbox("Smoother bloom blur, sized to each screen", &g_bloomModernBlur)) {
+            GX_SYNC_INLINE();
+            aurora_set_bloom_modern_blur(g_bloomModernBlur);
+            RuntimeConfigFile::SetBloomModernBlur(g_bloomModernBlur);
+        }
+    }
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
         "Windowed",
@@ -1855,6 +1924,25 @@ void DrawGraphicsSettings() {
         GX_SYNC_INLINE();
         aurora_set_force_texture_anisotropy(g_forceAnisotropy);
         RuntimeConfigFile::SetForceAnisotropy(g_forceAnisotropy);
+    }
+    if (ImGui::Checkbox("Per-pixel lighting (smoother shading on karts and characters)", &g_perPixelLighting)) {
+        RuntimeConfigFile::SetPerPixelLighting(g_perPixelLighting);
+    }
+    if (g_perPixelLighting != g_perPixelLightingAtStart) {
+        ImGui::TextDisabled("Takes effect after restarting the game.");
+    }
+    if (ImGui::Checkbox("Softer shadow edges (not with MSAA)", &g_shadowSoftEdges)) {
+        GX_SYNC_INLINE();
+        aurora_set_shadow_soft_edges(g_shadowSoftEdges ? kShadowSoftRadius : 0.f);
+        RuntimeConfigFile::SetShadowSoftEdges(g_shadowSoftEdges);
+    }
+    if (ImGui::Checkbox("Shadows fade out instead of popping", &g_shadowFade)) {
+        RuntimeConfigFile::SetShadowFade(g_shadowFade);
+    }
+    if (ImGui::Checkbox("Shadows fade on walls (not with MSAA)", &g_shadowWallFade)) {
+        GX_SYNC_INLINE();
+        aurora_set_shadow_wall_fade(g_shadowWallFade);
+        RuntimeConfigFile::SetShadowWallFade(g_shadowWallFade);
     }
     // The debug overlay builds on the FPS readout, so it holds the checkbox on without
     // touching the saved show_fps value.
@@ -2523,11 +2611,13 @@ void DrawTopBar() {
     const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
     const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
     if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
+        const float recommendedScale = RecommendedResolutionScale();
         for (const auto& resolution : kResolutions) {
             const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
             const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
             ImGui::BeginDisabled(disabled);
-            const bool clicked = ImGui::MenuItem(resolution.label, nullptr, selected);
+            const bool recommended = std::fabs(resolution.scale - recommendedScale) < 0.001f;
+            const bool clicked = ImGui::MenuItem(resolution.label, recommended ? "recommended" : nullptr, selected);
             ImGui::EndDisabled();
             if (clicked) {
                 SetResolutionScale(resolution.scale);

@@ -2,6 +2,8 @@
 // Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
+#include "gx_worker.h" // shadow settings marker (doc 55)
+#include "runtime_config.h" // [video] shadow_fade (doc 55)
 
 // ---- Full detail for the spectated racers ------------------------------------------------------
 // Screens 5-8 follow CPUs, which the game builds in low detail: the "_4" archive only, an LOD
@@ -1699,15 +1701,190 @@ namespace {
 constexpr uint32_t kScnObjProcFlags = 0xCC;  // nw4r::g3d::ScnObj: G3dProc steps switched off
 constexpr uint32_t kScnObjNoCalcView = 0x8;  // 1 << (G3DPROC_CALC_VIEW - 1)
 
+// ---- Shadow fade setting (doc 55, [video] shadow_fade, off by default) ---------------------------
+// The game switches a kart's shadow off whole: beyond 4,000 units from the screen's camera (ClipInfo
+// flag 0x20), and when the kart is more than ~200 units above the ground (the shadow volume no longer
+// reaches it). With the setting on, each kart shadow gets a strength from its distance to this screen's
+// camera and its height above where it left the ground, and aurora scales the alpha the volume passes
+// add (GX_AURORA_SHADOW_STRENGTH). Shadows at full strength are drawn in one call of the game's draw as
+// before; each faded one is drawn in its own call with the others marked culled. Drawing only: no game
+// state changes (the culled bits are restored).
+extern "C" void AuroraSetShadowStrength(float strength); // aurora GXAurora.h
+
+constexpr float kShadowFadeNear = 2800.0f;   // full strength up to here
+constexpr float kShadowFadeFar = 3800.0f;    // gone here (the game cuts at 4,000)
+constexpr float kShadowFadeLow = 90.0f;      // height above the takeoff point: full strength up to here
+constexpr float kShadowFadeHigh = 180.0f;    // gone here (the volume reaches 200 below the kart)
+std::array<float, 12> g_shadowGroundY{};
+std::array<bool, 12> g_shadowGroundKnown{};
+
+void SubmitShadowStrength(float strength) {
+    if (GxWorker::ShouldDefer()) {
+        GxWorker::Submit([strength] { AuroraSetShadowStrength(strength); });
+    } else {
+        AuroraSetShadowStrength(strength);
+    }
+}
+
+// This screen's camera position (world), from the root being drawn. False if unknown.
+bool ShadowCameraPosition(CpuContext* ctx, float out[3]) {
+    if (!IsGuestPointer(g_viewRoot)) {
+        return false;
+    }
+    const CpuContext savedCtx = *ctx;
+    const uint32_t stack = ctx->gpr[1];
+    const uint32_t scratch = (stack - 0x80u) & ~0xFu; // Camera handle at +0, Mtx34 at +0x10
+    const uint32_t root = g_viewRoot;
+    Memory::Write32(scratch, root + 0xF8u + Memory::Read8(root + 0xF4u) * 0x10Cu);
+    ctx->gpr[1] = stack - 0x100u;
+    ctx->gpr[3] = scratch;
+    ctx->gpr[4] = scratch + 0x10u;
+    MKW_GUEST_FUNC(8006A760)(ctx); // nw4r::g3d::Camera::GetCameraMtx
+    float m[12];
+    for (int i = 0; i < 12; ++i) {
+        m[i] = Memory::ReadFloat32(scratch + 0x10u + static_cast<uint32_t>(i) * 4u);
+    }
+    *ctx = savedCtx;
+    // view = [R | t] (rows); camera = -R^T t
+    for (int c = 0; c < 3; ++c) {
+        out[c] = -(m[0 * 4 + c] * m[3] + m[1 * 4 + c] * m[7] + m[2 * 4 + c] * m[11]);
+    }
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
+// 0..1 strength of a shadow on this screen; 1 for anything but a kart shadow.
+float ShadowStrength(uint32_t obj, const float cam[3]) {
+    if ((Memory::Read32(obj + 4) & 0x20u) == 0) {
+        return 1.0f;
+    }
+    const uint32_t clip = mkw::ModelDirector(obj).ClipPointer().Get();
+    const uint32_t pos = IsGuestPointer(clip) ? Memory::Read32(clip) : 0;
+    if (!IsGuestPointer(pos)) {
+        return 1.0f;
+    }
+    const float x = Memory::ReadFloat32(pos), y = Memory::ReadFloat32(pos + 4), z = Memory::ReadFloat32(pos + 8);
+    const float dx = x - cam[0], dy = y - cam[1], dz = z - cam[2];
+    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float strength = std::clamp((kShadowFadeFar - d) / (kShadowFadeFar - kShadowFadeNear), 0.0f, 1.0f);
+    // Height: karts are the first 12 ClipInfos; the racer's airtime says whether it is on the ground.
+    if (g_clipPool != 0 && clip >= g_clipPool && (clip - g_clipPool) % mkw::ClipInfo::kSize == 0) {
+        const uint32_t racer = (clip - g_clipPool) / mkw::ClipInfo::kSize;
+        if (racer < g_shadowGroundY.size()) {
+            const mkw::KartStatus kart = mkw::KartObjectManager::Get().Status(racer);
+            if (kart.Address() != 0) {
+                if (kart.Airtime().Get() == 0 || !g_shadowGroundKnown[racer]) {
+                    g_shadowGroundY[racer] = y;
+                    g_shadowGroundKnown[racer] = true;
+                } else {
+                    const float h = y - g_shadowGroundY[racer];
+                    strength = std::min(strength, std::clamp((kShadowFadeHigh - h) / (kShadowFadeHigh - kShadowFadeLow),
+                                                             0.0f, 1.0f));
+                }
+            }
+        }
+    }
+    return strength;
+}
+
+// The world's up direction in this screen's view space (view rotation's second column). False if unknown.
+bool ShadowViewUp(CpuContext* ctx, float out[3]) {
+    if (!IsGuestPointer(g_viewRoot)) {
+        return false;
+    }
+    const CpuContext savedCtx = *ctx;
+    const uint32_t stack = ctx->gpr[1];
+    const uint32_t scratch = (stack - 0x80u) & ~0xFu; // Camera handle at +0, Mtx34 at +0x10
+    const uint32_t root = g_viewRoot;
+    Memory::Write32(scratch, root + 0xF8u + Memory::Read8(root + 0xF4u) * 0x10Cu);
+    ctx->gpr[1] = stack - 0x100u;
+    ctx->gpr[3] = scratch;
+    ctx->gpr[4] = scratch + 0x10u;
+    MKW_GUEST_FUNC(8006A760)(ctx); // nw4r::g3d::Camera::GetCameraMtx
+    for (int r = 0; r < 3; ++r) {
+        out[r] = Memory::ReadFloat32(scratch + 0x10u + static_cast<uint32_t>(r * 4 + 1) * 4u);
+    }
+    *ctx = savedCtx;
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
+// Calls the game's shadow draw (next) with faded shadows drawn one by one. bit: the culled bit the
+// draw reads for this screen. ctx must hold the draw's arguments.
+void DrawShadowsFaded(CpuContext* ctx, void (*next)(CpuContext*), uint32_t list, uint16_t bit, const float cam[3]) {
+    const uint32_t mgr = ctx->gpr[3];
+    const uint32_t offset = Memory::Read16(mgr + list + 10);
+    struct Faded {
+        uint32_t obj;
+        uint16_t culled;
+        float strength;
+    };
+    struct FadedTag;
+    ScratchVector<Faded, FadedTag> fadedScratch;
+    std::vector<Faded>& faded = fadedScratch.Get();
+    uint32_t obj = Memory::Read32(mgr + list);
+    for (uint32_t k = 0; IsGuestPointer(obj) && k < 512; ++k) {
+        const uint16_t culled = Memory::Read16(obj + 8);
+        if ((culled & bit) == 0) {
+            const float strength = ShadowStrength(obj, cam);
+            if (strength < 0.995f) {
+                faded.push_back({obj, culled, strength});
+                Memory::Write16(obj + 8, static_cast<uint16_t>(culled | bit));
+            }
+        }
+        obj = Memory::Read32(obj + offset + 4);
+    }
+    const CpuContext callCtx = *ctx;
+    next(ctx); // everything at full strength
+    if (faded.empty()) {
+        return;
+    }
+    // Each faded shadow alone: all others culled for the call.
+    struct OthersTag;
+    ScratchVector<std::pair<uint32_t, uint16_t>, OthersTag> othersScratch;
+    auto& others = othersScratch.Get();
+    obj = Memory::Read32(mgr + list);
+    for (uint32_t k = 0; IsGuestPointer(obj) && k < 512; ++k) {
+        const uint16_t culled = Memory::Read16(obj + 8);
+        others.push_back({obj, culled});
+        Memory::Write16(obj + 8, static_cast<uint16_t>(culled | bit));
+        obj = Memory::Read32(obj + offset + 4);
+    }
+    for (const Faded& f : faded) {
+        if (f.strength <= 0.005f) {
+            continue;
+        }
+        Memory::Write16(f.obj + 8, static_cast<uint16_t>(f.culled & ~bit));
+        SubmitShadowStrength(f.strength);
+        *ctx = callCtx;
+        next(ctx);
+        Memory::Write16(f.obj + 8, static_cast<uint16_t>(f.culled | bit));
+    }
+    SubmitShadowStrength(1.0f);
+    for (const auto& [o, culled] : others) {
+        Memory::Write16(o + 8, culled);
+    }
+    for (const Faded& f : faded) {
+        Memory::Write16(f.obj + 8, f.culled);
+    }
+}
+
+bool ShadowFadeOn() { return RuntimeConfigFile::ShadowFade(false); }
+
 template <uint32_t Address>
 void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
-    (void)Address;
+    // ShadowModelsMgr::Draw walks its list at +0x14, Draw2 the one at +0x2C.
+    constexpr uint32_t kFadeList = Address == 0x805B8F40u ? 0x2Cu : 0x14u;
     const uint32_t registry = MKW_GADDR(809C1830);
     const uint32_t node = g_state.active ? Memory::Read32(registry + 0x18) : 0;
     const mkw::GameScreen screen = node != 0 ? mkw::RendererNode(node).Screen() : mkw::GameScreen();
     const int32_t index = screen.Valid() ? screen.Index().Get() : -1;
     if (index < static_cast<int32_t>(kNativeLocals) || index >= static_cast<int32_t>(kMaxScreens)) {
-        next(ctx);
+        float cam[3];
+        if (index >= 0 && index < static_cast<int32_t>(kNativeLocals) && ShadowFadeOn() &&
+            ShadowCameraPosition(ctx, cam)) {
+            DrawShadowsFaded(ctx, next, kFadeList, static_cast<uint16_t>(1u << index), cam);
+        } else {
+            next(ctx);
+        }
         return;
     }
     // A shadow is drawn with the view matrices of its model (EGG::ScnMdlEx at shadow +0x10, whose
@@ -1815,12 +1992,29 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
         InvokeIndirectCpu(proc, ctx);
         Memory::Write32(scnObj + kScnObjProcFlags, scnFlags);
     }
+    float cam[3] = {};
+    bool fade = false;
+    if (ShadowFadeOn()) {
+        // view = [R | t] (rows); camera = -R^T t (read before the draw reuses the scratch space)
+        float m[12];
+        for (int i = 0; i < 12; ++i) {
+            m[i] = Memory::ReadFloat32(scratch + 0x10u + static_cast<uint32_t>(i) * 4u);
+        }
+        for (int c = 0; c < 3; ++c) {
+            cam[c] = -(m[0 * 4 + c] * m[3] + m[1 * 4 + c] * m[7] + m[2 * 4 + c] * m[11]);
+        }
+        fade = std::isfinite(cam[0]) && std::isfinite(cam[1]) && std::isfinite(cam[2]);
+    }
     *ctx = savedCtx;
     // The draw itself keeps per-screen state for four screens, so it still runs as screen 0, with
     // screen 0's culled bit standing in for this screen's.
     {
         const mkw::ScopedGuestWrite<int32_t> asScreen0(screen.Index(), 0);
-        next(ctx);
+        if (fade) {
+            DrawShadowsFaded(ctx, next, kFadeList, 1u, cam);
+        } else {
+            next(ctx);
+        }
     }
     for (const Saved& sv : saved) {
         Memory::Write16(sv.obj + 8, sv.culled);
@@ -1829,6 +2023,35 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
 }
 } // namespace
 
+extern "C" void AuroraMarkShadowVolumes();                       // aurora GXAurora.h
+extern "C" void AuroraSetShadowViewUp(float x, float y, float z); // aurora GXAurora.h
+extern "C" bool aurora_shadow_markers_wanted();                  // aurora gfx.h
+
+// Shadow settings (doc 55): after the game's shadow volumes are drawn, aurora gets an ordered marker
+// (GX_AURORA_SHADOW_VOLUMES) after Draw2, the last of them: the game's shadow tint follows (seen with
+// the GPU probe), and aurora softens the EFB alpha it reads there. For the wall fade aurora also gets this screen's up direction. Only while a shadow setting is
+// on; drawing only, no game state.
+void MarkShadowVolumesDrawn(CpuContext* ctx) {
+    if (!aurora_shadow_markers_wanted()) {
+        return;
+    }
+    float up[3] = {0.f, 1.f, 0.f};
+    const bool haveUp = RuntimeConfigFile::ShadowWallFade(false) && ShadowViewUp(ctx, up);
+    if (GxWorker::ShouldDefer()) {
+        GxWorker::Submit([haveUp, x = up[0], y = up[1], z = up[2]] {
+            if (haveUp) {
+                AuroraSetShadowViewUp(x, y, z);
+            }
+            AuroraMarkShadowVolumes();
+        });
+    } else {
+        if (haveUp) {
+            AuroraSetShadowViewUp(up[0], up[1], up[2]);
+        }
+        AuroraMarkShadowVolumes();
+    }
+}
+
 extern "C" void ShadowModelsMgr_Draw_805b8e70(CpuContext* ctx) {
     DrawShadowsWithScreenRemapped<0x805B8E70>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8E70)(c); });
 }
@@ -1836,6 +2059,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805B8E70, ShadowModelsMgr_Draw_805b8e70, "ShadowMod
 
 extern "C" void ShadowModelsMgr_Draw2_805b8f40(CpuContext* ctx) {
     DrawShadowsWithScreenRemapped<0x805B8F40>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8F40)(c); });
+    MarkShadowVolumesDrawn(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B8F40, ShadowModelsMgr_Draw2_805b8f40, "ShadowModelsMgr_Draw2_805b8f40");
 
