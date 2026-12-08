@@ -2,6 +2,7 @@
 // Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
+#include "gx_worker.h" // shadow settings marker (doc 55)
 
 // ---- Full detail for the spectated racers ------------------------------------------------------
 // Screens 5-8 follow CPUs, which the game builds in low detail: the "_4" archive only, an LOD
@@ -1829,13 +1830,32 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
 }
 } // namespace
 
+extern "C" void AuroraMarkShadowVolumes();       // aurora GXAurora.h
+extern "C" bool aurora_shadow_markers_wanted();  // aurora gfx.h
+
+// Shadow settings (doc 55): after the game's shadow volumes are drawn, aurora gets an ordered marker
+// (GX_AURORA_SHADOW_VOLUMES) so it can tell the next A8/R8 copy is the shadow mask. Only while a shadow
+// setting is on; drawing only, no game state.
+void MarkShadowVolumesDrawn() {
+    if (!aurora_shadow_markers_wanted()) {
+        return;
+    }
+    if (GxWorker::ShouldDefer()) {
+        GxWorker::Submit([] { AuroraMarkShadowVolumes(); });
+    } else {
+        AuroraMarkShadowVolumes();
+    }
+}
+
 extern "C" void ShadowModelsMgr_Draw_805b8e70(CpuContext* ctx) {
     DrawShadowsWithScreenRemapped<0x805B8E70>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8E70)(c); });
+    MarkShadowVolumesDrawn();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B8E70, ShadowModelsMgr_Draw_805b8e70, "ShadowModelsMgr_Draw_805b8e70");
 
 extern "C" void ShadowModelsMgr_Draw2_805b8f40(CpuContext* ctx) {
     DrawShadowsWithScreenRemapped<0x805B8F40>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8F40)(c); });
+    MarkShadowVolumesDrawn();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B8F40, ShadowModelsMgr_Draw2_805b8f40, "ShadowModelsMgr_Draw2_805b8f40");
 
