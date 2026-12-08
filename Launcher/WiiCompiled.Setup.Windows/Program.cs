@@ -64,6 +64,9 @@ internal static class Program
                 return ConsoleCommands.CheckProducts(command, cancellationSignal.Token);
             }
 
+            if (command.Mode == AppMode.PcChecks)
+                return PcChecks.Print(new Installation(AppContext.BaseDirectory), command.ResetPcChecks);
+
             if (command.Mode is AppMode.LaunchBase or AppMode.LaunchRetro)
                 return GameLaunchService.LaunchAsync(
                     command.Mode == AppMode.LaunchBase ? BuildProfile.Base : BuildProfile.RetroRewind)
