@@ -533,6 +533,27 @@ One script (scratchpad `night_exp.ps1`), deterministic 8-screen races unless not
 - **Thread timing:** only 4 of the 21 runs were in the fast state, because of the placement problem above. Those four: command processor 42.4% of a core with both changes off, 39.6% with part 1, 35.2% and 37.8% with both; end-of-frame wait 1.59, 1.06, 0.41 and 0.86 ms. Among the 17 slow-state runs: 49.1%, 47.3%, 47.4% (medians). The direction agrees with the counters; the size is not established.
 - **Owed:** the same three-way comparison with `MKW_CORE_PLACEMENT=flat`, six rounds.
 
+## Repeated writes reaching the command processor: already filtered (Dec 7, 2026, fifo-pipe worker)
+
+Question (doc 48 brief): does the command processor mark state dirty, and redo texture or pipeline work, when a BP/XF register or a texture load repeats the value already loaded? Answer: almost never. Nothing was built; the counters below were a temporary probe (`AURORA_GX_DIRTY_STATS`, not kept).
+
+**Method.** Each command that sets a dirty bit (DirtyTextures, DirtyPipeline, DirtyUniform) was tagged with its source (BP/CP/XF register, XF memory, or aurora command). At the next draw the probe asked whether the follow-on work found anything: did the texture bind group come out the same, did the rebuilt pipeline config come out byte-identical. M8 at 8 screens, 6 million draws each, draw replay off and on.
+
+| 6M draws | replay off | replay on |
+|---|---|---|
+| Textures re-resolved | 2,873,340 | 2,871,561 |
+| ... same bind group as before | 197,292 (6.9%) | 195,992 (6.8%) |
+| Pipeline dirty | 4,831,311 | 4,887,473 |
+| ... config unchanged | 180,775 (3.7%) | 235,634 (4.8%) |
+
+- The same-texture cases come almost all from `LOAD_TEXOBJ` (aurora command 0x30): a real field change in the texture object that resolves to the same texture handle. The register shadow cannot see that, so this is not a repeated write.
+- The same-config cases come mostly from XF `0x103f` (numTexGens) being written with another value and back, and, with replay on, about 55k more from BP `0x00` (genMode). The incremental rebuild and the front table already make those cheap (the config compare finds them).
+- Uniform buffer: rebuilt on 5,999,776 of 6M draws, every one caused by a real change: XF matrix memory 3.09M (`copy_xf_data` already compares word by word), BP `0x30` (TEX size/scale) 1.39M, BP `0xE2` (TEV colour) 0.85M, pipeline path 0.32M, the rest small. Replay on: the same within 1%.
+- Why so little waste: `handle_bp`, `handle_cp` and the XF register path compare with a shadow and return before any dirty bit; XF matrix and light memory compare old against new; `LOAD_TEXOBJ`, `LOAD_TLUT` and array bases compare too. The two places that do not compare (`LOAD_TEX_POINTER`, `LOAD_TLUT_POINTER`) do not show up among the texture sources in either run.
+- **Vertex arrays** are the one repeated cost found: 12.3M array uploads, 10.1 GB, in each run (replay off and on agree within 0.1%); 2.9M of them (524 MB, 5% of the bytes) upload the same pointer and size again in the same frame, because the array base moved away and back. Skipping them is exact only if the guest memory was not written in between, so it belongs to the write-tracking task (stop re-hashing unchanged memory), not here.
+
+**Verdict:** no exact skip worth building at this layer; the premise of the brief does not hold. The re-uploaded arrays go to the next task.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
