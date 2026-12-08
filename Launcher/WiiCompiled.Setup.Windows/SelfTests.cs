@@ -37,6 +37,23 @@ internal static partial class SelfTests
         Test("Retro-WFC payload snapshot reconciliation", TestRetroWfcPayloadSnapshotReconciliation, failures);
         Test("Retro-WFC transient retry policy", TestRetroWfcTransientRetryPolicy, failures);
         Test("Host CPU requirement", TestHostCpuRequirement, failures);
+        Test("PC check warnings can be hidden one by one", () =>
+        {
+            PcWarning[] found =
+            [
+                new("busy-programs", "Other programs are busy.", "Close them."),
+                new("battery", "On battery.", "Plug it in.")
+            ];
+            var state = new PcChecksState { Hidden = ["BATTERY"] };
+            var shown = PcChecks.WithoutHidden(found, state);
+            if (shown.Count != 1 || shown[0].Id != "busy-programs")
+                throw new Exception("A hidden warning was shown, or a visible one was dropped.");
+            var text = PcChecks.Describe(shown);
+            if (!text.Contains("1. Other programs are busy.") || !text.Contains("Close them.") || text.Contains("battery"))
+                throw new Exception("The warning list reads: " + text);
+            if (PcChecks.WithoutHidden(found, new PcChecksState()).Count != 2)
+                throw new Exception("Nothing hidden must show everything.");
+        }, failures);
         Test("Update version order", () =>
         {
             (string Candidate, string Installed, bool Newer)[] cases =

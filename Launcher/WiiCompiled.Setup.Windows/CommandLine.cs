@@ -15,7 +15,8 @@ internal enum AppMode
     RepairProducts,
     Version,
     EmitPayloadIdentities,
-    VerifyPayload
+    VerifyPayload,
+    PcChecks
 }
 
 /// <summary>
@@ -47,6 +48,7 @@ internal sealed class CommandLine
     public bool ProgressJson { get; private set; }
     public string? PayloadRootPath { get; private set; }
     public bool Portable { get; private set; }
+    public bool ResetPcChecks { get; private set; }
 
     public static bool WantsProgressJson(string[] args) =>
         args.Any(argument => argument.Equals("--progress-json", StringComparison.OrdinalIgnoreCase));
@@ -72,6 +74,8 @@ internal sealed class CommandLine
                 case "--portable": result.Portable = true; break;
                 case "--emit-payload-identities": result.Mode = AppMode.EmitPayloadIdentities; break;
                 case "--verify-payload": result.Mode = AppMode.VerifyPayload; break;
+                case "--pc-checks": result.Mode = AppMode.PcChecks; break;
+                case "--reset-pc-checks": result.ResetPcChecks = true; break;
                 case "--payload-root": result.PayloadRootPath = RequireValue(args, ref i); break;
                 case "--quiet": result.Quiet = true; break;
                 case "--progress-json": result.ProgressJson = true; break;
@@ -137,7 +141,8 @@ internal sealed class CommandLine
         {
             Flag = "--emit-payload-identities", RequiresPayloadRoot = true
         },
-        [AppMode.VerifyPayload] = new ModeRules { Flag = "--verify-payload" }
+        [AppMode.VerifyPayload] = new ModeRules { Flag = "--verify-payload" },
+        [AppMode.PcChecks] = new ModeRules { Flag = "--pc-checks" }
     };
 
     private void Validate()
@@ -154,6 +159,7 @@ internal sealed class CommandLine
         Reject(ProgressJson && !rules.AcceptsProgressJson, "--progress-json");
         Reject(PayloadRootPath is not null && !rules.RequiresPayloadRoot, "--payload-root");
         Reject(Portable && !rules.AcceptsPortable, "--portable");
+        Reject(ResetPcChecks && Mode != AppMode.PcChecks, "--reset-pc-checks");
         Reject(RetroWfcPayloadMode != RetroWfcPayloadMode.NotApplicable && !rules.AcceptsPayloadMode,
             "A Retro-WFC payload option");
 
