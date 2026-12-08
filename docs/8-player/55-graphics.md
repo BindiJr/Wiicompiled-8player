@@ -12,7 +12,7 @@ session notes, `[video] hdr`); it changes only the swapchain, not the game's col
 | Candidate | What aurora does today | Change size | GPU cost (8 screens) | CPU cost (game thread / FIFO processor) | What it looks like |
 |---|---|---|---|---|---|
 | (a) Internal resolution | Already a setting: `[video] resolution_multiplier`, Settings > Resolution (Auto, 1x–8x). Auto = the window's size. | none | 8x + area: GPU busy 37% vs 33%, board power 36 W vs 22 W (see Cost) | none measured | Above the window size (6x, 8x at 2560×1369) it is supersampling: smoother edges, finer distant detail. |
-| (a) Supersampling downscale | 6x/8x were shrunk to the window with one bilinear tap per pixel, which skips pixels past 2x. **New:** `AURORA_PRESENT_AREA=1` averages every covered pixel (aurora's existing area resampler, which nothing selected). | small (aurora `d4cfc95`) | part of the 8x figure; one extra full-window pass | none (render worker only) | 6x: visibly cleaner edges than 6x bilinear; 8x: the smoothest of all candidates. |
+| (a) Supersampling downscale | 6x/8x were shrunk to the window with one bilinear tap per pixel, which skips pixels past 2x. **New:** averaged over every covered pixel (aurora's existing area resampler, which nothing selected); automatic since Dec 8, `AURORA_PRESENT_AREA=0` turns it off. | small (aurora `d4cfc95`) | part of the 8x figure; one extra full-window pass | none (render worker only) | 6x: visibly cleaner edges than 6x bilinear; 8x: the smoothest of all candidates. |
 | (a) MSAA | Already a setting: `[video] msaa` 1/2/4/8, Settings > anti-aliasing (next start); `AURORA_MSAA` overrides. | none | 4x: GPU busy 45% vs 33% | none in game or FIFO busy; end-of-frame wait 0.40 vs 0.25 ms (2 runs, recheck) | Smooth polygon edges at the window's resolution; textures unchanged. |
 | (b) Anisotropic filtering | Already a setting: Settings > "Sharper textures (16x anisotropic filtering)", `[video] force_anisotropy`; `AURORA_FORCE_ANISO`. | none | not measurable (27% vs 33%, noise) | none measured | Road, grass and Rainbow Road panels stay sharp at a slant instead of blurring a few metres out. The biggest visible change for its cost. |
 | (c) EFB copies at full resolution | Already done: `scale_copy_dst` (`GXFrameBuffer.cpp`) sizes every texture copy (bloom, blur, light textures, shadow copies, item effects) by the internal resolution over the Wii's frame buffer size. Only the `AURORA_VIEWPORT_NATIVE` policy keeps Wii sizes. | none | follows (a) | none | Already part of the current look. |
@@ -68,6 +68,22 @@ clocks at this load, so read power alongside busy %).
 ### M8 with each setting on
 
 `Pre-Playtest-Check -Only M8` with `aniso16`, `msaa4` and `res8area` (+ area downscale): **PASS** each (Dec 8, 00:00-00:03).
+
+## Defaults since Dec 8, 2026 (user's choice)
+
+- **Area downscale is automatic** whenever the frame is larger than the window (resolution above the window
+  size). `AURORA_PRESENT_AREA=0` turns it off (kill switch), `=1` forces it always. At window size and below
+  nothing changes: the new default captures at Auto resolution are pixel-identical to the earlier
+  anisotropy-only captures (Visual-Check, both courses, 3 steps each).
+- **16x anisotropic filtering is on by default** (`[video] force_anisotropy` now defaults to true; an explicit
+  `false` in Config.toml still turns it off, and so does the Settings checkbox).
+- **Resolution stays Auto by default** (event PCs vary). The Resolution menu marks the choice that renders about
+  twice the window's width as "recommended": 8x on a 2560-wide window, 6x at 1920, 4x at 1280.
+- This PC: `MergePlay` and `Live` `Config.toml` set to `resolution_multiplier = 8` (backups `Config.toml.bak-before-8x`
+  beside them). Their current builds shrink 8x with the old bilinear tap (exact at 2x, so fine); the area
+  downscale arrives with the next deployed build.
+- Checks: M8 PASS on the new defaults. Captures of the default look: `gfx-captures/<course>/default` (Auto) and
+  `default8x` (8x, automatic area downscale).
 
 ## Recommendation
 
