@@ -142,7 +142,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         if (sectionMgr.Valid()) {
             const CpuContext saved = *ctx;
             ctx->gpr[3] = sectionMgr.SectionPadAddress();
-            MKW_GUEST_FUNC(8061BCC8)(ctx); // SectionPad::ResetAllPads
+            MKW_GUEST_NEXT(8061BCC8)(ctx); // SectionPad::ResetAllPads
             *ctx = saved;
         }
     }
@@ -197,7 +197,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         ctx->gpr[8] = g_connect.loadFlag8;
         ctx->gpr[9] = g_connect.loadFlag9;
         ctx->gpr[10] = g_connect.loadFlag10;
-        MKW_GUEST_FUNC(80601350)(ctx); // PadControl::Load
+        MKW_GUEST_NEXT(80601350)(ctx); // PadControl::Load
         g_connect.box[i] = box;
         g_connect.extras = i + 1;
         g_padControlVtable = Memory::Read32(box);

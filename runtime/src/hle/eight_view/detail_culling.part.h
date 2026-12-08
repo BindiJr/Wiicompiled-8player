@@ -472,7 +472,6 @@ extern "C" void ModelDirector_ScreenCheck_8055d2f4(CpuContext* ctx) {
     // spectatorDistance puts the saved distance back here (after the owner bits, as before).
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8055D2F4, ModelDirector_ScreenCheck_8055d2f4, "ModelDirector_ScreenCheck_8055d2f4");
-REGISTER_NATIVE_WRAPPER_AS(0x80576B3C, Kart_BRRESHandle_ct_80576b3c, "Kart_BRRESHandle_ct_80576b3c");
 
 // ---- Culling for screens 4-7 -------------------------------------------------------------------
 // ClipInfoMgr::Update builds one frustum per screen, for the global screen count of screens, into a

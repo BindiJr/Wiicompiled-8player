@@ -597,6 +597,7 @@ extern "C" void Kart_BRRESHandle_ct_80576b3c(CpuContext* ctx) {
         Memory::Write8(handle + 0x11, FullDetailDriver(player) ? 0 : 1);
     }
 }
+REGISTER_NATIVE_WRAPPER_AS(0x80576B3C, Kart_BRRESHandle_ct_80576b3c, "Kart_BRRESHandle_ct_80576b3c");
 
 // Kart end-of-battle placement (USA 0x8057DF18, PAL 0x8058473C): at time-up each local kart is put
 // on its end-of-battle point, MSPT[racer] (KMP::Manager::GetHolder<MSPT>). An arena has those points

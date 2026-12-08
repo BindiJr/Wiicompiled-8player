@@ -152,10 +152,27 @@ public sealed class RuntimeNativeIndexTests
         {
             var source = File.ReadAllText(Path.Combine(sources, wrapper.SourceFile));
             var pal = $"{wrapper.Address:X8}";
-            Assert.True(Regex.IsMatch(source, $@"MKW_GUEST_NEXT\(\s*{pal}\s*\)", RegexOptions.IgnoreCase),
-                $"{wrapper.Symbol} is a wrapper but never calls MKW_GUEST_NEXT({pal})");
+            var callsNext = Regex.IsMatch(source, $@"MKW_GUEST_NEXT\(\s*{pal}\s*\)", RegexOptions.IgnoreCase) ||
+                WrapperMacrosCallingNext(source).Any(macro => Regex.IsMatch(
+                    source, $@"\b{Regex.Escape(macro)}\(\s*{pal}\s*,", RegexOptions.IgnoreCase));
+            Assert.True(callsNext, $"{wrapper.Symbol} is a wrapper but never calls MKW_GUEST_NEXT({pal})");
             Assert.False(Regex.IsMatch(source, $@"MKW_GUEST_FUNC\(\s*{pal}\s*\)", RegexOptions.IgnoreCase),
                 $"{wrapper.Symbol} is a wrapper but calls MKW_GUEST_FUNC({pal})");
+        }
+    }
+
+    // Macros in a file that define a wrapper for the address given as their first parameter and call
+    // MKW_GUEST_NEXT on it, e.g. `#define EIGHT_VIEW_COURSE_INIT(pal, name, which) ... MKW_GUEST_NEXT(pal)(ctx);`.
+    private static IEnumerable<string> WrapperMacrosCallingNext(string source)
+    {
+        var joined = Regex.Replace(source, @"\\\r?\n", " ");
+        foreach (Match define in Regex.Matches(joined, @"^[ \t]*#define[ \t]+(\w+)\(\s*(\w+)\s*[,)]([^\r\n]*)", RegexOptions.Multiline))
+        {
+            var parameter = Regex.Escape(define.Groups[2].Value);
+            if (Regex.IsMatch(define.Groups[3].Value, $@"MKW_GUEST_NEXT\(\s*{parameter}\s*\)"))
+            {
+                yield return define.Groups[1].Value;
+            }
         }
     }
 
