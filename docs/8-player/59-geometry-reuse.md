@@ -242,12 +242,51 @@ something else and stay. Memory: the table holds at most 655 entries in a frame,
 when the frame ends.
 
 **Limits of the prototype.**
-- Not cached: lines and points, runs with a partial trailing primitive, runs over 65,535 vertices, runs that would
-  merge into the draw before them (74 a frame here), and everything while frame interpolation records (the
-  interpolation mask is not remembered yet, so with interpolation on the cache does nothing).
+- Not cached: lines and points, runs with a partial trailing primitive, runs over 65,535 vertices, and runs that
+  would merge into the draw before them (74 a frame here). (Frame interpolation was a limit of the first
+  version; see the second round below.)
 - A reused draw is never merged into, so a frame can have a few more draws than today.
 - The identity is a 128-bit hash of the bytes, not a byte compare: the same standard as the texture cache.
 - The new code has no PGO profile yet; one track, one mode, one PC, headless.
 
 **Next, if this goes on:** the interpolation mask (needed before it can be on for players who use frame
 interpolation), a battle and a 12-screen check run, then level B.
+
+## Second round: frame interpolation, battle, other courses, windowed (Dec 8, 2026)
+
+**Frame interpolation.** The cache no longer steps aside while interpolation records. A reused draw is recorded
+from the run's first primitive exactly as the usual path does it (that primitive's count, vertices and a range of
+its size: interpolation takes the draw's identity and matrix usage from them), then widened to the whole run. The
+matrix slots the merged primitives add (their per-vertex matrix indices) are remembered with the entry and
+applied in one step; whether the matrix index is a direct attribute is part of the key.
+
+| Check (interpolation at 120, headless M8) | Result |
+|---|---|
+| check mode over a race | 9.3 million runs compared, 0 mismatches; interpolation recording in every frame |
+| Visual-Check, cache off vs on | all 7 captures identical |
+| FIFO processor by the sampler, two pairs | 8.20 / 8.15 ms off, 5.90 / 6.07 ms on: **2.2 ms saved** |
+| end-of-frame wait (`EndFrameSync`) | 3.2-3.4 ms off, 1.3-1.4 ms on |
+| hit rate | 1,904 of 2,121 runs a frame, as without interpolation |
+
+**Other modes and courses** (check mode, whole run, 0 mismatches each):
+
+| Run | Runs compared | Per frame | Reused |
+|---|---|---|---|
+| Balloon battle, 8 screens (course 0x20) | 5.7 million | 1,099 runs, 47,000 primitives | 963 (88%) |
+| Coconut Mall (0x05) | 5.8 million | 1,415 runs, 96,700 primitives | 1,221 (86%) |
+| Koopa Cape (0x0F) | 4.7 million | 1,298 runs, 83,900 primitives | 1,053 (81%) |
+
+Pre-Playtest-Check with the cache on: M8, B8 and C8 PASS; M8 PASS with it off. aurora's `gx_fifo_tests`: 247 of
+247 with the cache off, on and in check mode. One windowed (not headless) M8 run with the cache on: 60 fps, no
+errors or warnings from aurora in the log, 1,895 of 2,112 runs reused a frame.
+
+**How to turn it on.** Environment variable `AURORA_GEOMETRY_REUSE=1` in the game's process (aurora reads it
+once, on the first draw). There is no config-file line for it; the default in code stays off.
+`AURORA_GEOMETRY_REUSE=check` runs both paths and logs `geometry reuse check: MISMATCH` if they ever differ.
+
+**Found on the way, not part of this change:** with frame interpolation at 240 and 8 screens, a headless M8 race
+stops with `ByteBuffer overflow: 25166688 bytes requested, mapped capacity 25165824` (a 24 MB staging buffer).
+It happens with the cache off as well, so it is in the base. Interpolation at 120 is fine.
+
+**Still open:** lines and points, runs over 65,535 vertices and runs that would merge into the draw before them
+take the usual path; across-frame reuse is not built; no PGO profile for the new code; 12 screens not run.
