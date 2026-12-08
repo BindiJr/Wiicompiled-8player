@@ -460,6 +460,38 @@ Checked with `MKW_CAPTURE_DRIFT_PAGE=1` (frames of the page 20, 45 and 90 update
 1-player drift page's labels are pictures (the base game's automatic / manual image) and stay as they are; its
 buttons aren't found by name (`0 buttons` in the log), so nothing there changed.
 
+## 12. A trick flick doesn't steer (round 9, Dec 7, 2026)
+
+Playtest of round 8: "the changes to the simple controls feel good", but "sometimes you can kind of feel you get
+out of position from tricking to the left or right ... it almost takes it at an angle".
+
+### What the log showed
+
+The MergePlay log of that playtest (player 1 on a bike) has the raw stick around each flick (round 8). A trick
+flick's X reached the game as a steer: a left flick held at -127 through the takeoff, and down flicks whose X
+drifts sideways as the thumb comes back (a down flick ending at "66,-91", logged as "steering in the trick
+(air 5, stick x 66 to the game)"). The base game's trick is a D-pad press, which doesn't steer at all.
+
+### The rule
+
+While a flick is a trick flick (on a trick surface or in the air's trick window: from its start until the stick
+is back under 40 %), the game gets the steer from before the flick instead of the stick's X (0 if that was a hard
+steer itself). The first steps of the stick leaving the centre fast there, before it's known to be a flick, are
+held the same way (at most 4 steps). The stick steers again as soon as it:
+
+- comes back under 40 % (the flick is over: air control as before);
+- moves on to another direction than the flick's (a steer: the player means it);
+- or is held for 20 steps (a third of a second: a held steer, not a flick).
+
+Y is passed through (it doesn't steer). Flicks on the road are untouched: quick steering taps stay steering. The
+log says "trick flick: steer held at x N (stick x M, ...)" once per flick.
+
+### Tests
+
+TRICKSIDE (the user's left flick path, crossing on the ramp) and TRICKDIAG (the user's down flick drifting to
+x 66): a trick, the hold logged, and no "steering in the trick" line. AIRSTEER still steers after the flick.
+Heading itself isn't measured: the tests check what X reaches the game.
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,
