@@ -165,6 +165,15 @@ translated code; items marked there as verified or not).
   copies that alpha as a mask (A8/R8), restores the saved colour and depth, and draws **one full-screen tint
   quad through the mask**. So every shadowed pixel gets the same tint, and overlapping shadows don't darken
   further.
+- **Correction (GPU probe in a race, Dec 8):** in races the copy-based path above is **not used**. The probe
+  (`AURORA_SHADOW_PROBE`, temporary) saw no A8/R8 copy in a whole 8-screen race. What happens per screen:
+  the volume passes (colour writes off, alpha writes on, Z test on, no Z write; blend add then subtract,
+  ONE/ONE) each add the TEV register A0 to the EFB alpha, and right after `ShadowModelsMgr::Draw2` the game
+  draws **one quad blended with DSTALPHA / INVDSTALPHA** in the shadow colour (it also resets the alpha). So
+  the "mask" is the EFB alpha itself, read by the blender; there is no texture to blur. Overlapping volumes
+  add up (up to saturation). Consequences: the soft-edge setting as first built (blur the A8/R8 mask copy)
+  changes nothing (off and on captures pixel-identical on Luigi Circuit and Moo Moo Meadows), and the
+  real-shadow design below should write into the EFB alpha before that quad rather than into a mask copy.
 - **No fade anywhere** (`Object::UpdateShadowScale` copies the scale only). A kart shadow is hidden beyond
   4,000 units (doc 34; `MKW_LOD_SCALE` moves this), object shadows disappear with their ClipInfo culling,
   and a kart more than ~200 units above the ground loses its shadow at once (the volume stops reaching the
