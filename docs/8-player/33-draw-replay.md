@@ -791,6 +791,25 @@ Question: stop re-hashing vertex arrays, display lists and textures whose guest 
 
 **Closed.** Reopen only if the FIFO processor becomes the critical path again (EndFrameSync well above 0.1 ms); the first step then is a counter splitting texture hashes into new objects and re-validations.
 
+## Perf guard: is a build slower than the one it replaces? (Dec 7, 2026, branch `w/perf-guard`)
+
+`Launcher/Perf-Guard.ps1` compares two build folders before a push. It runs them as alternating headless 8-screen races through `Bench-Race.ps1` (placement log on), leaves out the runs that say nothing about the build, and prints a verdict.
+
+```powershell
+.\Launcher\Perf-Guard.ps1 -Base <folder of the last pushed build> -Candidate <folder of the build to push> -OutDir <folder for the results>
+```
+
+About 20 minutes with the defaults (6 rounds, 90 s per run). Never point it at `native-build` or at a build someone is playing: copy the build first.
+
+- **Compared** (median over each build's clean runs, ms per frame): game busy, busy plus end-of-frame wait, GX worker busy, game busy p95. Idle is printed too.
+- **Left out:** runs beside busy programs (Bench-Race's quiet-machine guard: other programs over half a logical CPU, one program over a quarter, or the CPU clock held down), and slow starts, read from the placement log (GX worker under another last-level cache than the game thread). Each left-out run is listed with the reason.
+- **Threshold:** from the measured spread, per number: 2.5 standard errors of the difference of two medians, taken from the runs' median absolute deviation, and never under 0.15 ms (`-MinMs`). On today's data that gave 0.15 to 0.40 ms for game busy.
+- **Verdict:** `OK`, or `REGRESSION:` with each number that got slower, by how much, and its threshold; `NOT ENOUGH CLEAN RUNS` when a build has fewer than 4 (`-MinRuns`). Exit code 0, 1, 2. When a thread got slower but busy plus wait did not, it says so: on this PC the three threads finish together, so time can move between them without the frame getting longer, and it still matters on a slower PC.
+- `-FromCsv <runs.csv> -BaseName <a> -CandidateName <b>` judges saved Bench-Race runs again without running anything. `-WaitForQuiet` makes every run wait for a quiet PC instead of dropping busy runs afterwards.
+- The result is also written to `perf-guard.txt` next to `runs.csv`.
+
+Tried on saved runs of Dec 7: the function-order A/B gives `OK` (game busy +0.06 against a threshold of 0.40); the 40-start count, with the nine slow starts found and left out, flags game busy +0.37 for the keep-together rule with busy plus wait unchanged (the render worker under the same cache: see "The count" above).
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
