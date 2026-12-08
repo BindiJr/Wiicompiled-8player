@@ -696,7 +696,7 @@ Nothing was built in this round. Replay stays off.
 - Why one in five: the default rule takes "the emptiest free core" with no regard for the cache. A core where one of our own not-yet-placed threads happens to run looks busy, so the next thread is sent elsewhere, sometimes to the other cache. `ranked` has a same-cache preference and fell into the same hole for the same reason.
 - With placement off (10 starts, 5 quiet and 5 loaded) no start was slow. Priority, timer resolution and core parking are compared in the count below.
 
-**The fix** (`runtime/src/core_placement.cpp`, built, on by default in this branch; `MKW_CORE_PLACEMENT=flat` or `flatlog` is the old rule). The placed threads are kept under one cache, the game thread's:
+**The fix** (`runtime/src/core_placement.cpp`, built, on by default in this branch; `MKW_CORE_PLACEMENT=any` or `anylog` is the old rule; see "The playtest of Dec 7" below for the names). The placed threads are kept under one cache, the game thread's:
 
 - a thread that gets a core gets one under that cache when one is free there;
 - a thread that ended up under the other cache is moved over as soon as a core under the home cache is free (once the others are pinned, usually the next second);
@@ -721,6 +721,17 @@ It only applies to processors with more than one last-level cache; `group` and `
 - Same in all 40 starts, fast or slow, so ruled out as causes: no parked CPUs, timer resolution 1.00 ms, process priority above normal, all four threads at normal priority. The clock per core that Windows reports was the nominal 3701 MHz always; it says nothing on this processor.
 - Nine of 20 is more than the "one in five" of the quiet nights: with builds running on the preferred cores the emptiest-core rule splits the threads more often.
 
+### The playtest of Dec 7: `flat` now means the new rule; what the slow race start was
+
+The user's evening playtest ("races start at 40 fps and feel slowed down") ran with `MKW_CORE_PLACEMENT=flat`, which the playtest launchers pass. `flat` was the name of the old rule from the days it was the default, so those games never got the fix. Changed: **`flat` and `flatlog` now mean the default, the keep-together rule; the old rule is `any` / `anylog`.** Checked: a headless 8-screen race with `flat` logs "placed threads kept under one cache", and with `flatlog` "one cache".
+
+The slowness itself was not placement and not the frame-rate fallback misjudging (`runtime/src/hle/split_screen_experiment.cpp`). From that game's log: for about 50 seconds after the first race started, the game thread used 25 to 30 ms of CPU per drawn frame and the GX worker 13 to 17 ms, 2.5 to 3 times the normal figures, while other sessions were compiling. Native 60 could not hold (every frame late, p90 24 to 27 ms), so auto dropped to 30 after the usual 5 to 8 seconds, which is the slow motion the user saw. At 30 a frame still took 27 to 35 ms (one draw of all screens plus two logic steps), so the prediction for 60, 22 to 30 ms, was right. When the load ended the 30 fps work fell to 18 ms, auto went back to 60 ten seconds later, and frames then took 12.7, 11.4, 9.6 and 9.1 ms.
+
+- One change to the fallback: it tries 60 again after 6 calm seconds instead of 10. A failed try still costs the growing wait, so this cannot make it flap.
+- On a quiet PC a headless 8-screen race in auto mode stays at native 60 from the first frame (busy 9 to 11 ms, no "[exp] frame rate" line after the start), so the start-up frames alone do not trigger a drop and the drop rule is unchanged.
+- The stack dump in that log (a Thwomp calling `Object::GetClipInfo` for a screen above the fourth) is printed once per distinct warning already (`runtime/src/hle/os/os_report.cpp`). The warning itself is an 8-screen bug in the object clip code, filed in the backlog by the conductor.
+- M8 passes on this build.
+
 **New in the log** (`MKW_CORE_PLACEMENT=log`, every ten seconds):
 
 ```
@@ -734,8 +745,10 @@ The first line ends in `SPLIT over caches` when the placed threads are not under
 **Bench-Race reads the logs again.** `Launcher/Bench-Race.ps1` parsed a perf line format that no longer exists and returned nothing. It now reads the current block (busy median and p95, the waits, CPU per thread, the per-frame line) and still reads old logs. New: per run the lowest and highest window (does the speed hold?), the last `where:` line and how often the log saw a split; in the summary the median, lowest and highest run and every run's busy; `-KeepDisturbed` runs each start once without waiting for a quiet PC and keeps disturbed runs, marked. The count of slow starts:
 
 ```powershell
-D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokart_8_player\replay-out\Slow\WiiCompiled.exe -Runs 20 -Seconds 60 -SkipWindows 3 -KeepDisturbed -OutDir D:\mariokart_8_player\replay-out\slowstart -Configs ([ordered]@{ flat = @{ MKW_CORE_PLACEMENT = 'flatlog' }; together = @{ MKW_CORE_PLACEMENT = 'log' } })
+D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokart_8_player\replay-out\Slow\WiiCompiled.exe -Runs 20 -Seconds 60 -SkipWindows 3 -KeepDisturbed -OutDir D:\mariokart_8_player\replay-out\slowstart -Configs ([ordered]@{ old = @{ MKW_CORE_PLACEMENT = 'anylog' }; together = @{ MKW_CORE_PLACEMENT = 'log' } })
 ```
+
+(The count itself ran with `flatlog`, which named the old rule until the evening of Dec 7.)
 
 ## Tools left in place
 
