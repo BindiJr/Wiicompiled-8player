@@ -157,6 +157,13 @@ int g_msaaChoice = [] {
 }();
 const int g_msaaAtStart = g_msaaChoice;
 bool g_forceAnisotropy = RuntimeConfigFile::ForceAnisotropy();
+// Per-pixel lighting (doc 55): applied before the first pipeline is built; a change takes effect at the next start.
+const bool g_perPixelLightingAtStart = [] {
+    const bool enabled = RuntimeConfigFile::PerPixelLighting(false);
+    aurora_set_per_pixel_lighting(enabled);
+    return enabled;
+}();
+bool g_perPixelLighting = g_perPixelLightingAtStart;
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
@@ -1869,6 +1876,12 @@ void DrawGraphicsSettings() {
         GX_SYNC_INLINE();
         aurora_set_force_texture_anisotropy(g_forceAnisotropy);
         RuntimeConfigFile::SetForceAnisotropy(g_forceAnisotropy);
+    }
+    if (ImGui::Checkbox("Per-pixel lighting (smoother shading on karts and characters)", &g_perPixelLighting)) {
+        RuntimeConfigFile::SetPerPixelLighting(g_perPixelLighting);
+    }
+    if (g_perPixelLighting != g_perPixelLightingAtStart) {
+        ImGui::TextDisabled("Takes effect after restarting the game.");
     }
     // The debug overlay builds on the FPS readout, so it holds the checkbox on without
     // touching the saved show_fps value.
