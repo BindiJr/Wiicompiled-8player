@@ -83,8 +83,10 @@ bool g_log = false;
 // whole race about 3 ms per frame slower at 8 screens (docs/8-player/33, "Slow starts"); the
 // emptiest-core rule did that in about one start in five. So the placed threads are kept under one
 // cache: new ones go there when a core is free, strays are brought over as soon as one is, and when
-// that cache has no room the whole set moves to one that has. MKW_CORE_PLACEMENT=flat (or flatlog)
-// is the old rule, any free core.
+// that cache has no room the whole set moves to one that has. MKW_CORE_PLACEMENT=any (or anylog)
+// is the old rule, any free core. "flat" and "flatlog" used to name that old rule when it was the
+// default; launch scripts still pass them, so they now mean the default (this rule) and nobody is
+// left on the rule with the slow starts by an old setting.
 bool g_together = true;
 int g_home = -1;      // the cache the placed threads are kept under, -1 = none placed yet
 int g_homeStuck = 0;  // ticks in a row a stray found no free core under g_home
@@ -682,8 +684,8 @@ void Watch() {
 void StartCorePlacement() {
     const char* s = EnvSwitches::Get("MKW_CORE_PLACEMENT");
     if (s != nullptr && std::strcmp(s, "0") == 0) return;
-    g_together = !(s != nullptr && (std::strcmp(s, "flat") == 0 || std::strcmp(s, "flatlog") == 0));
-    g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0 ||
+    g_together = !(s != nullptr && (std::strcmp(s, "any") == 0 || std::strcmp(s, "anylog") == 0));
+    g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0 || std::strcmp(s, "anylog") == 0 ||
                              std::strcmp(s, "rankedlog") == 0 || std::strcmp(s, "grouplog") == 0);
     g_group = s != nullptr && (std::strcmp(s, "group") == 0 || std::strcmp(s, "grouplog") == 0);
     g_ranked = s != nullptr && (std::strcmp(s, "ranked") == 0 || std::strcmp(s, "rankedlog") == 0);
@@ -704,7 +706,7 @@ void StartCorePlacement() {
     RT_LOGF(RT_TAG_RUNTIME, "core placement: on, %zu cores%s\n", g_cores.size(),
             g_group ? " (group: all busy threads under one cache)"
                     : g_ranked ? " (ranked: fastest free core under one cache first)"
-                    : g_together ? " (placed threads kept under one cache)" : " (flat: any free core)");
+                    : g_together ? " (placed threads kept under one cache)" : " (any: any free core)");
     if (g_log) {
         for (const Core& c : g_cores) {
             RT_LOGF(RT_TAG_RUNTIME, "core placement: core mask 0x%llx rank %d cache %d\n",

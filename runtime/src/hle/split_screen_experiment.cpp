@@ -43,12 +43,12 @@
 //     drops to 60i.
 //   - Down from 60i to 30 after three windows in a row with more than 25% late frames (each loses
 //     its in-between frame, so 60i stutters there).
-//   - Up carefully: after 10 calm windows in a row (at most one late frame each) whose predicted
+//   - Up carefully: after 6 calm windows in a row (at most one late frame each) whose predicted
 //     native-60 work (p90) fits in 16.0 ms, try 60 again. The prediction is the 30 fps work minus a
 //     difference D (one logic step fewer per frame, no interpolation): 5 ms at first, then learned
 //     from each try (the last 30 fps window before it against the first native-60 window after it,
 //     so both see the same conditions; extra load adds the same milliseconds at both rates). 30 -> 60i needs
-//     10 calm windows with 6 ms to spare for the interpolation.
+//     6 calm windows with 6 ms to spare for the interpolation.
 //   - Backoff: going back down within 20 s of a step up counts as a failed try; the wait before the
 //     next try grows 10 s, 30 s, 2 min, 5 min, and resets after 2 minutes held at native 60.
 //   - The level carries over to the next race, which starts at it.
@@ -155,7 +155,9 @@ constexpr double kLateSlackMs = 0.5;          // a frame this much over its budg
 constexpr double kUpTarget60Ms = 16.0;        // predicted native-60 work (p90) that allows a try
 constexpr double kInterpReserveMs = 6.0;      // headroom 30 -> 60i needs for the interpolation
 constexpr double kDefaultDeltaMs = 5.0;       // 30 fps work - native-60 work, until a try measured it
-constexpr uint32_t kCalmWindowsToStepUp = 10;
+// 10 until Dec 7, 2026: after a busy spell ended (a playtest beside compiles) the race sat at 30 for
+// ten more seconds. A try that fails still costs the backoff below, so a shorter streak is safe.
+constexpr uint32_t kCalmWindowsToStepUp = 6;
 constexpr auto kFailedTryWindow = std::chrono::seconds(20);
 constexpr auto kBackoffResetAfter = std::chrono::seconds(120);
 constexpr std::array<std::chrono::seconds, 4> kBackoff{std::chrono::seconds(10), std::chrono::seconds(30),
