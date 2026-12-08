@@ -52,6 +52,13 @@ struct RuntimeUserConfig {
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> vsync;
     std::optional<uint32_t> msaa;             // [video] msaa: 1 (off), 2, 4 or 8 samples; applies at start
+    std::optional<bool> perPixelLighting;     // [video] per_pixel_lighting: the game's lights per pixel (next start)
+    std::optional<bool> shadowSoftEdges;      // [video] shadow_soft_edges: soften the edges of the game's shadows (doc 55)
+    std::optional<bool> shadowFade;           // [video] shadow_fade: kart shadows fade out instead of popping (doc 55)
+    std::optional<bool> shadowWallFade;       // [video] shadow_wall_fade: shadows fade on walls (doc 55)
+    std::optional<uint32_t> bloomStrength;    // [video] bloom_strength: percent of the game's bloom, 0, 50 or 100 (doc 57)
+    std::optional<bool> bloomSoftThreshold;   // [video] bloom_soft_threshold: soft-knee bloom threshold (doc 57)
+    std::optional<bool> bloomModernBlur;      // [video] bloom_modern_blur: multi-step bloom blur (doc 57)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -530,6 +537,15 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         config.msaa = *value;
     }
     config.forceAnisotropy = FindConfigValue<bool>(document, "video", "force_anisotropy");
+    config.perPixelLighting = FindConfigValue<bool>(document, "video", "per_pixel_lighting");
+    config.shadowSoftEdges = FindConfigValue<bool>(document, "video", "shadow_soft_edges");
+    config.shadowFade = FindConfigValue<bool>(document, "video", "shadow_fade");
+    config.shadowWallFade = FindConfigValue<bool>(document, "video", "shadow_wall_fade");
+    if (auto value = FindConfigUint(document, "video", "bloom_strength"); value && *value <= 100u) {
+        config.bloomStrength = *value;
+    }
+    config.bloomSoftThreshold = FindConfigValue<bool>(document, "video", "bloom_soft_threshold");
+    config.bloomModernBlur = FindConfigValue<bool>(document, "video", "bloom_modern_blur");
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -795,6 +811,44 @@ inline bool SetMsaa(uint32_t value) {
     }
     Mutable().msaa = value;
     return WriteSetting("video", "msaa", std::to_string(value));
+}
+
+inline bool SetShadowWallFade(bool value) {
+    Mutable().shadowWallFade = value;
+    return WriteSetting("video", "shadow_wall_fade", value ? "true" : "false");
+}
+
+inline bool SetBloomStrength(uint32_t percent) {
+    if (percent > 100u) {
+        return false;
+    }
+    Mutable().bloomStrength = percent;
+    return WriteSetting("video", "bloom_strength", std::to_string(percent));
+}
+
+inline bool SetBloomSoftThreshold(bool value) {
+    Mutable().bloomSoftThreshold = value;
+    return WriteSetting("video", "bloom_soft_threshold", value ? "true" : "false");
+}
+
+inline bool SetBloomModernBlur(bool value) {
+    Mutable().bloomModernBlur = value;
+    return WriteSetting("video", "bloom_modern_blur", value ? "true" : "false");
+}
+
+inline bool SetShadowFade(bool value) {
+    Mutable().shadowFade = value;
+    return WriteSetting("video", "shadow_fade", value ? "true" : "false");
+}
+
+inline bool SetShadowSoftEdges(bool value) {
+    Mutable().shadowSoftEdges = value;
+    return WriteSetting("video", "shadow_soft_edges", value ? "true" : "false");
+}
+
+inline bool SetPerPixelLighting(bool value) {
+    Mutable().perPixelLighting = value;
+    return WriteSetting("video", "per_pixel_lighting", value ? "true" : "false");
 }
 
 inline bool SetForceAnisotropy(bool value) {
@@ -1216,7 +1270,36 @@ inline uint32_t Msaa(uint32_t fallback = 1) {
     return Get().msaa.value_or(fallback);
 }
 
-inline bool ForceAnisotropy(bool fallback = false) {
+inline bool ShadowWallFade(bool fallback = false) {
+    return Get().shadowWallFade.value_or(fallback);
+}
+
+inline uint32_t BloomStrength(uint32_t fallback = 100u) {
+    return Get().bloomStrength.value_or(fallback);
+}
+
+inline bool BloomSoftThreshold(bool fallback = false) {
+    return Get().bloomSoftThreshold.value_or(fallback);
+}
+
+inline bool BloomModernBlur(bool fallback = false) {
+    return Get().bloomModernBlur.value_or(fallback);
+}
+
+inline bool ShadowFade(bool fallback = false) {
+    return Get().shadowFade.value_or(fallback);
+}
+
+inline bool ShadowSoftEdges(bool fallback = false) {
+    return Get().shadowSoftEdges.value_or(fallback);
+}
+
+inline bool PerPixelLighting(bool fallback = false) {
+    return Get().perPixelLighting.value_or(fallback);
+}
+
+// Default on since Dec 8, 2026 (doc 55): sharper slanted textures for no measured cost.
+inline bool ForceAnisotropy(bool fallback = true) {
     return Get().forceAnisotropy.value_or(fallback);
 }
 
