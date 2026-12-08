@@ -176,3 +176,9 @@ stated from the sampler: the per-primitive path (`process`, `draw_prim`, `prepar
 is 2.5-3.0 ms of the thread, and 84-89% of it repeats inside the frame, which gives **about 2.2-2.6 ms** if a
 repeated display list costs almost nothing. That number should be confirmed with a prototype's own check mode
 before more is built on it.
+
+## Option 1 tried as a prototype: it pays (Dec 8, 2026)
+
+`AURORA_GEOMETRY_REUSE` (aurora branch `w/geometry-reuse`, off by default): within-frame reuse of staged geometry.
+FIFO processor 6.70 ms to 4.57 ms a frame by the sampler over three pairs, 90% of runs reused, check mode 0
+mismatches, Visual-Check identical. Details in [59](59-geometry-reuse.md).

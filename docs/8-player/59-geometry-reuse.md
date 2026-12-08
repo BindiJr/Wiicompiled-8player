@@ -1,0 +1,253 @@
+# 59. Reusing geometry across screens and frames in aurora's FIFO processor: design (Dec 8, 2026)
+
+**Update, same day: level A is built as a prototype and it pays (results at the end).** The FIFO processor goes
+from 6.70 to 4.57 ms a frame at 8 screens, exact in check mode, pictures identical. The estimate table below was
+written on doc 58's first numbers; it is corrected in place.
+
+Design only, no code. Option 1 of [58](58-render-side-profile.md). At 8 screens the FIFO processor spends
+3.0 of its 6.3 ms on vertex copies and index buffers, and 89% of draws repeat bytes already staged that frame
+(96% against the frame before). This page proposes:
+
+- an exact cache that skips that work for repeats;
+- the key it uses and what it stores;
+- why the pictures stay identical;
+- how it fits with the index-once change (option 2, `w/index-once`, being built now);
+- a switchable step plan, each step off by default.
+
+## How a draw is built today (aurora `lib/gx/command_processor.cpp`)
+
+1. The runtime sends the GX command stream; display lists arrive inlined as raw bytes. Aurora never sees a
+   display list's address: `CP_CMD_CALL_DL` is ignored.
+2. Each draw command (`0x80`-`0xBF`: primitive, vertex format, count, then the vertices) goes to `draw_prim`.
+   It does four things:
+   - culls empty and fully culled primitives;
+   - copies the raw vertex bytes into the frame's vertex staging (`push_verts`);
+   - while the state is clean (no register change since the last draw, same vertex format, not lines or
+     points), merges the primitive into the open draw;
+   - appends the primitive's indices (`prepare_idx_buffer`, strips, fans and quads to triangles) and adds its
+     matrix-slot mask for frame interpolation (`extend_interpolation_draw`).
+3. A primitive that does not merge opens a draw (`push_gx_draw`). That is where the per-draw state is
+   recorded: pipeline, uniform block (camera matrices), textures, the vertex arrays' staged ranges and frame
+   interpolation's record.
+4. No conversion happens on the CPU: vertex bytes go to the GPU as the game sent them and the shader decodes
+   them, with indexed attributes reading the separately staged vertex arrays.
+5. Staging (`gfx::push_verts` / `push_indices`) appends to one CPU buffer per frame (the frame packet), which
+   is uploaded once at the end of the frame. A `Range` is an offset into it.
+
+So a draw's **geometry** (vertex bytes, index bytes, counts, the interpolation mask) is a pure function of the
+draw-command bytes and a little state. Its **state** (pipeline, uniforms, textures, arrays) is not, and differs
+per screen. Only the geometry is cached.
+
+## The unit: a draw run
+
+A **draw run** is a maximal sequence of consecutive draw commands in the stream, with no other command in
+between. It is bounded by any BP, CP or XF write, `LOAD_INDX`, `INVAL_VTX`, an aurora command, or the end of a
+`process()` call. A model's display list is typically a few runs; the profile's 70,000 primitives form about
+2,100 runs, the same as the number of draws.
+
+The run's outcome is fully determined by:
+
+- its bytes;
+- the vertex size of each vertex format it uses (from the VAT and VCD state);
+- the cull mode;
+- whether its first primitive merges into a draw left open by the previous run.
+
+## Key: content hash, not guest address
+
+| Choice | For | Against |
+|---|---|---|
+| **Content hash of the run's bytes** (chosen) | Exact by construction: the same bytes give the same geometry, whoever wrote them and wherever they came from. **Needs no invalidation at all**: guest writes, skinning, EFB copies and texture changes cannot make a hit wrong, because the key is the content. Needs nothing from the runtime. | The run is hashed every time it is seen (cost measured below). |
+| Guest address + dirty tracking | No hashing. | Aurora does not see addresses (lists arrive inlined), so it would need a new list-boundary marker from the runtime. Every guest write path (CPU stores, `DCStoreRange`, DMA, the runtime's own list patches) must invalidate, and one missed path draws wrong geometry. The runtime's GX worker already has its own scan cache keyed this way, with exactly this burden. |
+
+**Key** = XXH3-128 of the run's bytes, plus a small state word: the vertex sizes of the formats used (or the
+VAT/VCD layout key), the cull mode, and "starts a new draw". The run's length also goes in.
+
+**Hash cost**, measured (standalone XXH3 benchmark, `geometry-reuse/hash-bench.cpp` in the shared notes, this machine, warm cache, 2,145 runs and 2.3 MB a frame as
+in doc 58):
+
+| Work | Cost |
+|---|---|
+| XXH3-128 over each run | 0.07 ms per frame |
+| Plus the table lookup and insert | about 0.17 ms per frame |
+| Today's per-primitive copy pattern (30 bytes at a time) | 0.13 ms per frame |
+| The same bytes as one block per run | 0.05 ms per frame |
+
+Real FIFO bytes are not that warm, so the design budgets **0.2-0.35 ms a frame** for the keys. Doc 58's own
+repeat counting cost about 1 ms only because it hashed and looked up every primitive (70,000 calls), not every
+run.
+
+Finding a run's end needs a header scan: read each primitive's command and count, then skip `count x vertex
+size` bytes. That is about 2 loads per primitive and replaces the much heavier per-primitive work on a hit.
+
+## What is cached
+
+Every hit still goes through `push_gx_draw` for the run's first primitive, so pipeline, uniforms, textures,
+arrays and frame interpolation's record are made exactly as today. Only the run's remaining per-primitive
+work is replaced.
+
+| Level | Stored per key | On a hit | Lifetime |
+|---|---|---|---|
+| **A. Within the frame** | the run's vertex range and index range in this frame's staging, its vertex and index counts, its interpolation mask (OR of the merged primitives' masks) | open the draw for the first primitive with the cached ranges and totals: no vertex copy, no index build, no per-primitive merge | until the end of the frame (the ranges are offsets into this frame's buffer) |
+| **B. Across frames** | a CPU copy of the run's vertex bytes (as staged, culled primitives left out) and index bytes, plus the same counts and mask | one block push each for vertices and indices, then as A | LRU, evicted after about 120 frames unused, capped by bytes |
+| not cached | vertex arrays (see below), uniforms, textures, pipelines | made as today | |
+
+**Vertex arrays are left out on purpose.** Their upload costs 0.20 ms a frame (3.3 MB, already one copy per
+array). Hashing 3.3 MB by content costs about as much as the copy. Keying them by host pointer would need
+exactly the write tracking ruled out above (skinned and animated arrays change between frames). Revisit only if
+a later profile shows the array copy growing.
+
+## Invalidation
+
+With content keys there is nothing to invalidate for correctness:
+
+- **Guest writes, texture changes, EFB copies:** cannot change a hit's result, because the result depends only
+  on bytes that are part of the key. Textures and arrays are not cached at all.
+- **Level A** forgets everything when the frame packet changes (`gfx::current_frame()`), since its ranges
+  point into that frame's buffer.
+- **Level B** holds bytes, not ranges, so it never goes stale. It is only trimmed for memory.
+
+## Memory budget
+
+- **Level A:** about 2,100 entries of about 64 bytes, under 0.2 MB, cleared every frame.
+- **Level B:** the unique geometry of recent frames. Per frame that is about 1/8 of 2.1 MB of vertices plus its
+  indices at 8 screens, all of it at 1 screen, and more while a track streams in.
+- **Cap:** 24 MB, with least-recently-used eviction. At the cap a miss simply takes today's path.
+
+## Exactness: why the pictures stay identical
+
+1. **Same bytes in, same geometry out.** The vertex bytes on the GPU are the game's raw bytes. On a hit the draw
+   reads bytes equal to the ones it would have staged (the same run, staged earlier). The index bytes are a
+   function of the primitive types and counts only, and those are inside the hashed bytes. The counts follow
+   the same way.
+2. **Everything that varies stays live.** Pipeline, uniforms (camera, lights), textures, vertex-array ranges and
+   the vertex-start immediates are recorded by the unchanged `push_gx_draw` for every draw, hit or not.
+3. **Only draw boundaries can change, and that doesn't change pixels.** A later run must not merge into a draw
+   whose ranges were reused: its ranges are not at the end of staging, which the contiguity `CHECK` enforces.
+   The guard is that a merge needs the open draw's vertex range to end at the staging head. That can split
+   what today is one merged draw into two draws with identical state. WebGPU keeps primitive order within and
+   across draws, and both draws see the same depth, blend and stencil state, so the result is the same pixels.
+   Visual-Check proves it per step.
+4. **Frame interpolation sees the same record.** The first primitive's record is made as today, and the merged
+   primitives' matrix-slot masks are cached and applied once. `extend_interpolation_draw` only ORs slots in, so
+   one call with the OR equals many calls.
+5. **Collisions.** A 128-bit hash makes a false hit (about 2^-128 per pair of runs) far less likely than a
+   hardware memory error. The check mode below compares bytes anyway.
+
+## How it fits with index-once (`w/index-once`)
+
+- **What index-once changes.** It notes each merging primitive as a segment and builds the open draw's indices
+  in one piece when the run of draw commands ends. It flushes before any non-draw command and when `process()`
+  returns. Its flush points are exactly the run boundaries above, so the two designs share the unit.
+- **The geometry cache works one level up and leaves index-once's files alone:**
+  - On a **hit**, the run never reaches the per-primitive path, so index-once has nothing to do. The hit first
+    calls index-once's flush, so anything pending from the previous run is staged before.
+  - On a **miss**, the run takes the normal path (index-once on or off). At the run's end the cache records
+    the resulting ranges (level A).
+  - **Level B** needs the index bytes once: index-once already holds them in its `built` buffer at the flush.
+    The cache asks for a copy there through one small hook, to be agreed with that worker. Without index-once
+    they are read back from the frame packet, which is ordinary CPU memory.
+- **Order:** index-once lands first (small, local, its own check mode). The geometry cache is built on top of
+  it, so neither changes the other's code paths.
+
+## Estimated saving (corrected with doc 58's later numbers; measured values in the results section)
+
+Doc 58's first table put index build at 1.93 ms and vertex copy at 0.89 ms; about half of both was the timers'
+own cost, and index-once turned out to be worth 0.2 ms, not 1.0-1.5. From the sampler instead: the per-primitive
+path (`process`, `draw_prim`, `prepare_idx_buffer`, the staging copies outside the executable) is 2.5-3.0 ms of
+the thread's 6.3-6.7, and 84-89% of it repeats inside the frame.
+
+| Part | Today | With level A (estimate) | Measured with the prototype |
+|---|---|---|---|
+| Per-primitive path (decode and merge, vertex copy, index build) | 2.5-3.0 ms | -2.2 to -2.6 | see below: -2.1 net |
+| Keys (header scan, hash, lookup) | - | +0.25 to +0.4 | hash 0.12 ms (55 ns a run), scan and lookup inside `handle_draw_run` 0.40 ms |
+| **Net, FIFO processor** | 6.3-6.7 ms | **-1.8 to -2.3 ms** | **-2.13 ms** (6.70 to 4.57) |
+| Staging uploaded | 2.1-2.6 MB of vertex bytes a frame | about -1.8 MB | -1.9 to -2.3 MB |
+
+Level B (across frames) would add the first screen's share: about 13% of the primitives, an estimated further
+0.2-0.3 ms. Not built.
+
+## Risks
+
+| Risk | What could happen | Guard |
+|---|---|---|
+| A merge into a reused draw | contiguity `CHECK` fires (crash) | the staging-head guard on merges; check mode counts splits |
+| Merge-into-previous runs | a run that continues the open draw needs its indices rebased | not cached in the first steps (step 0 measures how many there are) |
+| State missing from the key | a hit with a different vertex size or cull mode gives wrong geometry | the state word, and check mode compares every hit with the normal path |
+| Frame interpolation | a wrong slot mask makes interpolated frames wobble | the mask is part of the cached result; the check mode compares interpolation records; a frame-interpolation Visual-Check |
+| Index-once interplay | pending indices staged in the wrong order | the hit flushes index-once first; built after index-once lands |
+| Memory (level B) | grows while a track streams in | LRU cap, misses fall back to today's path |
+| Gains smaller than estimated | the remaining decode (1.7 ms of register writes) is untouched | step 0 measures the hit rate and the key cost before anything changes |
+
+## Step plan
+
+One switch, `AURORA_GEOMETRY_REUSE`, off by default. Every step is checked with Visual-Check (identical to off)
+and M8, and timed with `AURORA_RENDER_PROFILE=1`.
+
+| Step | Switch value | What it does | Done when |
+|---|---|---|---|
+| 0 | `count` | finds runs and hashes them, counts hits per level, single-draw runs, merge-into-previous runs and key cost; changes nothing | the hit rate and key cost are known for 1, 4 and 8 screens |
+| 1 | `1` | level A for runs that start a new draw and make one draw, plus the merge guard | identical pictures, FIFO processor time down |
+| 1c | `check` | the normal path runs too; each hit's ranges, counts and mask are compared with it (bytes compared in the frame packet), and mismatches are logged | zero mismatches over M8 and a battle |
+| 2 | `1` (wider) | runs that make several draws (vertex count over 65,535, line and point primitives in between); merge-into-previous runs only if step 0 shows they matter | as step 1 |
+| 3 | `2` | level B across frames, after index-once lands (index bytes from its flush) | identical; first-screen cost down; memory under the cap |
+| later | - | vertex arrays by content, or a persistent GPU geometry buffer instead of re-uploading level-B bytes (needs a second vertex binding, a larger change) | only if a new profile asks for it |
+
+Out of scope here: the game thread, the runtime's own display-list scan cache, and the register decode
+(1.7 ms), which differs per screen.
+
+## Prototype results: level A, `AURORA_GEOMETRY_REUSE` (Dec 8, 2026)
+
+**What is built** (aurora branch `w/geometry-reuse`, `lib/gx/command_processor.cpp`; off by default; `1` on,
+`check` compares; the switch implies index-once). In the decode loop, a draw command starts a *run*: the
+consecutive draw commands of the same vertex format, whole triangle-type primitives only, up to 65,535 vertices,
+inside the current buffer. If the run's first primitive would merge into the draw before it, or frame
+interpolation is recording, or everything is culled, the usual path runs. Otherwise the run's bytes as they stand
+in the stream are hashed (XXH3-128, seeded with format and stride; the same identity aurora's texture cache
+uses). First time in the frame: the usual path runs, and if it made exactly one draw, that draw's staged vertex
+range, index range and counts are remembered. Again in the same frame: one draw is recorded straight from the
+remembered ranges, and nothing may merge into it afterwards (a later run starts its own draw). Steps 0, 1 and 1c
+of the plan in one; level B and the wider cases are not built.
+
+**Step (a): does it pay?** Sampler on the FIFO processor (no fine timers), three alternating pairs, headless M8:
+
+| | off | on |
+|---|---|---|
+| FIFO processor, CPU per frame | 6.57 / 6.80 / 6.72 ms (mean **6.70**) | 4.62 / 4.60 / 4.50 ms (mean **4.57**) |
+| game thread's wait at the end of the frame (`EndFrameSync`) | 1.16-1.64 ms | **0.04 ms** |
+| runtime GX worker busy | 5.0-5.5 ms | 3.9-4.2 ms |
+| game busy | 7.9-8.3 ms | 8.0-8.3 ms |
+
+Per frame with the cache on: 2,119 runs (69,900 primitives, 2.28 MB of commands), **1,903 reused (90% of runs,
+87% of primitives, 84% of bytes)**, 216 remembered, 74 runs that would merge into the draw before (left to the
+usual path), 0 that made more than one draw. Hashing: 2.28 MB a frame, 55 ns a run, 0.12 ms a frame.
+
+**Step (b): check mode.** 9.3 million runs compared over an M8 race (counts, the vertex bytes, the index bytes of
+the usual path against the remembered ones): 0 mismatches.
+
+**Step (c).** Visual-Check off vs on: all 7 captures identical. Pre-Playtest-Check M8: PASS on and off. aurora's
+`gx_fifo_tests`: 247 of 247 with the cache off, on and in check mode.
+
+**Step (d): worst frames and memory.** The FIFO processor's busy time per frame (`AURORA_RENDER_PROFILE=3`, three
+alternating pairs; this timer includes short waits inside processing, so its level is higher than the sampler's):
+
+| 600-frame window | off: mean / 99th percentile / max | on: mean / 99th percentile / max |
+|---|---|---|
+| loading and countdown (first window) | 4.3 / 11.0-11.8 / 200-269 ms | 3.2 / 7.2-7.6 / 192-220 ms |
+| race start (second window) | 8.5 / 9.9-11.0 / 10.2-11.3 ms | 5.5-5.6 / 6.4-6.5 / 6.7-9.0 ms |
+| steady race (later windows) | 7.4-7.7 / 8.6-9.8 / 9.2-15.4 ms | 5.1-5.2 / 5.8-6.7 / 6.2-9.0 ms |
+
+So the slowest 1% of frames gain as much as the average (about 3 ms); the load hitches of 200 ms and more are
+something else and stay. Memory: the table holds at most 655 entries in a frame, each two ranges and two counts
+(about 60 KB in all); no geometry is copied, the entries point into the frame's own staging buffers and are dropped
+when the frame ends.
+
+**Limits of the prototype.**
+- Not cached: lines and points, runs with a partial trailing primitive, runs over 65,535 vertices, runs that would
+  merge into the draw before them (74 a frame here), and everything while frame interpolation records (the
+  interpolation mask is not remembered yet, so with interpolation on the cache does nothing).
+- A reused draw is never merged into, so a frame can have a few more draws than today.
+- The identity is a 128-bit hash of the bytes, not a byte compare: the same standard as the texture cache.
+- The new code has no PGO profile yet; one track, one mode, one PC, headless.
+
+**Next, if this goes on:** the interpolation mask (needed before it can be on for players who use frame
+interpolation), a battle and a 12-screen check run, then level B.
