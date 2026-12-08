@@ -104,7 +104,7 @@ void BuildExtraModels(CpuContext* ctx, uint32_t page) {
         ctx->gpr[3] = control;
         ctx->gpr[4] = g_names.modelName;
         ctx->gpr[5] = i; // placed as player 1+i's (its layout variant), moved below
-        MKW_GUEST_FUNC(805F32DC)(ctx); // DriverModelControl::Load
+        MKW_GUEST_NEXT(805F32DC)(ctx); // DriverModelControl::Load
         Memory::Write8(control + kDriverModelSlot, static_cast<uint8_t>(i)); // slot i of players 5-8's manager
         const uint32_t above = models + i * kDriverModelSize; // player 1+i's
         const float x0 = Memory::ReadFloat32(above + kControlPos);
@@ -173,7 +173,7 @@ void BuildExtraNameTags(CpuContext* ctx, uint32_t page) {
         ctx->gpr[5] = g_names.loadFile;
         ctx->gpr[6] = variant;
         ctx->gpr[7] = 0;
-        MKW_GUEST_FUNC(805C2C60)(ctx); // ControlLoader::Load
+        MKW_GUEST_NEXT(805C2C60)(ctx); // ControlLoader::Load
         ctx->gpr[3] = loader;
         ctx->gpr[4] = 0xFFFFFFFFu;
         MKW_GUEST_FUNC(805C2C20)(ctx); // ControlLoader::__dt
