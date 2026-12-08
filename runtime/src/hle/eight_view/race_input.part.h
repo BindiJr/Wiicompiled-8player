@@ -181,7 +181,7 @@ void SetHolderDriftType(CpuContext* ctx, uint32_t holder, uint16_t type) {
     const CpuContext saved = *ctx;
     ctx->gpr[3] = holder;
     ctx->gpr[4] = type;
-    MKW_GUEST_FUNC(80520F2C)(ctx); // RealControllerHolder::SetDriftType (the base: not our hook above)
+    MKW_GUEST_NEXT(80520F2C)(ctx); // RealControllerHolder::SetDriftType (past our hook above)
     *ctx = saved;
 }
 
