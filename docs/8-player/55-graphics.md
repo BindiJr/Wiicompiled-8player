@@ -1,0 +1,93 @@
+# 55. Graphics: realistic improvements that keep the game's look (Dec 7, 2026)
+
+The user asked for graphics improvements that keep Mario Kart Wii's look: sharper and cleaner, not new
+effects. This page checks six candidates against what aurora already does, measures what can be switched,
+and adds settings only where something was missing. Nothing here is on by default.
+
+HDR output is a separate piece of work (the native-hdr session; its notes are `hdr-output.md` in the shared
+session notes, `[video] hdr`); it changes only the swapchain, not the game's colours, and is not repeated here.
+
+## Summary
+
+| Candidate | What aurora does today | Change size | GPU cost (8 screens) | CPU cost (game thread / FIFO processor) | What it looks like |
+|---|---|---|---|---|---|
+| (a) Internal resolution | Already a setting: `[video] resolution_multiplier`, Settings > Resolution (Auto, 1x–8x). Auto = the window's size. | none | 8x + area: GPU busy 37% vs 33%, board power 36 W vs 22 W (see Cost) | none measured | Above the window size (6x, 8x at 2560×1369) it is supersampling: smoother edges, finer distant detail. |
+| (a) Supersampling downscale | 6x/8x were shrunk to the window with one bilinear tap per pixel, which skips pixels past 2x. **New:** `AURORA_PRESENT_AREA=1` averages every covered pixel (aurora's existing area resampler, which nothing selected). | small (aurora `d4cfc95`) | part of the 8x figure; one extra full-window pass | none (render worker only) | 6x: visibly cleaner edges than 6x bilinear; 8x: the smoothest of all candidates. |
+| (a) MSAA | Already a setting: `[video] msaa` 1/2/4/8, Settings > anti-aliasing (next start); `AURORA_MSAA` overrides. | none | 4x: GPU busy 45% vs 33% | none in game or FIFO busy; end-of-frame wait 0.40 vs 0.25 ms (2 runs, recheck) | Smooth polygon edges at the window's resolution; textures unchanged. |
+| (b) Anisotropic filtering | Already a setting: Settings > "Sharper textures (16x anisotropic filtering)", `[video] force_anisotropy`; `AURORA_FORCE_ANISO`. | none | not measurable (27% vs 33%, noise) | none measured | Road, grass and Rainbow Road panels stay sharp at a slant instead of blurring a few metres out. The biggest visible change for its cost. |
+| (c) EFB copies at full resolution | Already done: `scale_copy_dst` (`GXFrameBuffer.cpp`) sizes every texture copy (bloom, blur, light textures, shadow copies, item effects) by the internal resolution over the Wii's frame buffer size. Only the `AURORA_VIEWPORT_NATIVE` policy keeps Wii sizes. | none | follows (a) | none | Already part of the current look. |
+| (d) Dithering / colour depth | No Wii dither pattern is drawn (aurora ignores `GXSetDither`), and the colour combiner (TEV) runs in floats. The frame buffer is 8-bit RGBA, copies are 8-bit, and vertex lighting rounds to 8 bits like the hardware. | none for dither; a 16-bit frame buffer would be the HDR session's work | — | — | Nothing to remove: the dither pattern is already gone. Remaining banding (sky gradients) comes from the 8-bit frame buffer. |
+| (e) Per-pixel lighting | Lighting runs per vertex (`lighting_func`, `shader.cpp`) in the hardware's 8-bit fixed point; the fragment stage gets the interpolated colour. | medium: varyings for view-space position and normal, the light loop moved to the fragment stage, one config bit (new pipelines, one-time compile hitches) | small (up to 8 lights × 2 channels per lit pixel) | none per draw once built | Smoother shading and highlights on low-polygon karts and characters; same lights. Not built. |
+| (f) Shadows from full-resolution copies | Kart shadows are shadow **models** drawn by `ShadowModelsMgr` (textured meshes, [06](06-eight-view-mode.md)), not copies. The copy-based shadows (`DrawPathShadowVolume`, `EGG::ShadowTexture*`) already get internal-resolution copies through (c). | — | — | — | Better kart shadows would need new shadow techniques: out of scope (new effects). |
+
+## Measurements
+
+### Captures (shared notes, `gfx-captures`)
+
+8 screens (`MKW_BOOT_SECTION=27`, racers 5-8 CPU-driven), deterministic race, steps 900, 2400 and 4200, window
+2560x1369, every frame saved as shown in the window (`AURORA_CAPTURE_PRESENTED=1`). Courses: Luigi Circuit
+(`luigi`) and Rainbow Road (`--race=0x0D`, `c0D`). One folder per setting:
+
+| Folder | Setting |
+|---|---|
+| `base` | today's defaults (Auto resolution, no MSAA, no forced anisotropy) |
+| `aniso16` | `AURORA_FORCE_ANISO=1` (= Settings "Sharper textures") |
+| `msaa4` | `AURORA_MSAA=4` |
+| `res6` | resolution 6x (3840 wide), bilinear downscale (today's behaviour) |
+| `res6area` | resolution 6x + `AURORA_PRESENT_AREA=1` |
+| `res8area` | resolution 8x (5120 wide) + `AURORA_PRESENT_AREA=1` |
+
+`sheets/` puts the six side by side: `<course>-<step>.png` is screen 1 at 1:1, `<course>-<step>-zoom.png` a
+part of screen 2 at 2x. Every setting changes the picture against `base` (Visual-Check: 7-31% of pixels for
+anisotropy and MSAA, 58-81% for the resolutions).
+
+What they show: anisotropic filtering is the clearest win on the road and Rainbow Road's panels; MSAA and 8x
+smooth the poles, sign edges and kart outlines; 6x with bilinear downscale is only slightly better than base
+and 6x with the area downscale is clearly cleaner.
+
+### Cost (`gfx_perf_m8.ps1`, 2 alternating rounds of 110 s each, 8 screens, 60 fps)
+
+Mean over the race and menu windows of both rounds (first window dropped), ms per frame unless marked. GPU busy
+and board power from `nvidia-smi` once a second, 50-105 s into each run (RTX 4070 SUPER; the GPU runs at low
+clocks at this load, so read power alongside busy %).
+
+| Setting | Game busy | GX worker busy | Render worker busy | EndFrameSync | FIFO processor busy | GPU busy | Board power | fps |
+|---|---|---|---|---|---|---|---|---|
+| base | 9.14 | 4.73 | 7.30 | 0.25 | 32.5% | 33% | 22 W | 60.0 |
+| aniso16 | 9.04 | 4.68 | 6.74 | 0.23 | 32.0% | 27% | 24 W | 60.0 |
+| msaa4 | 8.79 | 4.71 | 7.00 | 0.40 | 32.5% | 45% | 23 W | 59.9 |
+| res8area | 8.92 | 4.64 | 6.78 | 0.28 | 31.6% | 37% | 36 W | 60.0 |
+
+- Game thread and FIFO processor: no setting costs anything measurable (all within the 0.3-0.5 ms run noise;
+  FIFO share within 1 point). None of them touches game code or the command processor: anisotropy is a sampler
+  field, MSAA a render-target sample count, resolution and the downscale are GPU sizes.
+- MSAA's end-of-frame wait is 0.15 ms higher. Aurora's asynchronous readback is off with MSAA
+  (`readback/gpu.cpp`), so depth probes (lens flare) may read back synchronously; recheck before recommending it.
+- All three keep 60 fps at 8 screens on this PC.
+
+### M8 with each setting on
+
+`Pre-Playtest-Check -Only M8` with `aniso16`, `msaa4` and `res8area` (+ area downscale): **PASS** each (Dec 8, 00:00-00:03).
+
+## Recommendation
+
+1. Anisotropic filtering: the most visible change for no measured cost. A candidate for on by default
+   after the user's playtest.
+2. Resolution 8x with the area downscale: the cleanest picture, at about 1.6x the GPU power; for PCs with GPU
+   room. To offer it in the menu, the area downscale should follow the resolution choice (on whenever the
+   frame is larger than the window) rather than an environment variable; that is a `settings_overlay.cpp`
+   change for its owner.
+3. MSAA 4x: smooth edges at window resolution; recheck the end-of-frame wait first.
+4. Per-pixel lighting (e): worth a prototype only if the user wants smoother kart shading after trying 1-3.
+
+## How to try them
+
+Settings that already exist are in the in-game Settings (F10) or `Config.toml`. The new switch is an
+environment variable for now:
+
+```powershell
+$env:AURORA_PRESENT_AREA = '1'   # with Resolution 6x or 8x
+```
+
+`AURORA_CAPTURE_PRESENTED=1` (testing only) makes `MKW_CAPTURE_STEPS` save the frame as shown in the window
+instead of the rendered frame, so captures at different internal resolutions compare at one size.
