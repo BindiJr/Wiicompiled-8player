@@ -10,6 +10,8 @@
 // layer's caches must be notified explicitly that these bytes changed.
 extern "C" void GxNotifyGuestRamDmaWrite(uint32_t addr, uint32_t size);
 #include "hle/storage/riivolution.h"
+#include "mods/hook_fingerprints.h"
+#include "mods/mods_dir.h"
 #include "ppc_runtime.h"
 #include "recomp_mod_loader.h"
 #include "runtime_config.h"
@@ -804,6 +806,9 @@ static void CompleteDvdCancelState()
 extern "C" void DVDInit_8015EA1C()
 {
     if (g_dvdInitialized) return;
+    // The guest code image is still the one the build was translated from (code writes are fatal), so this
+    // is where a mod's change to a hooked function shows (docs/8-player/51-mod-support.md section 3).
+    HookFingerprints::RunStartupCheck();
     // The scan below builds g_fileEntries incrementally, so a re-entrant call
     // must not start a second scan on top of a half-built index and duplicate
     // every entry.
@@ -857,6 +862,10 @@ extern "C" void DVDInit_8015EA1C()
     // reverse discovery order: the explicitly configured root outranks the mod
     // manifest.
     const size_t vanillaEntryCount = g_fileEntries.size();
+    // Before any overlay registers: which disc files each MKW_MODS_DIR mod replaces or adds.
+    if (!ModsDir::Roots().empty()) {
+        ModsDir::LogReport(ModsDir::Survey(ModsDir::Roots(), [](const std::string& p) { return DvdEntryExists(p); }));
+    }
     for (auto overlay = overlays.rbegin(); overlay != overlays.rend(); ++overlay) {
         ScanOverlayRoot(*overlay);
     }

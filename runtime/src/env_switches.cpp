@@ -104,6 +104,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_LOD_SCALE_CULL", Tier::OptIn},
     {"MKW_LOD_STUDY", Tier::Diagnostic},
     {"MKW_LOD_STUDY_DIR", Tier::Diagnostic},
+    {"MKW_MODS_DIR", Tier::OptIn},
     {"MKW_PERF_SAMPLE", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_DELAY", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_FOCUS", Tier::Diagnostic},
