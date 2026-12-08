@@ -119,12 +119,54 @@ void ClearPorts();
 bool TestForcesSimple(uint32_t port);
 } // namespace SimpleControls
 
-// "Simple" controls (docs/8-player/42 section 0): the drift page's first button (the game's Automatic) is
-// the Simple input scheme now, and the game itself always runs Manual drift. A player's pick reaches their
-// race holder as drift type 1 (players 1-4: SectionPad::SetDriftType from the drift page, kept in
-// SectionParams; players 5-8: EightViewPicksApplyDrift). Here, as the racer is set up and before its kart
-// reads the holder: a Simple player's holder goes to Manual (RealControllerHolder::SetDriftType), and the
+// "Simple" controls (docs/8-player/42 section 0): the drift page's first button (the game's Automatic, labelled
+// "Modern") is the Simple input scheme now, and the game itself always runs Manual drift.
+// - Players 1-4: the drift pages (1-player DriftSelect, 2-4 player MultiDriftSelect) set the drift type of
+//   Input::Manager's holder of the menu player (RealControllerHolder::SetDriftType). The hook below keeps
+//   that pick per holder, because the holder itself goes to Manual at race setup and the race may set its
+//   racers up more than once: a 1-player race from the menus restarts its scene after the course intro,
+//   and the second setup used to see Manual and drop Simple (playtest, Dec 6, 2026).
+// - Players 5-8: EightViewPicksApplyDrift gives their (new each race) holder their pick.
+// At race setup (RaceinfoPlayer_ct) a Simple player's holder goes to Manual before the kart reads it, and the
 // player's port (0-7) is told it drives this racer with Simple (input/simple_controls.cpp does the rest).
+// Our own SetDriftType calls (MKW_GUEST_FUNC, also eight_view_picks.cpp's) skip the hook: it sees the game's.
+bool EightViewPicksRoundActive(); // eight_view_picks.cpp: players 5-8's own round (bank 1) is up
+bool SimpleLogOn();               // input/simple_controls.cpp (MKW_SIMPLE_LOG)
+namespace {
+std::array<bool, kNativeLocals> g_simplePick{}; // per Input::Manager real holder: the game last set Automatic
+
+// The Input::Manager real holder index (0-3) of holder, or -1.
+int32_t RealHolderIndex(uint32_t holder) {
+    const mkw::input::Manager manager = mkw::input::Manager::Get();
+    if (!manager.Valid() || !IsGuestPointer(holder)) {
+        return -1;
+    }
+    const uint32_t first = manager.RealHolder(0).Address();
+    if (holder < first || (holder - first) % mkw::input::RealControllerHolder::kSize != 0) {
+        return -1;
+    }
+    const uint32_t index = (holder - first) / mkw::input::RealControllerHolder::kSize;
+    return index < kNativeLocals ? static_cast<int32_t>(index) : -1;
+}
+} // namespace
+
+// RealControllerHolder::SetDriftType(holder, type) (USA 0x8051CAB8).
+extern "C" void RealControllerHolder_SetDriftType_80520f2c(CpuContext* ctx) {
+    const uint32_t holder = ctx->gpr[3];
+    const uint32_t type = ctx->gpr[4];
+    MKW_GUEST_NEXT(80520F2C)(ctx);
+    const int32_t index = RealHolderIndex(holder);
+    if (index < 0 || EightViewPicksRoundActive()) {
+        return; // (players 5-8's own round sets these holders for them; it puts players 1-4's back after)
+    }
+    const bool simple = type == mkw::input::RealControllerHolder::kDriftAutomatic;
+    if (g_simplePick[static_cast<size_t>(index)] != simple || SimpleLogOn()) {
+        RT_LOGF("simple", "menu player %d picked %s%c", index + 1, simple ? "Modern (Simple)" : "Classic (Manual)", 10);
+    }
+    g_simplePick[static_cast<size_t>(index)] = simple;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80520F2C, RealControllerHolder_SetDriftType_80520f2c, "RealControllerHolder_SetDriftType_80520f2c");
+
 namespace {
 bool IsBike(uint32_t racer) {
     const uint32_t scenario = RaceScenario();
@@ -135,37 +177,29 @@ bool IsBike(uint32_t racer) {
     return kart >= 0x12 && kart < 0x24; // 0x00-0x11 karts, 0x12-0x23 bikes
 }
 
-void SetHolderManual(CpuContext* ctx, uint32_t holder) {
+void SetHolderDriftType(CpuContext* ctx, uint32_t holder, uint16_t type) {
     const CpuContext saved = *ctx;
     ctx->gpr[3] = holder;
-    ctx->gpr[4] = mkw::input::RealControllerHolder::kDriftManual;
-    MKW_GUEST_FUNC(80520F2C)(ctx); // RealControllerHolder::SetDriftType
+    ctx->gpr[4] = type;
+    MKW_GUEST_FUNC(80520F2C)(ctx); // RealControllerHolder::SetDriftType (the base: not our hook above)
     *ctx = saved;
 }
 
-// Takes the drift pick of the racer's holder: Simple when it says Automatic (then Manual from here on).
-// MKW_TEST_SIMPLE (input/simple_controls.cpp) plays the pick: the holder says Automatic first.
-bool TakeSimplePick(CpuContext* ctx, uint32_t holder, uint32_t port) {
-    const mkw::input::RealControllerHolder real(holder);
-    if (SimpleControls::TestForcesSimple(port)) {
-        const CpuContext saved = *ctx;
-        ctx->gpr[3] = holder;
-        ctx->gpr[4] = mkw::input::RealControllerHolder::kDriftAutomatic;
-        MKW_GUEST_FUNC(80520F2C)(ctx);
-        *ctx = saved;
+// Whether the holder says Automatic (then Manual from here on).
+bool TakeAutomatic(CpuContext* ctx, uint32_t holder) {
+    const bool automatic =
+        mkw::input::RealControllerHolder(holder).DriftType().Get() == mkw::input::RealControllerHolder::kDriftAutomatic;
+    if (automatic) {
+        SetHolderDriftType(ctx, holder, mkw::input::RealControllerHolder::kDriftManual);
     }
-    const bool simple = real.DriftType().Get() == mkw::input::RealControllerHolder::kDriftAutomatic;
-    if (simple) {
-        SetHolderManual(ctx, holder);
-    }
-    return simple;
+    return automatic;
 }
 
 // Players 1-4: a local racer on a port, driven by one of Input::Manager's real holders (not the AI's).
 void SimpleForPortRacer(CpuContext* ctx, uint32_t info) {
     const uint32_t racer = Memory::Read8(info + 8);
     if (racer == 0) {
-        SimpleControls::ClearPorts(); // a new race (or the course flyover) is being set up
+        SimpleControls::ClearPorts(); // a new race (or the course flyover, or a restarted scene) is set up
     }
     const uint32_t scenario = RaceScenario();
     if (racer >= mkw::kRacerCount || scenario == 0) {
@@ -174,22 +208,20 @@ void SimpleForPortRacer(CpuContext* ctx, uint32_t info) {
     const mkw::ScenarioPlayer player = mkw::RaceScenario(scenario).Player(racer);
     const int32_t channel = player.ControllerChannel().Get();
     const uint32_t holder = mkw::RaceinfoPlayer(info).ControllerHolder().Get();
-    const mkw::input::Manager manager = mkw::input::Manager::Get();
-    if (!player.IsLocal() || channel < 0 || channel >= static_cast<int32_t>(kNativeLocals) || !IsGuestPointer(holder) ||
-        !manager.Valid()) {
-        return;
+    const int32_t index = RealHolderIndex(holder);
+    if (!player.IsLocal() || channel < 0 || channel >= static_cast<int32_t>(kNativeLocals) || index < 0) {
+        return; // a CPU, the AI's holder (solo testing) or another kind
     }
-    const uint32_t first = manager.RealHolder(0).Address();
-    if (Memory::Read32(holder) != Memory::Read32(first)) {
-        return; // the AI's holder (solo testing) or another kind
+    // MKW_TEST_SIMPLE (input/simple_controls.cpp) plays the drift page's pick once, as the page does: the
+    // holder says Automatic and the pick is kept.
+    static std::array<bool, kNativeLocals> s_testPicked{};
+    if (SimpleControls::TestForcesSimple(static_cast<uint32_t>(channel)) && !s_testPicked[static_cast<size_t>(index)]) {
+        s_testPicked[static_cast<size_t>(index)] = true;
+        SetHolderDriftType(ctx, holder, mkw::input::RealControllerHolder::kDriftAutomatic);
+        g_simplePick[static_cast<size_t>(index)] = true;
+        RT_LOGF("simple", "test: menu player %d picked Modern (Simple)%c", index + 1, 10);
     }
-    // Players 1-4's drift page sets the holder of the menu player's index, and SectionParams keeps the pick
-    // (2 = the first button) for the next race, so a holder already set to Manual still reads as Simple.
-    const uint32_t index = (holder - first) / mkw::input::RealControllerHolder::kSize;
-    const mkw::SectionParams params = mkw::SectionParams::Get();
-    const bool picked = index < kNativeLocals && params.Valid() &&
-                        params.Drift(index).Get() == mkw::SectionParams::kDriftFirstButton;
-    const bool simple = TakeSimplePick(ctx, holder, static_cast<uint32_t>(channel)) || picked;
+    const bool simple = TakeAutomatic(ctx, holder) || g_simplePick[static_cast<size_t>(index)];
     SimpleControls::SetPortRacer(static_cast<uint32_t>(channel), racer, simple, IsBike(racer));
 }
 } // namespace
@@ -218,6 +250,12 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     }
     if (IsGuestPointer(info)) {
         SimpleForPortRacer(ctx, info);
+        // MKW_TEST_SIMPLE_RESETUP=1 (test): the racer is set up a second time, as a 1-player race from the
+        // menus does when its scene restarts after the course intro.
+        static const bool s_twice = EnvSwitches::Get("MKW_TEST_SIMPLE_RESETUP") != nullptr;
+        if (s_twice) {
+            SimpleForPortRacer(ctx, info);
+        }
     }
     if (!PadsForSpectators() || !IsGuestPointer(info)) {
         return;
@@ -286,7 +324,10 @@ extern "C" void RaceinfoPlayer_ct_80533ed8(CpuContext* ctx) {
     *ctx = saved;
     EightViewPicksApplyDrift(ctx, holder, static_cast<uint32_t>(slot)); // the drift type player 5+slot picked
     // Simple controls for player 5+slot (their pick is in the holder: Automatic = Simple).
-    const bool simple = TakeSimplePick(ctx, holder, kNativeLocals + static_cast<uint32_t>(slot));
+    if (SimpleControls::TestForcesSimple(kNativeLocals + static_cast<uint32_t>(slot))) {
+        SetHolderDriftType(ctx, holder, mkw::input::RealControllerHolder::kDriftAutomatic); // (test: as the pick does)
+    }
+    const bool simple = TakeAutomatic(ctx, holder);
     // MKW_EIGHT_VIEW_PADS_CPU=1 (test): the kart keeps its AI holder, so the CPU drives it while the
     // racer still becomes a local player.
     // (F10's solo testing too: the CPU drives players 2-8.)

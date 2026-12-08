@@ -74,8 +74,28 @@ void FrameCaptureRaceStep() {
     }
 }
 
+namespace {
+std::string g_namedCapture; // a FrameCaptureNamed request for the next frame
+} // namespace
+
+// A menu check's capture (no race steps there): the next drawn frame goes to MKW_CAPTURE_DIR (default
+// "captures") as <name>.bmp. Callers gate it on their own test switch.
+void FrameCaptureNamed(const char* name) {
+    const char* dir = EnvSwitches::Get("MKW_CAPTURE_DIR");
+    const std::filesystem::path base = dir != nullptr && *dir != 0 ? dir : "captures";
+    std::error_code ec;
+    std::filesystem::create_directories(base, ec);
+    g_namedCapture = (base / (std::string(name) + ".bmp")).string();
+    RT_LOGF("perf", "frame capture: %s%c", g_namedCapture.c_str(), 10);
+}
+
 // vi.cpp, right before the frame is ended.
 void FrameCaptureBeforeEndFrame() {
+    if (!g_namedCapture.empty()) {
+        aurora_capture_next_frame(g_namedCapture.c_str());
+        g_namedCapture.clear();
+        return;
+    }
     CaptureState* state = State();
     if (state == nullptr || state->due == 0) {
         return;

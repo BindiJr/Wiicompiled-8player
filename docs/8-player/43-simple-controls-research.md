@@ -177,7 +177,288 @@ Checked headless with [Test-SimpleControls.ps1](../../Launcher/Test-SimpleContro
 
 Section 7's open points: a press **before takeoff** works (above; the exact earliest step not measured). Still
 not checked: jump pads (`kJumpPad` / Mushroom Gorge), the bike-down-on-ramp case, LB on a real pad, the hard-steer
-wheelie end. To tune in playtest: wheelie after 30 reads straight (|stick x| < 0.35), retry 60 reads.
+wheelie end. To tune in playtest: wheelie after 18 reads straight (|stick x| < 0.45; round 2), retry 60 reads.
+
+### Round 2 (Dec 6, 2026, after the first playtest)
+
+- **Why tricks "didn't work" in the playtest:** Simple was off for the whole race. A 1-player race from the menus
+  restarts its scene after the course intro and sets its racers up again. The first setup had already put the
+  holder to Manual, and the 1-player drift page leaves no pick in `SectionParams`, so the second setup saw
+  Manual. The log showed it: one "drives racer 1 with Simple" line, then no "races with Simple controls" line.
+  Fix: a hook on `RealControllerHolder::SetDriftType` (PAL `0x80520F2C`) keeps the game's own pick per real
+  holder. Our own calls go through `MKW_GUEST_FUNC` (the base translation) and skip the hook, and so do players
+  5-8's round. The headless test missed it because a `--race` boot has no restart: it now sets every racer up
+  twice (`MKW_TEST_SIMPLE_RESETUP`).
+- **The test drives the real-pad route:** port 1 through `PAD__Read_HLE` with no virtual test pads, A from
+  `MKW_EXP_PAD_HOLD_A`, RT as trigger travel with aurora's click bit (`MKW_TEST_TRIGGER`), all before
+  `trigger_feel`. Note: a real controller plugged into the test PC sits on port 1 then, and `trigger_feel`
+  scales its travel under the click (150). An analog R without the click bit is never a press on a real pad,
+  as on a GameCube pad.
+- `MKW_SIMPLE_LOG=1` logs each action (trick sent / seen, hop sent, land into drift, drifting, wheelie);
+  `=2` adds kart state every 30 reads. The setup lines are always logged.
+- Wheelie: after 18 reads (~0.3 s) with |stick x| < 0.45.
+- A "Modern" tag on the race HUD: not done. It needs a new text pane per player screen on the race HUD
+  (`hud.part.h`, not this task's file). That's a few hours of layout work for 8 screens, so not cheap.
+
+### Round 3 (Dec 6, 2026, after the second playtest)
+
+- **Boost ramps didn't trick:** a boost ramp (dash ramp) sets **RampBoost** (`+4 0x80000000`) and a ramp type
+  `>= 0`, but never Trickable (`+8 0x40000000`). Simple only looked at Trickable and the jump pad bit, so RT on a
+  boost ramp went out as a hop. Seen with `MKW_EXP_KART_FLAGS` in an all-CPU race on Wario's Gold Mine
+  (`0x07`): RampBoost from the ramp until the middle of the jump, CPU trick press at airtime 1, InATrick at 3.
+  RT now counts RampBoost like Trickable, with the same timing as the D-pad trick (on the ramp, buffered, or in
+  the air up to airtime 10, re-sent at takeoff).
+  Test case BOOSTRAMP: Bowser's Castle (`0x0C`), straight from the start, reaches a boost ramp (ramp type 1);
+  RT in the air at airtime 3 → trick at 4. Jump pads (Mushroom Gorge's mushrooms, all-CPU race) set JumpPad
+  `+4 0x40000000` **and** Trickable, so they were already covered; no straight-drive route reaches one, so no
+  test case. The speed ratio reads 1.00 at top speed (0.02-0.10 against a wall), as expected.
+- **Wheelie, reworked** ("too sudden, not intelligent enough"): two parts.
+  - The player's own: **flick the stick up** to wheelie, flick it down to end it (the D-pad up / down the game
+    reads, one per flick: the stick must come back under 40 % first). Holding the stick up while turning
+    doesn't count (|x| < 50 %). A flicked wheelie ends on a flick down, the game's own end, or steering hard
+    (|x| > 85 % for 15 steps).
+  - The automatic one, careful: only after ~1 s (60 steps) of a really straight line (|x| < 20 %) on the gas,
+    on the ground, near top speed (speed ratio >= 0.9, `Kart::Move` `+176`, reached as kart pointers `+40`),
+    not drifting, hopping, hit or on a ramp; any of those starts the count again, so never just after a landing
+    or a hit. It ends as soon as the stick turns past 35 % for 4 steps, and no automatic wheelie for 2 s after
+    any wheelie ends.
+  - Why both: the flick is the natural one (MK8 has no wheelie button, and pushing "up" to lean back reads
+    right), and it puts the player in charge. The careful automatic one keeps the speed a bike gets from
+    wheelies on long straights for a player who never flicks, and it now stays out of the way in turns.
+
+### Round 4 (Dec 6, 2026, after the third playtest: "shit works")
+
+The user: a timer alone is the wrong basis; good play is nearly always either a wheelie or a mini-turbo. The
+automatic wheelie now runs on driving conditions (the stick flick stays as the manual override):
+- **Out of a mini-turbo:** a mini-turbo shows as Boost (`+4 0x100000`, with `+8 0x100000`) on the very step the
+  drift (DriftManual) ends: seen 19 times on Wario's Gold Mine and 16 on DK Summit in all-CPU races (most other
+  drift ends had no mini-turbo). Within 40 steps of a drift's end, with Boost on and the stick back under 35 %, the wheelie is sent at
+  once: no straight-line wait, no speed gate, no cooldown. Test MINITURBO: boost on at step 305, wheelie on at 306.
+- **Again after the game's time limit:** the game ends a wheelie after 180 steps. When one ends after 178+ steps
+  and the bike is still on the gas, on the ground, near straight and at least half speed, it's sent again at once
+  (re-sent every 4 steps for 30 steps if refused), with no cooldown. The game takes it on the next step (test
+  AGAIN). The 2 s cooldown is kept for wheelies ended any other way (turning, a hit, a hop, a flick down).
+  A wheelie ended by a wall at step 174 at speed 0.01 is not a time-limit end (seen in a test run).
+- **Speed gate per engine class** (straight-line wheelie only): 50cc and battle 0.80, 100cc 0.85, 150cc and
+  mirror 0.90, from the race scenario's EngineClass / GameMode / ModeFlags (mirror bit `0x1`, unverified). The
+  speed ratio (`Kart::Move` `+176`) is relative to the class's own top speed (1.00 at top speed in 150cc), so
+  one number already scales with the class; the per-class numbers are tuning, not game constants: slower
+  classes reach top speed in less time and have longer gaps between turns, so the wheelie can start a bit
+  earlier there. The game's own floor for any wheelie is 0.3 in every class. Only 150cc can be tested headless
+  (a `--race` boot is always 150cc; battle 50cc). The setup line logs the class and gate.
+
+## 9. Simple, as one system (round 5 design pass, Dec 7, 2026)
+
+Round 4's playtest: "feeling whack; the different systems are not flowing into each other". Tricks missed on
+the blue side ramps, trick timing felt stricter than the base game, and the automatic wheelie out of a drift got
+in the way of lining up the next turn. Rounds 1-4 added one helper per complaint; this section sets one rule set.
+
+### How Nintendo handled assists
+
+- **MKWii Automatic drift:** the assist takes a skill away (no mini-turbo) in exchange for ease. It never acts
+  on its own: you still press to drift.
+- **Wii Wheel:** one gesture, a shake, does a trick in the air or on a ramp and a wheelie on the ground. It goes
+  through the same 14-frame buffer as the button, so it is never stricter than the button.
+- **MK8 Deluxe Smart Steering / auto-accelerate:** they keep you on the track and hold the gas, nothing more.
+  They never start a move you didn't ask for, they're per player, and you can see they're on (the antenna).
+- **Principle:** one input, one predictable result. Context may pick *which* result (shake: trick or wheelie;
+  R: hop or trick), but the player always starts it.
+
+Rounds 3-4 broke that principle twice. The automatic wheelies start a move with no input, which is the opposite
+of Smart Steering. And RT near a ramp is stricter than the D-pad, which the Wheel never was.
+
+### The two trick bugs (evidence)
+
+**Timing.** The base game (Kinoko `KartJump::calcInput`, doc 43 section 2): a D-pad press arms a 14-frame
+buffer. The buffer counts down on every frame a trick isn't allowed, and the trick starts on the first allowed
+frame: airtime 3-10 after a Trickable / boost ramp / jump pad takeoff, not InAction. So a press counts from about
+11 steps **before takeoff, on any surface, even the plain road before the ramp**, up to airtime 10: about 21
+steps. Simple decides at the moment of the press, from the kart state one step behind. It's a trick only on
+Trickable ground (from the ramp's second step) or at airtime 10 or less after a trickable takeoff; anything
+earlier goes out as a **hop**. For a ramp the kart is on for 3 steps, that's about 12 steps against the game's
+21, and the missing part is exactly the "press at the lip" moment players aim for. On long ramps (Grumble
+Volcano, 20+ steps) Simple's window is wider than the game's. Probe (Grumble Volcano, RT every 12 reads,
+`MKW_EXP_KART_FLAGS`): an RT press 3 steps before the ramp surface became a hop (step 258). The hop landed on
+the ramp (Trickable on at step 261), the kart took off at 266, and only the *next* press (airtime 4) tricked.
+The game's own D-pad pressed at step 258 would have tricked at airtime 3 (step 268, inside its 14 frames).
+
+**Side ramps.** All-CPU races with the flag probe on 8 courses (Mario Circuit, Moo Moo Meadows, Mushroom
+Gorge, DK Summit, Wario's Gold Mine, Daisy Circuit, Maple Treeway, Rainbow Road): about 5,950 takeoffs, 664 off
+a trick surface (none on Mario Circuit or Daisy Circuit in these runs). **Every CPU
+trick came off a takeoff Simple already recognises:** Trickable, RampBoost or JumpPad. There's no half-pipe,
+zipper or edge flag on these ramps (one Rainbow Road "trick without a surface" was a bounce mid-trick). What
+differs is how long the kart is on the ramp: many trickable takeoffs had only **1-3 or 4-8 ground steps** on
+the Trickable surface (Maple Treeway 16 of 69 at 1-3 steps; Mushroom Gorge's mushrooms 115 of 243). Side
+ramps are short, and you usually reach them steering or drifting, so the press lands on the road just before
+the ramp: Simple hops. The hop then carries the kart over most of a short ramp, so there's no trickable takeoff
+at all. The D-pad would have tricked. Same cause as the timing bug: Simple guesses at press time instead of
+letting the game's buffer decide. Not proven on a side ramp itself (no straight-from-the-start route reaches
+one), but the CPU data rules out a missing flag.
+
+**Fix (both):** every RT press that hops also sends the trick press (D-pad pulse, direction from the stick, never
+up for a bike on the ground). The game's own 14-frame buffer then decides, exactly as for the D-pad, so it can
+never be stricter than the base game. On a trick surface or in the trick window RT stays trick-only (no hop), as
+now. Vague Rant's MK8-style hack does the same (hop + trick down on one button) and is played that way.
+
+### What each input is for
+
+| Input | Result | Serves |
+|---|---|---|
+| RT / RB press | hop; held = drift. Near a ramp: trick (game's buffer). Held through a trick: drift on landing | everyone |
+| RT / RB release | ends the drift: the mini-turbo fires | everyone; MT play |
+| Stick up (push) | wheelie (bikes), as the Wii Wheel's shake on the ground | MT/wheelie play; anyone curious |
+| Stick down (push) | ends the wheelie | MT/wheelie play |
+| B | brake (never a hop) | everyone |
+| LB / LT | item | everyone |
+
+Handovers, all the game's own: a hop (RT) ends a wheelie and starts the next drift, so "wheelie down the
+straight, RT into the turn" is one motion. A trick ends a wheelie. Landing with RT held drifts. MT then stick up
+is the expert loop from the playtest (always wheelie or MT), with no wait for any timer.
+
+### Variants
+
+- **A: Plain.** The trick fix above. Wheelie only from the stick (push up / down). No automatic wheelie of any
+  kind. Casual players never get a move they didn't ask for; the expert loop costs one push up after each MT
+  (same thumb, no button change). Risk: casual bike players never wheelie and lose the straight-line speed.
+- **B: Plain + lean (recommended).** A, and the wheelie **stays on while the stick is held up**: when the game's
+  3 s limit ends it and the stick is still up (and straight, on the gas), it's sent again at once. A quick flick
+  is a normal wheelie; holding up keeps it going ("it should continue"); letting go lets the game end it;
+  pushing down or pressing RT ends it now. Still no automatic start. One input, one result: up = lean back, for
+  as long as you hold it. Risk: holding up while steering slightly reduces the steering (the stick is a circle);
+  a wheelie can't turn hard anyway.
+- **C: Plain + cruise.** A, and a gentle automatic wheelie only on long straights (~1.5 s really straight near
+  top speed, never within ~1 s after a drift ends, ends as soon as the stick turns). For casual bike players
+  who'd never push up. Risk: it is still a move nobody asked for, the thing this playtest disliked; per player,
+  it would need a menu option to be fair.
+
+**Recommendation: B.** It's the Wii Wheel's idea (the gesture is the wheelie) on a modern stick, it keeps the
+expert loop as fast as the D-pad (MT, push up), it makes the wheelie continue as asked, and it adds nothing
+that moves on its own. If casual bike players turn out to never wheelie, C's cruise can come later as a
+per-player option on the drift page.
+
+### Built: variant B (round 6, Dec 7, 2026; the user's pick)
+
+- **Hop + trick press.** Every RT press that goes out as a hop also sends the trick D-pad press (direction from
+  the stick; a bike on the ground never gets up). Sent on the hop's read, or the next free read if a D-pad pulse
+  was just sent. On a trick surface or in the trick window RT is still the trick alone. Log: "hop sent (...;
+  trick press X with it)", and "trick seen (..., hop press)" when the game starts a trick within 30 steps.
+- **Wheelie = the stick up.** A flick up (past 0.75, after coming back under 0.4) sends it at once. While the
+  stick stays held up (y ≥ 0.75, |x| < 0.5) and the bike is free (on the ground, on the gas, no hop, drift,
+  trick surface or action) at speed ratio ≥ 0.3 (the game's floor), a wheelie that ended is sent again, at most
+  every 10 steps: the game's 3 s limit, a bump, a hop. A flick down or 15 steps of steering past 0.85 ends it.
+- **Gone:** the straight-line, mini-turbo and "again" automatic starts, and the per-class speed gate (the setup
+  log line no longer names the class).
+- Tests: HOPTRICK (one press on the road before the Grumble Volcano jump: hop, then the game's trick), HOLD,
+  FLICK, NOAUTO (straight, stick centred: no wheelie), NOMT (out of a mini-turbo: no wheelie) replace WHEELIE,
+  MINITURBO and AGAIN. DRIFT also refuses a trick seen (the trick press on flat ground does nothing).
+
+### Ideas from other MK8-style layouts (user, Dec 6, 2026; not built)
+
+The user pointed at Vague Rant's 2024 "Mario Kart 8-style" Classic Controller hack (gbatemp): RT = hop / drift /
+trick, LT = item, **RB = start wheelie, LB = cancel wheelie**, Y = rear view. It combines drift with a trick
+**down** (not up), so a landing can't start a wheelie; Simple already sends down for a bike with the stick
+centred, for the same reason. Where Simple differs: RB is a second hop button and LB a second item button, and
+wheelies come from a stick flick (or the careful automatic one). Options for a later round, each a decision:
+- a "wheelie on the bumpers" variant (RB start, LB cancel) for players who want a button, not a flick;
+- three presets on the drift page or the controller screen (Classic = original, Modern = Simple, Custom =
+  per-action bindings), with menu inputs kept apart from race inputs and the on-screen button prompts to match.
+  Custom needs a bindings screen and saved per-player settings, so it's a project of its own.
+
+## 10. Tricks on the left stick (round 7, Dec 7, 2026)
+
+The user on variant B: "Feels better". Next, in their words: "moving everything to the left stick, so tricks
+too ... obviously left stick still needs to be able to do air control after you choose trick direction".
+
+### Rules (settled)
+
+- **A flick is the only trick input on the stick.** The stick goes from near the centre (under 30 %, the larger
+  axis) to past 70 % within **4 steps**. Its direction is the larger axis at that moment: up = flip, left / right
+  = spin, down. A slow push (more than 4 steps from 30 % to 70 %) is steering, never a flick. One flick per
+  return to the centre.
+- **Where it counts.** On a trick surface (Trickable, a boost ramp or a jump pad) or in the trick window in the
+  air (airtime up to 10 after a trickable takeoff), the flick's D-pad press is sent **at once**. On the road it
+  is sent only if the stick **comes straight back** (under 40 % within 12 steps of the flick); a stick still out
+  after 12 steps was a steer, and nothing is sent. So a held steer, even a fast one into a ramp, never tricks;
+  a quick out-and-back flick just before the lip does, through the game's buffer.
+- **The game decides.** Only the D-pad press is added, as in round 6. The game's own 14-frame trick buffer
+  starts the trick or doesn't. The stick itself always goes to the game unchanged, so it steers on the ramp and
+  in the air during and after the trick (air control). The flick also steers for its few frames, as any stick
+  move does.
+- **Stick up: wheelie or trick.** The game's trick state decides. On the road an up-flick is the bike's wheelie
+  (variant B, unchanged); the wheelie's D-pad up also arms the game's trick buffer, so an up-flick just before
+  a ramp tricks too (the trick ends the wheelie, as in the base game). On a trick surface or in the air an
+  up-flick is the trick, never a wheelie (the wheelie needs the road: no trick surface, on the ground). A bike on
+  the ground is sent down instead of up (round 3: up on the ground is the wheelie). Holding the stick up isn't a
+  flick, and the lean doesn't fire on a trick surface; a lean re-send on the road in the last few steps before a
+  ramp still arms the game's buffer, exactly as the D-pad up would.
+- **RT.** Hop and drift only by default. The round-6 RT tricks (a trick on a trick surface / in the window, and
+  the trick press with every hop) are behind `MKW_SIMPLE_RT_TRICK=1` (opt-in switch), so this round tests the
+  stick on its own.
+
+### Tests
+
+TRICKUP, TRICKLEFT, TRICKRIGHT, TRICKDOWN (a flick on the Grumble Volcano jump gives a trick, the log names the
+direction and "stick flick"); HELDSTEER (a slow push to a full steer held through the jump: no trick);
+AIRSTEER (steering after the trick reaches the game: logged in the air during the trick); BIKEUP (a bike's
+up-flick on the jump tricks and doesn't wheelie); HOLD, FLICK, NOAUTO, NOMT (variant B wheelie on the road,
+unchanged). TRICK, PLAIN, HOPTRICK, BOOSTRAMP run with `MKW_SIMPLE_RT_TRICK=1`.
+
+## 11. Flick direction (round 8, Dec 7, 2026)
+
+Playtest of round 7: "I am getting a lot of down tricks when I mean to do up ones" (the user starts a flick by
+moving a little the other way first).
+
+### What the log showed
+
+The SimpleTest log of that playtest (one race, player 1 **on a bike**): 13 trick-surface takeoffs and 10 down
+tricks. **9 of the 10 were the round-7 bike rule**: "stick flick down: trick press down sent (on the ramp)", an
+up-flick on the ramp's ground sent as down so it couldn't start a wheelie. The 10th was a down flick in the air
+at airtime 3 right after takeoff, which fits a rebound or a wind-up (the log has no stick values to tell which).
+The other flicks were left / right, 34 of them "out and back" on the road (steering), harmless away from ramps.
+
+### The detector (one for every flick: tricks and the bike's wheelie)
+
+Built to the usual practice for stick gestures (conductor's brief, Dec 7, 2026). Each rule, where it comes from,
+and its number in `simple_controls.cpp`:
+
+| Rule | Practice it follows | Setting |
+|---|---|---|
+| A flick starts when the stick is past 70 % having moved 55 % of its travel within 4 steps (~67 ms). Where it started doesn't matter, so a wind-up from off the centre still counts. | Smash Bros' smash input: speed, not start position (a tilt is the same stick position reached slowly) | `kFlickTo` 0.7, `kFlickTravel` 0.55, `kFlickSteps` 4 |
+| The direction is decided over a short peak window: each 90° sector's reach past 70 %, added up over the window; the biggest wins. Never the first step past the line. | Skate's flick-it (the gesture's whole path, not its first sample) | `kPeakWindowGround` 4 steps, `kPeakWindowAir` 2 (the air's trick window is only airtime 3-10) |
+| Four ±45° sectors, with stickiness: another sector than the first needs 0.3 more reach, so a diagonal doesn't flip between two. | Common d-pad-from-stick practice (sector hysteresis) | `kSectorStick` 0.3 |
+| Snapback lockout: after a flick, the opposite way is locked out until the stick has settled near the centre (3 steps under 30 %) or 8 steps (~133 ms) after it ended. | Smash's snapback (GameCube pads bounce back past the centre after a release) | `kSettleSteps` 3, `kOppositeSteps` 8 |
+| During the lockout, on the ground an opposite flick held longer than the first takes over (the first was a wind-up); otherwise it's ignored. In the air (the first flick is already with the game) it's always ignored. | Ours, from this playtest ("I start by flicking in another direction") | |
+| Out past 40 % for more than 9 steps (~150 ms) is a hold, not a flick: a held steer never tricks, and a held stick up is the bike's lean. | Tilt vs smash / tap vs hold, ~150 ms | `kHoldSteps` 9 |
+| The wheelie takes its flicks up and down from the same detector (it used its own thresholds before), so a rebound down after a flick up no longer ends the wheelie. | One gesture model for the whole scheme | |
+| The raw stick is logged around every flick (4 steps before to 10 after, 60 a second): "stick path, flick up (x,y per step; it crossed at #5): ...". | Tune from data | `kPathBefore`, `kPathAfter` |
+
+Where the press goes is unchanged from the first round-8 fix: on the ground it waits for the takeoff (sent at
+airtime 1; a bike's up stays up, no wheelie on the ramp), a flick on the road is kept 14 steps (the game's own
+buffer) for a trick surface, and a flick in the air's window is sent once decided. Driving off a trick surface
+on the ground drops a held trick. RT (`MKW_SIMPLE_RT_TRICK=1`) is unchanged.
+
+**Not tuned from the user's own flicks yet.** Today's log has only the decisions ("stick flick left: ..."), not
+the stick values, so the thresholds are the round-7 ones turned into the new form. The next playtest's log has
+the raw path of every flick. GameCube pads bounce more than Xbox or Switch Pro pads; there is one set of
+thresholds for now, and per-type ones (like the dead zone table) only if the logs show the need.
+
+### Tests
+
+New: WINDUP (2 reads down, back to the centre, then up held 5 reads: up wins as a wind-up), WINDUPFAST (one read
+down swung straight on to up: the peak window picks up, no down at all), REBOUND (up on the ramp, bounce down
+in the air: ignored), REBOUNDROAD (up on the road, bounce down on the ramp: ignored). BIKEUP now expects an up
+trick held for the takeoff and no down. TRICKUP and TRICKRIGHT expect the press sent at takeoff; TRICKUP also
+expects the raw stick path line.
+
+### The 8-player drift page's labels (same round)
+
+The playtest: the 8-player drift buttons showed no text. Commit 8104208 set them with
+`LayoutUIControl::SetMessage` and a custom message whose BMG index is the menus' negative tag. The buttons' text
+panes go through `Text::PaneHandler::GetBMGInfo`, which takes a negative index as "not found" and hides the
+pane: the same trap the TV caption title hit, and fixed the same way (`EightViewCustomMessage`, a positive index).
+Checked with `MKW_CAPTURE_DRIFT_PAGE=1` (frames of the page 20, 45 and 90 updates after it opens). The
+1-player drift page's labels are pictures (the base game's automatic / manual image) and stay as they are; its
+buttons aren't found by name (`0 buttons` in the log), so nothing there changed.
 
 ## Sources
 

@@ -57,6 +57,7 @@ uint32_t g_extraButtonsFourP = 0;
 uint32_t g_extraButtonsThreeP = 0;
 } // namespace
 
+void EightViewMenuDriftButtonLoaded(CpuContext* ctx, uint32_t button, uint32_t variant); // menu_drift_select.part.h
 // PushButton::Load(button, dir, ctrl, variant, playerFlags, ...): remember the Multiplayer buttons'.
 extern "C" void PushButton_Load_805bd518(CpuContext* ctx) {
     if (g_buildingMulti) {
@@ -65,7 +66,9 @@ extern "C" void PushButton_Load_805bd518(CpuContext* ctx) {
         }
         g_multiLoadSeen = true;
     }
+    const uint32_t button = ctx->gpr[3], variant = ctx->gpr[6];
     MKW_GUEST_NEXT(805BD518)(ctx);
+    EightViewMenuDriftButtonLoaded(ctx, button, variant); // the drift pages' Modern / Classic (Simple controls)
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805BD518, PushButton_Load_805bd518, "PushButton_Load_805bd518");
 
