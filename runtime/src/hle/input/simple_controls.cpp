@@ -873,6 +873,30 @@ void Apply(PADStatus* statuses) {
     const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
     const uint32_t stage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : mkw::Raceinfo::kStageIntro;
     const bool racing = stage == mkw::Raceinfo::kStageCountdown || stage == mkw::Raceinfo::kStageRace;
+    if (racing && SimpleLogLevel() >= 3) {
+        // POW probe (round 9, doc 43 section 12): racers 1-3's state words +0x4 / +0x8 / +0xC / +0x10, logged when
+        // they change (with MKW_EXP_POW_FRAME a POW from racer 1 hits the others), to find the game's POW flag.
+        static std::array<std::array<uint32_t, 4>, 3> s_was{};
+        for (uint32_t r = 0; r < 3; ++r) {
+            try {
+                const mkw::KartStatus k = mkw::KartObjectManager::Get().Status(r);
+                if (!k.Valid()) {
+                    continue;
+                }
+                std::array<uint32_t, 4> now{};
+                for (uint32_t w = 0; w < 4; ++w) {
+                    now[w] = Memory::Read32(k.Address() + 4 + w * 4);
+                }
+                if (now != s_was[r]) {
+                    RT_LOGF("simple", "probe read %u racer %u: +4 %08X +8 %08X +C %08X +10 %08X (changed %08X %08X %08X %08X)%c",
+                            g_reads, r + 1, now[0], now[1], now[2], now[3], now[0] ^ s_was[r][0], now[1] ^ s_was[r][1],
+                            now[2] ^ s_was[r][2], now[3] ^ s_was[r][3], 10);
+                    s_was[r] = now;
+                }
+            } catch (const Memory::AccessViolation&) {
+            }
+        }
+    }
     for (uint32_t port = 0; port < kPorts; ++port) {
         Port& p = g_ports[port];
         if (!p.simple || p.racer < 0 || static_cast<uint32_t>(p.racer) >= mkw::kRacerCount) {
