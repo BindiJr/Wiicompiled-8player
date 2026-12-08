@@ -365,6 +365,10 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     const bool trickableNow =
         (f1 & KartStatus::kTrickable) != 0 || (f0 & (KartStatus::kJumpPad | KartStatus::kRampBoost)) != 0;
     const bool busy = (f1 & (KartStatus::kInAction | KartStatus::kOverZipper)) != 0;
+    // Round 10 (doc 43 section 13): over a half-pipe the stick's flick is the half-pipe trick (the game's trick
+    // input there, buffered by the game), so for the stick only a hit counts as busy.
+    const bool halfPipe = (f1 & KartStatus::kOverZipper) != 0 && !onGround;
+    const bool stickBusy = (f1 & KartStatus::kInAction) != 0;
     const bool press = hop && !p.hopWas;
     p.hopWas = hop;
     if (!hop) {
@@ -392,24 +396,27 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                     g_reads, air, 10);
         }
         p.surfaceWas = trickableNow;
-        const bool trickOn = (f1 & (KartStatus::kTrickStart | KartStatus::kInATrick)) != 0;
+        const bool trickOn =
+            (f1 & (KartStatus::kTrickStart | KartStatus::kInATrick | KartStatus::kHalfPipeTrick)) != 0;
         if (trickOn && p.pending) {
             p.pending = false;
             p.resend = false;
             p.stickOpen = false;
             // (A plain trickable surface: Trickable with no boost ramp type and no jump pad.)
             SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, %s)%c", port + 1, racer + 1, air,
-                       (f0 & KartStatus::kJumpPad) != 0 ? "jump pad"
-                       : p.takeoffRamp >= 0             ? "boost ramp"
-                                                        : "plain trickable surface",
+                       (f1 & KartStatus::kOverZipper) != 0 ? "half-pipe"
+                       : (f0 & KartStatus::kJumpPad) != 0  ? "jump pad"
+                       : p.takeoffRamp >= 0                ? "boost ramp"
+                                                           : "plain trickable surface",
                        p.pendingWhy, 10);
         } else if (trickOn && !p.trickWas && p.pressAge <= kTrickPressSeen) {
             // The game's buffer took a trick press (a hop's, or a stick flick's).
             p.pressAge = 99;
             SIMPLE_LOG("player %u (racer %u): trick seen (air %u, %s, %s)%c", port + 1, racer + 1, air,
-                       (f0 & KartStatus::kJumpPad) != 0 ? "jump pad"
-                       : p.takeoffRamp >= 0             ? "boost ramp"
-                                                        : "plain trickable surface",
+                       (f1 & KartStatus::kOverZipper) != 0 ? "half-pipe"
+                       : (f0 & KartStatus::kJumpPad) != 0  ? "jump pad"
+                       : p.takeoffRamp >= 0                ? "boost ramp"
+                                                           : "plain trickable surface",
                        p.pressWhy, 10);
         }
         p.pressAge = std::min(p.pressAge + 1, 99u);
@@ -504,9 +511,10 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         if (p.rememberAge > kFlickRemember) {
             p.rememberDir = 0;
         }
-        const bool stickWindow = !busy && (f1 & KartStatus::kInATrick) == 0 &&
-                                 ((onGround && trickableNow) ||
-                                  (!onGround && air <= kTrickWindowLast && (p.takeoffTrickable || trickableNow)));
+        const bool stickWindow =
+            !stickBusy && (f1 & (KartStatus::kInATrick | KartStatus::kHalfPipeTrick)) == 0 &&
+            ((onGround && trickableNow) ||
+             (!onGround && air <= kTrickWindowLast && (p.takeoffTrickable || trickableNow)) || halfPipe);
         if (p.stickOpen && onGround && !trickableNow) {
             p.stickOpen = false; // off the trick surface without a takeoff: no trick
             p.pending = false;
@@ -538,8 +546,8 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
                 p.pendingDir = dir;
                 p.resend = false;
                 p.stickOpen = false;
-                SIMPLE_LOG("player %u (racer %u): stick flick %s: trick press %s sent (in the air, air %u)%c", port + 1,
-                           racer + 1, DirName(dir), DirName(dir), air, 10);
+                SIMPLE_LOG("player %u (racer %u): stick flick %s: trick press %s sent (%s, air %u)%c", port + 1,
+                           racer + 1, DirName(dir), DirName(dir), halfPipe ? "half-pipe" : "in the air", air, 10);
             } else if (stickWindow) {
                 p.pending = true;
                 p.pendingWhy = "stick flick";
@@ -574,7 +582,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
         auto finish = [&] {
             switch (p.ex) {
             case Port::Ex::Road:
-                if (!busy) {
+                if (!stickBusy) {
                     place(p.exDir, "on the ramp");
                 }
                 ended();
@@ -683,6 +691,19 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             finish(); // back under kFlickBack: the flick is over
         }
         // A flick on the road just before a trick surface: held for its takeoff.
+        if (p.rememberDir != 0 && halfPipe && stickWindow && !p.pending) {
+            // A flick on the wall just before the launch: the half-pipe trick now.
+            SIMPLE_LOG("player %u (racer %u): stick flick %s (on the wall): trick press %s sent (half-pipe, air %u)%c",
+                       port + 1, racer + 1, DirName(p.rememberDir), DirName(p.rememberDir), air, 10);
+            p.pressDir = p.rememberDir;
+            p.pressWhy = "stick flick";
+            p.pending = true;
+            p.pendingWhy = "stick flick";
+            p.pendingDir = p.rememberDir;
+            p.resend = false;
+            p.stickOpen = false;
+            p.rememberDir = 0;
+        }
         if (p.rememberDir != 0 && stickWindow && onGround && !p.pending) {
             SIMPLE_LOG("player %u (racer %u): stick flick %s: trick %s held for the takeoff (out and back, %u steps "
                        "before the ramp)%c",
@@ -877,6 +898,9 @@ void Apply(PADStatus* statuses) {
         // POW probe (round 9, doc 43 section 12): racers 1-3's state words +0x4 / +0x8 / +0xC / +0x10, logged when
         // they change (with MKW_EXP_POW_FRAME a POW from racer 1 hits the others), to find the game's POW flag.
         static std::array<std::array<uint32_t, 4>, 3> s_was{};
+        if (g_reads % 120 == 0) {
+            RT_LOGF("simple", "probe read %u: race frame %u%c", g_reads, raceinfo.FrameCounter().Get(), 10);
+        }
         for (uint32_t r = 0; r < 3; ++r) {
             try {
                 const mkw::KartStatus k = mkw::KartObjectManager::Get().Status(r);

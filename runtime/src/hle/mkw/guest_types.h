@@ -675,7 +675,11 @@ public:
     static constexpr uint32_t kInAction = 0x1;           // hit, spinning (seen)
     static constexpr uint32_t kTrickStart = 0x20;        // trick starting (set and cleared within one step)
     static constexpr uint32_t kInATrick = 0x40;          // tricking (checked: on at airtime 3)
-    static constexpr uint32_t kOverZipper = 0x400;       // half-pipe zipper (Kinoko; not seen)
+    // Half-pipe (Kinoko's "zipper"; seen Dec 7, 2026 on DK Summit and Rainbow Road, CPU racers): OverZipper and
+    // 0x4000 are set at the launch off a half-pipe wall (with AirStart, in the air) and stay until the landing;
+    // 0x8000 follows when the racer does the half-pipe trick (a CPU's, 3 steps after the launch).
+    static constexpr uint32_t kOverZipper = 0x400;
+    static constexpr uint32_t kHalfPipeTrick = 0x8000;
     static constexpr uint32_t kTrickable = 0x40000000;   // on a trickable surface / takeoff (checked)
     GuestRef<uint32_t> Flags1() const noexcept { return Field<uint32_t>(0x8); }
     // u32 frames in the air, 0 on the ground (checked; Kinoko airtime).

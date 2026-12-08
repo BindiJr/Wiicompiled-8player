@@ -492,6 +492,40 @@ TRICKSIDE (the user's left flick path, crossing on the ramp) and TRICKDIAG (the 
 x 66): a trick, the hold logged, and no "steering in the trick" line. AIRSTEER still steers after the flick.
 Heading itself isn't measured: the tests check what X reaches the game.
 
+## 13. Half-pipe tricks (round 10, Dec 7, 2026)
+
+Playtest of round 9: "seems better", but "tricking still doesn't work on those side tricks, the tricks on the side
+of mountains, the half-pipes" (round 4's "can't trick on the sides of surfaces" was likely the same).
+
+### The game's half-pipe state
+
+Seen with the state probe (`MKW_SIMPLE_LOG=3`: racers 1-3's state words, logged on change) on DK Summit (0x06) and
+Rainbow Road (0x0D), CPU racers riding the half-pipes about 12 s into the race:
+
+| Word | Bit | When |
+|---|---|---|
+| KartStatus +0x8 | 0x400 (Kinoko `eOverZipper`) | set at the launch off the half-pipe wall (with AirStart, +0x4 0x800000), on until the landing |
+| KartStatus +0x8 | 0x4000 | set with 0x400 at the launch |
+| KartStatus +0x8 | 0x8000 | the half-pipe trick: set 3 steps after a CPU's launch; absent when the CPU didn't trick |
+
+No Trickable bit and no InATrick: that's why Simple never tricked there. Its stick window counted OverZipper
+as "busy" (as Kinoko's half-pipe takes the kart over) and threw the flick away.
+
+### The rule
+
+Over a half-pipe in the air (+0x8 0x400, airtime > 0), until the half-pipe trick starts (0x8000), is a trick
+window: a flick is sent at once as the trick press in its direction, as a D-pad press would be, and the game
+decides. A flick on the wall just before the launch (kept from the road) is sent at the launch. A trick seen there
+is logged "trick seen (air N, half-pipe, stick flick)". The round 9 steering hold applies (a trick flick there
+doesn't steer). RT tricks (`MKW_SIMPLE_RT_TRICK`) are unchanged.
+
+### Not tested headless
+
+A headless player 1 can't be steered onto a half-pipe easily (driving straight on DK Summit hits the first
+chevron wall at the side, below the launch). The bits come from CPU racers; the trick itself is for the
+playtest: flick on a half-pipe and the log should show "trick press X sent (half-pipe" then "trick seen
+(... half-pipe".
+
 ## Sources
 
 - [vabold/Kinoko](https://github.com/vabold/Kinoko) (`source/game/kart/KartState.hh`, `KartJump.cc`, `KartMove.cc`,
