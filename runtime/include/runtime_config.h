@@ -1216,7 +1216,8 @@ inline uint32_t Msaa(uint32_t fallback = 1) {
     return Get().msaa.value_or(fallback);
 }
 
-inline bool ForceAnisotropy(bool fallback = false) {
+// Default on since Dec 8, 2026 (doc 55): sharper slanted textures for no measured cost.
+inline bool ForceAnisotropy(bool fallback = true) {
     return Get().forceAnisotropy.value_or(fallback);
 }
 

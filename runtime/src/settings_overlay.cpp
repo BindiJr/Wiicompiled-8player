@@ -237,6 +237,20 @@ constexpr std::array<ResolutionItem, 8> kResolutions = {{
     {"3x", 3.0f}, {"4x", 4.0f}, {"6x", 6.0f}, {"8x", 8.0f},
 }};
 
+// The resolution the menu marks as recommended: about twice the window's width (supersampling, shrunk
+// with the area downscale), capped at the largest choice. Event PCs vary, so it is a hint, not the default.
+float RecommendedResolutionScale() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const float windowWidth = io.DisplaySize.x * (io.DisplayFramebufferScale.x > 0.f ? io.DisplayFramebufferScale.x : 1.f);
+    constexpr float kWiiWidth = 640.f;
+    for (const auto& item : kResolutions) {
+        if (item.scale > 0.f && kWiiWidth * item.scale >= 2.f * windowWidth - 1.f) {
+            return item.scale;
+        }
+    }
+    return kResolutions.back().scale;
+}
+
 constexpr std::array<uint32_t, 6> kFrameInterpolationTargetFps{0, 120, 180, 240, 300, 360};
 
 // The interpolation target aurora gets: the user's choice, unless the split-screen frame rate
@@ -2523,11 +2537,13 @@ void DrawTopBar() {
     const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
     const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
     if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
+        const float recommendedScale = RecommendedResolutionScale();
         for (const auto& resolution : kResolutions) {
             const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
             const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
             ImGui::BeginDisabled(disabled);
-            const bool clicked = ImGui::MenuItem(resolution.label, nullptr, selected);
+            const bool recommended = std::fabs(resolution.scale - recommendedScale) < 0.001f;
+            const bool clicked = ImGui::MenuItem(resolution.label, recommended ? "recommended" : nullptr, selected);
             ImGui::EndDisabled();
             if (clicked) {
                 SetResolutionScale(resolution.scale);
