@@ -473,6 +473,5 @@ void EightViewRaceTick(CpuContext* ctx) {
     ShowSpectatorFinish(ctx);
     KeepAudioPlayersRacing();
 }
-REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
 
 

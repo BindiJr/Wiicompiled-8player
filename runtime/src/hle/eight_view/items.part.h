@@ -332,7 +332,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
             if (testItem.first == 1) {
                 MKW_GUEST_FUNC(807A9AFC)(ctx);
             } else if (testItem.first == 2) {
-                MKW_GUEST_FUNC(807A81B4)(ctx);
+                MKW_GUEST_NEXT(807A81B4)(ctx);
             } else {
                 MKW_GUEST_FUNC(807986B4)(ctx); // Item::Player::ActivateMega
             }
@@ -389,6 +389,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     }
     MKW_GUEST_NEXT(807B22F8)(ctx);
 }
+REGISTER_NATIVE_WRAPPER_AS(0x807B22F8, PowMgr_Update_807b22f8, "PowMgr_Update_807b22f8");
 
 // Test switch MKW_TEST_END_RACE, for checking what happens between races without racing to the
 // finish: F9 (settings_overlay.cpp) ends the race for everyone, as if all the players had finished

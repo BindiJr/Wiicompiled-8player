@@ -80,7 +80,7 @@ uint32_t NewResultRow(CpuContext* ctx, uint32_t page, uint32_t index, uint32_t n
     ctx->gpr[4] = index;
     ctx->gpr[5] = row;
     ctx->gpr[6] = 0;
-    MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+    MKW_GUEST_NEXT(8060246C)(ctx); // Page::AddControl
     const uint32_t load = Memory::Read32(result.Vtable().Get() + 60); // vtable slot +60: CtrlRaceResult::Load
     ctx->gpr[3] = row;
     ctx->gpr[12] = load;
@@ -115,7 +115,7 @@ uint32_t NewLiveText(CpuContext* ctx, uint32_t page, uint32_t index) {
     ctx->gpr[4] = index;
     ctx->gpr[5] = live;
     ctx->gpr[6] = 0;
-    MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+    MKW_GUEST_NEXT(8060246C)(ctx); // Page::AddControl
     const uint32_t init = Memory::Read32(g_liveVtable + 80); // vtable slot +80: initLayout
     ctx->gpr[3] = live;
     ctx->gpr[12] = init;
