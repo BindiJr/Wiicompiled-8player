@@ -171,6 +171,8 @@ bool g_shadowSoftEdges = [] {
     aurora_set_shadow_soft_edges(enabled ? kShadowSoftRadius : 0.f);
     return enabled;
 }();
+// Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
+bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
@@ -1894,6 +1896,9 @@ void DrawGraphicsSettings() {
         GX_SYNC_INLINE();
         aurora_set_shadow_soft_edges(g_shadowSoftEdges ? kShadowSoftRadius : 0.f);
         RuntimeConfigFile::SetShadowSoftEdges(g_shadowSoftEdges);
+    }
+    if (ImGui::Checkbox("Shadows fade out instead of popping", &g_shadowFade)) {
+        RuntimeConfigFile::SetShadowFade(g_shadowFade);
     }
     // The debug overlay builds on the FPS readout, so it holds the checkbox on without
     // touching the saved show_fps value.
