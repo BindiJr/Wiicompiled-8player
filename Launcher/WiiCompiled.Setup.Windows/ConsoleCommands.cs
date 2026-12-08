@@ -18,6 +18,7 @@ internal static class ConsoleCommands
         Console.Out.WriteLine("  --repair-products --install-dir <dir> --retro-dir <folder> " +
                              "(--download-retro-wfc-payload | --skip-retro-wfc-payload) [--progress-json]");
         Console.Out.WriteLine("  --launch-retro | --launch-base");
+        Console.Out.WriteLine("  --pc-checks [--reset-pc-checks]   what on this PC slows the game (shown before a launch)");
         Console.Out.WriteLine("  --uninstall --install-dir <dir>");
         Console.Out.WriteLine("  --version");
         return 0;

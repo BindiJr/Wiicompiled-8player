@@ -13,6 +13,8 @@ internal static class GameLaunchService
         PortableInstallHealing.HealMovedInstall(installation,
             new DelegatingInstallReporter(Console.Error.WriteLine));
         EnsureProductIsCurrent(installation, profile);
+        // Updaters, overlays, a power-saving plan, battery: said once before the game starts, changed never.
+        if (!PcChecks.ConfirmBeforeLaunch(installation)) return Task.FromResult(0);
         var newerVersion = UpdateCheck.NewerReleaseVersion();
         return Task.FromResult(LaunchInstalledProduct(installation, profile, newerVersion));
     }
