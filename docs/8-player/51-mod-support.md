@@ -250,6 +250,58 @@ Built from the manual steps in section 9, in order:
 
 ## 9. Status (w/mod-support)
 
-- Data overlay `MKW_MODS_DIR`: _pending_
-- Hook fingerprints: _pending_
-- Proof of concept: _pending_
+Checked on NTSC-U (RMCE01), the only clean image on the build PC, with a full LocalBuild in the worker's own
+workspace.
+
+- **Data overlay `MKW_MODS_DIR`:** done.
+  - M8 passes with the switch off, with an empty folder (`mods: 0 mod folder(s)`), and with one mod.
+  - The mod was `10-luigi-is-meadows/Race/Course/beginner_course{,_d}.szs`, copies of `farm_course{,_d}.szs`.
+    The log said `mods: 10-luigi-is-meadows replaces 2 disc file(s), adds 0` and named both files.
+  - The headless capture at step 1500 shows the M8 race (Luigi Circuit) running on Moo Moo Meadows.
+- **Hook fingerprints:** done for NTSC-U. PAL and NTSC-J still need their tables, generated on a PC that has
+  those discs.
+  - `hook_fingerprints_ntsc_u.inc` has 817 hooked functions; 207 come from 8-player files, and all 207 are
+    wrappers.
+  - At start-up, the stock build logs `817 hooked function(s) checked, 817 match the stock game`.
+  - The first run read REL hooks from guest memory and showed 223 false conflicts (see section 3). REL hooks
+    now read the embedded image.
+  - The host test `mkw_hook_fingerprint_tests` covers hashing, conflict lines, unreadable rows, table shape
+    and the mods-folder survey.
+  - Offline report: `emit-hook-fingerprints --compare` on the lap patch gives 0 of 817 changed (exit 0). On an
+    image with `RaceScene::OnEnter` patched it prints one `CONFLICT: this image changes 8-player hook
+    RaceScene_OnEnter_80553c50 ...; the mod's version runs inside our wrapper` line (exit 4).
+- **Proof of concept:** done. One constant changed, then re-translated and built. The race HUD shows **LAP
+  1/2** instead of 1/3, the start-up check reports 817/817 (the patched function is not hooked) and M8 passes.
+
+### 9.1 The manual steps (each becomes a line of section 8)
+
+The scripts are in [51-mod-support-poc/](51-mod-support-poc/) (`patch.py`, `build-poc.ps1`; the workspace paths in them are the worker's).
+
+1. **Pick the change.** In the NTSC-U map, `Raceinfo::GetLapCount` is at 0x8052EB5C. The translated code
+   (`generated/build_shards/.../func_8052EB5C`) has `r3 = 3;` (`li r3,3`, the default lap count) at
+   0x8052EB60. The function is not in the hook table.
+2. **Find it in the file.** It is in StaticR.rel section 1, so the file offset is the address minus the load
+   address: 0x8052EB60 - 0x8050BF60 = 0x22C00. Check the bytes `38 60 00 03` (the only match of that word
+   followed by `lwz r0,0xB90(r4)`), then write `38 60 00 02`. Relocated fields must not be patched in the raw
+   file: they are rewritten at load. `patch-image` should patch the loaded image and write back only
+   unrelocated bytes.
+3. **Derive the project.** Copy `projects/mkwii-ntsc-u/recomp.yml` with `inputs.rel.sha256` replaced by the
+   patched file's digest. LocalBuild picks the project by the `main.dol` digest, then requires the REL digest
+   to match. Nothing else pins it (no C++ or C# copy of the REL digest).
+4. **Optional offline report.** Run `translator emit-hook-fingerprints --project <derived recomp.yml>
+   --native-source-dir runtime/src --compare runtime/src/mods/hook_fingerprints_ntsc_u.inc`. Exit 0 means no
+   hook is touched.
+5. **Build.** Run a normal `LocalBuild.ps1 -Profile base` over the workspace that holds the patched
+   `Assets/StaticR.rel` and the derived project. This took 5 minutes on a warm workspace. The translator saw
+   the new input digest and translated again, and ninja rebuilt the changed shards and the data blob.
+6. **Check.** The translated function now has `r3 = 2;`. A headless race with `MKW_CAPTURE_STEPS=1500` shows
+   LAP 1/2.
+7. **Put it back.** Restore the clean REL and project file, so the next stock build in that workspace
+   translates the clean image again. The automated version keeps a workspace per fingerprint instead.
+
+What was learned for the automation:
+- The patched image is the only input that changes. The translator, the native index and the compiler stay
+  the same, so the fingerprint in section 1.3 is enough as a cache key.
+- A per-fingerprint workspace avoids step 7 and keeps the stock build warm.
+- Hand-written step 2 is the fragile part. Gecko/Kamek addresses are guest addresses, so `patch-image` has to
+  map them through the DOL section table / REL section 1 and must refuse writes into relocated fields.
