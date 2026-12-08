@@ -173,6 +173,17 @@ bool g_shadowSoftEdges = [] {
 }();
 // Bloom strength in percent of the game's own (doc 57; read by the bloom hook, gx_bloom.cpp).
 int g_bloomStrength = static_cast<int>(RuntimeConfigFile::BloomStrength(100u));
+// Bloom threshold and blur (doc 57; aurora redraws the game's glow textures).
+bool g_bloomSoftThreshold = [] {
+    const bool enabled = RuntimeConfigFile::BloomSoftThreshold(false);
+    aurora_set_bloom_soft_threshold(enabled);
+    return enabled;
+}();
+bool g_bloomModernBlur = [] {
+    const bool enabled = RuntimeConfigFile::BloomModernBlur(false);
+    aurora_set_bloom_modern_blur(enabled);
+    return enabled;
+}();
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
 // Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
@@ -1758,6 +1769,16 @@ void DrawGraphicsSettings() {
             RuntimeConfigFile::SetBloomStrength(static_cast<uint32_t>(g_bloomStrength));
         }
         ImGui::TextDisabled("How much the game's glow around bright things shows; same on every screen.");
+        if (ImGui::Checkbox("Bloom only on real highlights (soft threshold)", &g_bloomSoftThreshold)) {
+            GX_SYNC_INLINE();
+            aurora_set_bloom_soft_threshold(g_bloomSoftThreshold);
+            RuntimeConfigFile::SetBloomSoftThreshold(g_bloomSoftThreshold);
+        }
+        if (ImGui::Checkbox("Smoother bloom blur, sized to each screen", &g_bloomModernBlur)) {
+            GX_SYNC_INLINE();
+            aurora_set_bloom_modern_blur(g_bloomModernBlur);
+            RuntimeConfigFile::SetBloomModernBlur(g_bloomModernBlur);
+        }
     }
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
