@@ -52,8 +52,9 @@ struct RuntimeUserConfig {
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> vsync;
     std::optional<uint32_t> msaa;             // [video] msaa: 1 (off), 2, 4 or 8 samples; applies at start
-    std::optional<bool> perPixelLighting;
-    std::optional<bool> shadowSoftEdges;      // [video] shadow_soft_edges: blur the game's shadow mask (doc 55)     // [video] per_pixel_lighting: the game's lights per pixel (next start)
+    std::optional<bool> perPixelLighting;     // [video] per_pixel_lighting: the game's lights per pixel (next start)
+    std::optional<bool> shadowSoftEdges;      // [video] shadow_soft_edges: soften the edges of the game's shadows (doc 55)
+    std::optional<bool> shadowFade;           // [video] shadow_fade: kart shadows fade out instead of popping (doc 55)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -534,6 +535,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.forceAnisotropy = FindConfigValue<bool>(document, "video", "force_anisotropy");
     config.perPixelLighting = FindConfigValue<bool>(document, "video", "per_pixel_lighting");
     config.shadowSoftEdges = FindConfigValue<bool>(document, "video", "shadow_soft_edges");
+    config.shadowFade = FindConfigValue<bool>(document, "video", "shadow_fade");
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -799,6 +801,11 @@ inline bool SetMsaa(uint32_t value) {
     }
     Mutable().msaa = value;
     return WriteSetting("video", "msaa", std::to_string(value));
+}
+
+inline bool SetShadowFade(bool value) {
+    Mutable().shadowFade = value;
+    return WriteSetting("video", "shadow_fade", value ? "true" : "false");
 }
 
 inline bool SetShadowSoftEdges(bool value) {
@@ -1228,6 +1235,10 @@ inline bool Vsync(bool fallback = false) {
 
 inline uint32_t Msaa(uint32_t fallback = 1) {
     return Get().msaa.value_or(fallback);
+}
+
+inline bool ShadowFade(bool fallback = false) {
+    return Get().shadowFade.value_or(fallback);
 }
 
 inline bool ShadowSoftEdges(bool fallback = false) {
