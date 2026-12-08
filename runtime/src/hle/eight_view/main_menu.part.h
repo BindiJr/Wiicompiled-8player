@@ -228,7 +228,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
         for (uint32_t i = 0; i < g_multiLoadArgs.size(); ++i) {
             ctx->gpr[4 + i] = g_multiLoadArgs[i];
         }
-        MKW_GUEST_FUNC(805BD518)(ctx); // PushButton::Load (as the 4P button)
+        MKW_GUEST_NEXT(805BD518)(ctx); // PushButton::Load (as the 4P button)
         ctx->gpr[3] = page;
         ctx->gpr[4] = button;
         const uint32_t setup = Memory::Read32(Memory::Read32(page) + 140);
@@ -241,7 +241,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
             for (uint32_t i = 0; i < 4; ++i) {
                 ctx->fpr[1 + i].d = g_multiCrop[i];
             }
-            MKW_GUEST_FUNC(8063E5C4)(ctx); // LayoutUIControl::CropMovie
+            MKW_GUEST_NEXT(8063E5C4)(ctx); // LayoutUIControl::CropMovie
         }
         ctx->gpr[3] = button;
         ctx->gpr[4] = kExtraMessageBase + kMorePlayers;
