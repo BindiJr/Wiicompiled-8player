@@ -1,0 +1,178 @@
+using System.Globalization;
+using System.Text;
+using Translator.Core;
+using Translator.Core.IO;
+using Translator.Core.Loading;
+using Translator.Core.Parsing.Dol;
+using Translator.Core.Parsing.Rel;
+
+/// <summary>
+/// <c>emit-hook-fingerprints</c>: for every address the runtime hooks, hash the original bytes of the function
+/// in this project's (clean or patched) image and write the table the runtime checks at start-up
+/// (runtime/src/mods/hook_fingerprints_&lt;region&gt;.inc, docs/8-player/51-mod-support.md section 3).
+/// Run against a patched image it lists which hooks a mod changes.
+/// </summary>
+static class HookFingerprintEmitter
+{
+    // A hook's bytes run to the next function start, capped so a function followed by a long gap stays small.
+    const uint MaxHashedBytes = 0x2000;
+
+    public sealed record Row(uint PalAddress, uint Size, ulong Hash, bool EightPlayer, bool Wrapper, string Name);
+
+    /// <summary>A loaded image segment: a DOL section or the relocated REL.</summary>
+    sealed record Segment(uint Start, byte[] Bytes)
+    {
+        public uint End => Start + (uint)Bytes.Length;
+    }
+
+    public static ulong Fnv1a64(ReadOnlySpan<byte> data)
+    {
+        ulong hash = 0xCBF29CE484222325ul;
+        foreach (var b in data)
+        {
+            hash ^= b;
+            hash *= 0x100000001B3ul;
+        }
+        return hash;
+    }
+
+    public static int Run(
+        string dolPath,
+        string? relPath,
+        uint relLoadAddress,
+        FunctionMap functionMap,
+        RuntimeNativeIndex palIndex,
+        GuestRegion region,
+        GuestAddressTable? addressTable,
+        string outputPath,
+        string? compareWithPath)
+    {
+        var segments = new List<Segment>();
+        foreach (var section in DolFile.Load(dolPath).Sections)
+        {
+            if (section.Kind != SectionKind.Bss && section.HasData && section.Size != 0)
+                segments.Add(new Segment(section.VirtualAddress, section.Data.ToArray()));
+        }
+        if (!string.IsNullOrWhiteSpace(relPath) && TrackedFs.FileExists(relPath))
+        {
+            var rel = RelFile.Load(relPath).BuildImage(relLoadAddress, applyRelocations: true);
+            segments.Add(new Segment(rel.BaseAddress, rel.Data));
+        }
+
+        var starts = functionMap.Addresses.Order().ToArray();
+        var rows = new List<Row>();
+        var skipped = new List<string>();
+        foreach (var group in palIndex.Registrations
+                     .Where(static r => !r.IsTranslatedOverride)
+                     .GroupBy(static r => r.Address)
+                     .OrderBy(static g => g.Key))
+        {
+            var registration = group.First();
+            var pal = registration.Address;
+            uint address;
+            try
+            {
+                address = region == GuestRegion.Pal || addressTable is null ? pal : addressTable.Map(pal, region);
+            }
+            catch (Exception ex)
+            {
+                skipped.Add($"0x{pal:X8} {registration.Symbol}: no {region} address ({ex.Message})");
+                continue;
+            }
+
+            var segment = segments.FirstOrDefault(s => address >= s.Start && address < s.End);
+            if (segment is null)
+            {
+                skipped.Add($"0x{pal:X8} {registration.Symbol}: not in the image");
+                continue;
+            }
+            var next = NextStart(starts, address) ?? segment.End;
+            var end = Math.Min(Math.Min(next, segment.End), address + MaxHashedBytes);
+            var size = end - address;
+            var bytes = segment.Bytes.AsSpan((int)(address - segment.Start), (int)size);
+            var source = registration.SourceFile.Replace('\\', '/');
+            rows.Add(new Row(
+                pal,
+                size,
+                Fnv1a64(bytes),
+                source.Contains("eight_view", StringComparison.OrdinalIgnoreCase),
+                group.Any(static r => r.ModOverlay == NativeModOverlay.Wrapper),
+                registration.Symbol));
+        }
+
+        if (compareWithPath is not null)
+            return Compare(rows, compareWithPath);
+
+        WriteTable(outputPath, rows, region, dolPath);
+        Console.WriteLine($"[translator] hook fingerprints: {rows.Count:N0} hooked function(s) -> {outputPath}");
+        Console.WriteLine($"  8-player hooks: {rows.Count(static r => r.EightPlayer):N0}; wrappers: {rows.Count(static r => r.Wrapper):N0}");
+        foreach (var line in skipped)
+            Console.WriteLine($"  skipped {line}");
+        return 0;
+    }
+
+    static uint? NextStart(uint[] sortedStarts, uint address)
+    {
+        var index = Array.BinarySearch(sortedStarts, address + 1);
+        if (index < 0)
+            index = ~index;
+        return index < sortedStarts.Length ? sortedStarts[index] : null;
+    }
+
+    static void WriteTable(string outputPath, IReadOnlyList<Row> rows, GuestRegion region, string dolPath)
+    {
+        var sb = new StringBuilder();
+        sb.Append("// Generated by `translator emit-hook-fingerprints`; do not edit.\n");
+        sb.Append(CultureInfo.InvariantCulture,
+            $"// {region}: {rows.Count} hooked function(s), hashed from {Path.GetFileName(dolPath)} and its REL.\n");
+        sb.Append("// MKW_HOOK_FP(PAL address, bytes hashed, FNV-1a 64, 8-player source, wrapper, symbol)\n");
+        foreach (var row in rows)
+        {
+            sb.Append(CultureInfo.InvariantCulture,
+                $"MKW_HOOK_FP({row.PalAddress:X8}, 0x{row.Size:X}, {row.Hash:X16}, {(row.EightPlayer ? 1 : 0)}, {(row.Wrapper ? 1 : 0)}, \"{row.Name}\")\n");
+        }
+        var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+        if (!string.IsNullOrEmpty(directory))
+            TrackedFs.CreateDirectory(directory);
+        TrackedFs.WriteAllText(outputPath, sb.ToString().Replace("\n", Environment.NewLine));
+    }
+
+    /// <summary>
+    /// The offline conflict report: this image's rows against a committed table (the clean image's). Exit code 0
+    /// when every hook matches, 4 when a mod changes one.
+    /// </summary>
+    static int Compare(IReadOnlyList<Row> rows, string committedTablePath)
+    {
+        var committed = new Dictionary<uint, (ulong Hash, uint Size)>();
+        foreach (var line in TrackedFs.ReadAllText(committedTablePath).Split('\n'))
+        {
+            var text = line.Trim();
+            if (!text.StartsWith("MKW_HOOK_FP(", StringComparison.Ordinal))
+                continue;
+            var parts = text["MKW_HOOK_FP(".Length..].Split(',', StringSplitOptions.TrimEntries);
+            committed[uint.Parse(parts[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture)] = (
+                ulong.Parse(parts[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture),
+                Convert.ToUInt32(parts[1], 16));
+        }
+
+        var changed = 0;
+        foreach (var row in rows)
+        {
+            if (!committed.TryGetValue(row.PalAddress, out var stock))
+            {
+                Console.WriteLine($"  new hook, not in the committed table: 0x{row.PalAddress:X8} {row.Name}");
+                continue;
+            }
+            if (stock.Hash == row.Hash && stock.Size == row.Size)
+                continue;
+            ++changed;
+            var what = row.Wrapper
+                ? "the mod's version runs inside our wrapper"
+                : "our hook replaces the function, so the mod's change is lost";
+            Console.WriteLine(
+                $"  CONFLICT: this image changes {(row.EightPlayer ? "8-player" : "runtime")} hook {row.Name} (PAL 0x{row.PalAddress:X8}); {what}");
+        }
+        Console.WriteLine($"[translator] hook fingerprints: {rows.Count:N0} checked, {changed:N0} changed by this image");
+        return changed == 0 ? 0 : 4;
+    }
+}
