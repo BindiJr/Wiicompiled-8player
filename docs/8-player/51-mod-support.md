@@ -157,11 +157,15 @@ committed table. A mismatch means a mod changed a function we hook.
   byte count, FNV-1a 64 of the bytes, whether the source file is an 8-player file (`hle/eight_view*`,
   `eight_view_*.cpp`, ...). Generated offline from the clean image by a translator front-end command
   (`emit-hook-fingerprints`) and committed. Regions without a table skip the check with one log line.
-- **At start-up:** right after the data sections are loaded, the guest memory holds the code image the build
-  was translated from (`InitializeDataSections` embeds `.text` too, and run-time writes to code are fatal). The
-  check hashes each row's bytes there. Stock build: every row matches, one summary line. Modded build:
+- **At start-up:** at the start of `DVDInit`, before the overlays are applied. DOL hooks are hashed from guest
+  memory: it still holds the image the build embedded (`InitializeDataSections` copies `.text` too, and
+  run-time writes to code are fatal). REL hooks are hashed from the embedded REL image itself (`kData_StaticR`).
+  The runtime copies the REL above the MEM1 arena start, and OSInit's ClearArena zeroes that before
+  `DVDInit`. The first M8 run read guest memory for them and reported all 223 REL hooks as changed on a stock
+  build. Stock build: every row matches, and the log has one summary line. Modded build:
   ```
-  [mods] CONFLICT: the code at 0x80532F48 (RaceInfo::update, 8-player hook) differs from stock (mod changed it); our hook runs instead of or around the mod's version
+  [mod] CONFLICT: the code at 0x8054DC30 (RaceScene_OnEnter_80553c50, 8-player hook) differs from the stock game (a mod changed it); the mod's version runs inside our wrapper
+  [mod] hook fingerprints: 817 hooked function(s) checked, 816 match the stock game, 1 changed (1 of them 8-player hooks), 0 unreadable
   ```
 - **Offline, before translating:** the same table against the patch manifest gives the report with the mod's
   name: "mod *Retro Rewind* changes 8-player hook *RaceInfo::update* (3 writes)". That is the version users
