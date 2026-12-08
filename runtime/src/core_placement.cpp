@@ -14,8 +14,12 @@
 // threads named in kPlacedThreads. Others of the process (GPU driver, audio, SDL and HID threads) keep
 // the whole process mask whatever they use (docs/8-player/44-technical-audit.md B4).
 //
+// The placed threads are also kept under one last-level cache where the processor has more than one
+// (see g_together below).
+//
 // It changes where threads run, never what they compute. On by default; MKW_CORE_PLACEMENT=0
-// turns it off, MKW_CORE_PLACEMENT=log also logs every move.
+// turns it off, MKW_CORE_PLACEMENT=log also logs every move and, every ten seconds, where the busy
+// threads are and the state of the PC that could slow a start (see LogState).
 #if defined(_WIN32)
 
 #include <windows.h>
@@ -73,6 +77,18 @@ struct ThreadInfo {
 };
 
 bool g_log = false;
+// The placed threads hand work to each other all frame long (game thread -> GX worker -> FIFO
+// processor -> render worker). On a processor with two last-level caches (Ryzen 9 5900X: six cores
+// under each) a start that left the GX worker under the other cache than the game thread ran the
+// whole race about 3 ms per frame slower at 8 screens (docs/8-player/33, "Slow starts"); the
+// emptiest-core rule did that in about one start in five. So the placed threads are kept under one
+// cache: new ones go there when a core is free, strays are brought over as soon as one is, and when
+// that cache has no room the whole set moves to one that has. MKW_CORE_PLACEMENT=flat (or flatlog)
+// is the old rule, any free core.
+bool g_together = true;
+int g_home = -1;      // the cache the placed threads are kept under, -1 = none placed yet
+int g_homeStuck = 0;  // ticks in a row a stray found no free core under g_home
+constexpr int kHomeStuckTicks = 3;
 // The emptiest free core is the default. MKW_CORE_PLACEMENT=ranked (or rankedlog) prefers cores by
 // Windows' rank and cache instead; as written that rule can leave the four threads split over a
 // processor's two cache groups, which measured about 3 ms per frame slower at 8 screens on a
@@ -333,8 +349,22 @@ void Release(DWORD id, ThreadInfo& t) {
 
 // A core nobody of ours sits on and that counts as free, or -1 when there is none. Among those:
 // one under the same cache as the threads already placed, then the fastest, then the emptiest.
-int FindFreeCore() {
+int FindFreeCore(int only = -1) {
     int cache = -1;
+    if (only >= 0) {
+        // Only under this cache: the emptiest.
+        int best = -1;
+        for (int i = 0; i < static_cast<int>(g_cores.size()); ++i) {
+            const Core& c = g_cores[i];
+            if (c.cache != only || c.owner != 0 || c.busy >= kIdleCore || (c.mask & g_processMask) != c.mask) continue;
+            if (best < 0 || c.busy < g_cores[best].busy) best = i;
+        }
+        return best;
+    }
+    if (g_together && g_home >= 0) {
+        const int home = FindFreeCore(g_home);
+        if (home >= 0) return home;
+    }
     if (g_ranked) {
         for (const Core& c : g_cores) {
             if (c.owner != 0) {
@@ -369,6 +399,178 @@ int FindFreeCore() {
     return best;
 }
 
+bool MoveTo(DWORD id, ThreadInfo& t, int to, double share, const char* why) {
+    if (::SetThreadAffinityMask(t.handle, g_cores[to].mask) == 0) return false;
+    if (g_log) {
+        RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu (%.0f%%) to core mask 0x%llx cache %d%s\n", id, share * 100.0,
+                static_cast<unsigned long long>(g_cores[to].mask), g_cores[to].cache, why);
+    }
+    if (t.core >= 0) g_cores[t.core].owner = 0;
+    t.core = to;
+    t.coldTicks = 0;
+    g_cores[to].owner = id;
+    g_cores[to].busy = 1.0; // taken for the rest of this tick
+    return true;
+}
+
+// Keeps the placed threads under one cache (g_together). Returns true when it moved one.
+bool KeepTogether() {
+    std::vector<DWORD> placed;
+    bool homeUsed = false;
+    for (auto& [id, t] : g_threads) {
+        if (t.core < 0) continue;
+        placed.push_back(id);
+        homeUsed = homeUsed || g_cores[t.core].cache == g_home;
+    }
+    if (placed.empty()) {
+        g_home = -1;
+        g_homeStuck = 0;
+        return false;
+    }
+    if (g_home < 0 || !homeUsed) {
+        // Where the game thread is; without it, where the busiest placed thread is.
+        DWORD lead = placed[0];
+        for (DWORD id : placed) {
+            if (id == g_gameThread || (lead != g_gameThread && g_threads[id].share > g_threads[lead].share)) lead = id;
+        }
+        g_home = g_cores[g_threads[lead].core].cache;
+        g_homeStuck = 0;
+    }
+    bool moved = false, stray = false;
+    for (DWORD id : placed) {
+        ThreadInfo& t = g_threads[id];
+        if (g_cores[t.core].cache == g_home) continue;
+        const int to = FindFreeCore(g_home);
+        if (to >= 0 && MoveTo(id, t, to, t.share, " (to the others' cache)")) {
+            moved = true;
+        } else {
+            stray = true;
+        }
+    }
+    if (!stray || moved) {
+        g_homeStuck = 0;
+        return moved;
+    }
+    if (++g_homeStuck < kHomeStuckTicks) return false;
+    g_homeStuck = 0;
+    // No room under the home cache for seconds: is there a cache that takes all of them? A core counts
+    // when one of ours already sits on it or it is free.
+    int best = -1, bestRoom = 0;
+    for (const Core& probe : g_cores) {
+        if (probe.cache == g_home) continue;
+        int room = 0;
+        for (const Core& c : g_cores) {
+            if (c.cache != probe.cache || (c.mask & g_processMask) != c.mask) continue;
+            if (c.owner != 0 || c.busy < kIdleCore) ++room;
+        }
+        if (room >= static_cast<int>(placed.size()) && room > bestRoom) {
+            best = probe.cache;
+            bestRoom = room;
+        }
+    }
+    if (best >= 0) {
+        RT_LOGF(RT_TAG_RUNTIME, "core placement: no room under cache %d, the placed threads go to cache %d\n", g_home, best);
+        g_home = best; // the threads follow from the next tick on
+    }
+    return false;
+}
+
+// MKW_CORE_PLACEMENT=log, every ten seconds: what could make one start slower than another.
+struct PowerInfo { // PROCESSOR_POWER_INFORMATION (powerbase.h), one per logical CPU
+    ULONG number, maxMhz, currentMhz, mhzLimit, maxIdleState, currentIdleState;
+};
+
+void LogState(DWORD cpuCount, const std::vector<double>& cpuBusy) {
+    // Where the runtime's busy threads are: name, cache, core mask, Windows priority, share of a CPU.
+    char line[900];
+    int n = 0;
+    int firstCache = -1;
+    bool split = false;
+    for (const wchar_t* wanted : kPlacedThreads) {
+        for (auto& [id, t] : g_threads) {
+            if (!t.ours || t.share < 0.03) continue;
+            PWSTR wide = nullptr;
+            const bool named = SUCCEEDED(::GetThreadDescription(t.handle, &wide)) && wide != nullptr;
+            const bool match = named ? std::wcscmp(wide, wanted) == 0
+                                     : (id == g_gameThread && std::wcscmp(wanted, L"Main thread") == 0);
+            if (named) ::LocalFree(wide);
+            if (!match) continue;
+            char where[64] = "not placed";
+            if (t.core >= 0) {
+                std::snprintf(where, sizeof(where), "cache %d mask 0x%llx", g_cores[t.core].cache,
+                              static_cast<unsigned long long>(g_cores[t.core].mask));
+                if (firstCache < 0) firstCache = g_cores[t.core].cache;
+                split = split || g_cores[t.core].cache != firstCache;
+            } else if (t.domain >= 0) {
+                std::snprintf(where, sizeof(where), "limited to cache %d", t.domain);
+            }
+            n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), "%s'%ls' %s prio %d %.0f%%", n ? " | " : "",
+                               wanted, where, ::GetThreadPriority(t.handle), t.share * 100.0);
+            if (n > 700) break;
+        }
+    }
+    if (n > 0) RT_LOGF(RT_TAG_RUNTIME, "core placement: where: %s | %s\n", line, split ? "SPLIT over caches" : "one cache");
+    // Every logical CPU that did work in the last second (ours and everybody's), by cache.
+    n = 0;
+    std::vector<int> caches;
+    for (const Core& c : g_cores) {
+        if (std::find(caches.begin(), caches.end(), c.cache) == caches.end()) caches.push_back(c.cache);
+    }
+    for (int cache : caches) {
+        n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), "%scache %d:", n ? " | " : "", cache);
+        for (const Core& c : g_cores) {
+            if (c.cache != cache) continue;
+            for (DWORD cpu = 0; cpu < cpuCount && n < 800; ++cpu) {
+                if (((c.mask >> cpu) & 1u) && cpuBusy[cpu] >= 0.03) {
+                    n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), " cpu%lu %.0f%%", cpu, cpuBusy[cpu] * 100.0);
+                }
+            }
+        }
+    }
+    RT_LOGF(RT_TAG_RUNTIME, "core placement: busy cpus: %s\n", line);
+    // Parked CPUs, clock of each CPU, timer resolution, priority class.
+    n = 0;
+    using CpuSetFn = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+    static const auto cpuSets = reinterpret_cast<CpuSetFn>(reinterpret_cast<void*>(
+        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "GetSystemCpuSetInformation")));
+    ULONG setLen = 0;
+    if (cpuSets != nullptr) cpuSets(nullptr, 0, &setLen, ::GetCurrentProcess(), 0);
+    std::vector<uint8_t> setBuf(setLen);
+    int parked = 0;
+    if (setLen != 0 && cpuSets(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(setBuf.data()), setLen, &setLen,
+                               ::GetCurrentProcess(), 0)) {
+        for (ULONG off = 0; off < setLen;) {
+            auto* e = reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(setBuf.data() + off);
+            off += e->Size;
+            if (e->Type != CpuSetInformation || (e->CpuSet.AllFlags & 1u) == 0) continue; // bit 0: parked
+            ++parked;
+            if (n < 300) n += std::snprintf(line + n, sizeof(line) - static_cast<size_t>(n), " %u", e->CpuSet.LogicalProcessorIndex);
+        }
+    }
+    if (parked == 0) std::snprintf(line, sizeof(line), " none");
+    char mhz[400] = "";
+    using PowerFn = LONG(WINAPI*)(int, PVOID, ULONG, PVOID, ULONG);
+    static const HMODULE powrprof = ::LoadLibraryW(L"powrprof.dll");
+    static const auto power = powrprof == nullptr ? nullptr : reinterpret_cast<PowerFn>(reinterpret_cast<void*>(
+        ::GetProcAddress(powrprof, "CallNtPowerInformation")));
+    std::vector<PowerInfo> info(cpuCount);
+    if (power != nullptr && power(11 /* ProcessorInformation */, nullptr, 0, info.data(),
+                                  static_cast<ULONG>(info.size() * sizeof(PowerInfo))) == 0) {
+        int m = 0;
+        for (DWORD cpu = 0; cpu < cpuCount && m < 380; cpu += 2) { // one of each core's two
+            m += std::snprintf(mhz + m, sizeof(mhz) - static_cast<size_t>(m), " %lu", info[cpu].currentMhz);
+        }
+        std::snprintf(mhz + m, sizeof(mhz) - static_cast<size_t>(m), " (limit %lu of %lu)", info[0].mhzLimit, info[0].maxMhz);
+    }
+    using TimerFn = LONG(WINAPI*)(PULONG, PULONG, PULONG);
+    static const auto timer = reinterpret_cast<TimerFn>(reinterpret_cast<void*>(
+        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "NtQueryTimerResolution")));
+    ULONG coarsest = 0, finest = 0, current = 0;
+    if (timer != nullptr) timer(&coarsest, &finest, &current);
+    RT_LOGF(RT_TAG_RUNTIME, "core placement: state: parked cpus%s | MHz per core%s | timer %.2f ms | priority class 0x%lx\n",
+            line, mhz, current / 10000.0, ::GetPriorityClass(::GetCurrentProcess()));
+}
+
 void Watch() {
     ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     const DWORD cpuCount = ::GetActiveProcessorCount(0);
@@ -378,6 +580,7 @@ void Watch() {
     ULONG64 tscPrev = __rdtsc();
     RescanThreads();
     bool settle = false; // the tick after a move measures a mix of old and new places
+    std::vector<double> cpuBusy(cpuCount);
     for (int tick = 1;; ++tick) {
         ::Sleep(kTickMs);
         if (g_stop.load(std::memory_order_acquire)) return;
@@ -399,13 +602,13 @@ void Watch() {
         const double span = static_cast<double>(tscNow - tscPrev);
         tscPrev = tscNow;
         if (span <= 0.0) continue;
+        for (DWORD cpu = 0; cpu < cpuCount; ++cpu) {
+            cpuBusy[cpu] = std::clamp(1.0 - static_cast<double>(idleNow[cpu] - idlePrev[cpu]) / span, 0.0, 1.0);
+        }
         for (auto& core : g_cores) {
             core.busy = 0.0;
-            for (DWORD cpu = 0; cpu < cpuCount; ++cpu) {
-                if ((core.mask >> cpu) & 1u) {
-                    const double idle = static_cast<double>(idleNow[cpu] - idlePrev[cpu]) / span;
-                    core.busy += std::clamp(1.0 - idle, 0.0, 1.0);
-                }
+            for (DWORD cpu = 0; cpu < cpuCount && cpu < 64; ++cpu) {
+                if ((core.mask >> cpu) & 1u) core.busy += cpuBusy[cpu];
             }
         }
         idlePrev.swap(idleNow);
@@ -437,6 +640,7 @@ void Watch() {
                 RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu '%s' %.0f%% of a CPU%s\n", all[i].second, name,
                         all[i].first * 100.0, listed.domain >= 0 ? where : listed.core >= 0 ? " (placed)" : "");
             }
+            LogState(cpuCount, cpuBusy);
         }
         if (settle) {
             settle = false;
@@ -467,19 +671,9 @@ void Watch() {
             }
             const int to = FindFreeCore();
             if (to < 0) continue;
-            if (::SetThreadAffinityMask(t.handle, g_cores[to].mask) == 0) continue;
-            if (g_log) {
-                RT_LOGF(RT_TAG_RUNTIME, "core placement: thread %lu (%.0f%%) to core mask 0x%llx%s\n", id,
-                        share * 100.0, static_cast<unsigned long long>(g_cores[to].mask),
-                        t.core >= 0 ? " (moved)" : "");
-            }
-            if (t.core >= 0) g_cores[t.core].owner = 0;
-            t.core = to;
-            t.coldTicks = 0;
-            g_cores[to].owner = id;
-            g_cores[to].busy = 1.0; // taken for the rest of this tick
-            settle = true;
+            if (MoveTo(id, t, to, share, t.core >= 0 ? " (moved)" : "")) settle = true;
         }
+        if (g_together && KeepTogether()) settle = true;
     }
 }
 
@@ -488,6 +682,7 @@ void Watch() {
 void StartCorePlacement() {
     const char* s = EnvSwitches::Get("MKW_CORE_PLACEMENT");
     if (s != nullptr && std::strcmp(s, "0") == 0) return;
+    g_together = !(s != nullptr && (std::strcmp(s, "flat") == 0 || std::strcmp(s, "flatlog") == 0));
     g_log = s != nullptr && (std::strcmp(s, "log") == 0 || std::strcmp(s, "flatlog") == 0 ||
                              std::strcmp(s, "rankedlog") == 0 || std::strcmp(s, "grouplog") == 0);
     g_group = s != nullptr && (std::strcmp(s, "group") == 0 || std::strcmp(s, "grouplog") == 0);
@@ -505,9 +700,11 @@ void StartCorePlacement() {
             g_group = false; // nothing to choose between: the default rule
         }
     }
+    if (g_group || g_ranked || DistinctCaches() < 2) g_together = false; // their own rules; nothing to keep together
     RT_LOGF(RT_TAG_RUNTIME, "core placement: on, %zu cores%s\n", g_cores.size(),
             g_group ? " (group: all busy threads under one cache)"
-                    : g_ranked ? " (ranked: fastest free core under one cache first)" : "");
+                    : g_ranked ? " (ranked: fastest free core under one cache first)"
+                    : g_together ? " (placed threads kept under one cache)" : " (flat: any free core)");
     if (g_log) {
         for (const Core& c : g_cores) {
             RT_LOGF(RT_TAG_RUNTIME, "core placement: core mask 0x%llx rank %d cache %d\n",
