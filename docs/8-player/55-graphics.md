@@ -209,6 +209,39 @@ possible: aurora runs on WebGPU (Dawn), which has no ray-tracing API.
 
 **Suggested order:** softer edges first (most visible, all screens), then fading instead of popping.
 
+## Shadow settings (built Dec 8, 2026)
+
+Three Graphics-menu checkboxes, all off by default, each with its own `[video]` key. Built on what the GPU
+probe showed (the race shadows darken through the EFB alpha, see the correction above), not on a mask copy.
+
+| Setting | Key | What it does | Where |
+|---|---|---|---|
+| Shadows fade out instead of popping | `shadow_fade` | Kart shadows get a strength from the distance to the screen's camera (full up to 2,800, gone at 3,800; the game cuts at 4,000) and the height above the point where the kart left the ground (full up to 90, gone at 180; the volume reaches 200). Faded shadows are drawn one by one with aurora scaling the alpha their volume passes add (`GX_AURORA_SHADOW_STRENGTH`, the TEV register alpha in the uniform). Object shadows are unchanged. | runtime shadow hook (`detail_culling.part.h`), aurora `shader_info.cpp` |
+| Softer shadow edges (not with MSAA) | `shadow_soft_edges` | After the game's last shadow volumes (`ShadowModelsMgr::Draw2`) and before its tint, aurora copies the screen's alpha with a 17-tap disc blur (2 Wii pixels, scaled with the resolution), **inward only** so nothing next to a shadow darkens (no halo on karts), and writes it back with a custom draw. | aurora `shadow_soft.cpp`, `tex_copy_conv.cpp`; runtime marker after Draw2 |
+| Shadows fade on walls (not with MSAA) | `shadow_wall_fade` | The same write-back also copies the depth, rebuilds each pixel's position with the scene's projection, takes the surface direction from its screen derivatives and fades the shadow where the surface is steep (facing the world's up direction by less than about 0.35-0.65); depth jumps (silhouettes) are left alone. The runtime sends the up direction in view space (`GX_AURORA_SHADOW_VIEW_UP`). | same |
+
+Notes:
+- Both alpha settings skip MSAA for now (the write-back into a multisampled target is untested); the menu says so.
+- The fade covers screens 1-4 as well as 5-8 (the hook already handles both); on screens 5-8 it uses the same
+  per-screen camera the shadow-view fix computes.
+- The height fade measures from the takeoff point, so a jump off a cliff (ground falling away) can still pop.
+- `push_custom_draw` drains the FIFO, so from the FIFO thread it deadlocked: aurora now has
+  `push_custom_draw_from_fifo` for its own draws.
+
+**Captures** (`gfx-captures/shadows-fade` and `shadows-final`, Luigi Circuit and Moo Moo Meadows, steps
+900/2400/4200, 8 screens, window-size frame), each against the same build with every shadow setting off:
+
+| Setting on | Pixels changed | Direction | What changes |
+|---|---|---|---|
+| none (final build vs the fade build) | 0 | - | pixel-identical: the settings off change nothing |
+| Fade | 0.01-0.05% | only lighter | shadows of distant or airborne karts, fully or partly faded |
+| Soft edges | 1.1-1.4% | only lighter | a 2-3 pixel soft band inside every shadow outline (largest change 51/255) |
+| Wall fade | 0.02-0.07% | only lighter | shadow pixels on steep surfaces; few walls carry shadows in these frames |
+
+**Checks:** M8 passes with all three off and with all three on. A race with all three on runs with no shader
+errors. Cost was not measured (GPU only: per screen one small alpha copy, one depth copy with the wall fade,
+and one full-screen pass; the fade adds one game shadow-draw call per faded kart shadow).
+
 ## Real shadows for moving things: study (Dec 8, 2026)
 
 The user asked to consider shadow-mapped shadows for karts, characters and items, cast along each course's
