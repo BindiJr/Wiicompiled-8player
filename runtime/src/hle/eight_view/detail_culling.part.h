@@ -1786,6 +1786,27 @@ float ShadowStrength(uint32_t obj, const float cam[3]) {
     return strength;
 }
 
+// The world's up direction in this screen's view space (view rotation's second column). False if unknown.
+bool ShadowViewUp(CpuContext* ctx, float out[3]) {
+    if (!IsGuestPointer(g_viewRoot)) {
+        return false;
+    }
+    const CpuContext savedCtx = *ctx;
+    const uint32_t stack = ctx->gpr[1];
+    const uint32_t scratch = (stack - 0x80u) & ~0xFu; // Camera handle at +0, Mtx34 at +0x10
+    const uint32_t root = g_viewRoot;
+    Memory::Write32(scratch, root + 0xF8u + Memory::Read8(root + 0xF4u) * 0x10Cu);
+    ctx->gpr[1] = stack - 0x100u;
+    ctx->gpr[3] = scratch;
+    ctx->gpr[4] = scratch + 0x10u;
+    MKW_GUEST_FUNC(8006A760)(ctx); // nw4r::g3d::Camera::GetCameraMtx
+    for (int r = 0; r < 3; ++r) {
+        out[r] = Memory::ReadFloat32(scratch + 0x10u + static_cast<uint32_t>(r * 4 + 1) * 4u);
+    }
+    *ctx = savedCtx;
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
 // Calls the game's shadow draw (next) with faded shadows drawn one by one. bit: the culled bit the
 // draw reads for this screen. ctx must hold the draw's arguments.
 void DrawShadowsFaded(CpuContext* ctx, void (*next)(CpuContext*), uint32_t list, uint16_t bit, const float cam[3]) {
@@ -2002,32 +2023,43 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
 }
 } // namespace
 
-extern "C" void AuroraMarkShadowVolumes();       // aurora GXAurora.h
-extern "C" bool aurora_shadow_markers_wanted();  // aurora gfx.h
+extern "C" void AuroraMarkShadowVolumes();                       // aurora GXAurora.h
+extern "C" void AuroraSetShadowViewUp(float x, float y, float z); // aurora GXAurora.h
+extern "C" bool aurora_shadow_markers_wanted();                  // aurora gfx.h
 
 // Shadow settings (doc 55): after the game's shadow volumes are drawn, aurora gets an ordered marker
-// (GX_AURORA_SHADOW_VOLUMES) so it can tell the next A8/R8 copy is the shadow mask. Only while a shadow
-// setting is on; drawing only, no game state.
-void MarkShadowVolumesDrawn() {
+// (GX_AURORA_SHADOW_VOLUMES) after Draw2, the last of them: the game's shadow tint follows (seen with
+// the GPU probe), and aurora softens the EFB alpha it reads there. For the wall fade aurora also gets this screen's up direction. Only while a shadow setting is
+// on; drawing only, no game state.
+void MarkShadowVolumesDrawn(CpuContext* ctx) {
     if (!aurora_shadow_markers_wanted()) {
         return;
     }
+    float up[3] = {0.f, 1.f, 0.f};
+    const bool haveUp = RuntimeConfigFile::ShadowWallFade(false) && ShadowViewUp(ctx, up);
     if (GxWorker::ShouldDefer()) {
-        GxWorker::Submit([] { AuroraMarkShadowVolumes(); });
+        GxWorker::Submit([haveUp, x = up[0], y = up[1], z = up[2]] {
+            if (haveUp) {
+                AuroraSetShadowViewUp(x, y, z);
+            }
+            AuroraMarkShadowVolumes();
+        });
     } else {
+        if (haveUp) {
+            AuroraSetShadowViewUp(up[0], up[1], up[2]);
+        }
         AuroraMarkShadowVolumes();
     }
 }
 
 extern "C" void ShadowModelsMgr_Draw_805b8e70(CpuContext* ctx) {
     DrawShadowsWithScreenRemapped<0x805B8E70>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8E70)(c); });
-    MarkShadowVolumesDrawn();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B8E70, ShadowModelsMgr_Draw_805b8e70, "ShadowModelsMgr_Draw_805b8e70");
 
 extern "C" void ShadowModelsMgr_Draw2_805b8f40(CpuContext* ctx) {
     DrawShadowsWithScreenRemapped<0x805B8F40>(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(805B8F40)(c); });
-    MarkShadowVolumesDrawn();
+    MarkShadowVolumesDrawn(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805B8F40, ShadowModelsMgr_Draw2_805b8f40, "ShadowModelsMgr_Draw2_805b8f40");
 
