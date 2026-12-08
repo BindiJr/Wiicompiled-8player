@@ -256,8 +256,60 @@ records it (a changed option re-runs the translate step). The runtime helpers st
   moves, resolved and stack forms, joins and calls); the suites asserting the double forms run with the shadows
   off. 1113 pass; `RepositoryWrapperNativesCallThroughToTheNextTranslation` fails on the base branch as well
   (`Kart_BRRESHandle_ct_80576b3c` in `detail_culling.part.h` never calls `MKW_GUEST_NEXT`; not this task).
-- In the game: (pending, PC busy with the draw-replay benchmarks) race traces vs `w/float-emu`, Visual-Check,
-  `Pre-Playtest-Check -Only M8`, sampler shares.
+- In the game (build `FloatEmu2Test`, PGO + thin LTO, the new translator; base `FloatEmuBenchNew`, the
+  `w/float-emu` head): race traces (`MKW_RACE_DETERMINISTIC=1 MKW_RACE_TRACE=1`, 80 s, all 12 racers' places and
+  progress every second) **identical, 80 lines, 0 differences**; Visual-Check (8p, 7 frames) **all identical**
+  (max channel difference 0); `Pre-Playtest-Check -Only M8` **PASS** (55 s); all three repeated on the final build (with the zero rule) with
+  the same results. The executable is 4.5 MB smaller (71.2 MB from 75.7 MB): fewer conversions and fewer slow-path
+  copies.
+
+**Result (daytime sampler, Dec 7 evening).** Same M8 sampler run on both measurement builds (line tables and
+the ripfile patch; base `FloatEmuNew` = the `w/float-emu` head, new `FloatEmu2Measure` = this branch), back to
+back, the two clean 30 s race windows each, chain counted. Shares of busy game-thread samples:
+
+| | base | shadow singles |
+|---|---|---|
+| float header (`ppc_isa_float.h` / `ppc_isa_fpenv.h`, any frame) | 10.3% | 10.3% |
+| of which single rounding (`PpcForceSingleValue*`) | 3.44% | 1.68% |
+| of which the lfs widening (`PpcConvertToDouble*`, `PpcSingleWidensOnHost`) | 2.31% | 1.96% |
+| of which the shadow checks (`PpcShadowSingleResultIsFast`, `PpcShadowZeroResultIsFast`, `PpcSingleBitsOpaque`) | - | 1.50% |
+| of which the float ops themselves (`PpcShadowF*Inline`) | - | 0.6% |
+| of which `PpcBitCastToFloatInline` (the lfs load's result, waiting on the load) | - | 0.81% |
+| float loads' and stores' own code (`FlatReadFloat32`, `FlatWriteFloat32`, ...) | 3.2% | 1.7% |
+| quantized loads and stores | 5.7% | 6.3% |
+| `memory_access.h` innermost | 14.8% | 14.3% |
+
+Reading: the conversions are gone where expected (single rounding halved, the float load/store helpers halved,
+the executable 4.5 MB smaller), but the float header's total share did not move: the range checks that make the
+float ops exact cost about what the conversions did (3 uops against 2, with 8 cycles less latency), and part of
+the load latency that used to land on the widening now lands on the first instruction that uses the loaded float.
+Game busy per frame in the two runs (sampler attached, so inflated): base 8.1-9.3 ms, new 8.0-9.7 ms in the
+steady windows, within the +-0.25 ms noise of a daytime run. **Whether frames get faster can only be decided by
+the night A/B below.** A first round without the zero rule had 0.6% of the game thread in the shadow slow paths
+(exact zero results are common in matrix code), so an exact +-0 result is now fast when no operand is a subnormal;
+its two bit tests are the 0.69% `PpcShadowZeroResultIsFast` above.
+
+Why the checks cannot be dropped: the game sets FPSCR[NI] (`mtfsb1 29` at two sites in the translated code), so
+the host runs with DAZ, and a single subnormal loaded by `lfs` is read as zero by a float op but not by the double
+form. With NI off no check would be needed at all (the float op is exact for every input then).
+
+**Night A/B** (8 screens, 60 fps, alternating; `FloatEmu2Test` is the clean build of this branch, PGO + thin LTO,
+no sampler patch, no line tables; the base is the first pass's `FloatEmuBenchNew`):
+
+```powershell
+.\Launcher\Bench-Race.ps1 -Exe "$env:LOCALAPPDATA\Programs\WiiCompiled\FloatEmuBenchNew\WiiCompiled.exe" -Configs ([ordered]@{ base = @{}; shadow = @{ EXE = "$env:LOCALAPPDATA\Programs\WiiCompiled\FloatEmu2Test\WiiCompiled.exe" } }) -Runs 4
+```
+
+(Same `Bench-Race.ps1` caveat as above: read "game busy" from the run logs by hand until its window parsing is
+fixed.) Expected effect: 0 to ~0.3 ms of game busy; anything within +-0.25 ms is noise.
+
+**What is left in this area** (not done): the quantized pair loads and stores (6%: `PpcStorePairPsqFloatBitsLanes`
+1.7%, `PpcPsqSwapPairBytes` 1.1%, the load lanes 0.7%; the instruction mix shows five broadcast constants per
+store and the samples landing on the load's first consumer, so a rewrite with fewer constants might give ~0.5%);
+the double write-back of shadowed FPRs at function exit (the exact widening still runs for every FPR a function
+reports as written, since callers may read it from the context); `PsFromScalar` / FIFO float stores of shadowed
+values (they narrow through `cvtsd2ss`, which flushes under FTZ, so the shadow's bits are not always what they
+store). Each would need the same exhaustive exactness work.
 
 **Mods.** Nothing here assumes the stock game's data or code. The known-single facts are derived from the
 instructions the translator is given (a re-translated modded executable gets its own), every fast path is exact
