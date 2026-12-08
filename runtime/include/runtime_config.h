@@ -55,6 +55,7 @@ struct RuntimeUserConfig {
     std::optional<bool> perPixelLighting;     // [video] per_pixel_lighting: the game's lights per pixel (next start)
     std::optional<bool> shadowSoftEdges;      // [video] shadow_soft_edges: soften the edges of the game's shadows (doc 55)
     std::optional<bool> shadowFade;           // [video] shadow_fade: kart shadows fade out instead of popping (doc 55)
+    std::optional<bool> shadowWallFade;       // [video] shadow_wall_fade: shadows fade on walls (doc 55)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -536,6 +537,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.perPixelLighting = FindConfigValue<bool>(document, "video", "per_pixel_lighting");
     config.shadowSoftEdges = FindConfigValue<bool>(document, "video", "shadow_soft_edges");
     config.shadowFade = FindConfigValue<bool>(document, "video", "shadow_fade");
+    config.shadowWallFade = FindConfigValue<bool>(document, "video", "shadow_wall_fade");
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -801,6 +803,11 @@ inline bool SetMsaa(uint32_t value) {
     }
     Mutable().msaa = value;
     return WriteSetting("video", "msaa", std::to_string(value));
+}
+
+inline bool SetShadowWallFade(bool value) {
+    Mutable().shadowWallFade = value;
+    return WriteSetting("video", "shadow_wall_fade", value ? "true" : "false");
 }
 
 inline bool SetShadowFade(bool value) {
@@ -1235,6 +1242,10 @@ inline bool Vsync(bool fallback = false) {
 
 inline uint32_t Msaa(uint32_t fallback = 1) {
     return Get().msaa.value_or(fallback);
+}
+
+inline bool ShadowWallFade(bool fallback = false) {
+    return Get().shadowWallFade.value_or(fallback);
 }
 
 inline bool ShadowFade(bool fallback = false) {

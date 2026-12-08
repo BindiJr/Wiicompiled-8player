@@ -173,6 +173,12 @@ bool g_shadowSoftEdges = [] {
 }();
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
+// Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
+bool g_shadowWallFade = [] {
+    const bool enabled = RuntimeConfigFile::ShadowWallFade(false);
+    aurora_set_shadow_wall_fade(enabled);
+    return enabled;
+}();
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
@@ -1892,13 +1898,18 @@ void DrawGraphicsSettings() {
     if (g_perPixelLighting != g_perPixelLightingAtStart) {
         ImGui::TextDisabled("Takes effect after restarting the game.");
     }
-    if (ImGui::Checkbox("Softer shadow edges", &g_shadowSoftEdges)) {
+    if (ImGui::Checkbox("Softer shadow edges (not with MSAA)", &g_shadowSoftEdges)) {
         GX_SYNC_INLINE();
         aurora_set_shadow_soft_edges(g_shadowSoftEdges ? kShadowSoftRadius : 0.f);
         RuntimeConfigFile::SetShadowSoftEdges(g_shadowSoftEdges);
     }
     if (ImGui::Checkbox("Shadows fade out instead of popping", &g_shadowFade)) {
         RuntimeConfigFile::SetShadowFade(g_shadowFade);
+    }
+    if (ImGui::Checkbox("Shadows fade on walls (not with MSAA)", &g_shadowWallFade)) {
+        GX_SYNC_INLINE();
+        aurora_set_shadow_wall_fade(g_shadowWallFade);
+        RuntimeConfigFile::SetShadowWallFade(g_shadowWallFade);
     }
     // The debug overlay builds on the FPS readout, so it holds the checkbox on without
     // touching the saved show_fps value.
