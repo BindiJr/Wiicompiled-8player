@@ -199,6 +199,12 @@ So on the game thread the byte-by-byte parse is small after all; the cost is fol
 2. **List digest by write generation** (`gx_dl_cache.h`, `MKW_GX_DL_DIGEST=generation`, **off by default**; `=check` verifies). A cached record whose stream is the list itself was validated by hashing the list's bytes on every call. Records with a flattened stream already skip that while the list's memory write generation is unchanged; the switch gives source-stream records the same rule.
    - Check: 34 million lookups on Luigi Circuit and 21 million on course `0x0D`, **0 stale skips**.
    - Off by default because it trusts a different signal than before (cache-flush and DMA notifications rather than the bytes), which is a decision for the user rather than a pure refactoring.
+   - **Re-measured Dec 8 with the geometry cache on** (main 2be2077, `AURORA_GEOMETRY_REUSE=1`, headless M8, branch `w/dl-generation`; no code change was needed). Since audit C3 the game thread's vertex-state copy hashes each list too, so the switch now saves game-thread time as well:
+     - Speed, three alternating pairs: **game thread busy 8.91 -> 8.71 ms (-0.20 ms)**; runs 8.79 / 9.12 / 8.83 off, 8.77 / 8.58 / 8.78 on. GX worker busy 4.04 -> 3.90 ms (-0.14 ms). The sampler agrees: XXH3 leaves the game thread's profile (0.8% of samples) and `FollowDisplayListInVtxShadow` drops from 2.5% to 2.2%, about 0.17 ms together.
+     - Check mode (`=check`): 53 million lookups in an M8 race and 44 million in a balloon battle, **0 stale skips**; no "changed under an unchanged write generation" line from the game thread's copy.
+     - `Visual-Check` on vs off: 7 of 7 identical. `Test-SimDiff`: PASS. `Pre-Playtest-Check -Only M8,B8` with the switch on: PASS.
+     - What it still rests on: a list rewritten in place without a cache flush or DMA notification would not be seen. The game's own code always flushes. A mod that builds display lists without flushing would be the case to test with `=check`.
+     - Left over: the follow path is still 2.2% of game-thread samples (0.36 ms) for the cache lookup and replaying the cached register writes.
    - Speed (3 interleaved clean runs each, three configurations in one benchmark): GX worker busy 6.22 ms with the old layout hash, 5.76 with the new one, **5.56 with this switch too (−0.20 ms)**. Game thread busy 10.04 / 10.06 / 10.18 and idle 5.83 / 5.85 / 5.79: unchanged.
 
 **Proof (Dec 4, morning, on the benchmarked build):** `Visual-Check.ps1`, 8 screens, 7 frames per run, baseline `MKW_GX_LAYOUT_HASH=full`:
