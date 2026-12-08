@@ -28,17 +28,33 @@ constexpr Row kNtscJRows[] = {
 
 struct Table {
     const Row* rows;
-    size_t count;  // without the terminator
+    size_t count;     // without the terminator
+    uint32_t relBase; // StaticR.rel load address (projects/*/recomp.yml inputs.rel.load_address)
 };
 
 Table TableFor(GuestRegion::Id region) {
     switch (region) {
-    case GuestRegion::Id::Pal: return {kPalRows, std::size(kPalRows) - 1};
-    case GuestRegion::Id::NtscU: return {kNtscURows, std::size(kNtscURows) - 1};
-    case GuestRegion::Id::NtscJ: return {kNtscJRows, std::size(kNtscJRows) - 1};
+    case GuestRegion::Id::Pal: return {kPalRows, std::size(kPalRows) - 1, 0x805102E0u};
+    case GuestRegion::Id::NtscU: return {kNtscURows, std::size(kNtscURows) - 1, 0x8050BF60u};
+    case GuestRegion::Id::NtscJ: return {kNtscJRows, std::size(kNtscJRows) - 1, 0x8050FC60u};
     }
-    return {nullptr, 0};
+    return {nullptr, 0, 0};
 }
+
+// The REL is copied into guest memory above the MEM1 arena start, and OSInit's ClearArena zeroes that before
+// DVDInit runs (the game loads StaticR from the disc again later). So REL hooks are hashed from the embedded
+// image the build translated (generate-data-init's blob), and DOL hooks from guest memory. Weak: test
+// executables that link the runtime without the generated data sections still link (the REL rows then read
+// as unreadable).
+constexpr uint32_t kMaxRelImageBytes = 0x01000000u;
+
+} // namespace
+} // namespace HookFingerprints
+
+extern "C" __attribute__((weak)) const uint8_t kData_StaticR[];
+
+namespace HookFingerprints {
+namespace {
 
 } // namespace
 
@@ -62,7 +78,13 @@ void RunStartupCheck() {
             address = mapping.address;
             return mapping.found;
         },
-        [](uint32_t address, uint32_t size) -> const uint8_t* {
+        [relBase = table.relBase](uint32_t address, uint32_t size) -> const uint8_t* {
+            if (address >= relBase) {
+                const uint32_t offset = address - relBase;
+                const bool inImage = kData_StaticR != nullptr && offset < kMaxRelImageBytes &&
+                                     size <= kMaxRelImageBytes - offset;
+                return inImage ? kData_StaticR + offset : nullptr;
+            }
             return Memory::Contains(address, size) ? Memory::GetPointer(address, size) : nullptr;
         });
 
