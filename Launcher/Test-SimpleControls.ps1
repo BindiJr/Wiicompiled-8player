@@ -21,6 +21,9 @@
   - BIKEUP: a bike's flick up on the jump tricks up (held for the takeoff) and doesn't wheelie (round 8).
   - WINDUP: a short pull down, back to the centre, then a longer flick up: the up flick wins (round 8).
   - WINDUPFAST: a one-step pull down swung straight on to up: the peak window picks up, no down at all.
+  - TRICKSIDE / TRICKDIAG (round 9): the user's own stick paths from the Dec 7 playtest log (a left flick held
+    through the takeoff; a down flick drifting to the right at its end), played on the jump: the trick comes, and
+    the flick's X never reaches the game as a steer during the trick (held at the steer from before the flick).
   - REBOUND / REBOUNDROAD: the stick bouncing past the centre after an up flick (in the air, on the ground) is
     ignored, the trick is up (round 8).
   - RTONLY: without the switch, RT presses through the jump only hop: no trick.
@@ -120,6 +123,20 @@ $cases = @(
        Env = $modern + @{ MKW_TEST_STICK = '780-781:1:0,-110;782-782:1:0,0;783-787:1:0,127' }
        Expect = $setup + @('stick flick up over down (a wind-up)', 'trick up sent at takeoff', 'trick seen (')
        Refuse = @('trick down sent') }
+    # Round 9: a side trick doesn't steer. The user's left flick (playtest log, Dec 7: "0,0 0,0 0,0 -18,-6 -104,-4
+    # -127,3 -127,6 ... -127,24 -44,5") with its crossing on the ramp.
+    @{ Name = 'TRICKSIDE'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '782-783:1:0,0;784-784:1:-18,-6;785-785:1:-104,-4;786-786:1:-127,3;787-793:1:-127,6;794-794:1:-127,24;795-795:1:-44,5;796-796:1:0,0' }
+       Expect = $setup + @('trick flick: steer held at x 0 (stick x -104, on the ramp', 'trick left sent at takeoff',
+                           'trick seen (')
+       Refuse = @('steering in the trick') }
+    # ... and the user's down flick whose X drifts to 66 at its end (the log's "steering in the trick (air 5,
+    # stick x 66 to the game)").
+    @{ Name = 'TRICKDIAG'; Course = '0x03'; Seconds = 35
+       Env = $modern + @{ MKW_TEST_STICK = '781-781:1:0,0;782-782:1:3,-3;783-783:1:7,-12;784-784:1:19,-42;785-785:1:61,-127;786-786:1:48,-127;787-791:1:16,-127;792-793:1:23,-127;794-795:1:66,-91;796-796:1:0,0' }
+       Expect = $setup + @('trick flick: steer held at x 0 (stick x 66, in the air', 'trick down sent at takeoff',
+                           'trick seen (')
+       Refuse = @('steering in the trick') }
     @{ Name = 'WINDUPFAST'; Course = '0x03'; Seconds = 35
        Env = $modern + @{ MKW_TEST_STICK = '781-781:1:0,-110;782-786:1:0,127' }
        Expect = $setup + @('stick flick up: trick up held for the takeoff', 'trick up sent at takeoff', 'trick seen (')

@@ -95,6 +95,14 @@ constexpr uint32_t kHoldSteps = 9;
 constexpr uint32_t kFlickRemember = 14;
 constexpr uint32_t kPathBefore = 4; // the raw stick logged around each flick: steps before its start ...
 constexpr uint32_t kPathAfter = 10; // ... and after
+// Round 9 (doc 43 section 12, "tricking to the left or right ... takes it at an angle"): a trick flick's X isn't a
+// steer. While a flick on a trick surface or in the air's trick window is out (and for up to kFlickSteps steps
+// of the stick leaving the centre fast there, before it's known to be a flick) the game gets the steer from
+// before the flick instead (0 if that was a hard steer itself), as the base game's D-pad trick doesn't steer. It
+// steers again once the stick is back under kFlickBack, has moved on to another direction (a steer), or has been
+// held kTrickSteerHold steps.
+constexpr uint32_t kTrickSteerHold = 20;
+constexpr float kLeaveFast = 0.3f;  // moved this much in 2 steps, away from the centre: maybe a flick starting
 // RT (round 6, doc 43 section 9): with MKW_SIMPLE_RT_TRICK=1, every RT press that goes out as a hop also sends the
 // trick press, and on a trick surface or in the trick window RT is the trick alone. Off by default from round 7.
 // A trick the game starts within this many steps of a trick press is logged as that press's.
@@ -154,6 +162,10 @@ struct Port {
     uint32_t rememberAge = 99;
     uint32_t pathFrom = 0, pathCross = 0, pathDue = 0; // the raw-stick log line (hist numbers)
     uint16_t pathDir = 0;
+    bool steerHeld = false;     // the game gets holdX for X (a trick flick is out), set on stepped reads
+    int8_t holdX = 0;
+    uint32_t leaving = 0;       // steps the stick has been leaving the centre fast in the trick window
+    bool steerHoldLogged = false;
     bool stickOpen = false;     // the pending trick is a stick flick's, held for the takeoff (not sent yet)
     bool airSteerLogged = false;
     bool surfaceWas = false;    // trickableNow last step (level-2 log)
@@ -475,6 +487,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     // only adds a D-pad press. On the ground a trick press is held for the takeoff (pending + resend), so a bike's
     // up is never a wheelie there and a wind-up can still be overruled.
     uint16_t flickEvt = 0; // a flick decided this step (its direction), for the wheelie below
+    const int8_t rawStickX = s.stickX; // (the wheelie reads the player's stick, not a held trick steer)
     if (stepped) {
         const float sx = Axis(s.stickX), sy = Axis(s.stickY);
         const float mag = std::max(std::fabs(sx), std::fabs(sy));
@@ -681,11 +694,44 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
             p.stickOpen = true;
             p.rememberDir = 0;
         }
-        if (!onGround && p.trickWas && std::fabs(sx) >= kTrickStick && !p.airSteerLogged) {
-            p.airSteerLogged = true;
-            SIMPLE_LOG("player %u (racer %u): steering in the trick (air %u, stick x %d to the game)%c", port + 1,
-                       racer + 1, air, s.stickX, 10);
+        // Round 9: a trick flick's X held at the steer from before it.
+        const bool trickFlick =
+            p.ex == Port::Ex::Ramp || p.ex == Port::Ex::InAir || p.ex == Port::Ex::Ignored ||
+            ((p.ex == Port::Ex::Window || p.ex == Port::Ex::Rival) && stickWindow);
+        const bool movedOn = p.ex != Port::Ex::Window && mag >= kFlickBack && SectorDir(sectorNow) != p.exDir;
+        float fast = 0.f;
+        if (p.histN > 2) {
+            const auto& two = p.hist[(p.histN - 3) % p.hist.size()];
+            fast = mag - std::max(std::fabs(Axis(two.first)), std::fabs(Axis(two.second)));
         }
+        p.leaving = p.ex == Port::Ex::None && stickWindow && mag >= kFlickFrom && fast >= kLeaveFast
+                        ? p.leaving + 1
+                        : (p.ex == Port::Ex::None && mag >= kFlickFrom && p.leaving > 0 && p.leaving <= kFlickSteps
+                               ? p.leaving + 1
+                               : 0);
+        const bool hold = (trickFlick && !movedOn && p.exOutSteps <= kTrickSteerHold) ||
+                          (p.ex == Port::Ex::None && p.leaving > 0 && p.leaving <= kFlickSteps);
+        if (hold && !p.steerHeld) {
+            // The steer from before: kFlickSteps before the flick started (or the stick started leaving).
+            const uint32_t back = p.ex == Port::Ex::None ? 3u : kFlickSteps + 1 + p.exOutSteps;
+            const auto& pre = p.histN > back ? p.hist[(p.histN - 1 - back) % p.hist.size()] : p.hist[0];
+            p.holdX = std::fabs(Axis(pre.first)) < kFlickTo ? pre.first : 0;
+            p.steerHoldLogged = false;
+        }
+        p.steerHeld = hold;
+        if (hold && !p.steerHoldLogged && std::fabs(sx) >= kTrickStick) {
+            p.steerHoldLogged = true;
+            SIMPLE_LOG("player %u (racer %u): trick flick: steer held at x %d (stick x %d, %s, air %u)%c", port + 1,
+                       racer + 1, p.holdX, s.stickX, onGround ? "on the ramp" : "in the air", air, 10);
+        }
+    }
+    if (p.steerHeld) {
+        s.stickX = p.holdX;
+    }
+    if (stepped && !onGround && p.trickWas && std::fabs(Axis(s.stickX)) >= kTrickStick && !p.airSteerLogged) {
+        p.airSteerLogged = true;
+        SIMPLE_LOG("player %u (racer %u): steering in the trick (air %u, stick x %d to the game)%c", port + 1,
+                   racer + 1, air, s.stickX, 10);
     }
     if (p.pressDir != 0 && pulse == 0 && p.sincePulse >= 2) {
         pulse = p.pressDir;
@@ -708,7 +754,7 @@ void ApplyPort(uint32_t port, PADStatus& s, const mkw::Raceinfo& raceinfo) {
     // down, or steering hard for a moment, ends it now. Nothing starts a wheelie on its own.
     if (p.bike && stepped) {
         const bool wheelie = (f0 & KartStatus::kWheelie) != 0;
-        const float x = std::fabs(Axis(s.stickX)), y = Axis(s.stickY);
+        const float x = std::fabs(Axis(rawStickX)), y = Axis(s.stickY);
         // Flicks from the one detector above (its peak window, its snapback lockout).
         const bool flickUp = flickEvt == PAD_BUTTON_UP;
         const bool flickDown = flickEvt == PAD_BUTTON_DOWN;
@@ -827,6 +873,30 @@ void Apply(PADStatus* statuses) {
     const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
     const uint32_t stage = raceinfo.Valid() ? raceinfo.RaceStage().Get() : mkw::Raceinfo::kStageIntro;
     const bool racing = stage == mkw::Raceinfo::kStageCountdown || stage == mkw::Raceinfo::kStageRace;
+    if (racing && SimpleLogLevel() >= 3) {
+        // POW probe (round 9, doc 43 section 12): racers 1-3's state words +0x4 / +0x8 / +0xC / +0x10, logged when
+        // they change (with MKW_EXP_POW_FRAME a POW from racer 1 hits the others), to find the game's POW flag.
+        static std::array<std::array<uint32_t, 4>, 3> s_was{};
+        for (uint32_t r = 0; r < 3; ++r) {
+            try {
+                const mkw::KartStatus k = mkw::KartObjectManager::Get().Status(r);
+                if (!k.Valid()) {
+                    continue;
+                }
+                std::array<uint32_t, 4> now{};
+                for (uint32_t w = 0; w < 4; ++w) {
+                    now[w] = Memory::Read32(k.Address() + 4 + w * 4);
+                }
+                if (now != s_was[r]) {
+                    RT_LOGF("simple", "probe read %u racer %u: +4 %08X +8 %08X +C %08X +10 %08X (changed %08X %08X %08X %08X)%c",
+                            g_reads, r + 1, now[0], now[1], now[2], now[3], now[0] ^ s_was[r][0], now[1] ^ s_was[r][1],
+                            now[2] ^ s_was[r][2], now[3] ^ s_was[r][3], 10);
+                    s_was[r] = now;
+                }
+            } catch (const Memory::AccessViolation&) {
+            }
+        }
+    }
     for (uint32_t port = 0; port < kPorts; ++port) {
         Port& p = g_ports[port];
         if (!p.simple || p.racer < 0 || static_cast<uint32_t>(p.racer) >= mkw::kRacerCount) {
