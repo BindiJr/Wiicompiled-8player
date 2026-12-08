@@ -312,7 +312,10 @@ public:
     static constexpr uint32_t kGameModeVs = 1;    // eight_view_mode.cpp / boot_race.cpp kGameModeVs
     static constexpr uint32_t kGameModeBattle = 3; // offline battle (eight_view_mode.cpp, docs/8-player/24)
     static constexpr uint32_t kModeFlagTeams = 0x2; // ModeFlags bit: teams (RacedataScenario::AreTeamsEnabled)
+    static constexpr uint32_t kCc50 = 0;          // boot_race.cpp kCc50 (EngineClass; battle is 50cc too)
+    static constexpr uint32_t kCc100 = 1;
     static constexpr uint32_t kCc150 = 2;         // boot_race.cpp kCc150 (EngineClass)
+    static constexpr uint32_t kModeFlagMirror = 0x1; // ModeFlags bit: mirror (150cc) [unverified: beside teams 0x2]
     static constexpr uint32_t kCpuHard = 2;       // boot_race.cpp kCpuHard (CpuMode)
     static constexpr uint32_t kItemsBalanced = 0; // boot_race.cpp kItemsBalanced (ItemMode)
 
@@ -660,9 +663,13 @@ public:
     static constexpr uint32_t kGroundStart = 0x200;      // landed this frame (checked)
     static constexpr uint32_t kTouchingGround = 0x40000; // on the ground; set exactly when Airtime() is 0 (checked)
     static constexpr uint32_t kHop = 0x80000;            // hopping (checked, ground only)
+    static constexpr uint32_t kBoost = 0x100000;         // any boost running: mini-turbo, mushroom, panel (seen)
     static constexpr uint32_t kAirStart = 0x800000;      // left the ground this frame (checked: at airtime 1)
     static constexpr uint32_t kWheelie = 0x20000000;     // bike wheelie (checked: on with a D-pad up press)
     static constexpr uint32_t kJumpPad = 0x40000000;     // on a jump pad (Kinoko; not seen yet [verify])
+    // Boost ramp (Kinoko RampBoost; checked Dec 6, 2026 on Wario's Gold Mine): on from the ramp until the middle of
+    // the jump, with RampType() >= 0. Trickable (+8) is never set there: the game tricks off this instead.
+    static constexpr uint32_t kRampBoost = 0x80000000;
     GuestRef<uint32_t> Flags0() const noexcept { return Field<uint32_t>(0x4); }
     // u32 +0x8:
     static constexpr uint32_t kInAction = 0x1;           // hit, spinning (seen)
@@ -691,11 +698,21 @@ public:
     GuestRef<int16_t> LeniencyTimer() const noexcept { return Field<int16_t>(26); }
 };
 
+// Kart::Move (Kinoko KartMove), reached as KartPointers +40 (Kart::Link::GetSpeedRatioCapped, USA 0x8058A59C:
+// pointers +40 -> f32 +176; GetSpeedRatio 0x8058A5AC: +180).
+class KartMove : public GuestObject {
+public:
+    using GuestObject::GuestObject;
+    // f32 speed / top speed, at most 1 (Simple's automatic wheelie: near top speed).
+    GuestRef<float> SpeedRatioCapped() const noexcept { return Field<float>(176); }
+};
+
 class KartPointers : public GuestObject {
 public:
     using GuestObject::GuestObject;
     KartParams Params() const { return KartParams(PointerAt(0x0)); }
     KartStatus Status() const { return KartStatus(PointerAt(0x4)); }
+    KartMove Move() const { return KartMove(PointerAt(40)); }
 };
 
 // Any kart sub-object whose first word is the KartPointers* (KartObject, DriverController,
@@ -753,6 +770,7 @@ public:
     }
     // The racer's KartStatus (eight_view_mode.cpp KartFlagsAddress returns Status().Flags().Address()).
     KartStatus Status(uint32_t racer) const { return Kart(racer).Pointers().Status(); }
+    KartMove Move(uint32_t racer) const { return Kart(racer).Pointers().Move(); }
 };
 
 // ---------------------------------------------------------------------------------------------
