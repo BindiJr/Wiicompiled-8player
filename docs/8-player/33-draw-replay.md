@@ -554,6 +554,26 @@ Question (doc 48 brief): does the command processor mark state dirty, and redo t
 
 **Verdict:** no exact skip worth building at this layer; the premise of the brief does not hold. The re-uploaded arrays go to the next task.
 
+## Hashing on the command processor after the pipe switches: closed lead (Dec 7, 2026, fifo-pipe worker)
+
+Question: stop re-hashing vertex arrays, display lists and textures whose guest memory was not written since the last hash (doc 33's Dec 4 profile showed 0.6 ms of XXH3). Answer: not worth building; nothing was built.
+
+**Measured:** one 8-screen race on the current default build (`AURORA_PIPE_INCREMENTAL` and `AURORA_PIPE_FRONT` on), sampler on the FIFO processor (`MKW_PERF_SAMPLE_THREAD=Aurora FIFO processor`), runtime code named from a link-map relink. Second 30 s window, ms per frame (sampler-inflated):
+
+| XXH3 on the FIFO processor | ms per frame |
+|---|---|
+| `XXH3_hashLong_128b_default`: texture content hashing | 0.11 |
+| `XXH3_hashLong_64b_withSeed` (seed 0): the front table's key over about 1 KB of config | 0.10 |
+| `hashLong_64b_withSecret`, finalize, other | 0.03 |
+| **Total** (Dec 4: 0.60) | **0.24** |
+
+- Most of Dec 4's 0.47 ms was `find_pipeline` hashing the 2.7 KB config; the front table now skips that lookup.
+- Textures already skip the hash while the runtime's write generation for their memory is unchanged (`source_unchanged` in `texture.cpp`, fed by `gx_guest_write.h`). What is left is new texture objects and re-validations after another write landed in the same 64 KB granule.
+- Aurora hashes neither display lists (the runtime's `gx_dl_cache` does, on the GX worker; `MKW_GX_DL_DIGEST`) nor vertex arrays (copied, not hashed). Same-frame array re-uploads are about 0.2 MB per frame, about 0.02 ms of copying.
+- The frame does not wait on this thread: EndFrameSync was 0.06 ms in this run (0.09 in the night A/B above). Trimming 0.1 ms here would not shorten the frame.
+
+**Closed.** Reopen only if the FIFO processor becomes the critical path again (EndFrameSync well above 0.1 ms); the first step then is a counter splitting texture hashes into new objects and re-validations.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
