@@ -750,6 +750,47 @@ D:\mariokart_8_player\wt-replay-loaders\Launcher\Bench-Race.ps1 -Exe D:\mariokar
 
 (The count itself ran with `flatlog`, which named the old rule until the evening of Dec 7.)
 
+## Repeated writes reaching the command processor: already filtered (Dec 7, 2026, fifo-pipe worker)
+
+Question (doc 48 brief): does the command processor mark state dirty, and redo texture or pipeline work, when a BP/XF register or a texture load repeats the value already loaded? Answer: almost never. Nothing was built; the counters below were a temporary probe (`AURORA_GX_DIRTY_STATS`, not kept).
+
+**Method.** Each command that sets a dirty bit (DirtyTextures, DirtyPipeline, DirtyUniform) was tagged with its source (BP/CP/XF register, XF memory, or aurora command). At the next draw the probe asked whether the follow-on work found anything: did the texture bind group come out the same, did the rebuilt pipeline config come out byte-identical. M8 at 8 screens, 6 million draws each, draw replay off and on.
+
+| 6M draws | replay off | replay on |
+|---|---|---|
+| Textures re-resolved | 2,873,340 | 2,871,561 |
+| ... same bind group as before | 197,292 (6.9%) | 195,992 (6.8%) |
+| Pipeline dirty | 4,831,311 | 4,887,473 |
+| ... config unchanged | 180,775 (3.7%) | 235,634 (4.8%) |
+
+- The same-texture cases come almost all from `LOAD_TEXOBJ` (aurora command 0x30): a real field change in the texture object that resolves to the same texture handle. The register shadow cannot see that, so this is not a repeated write.
+- The same-config cases come mostly from XF `0x103f` (numTexGens) being written with another value and back, and, with replay on, about 55k more from BP `0x00` (genMode). The incremental rebuild and the front table already make those cheap (the config compare finds them).
+- Uniform buffer: rebuilt on 5,999,776 of 6M draws, every one caused by a real change: XF matrix memory 3.09M (`copy_xf_data` already compares word by word), BP `0x30` (TEX size/scale) 1.39M, BP `0xE2` (TEV colour) 0.85M, pipeline path 0.32M, the rest small. Replay on: the same within 1%.
+- Why so little waste: `handle_bp`, `handle_cp` and the XF register path compare with a shadow and return before any dirty bit; XF matrix and light memory compare old against new; `LOAD_TEXOBJ`, `LOAD_TLUT` and array bases compare too. The two places that do not compare (`LOAD_TEX_POINTER`, `LOAD_TLUT_POINTER`) do not show up among the texture sources in either run.
+- **Vertex arrays** are the one repeated cost found: 12.3M array uploads, 10.1 GB, in each run (replay off and on agree within 0.1%); 2.9M of them (524 MB, 5% of the bytes) upload the same pointer and size again in the same frame, because the array base moved away and back. Skipping them is exact only if the guest memory was not written in between, so it belongs to the write-tracking task (stop re-hashing unchanged memory), not here.
+
+**Verdict:** no exact skip worth building at this layer; the premise of the brief does not hold. The re-uploaded arrays go to the next task.
+
+## Hashing on the command processor after the pipe switches: closed lead (Dec 7, 2026, fifo-pipe worker)
+
+Question: stop re-hashing vertex arrays, display lists and textures whose guest memory was not written since the last hash (doc 33's Dec 4 profile showed 0.6 ms of XXH3). Answer: not worth building; nothing was built.
+
+**Measured:** one 8-screen race on the current default build (`AURORA_PIPE_INCREMENTAL` and `AURORA_PIPE_FRONT` on), sampler on the FIFO processor (`MKW_PERF_SAMPLE_THREAD=Aurora FIFO processor`), runtime code named from a link-map relink. Second 30 s window, ms per frame (sampler-inflated):
+
+| XXH3 on the FIFO processor | ms per frame |
+|---|---|
+| `XXH3_hashLong_128b_default`: texture content hashing | 0.11 |
+| `XXH3_hashLong_64b_withSeed` (seed 0): the front table's key over about 1 KB of config | 0.10 |
+| `hashLong_64b_withSecret`, finalize, other | 0.03 |
+| **Total** (Dec 4: 0.60) | **0.24** |
+
+- Most of Dec 4's 0.47 ms was `find_pipeline` hashing the 2.7 KB config; the front table now skips that lookup.
+- Textures already skip the hash while the runtime's write generation for their memory is unchanged (`source_unchanged` in `texture.cpp`, fed by `gx_guest_write.h`). What is left is new texture objects and re-validations after another write landed in the same 64 KB granule.
+- Aurora hashes neither display lists (the runtime's `gx_dl_cache` does, on the GX worker; `MKW_GX_DL_DIGEST`) nor vertex arrays (copied, not hashed). Same-frame array re-uploads are about 0.2 MB per frame, about 0.02 ms of copying.
+- The frame does not wait on this thread: EndFrameSync was 0.06 ms in this run (0.09 in the night A/B above). Trimming 0.1 ms here would not shorten the frame.
+
+**Closed.** Reopen only if the FIFO processor becomes the critical path again (EndFrameSync well above 0.1 ms); the first step then is a counter splitting texture hashes into new objects and re-validations.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
