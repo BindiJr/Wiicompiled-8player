@@ -637,11 +637,42 @@ With all five runs, slow starts included, the busy medians are 9.56, 9.05 and 8.
 
 - Native replay takes 0.86 ms off the game thread (the ranges do not overlap), about twice what the old replay did. That part worked.
 - The frame is no shorter. Busy plus the end-of-frame wait is 10.26 with and without replay, and idle time is the same. The time moved from the game thread into waiting for the GX worker.
-- The GX worker's busy time goes up by about 1 ms with replay (5.2 to 6.1). Why is not looked into yet. This, not the cost of the recorded first draw, is the next thing to cut.
+- The GX worker's busy time goes up by about 1 ms with replay (5.2 to 6.1). That is a wait, not work: see "Replay round 2" below.
 - With the pipe switches on replay is no better either, and possibly 0.2 to 0.3 ms worse on busy plus wait. Two and three runs: not settled.
 - So replay stays off. No win on the critical path.
 
 **Runs left out.** Five slow starts (off round 2, old round 3, native round 4, pipe native round 1, pipe off round 2). Pipe off round 3 (17:15): another session's build started during it, the frame rate dipped to 44. Three part B runs started 17:22 to 17:26, inside the window another session reported a build for (17:20 to 17:35), after the quiet check had held the script for five minutes; their windows are tight and in line with the rest, so they are kept (pipe native rounds 3 and 4, pipe off round 4).
+
+## Replay round 2: the extra GX worker time is a wait for the FIFO processor (Dec 7, 2026)
+
+**Question.** In the A/B above the GX worker's busy time rose by about 1 ms with replay. Where does it go, and can replay be made cheaper for the worker?
+
+**Answer: the worker does no extra work. No-go for making replay cheaper on the worker; the limit is aurora's FIFO processor.**
+
+The worker's busy time has a part of its own in the stats line: the time inside aurora's end of frame (`GxWorkerEndFrame`, which calls `aurora_end_frame_gx`; that drains the FIFO, so it waits until the FIFO processor has finished the frame's commands). Split that way, from the 17 fast-state A/B runs and two sampler runs (ms per frame):
+
+| | Worker busy | of it: aurora frame end | the rest (its own work) |
+|---|---|---|---|
+| Replay off, pipe switches off (4 runs) | 5.03 to 5.40 | 0.56 to 1.19 | 4.21 to 4.47 |
+| Native replay, pipe switches off (4 runs) | 5.97 to 6.82 | 1.59 to 1.91 | 4.13 to 4.91 |
+| Replay off, pipe switches on (2 runs + sampler run) | 4.44 to 5.13 | 0.14 to 0.16 | 4.30 to 4.97 |
+| Native replay, pipe switches on (3 runs + sampler run) | 5.09 to 5.79 | 0.68 to 0.89 | 4.25 to 4.90 |
+
+- The worker's own work is the same with and without replay (about 4.2 to 4.9). Its CPU time per frame is even slightly lower with replay (6.3 against 6.7 in the sampler runs).
+- All of the rise is the wait at the end of the frame. It is the same time the game thread sees as its end-of-frame wait.
+- So the chain is: the game thread finishes earlier with replay, the GX worker keeps up, and both then wait for the FIFO processor, which has the same commands to get through as before and finishes when it did before. With the pipe switches on and replay off the three already finish within 0.15 ms of each other. Any time taken off the game thread's drawing beyond that 0.15 ms shows up as waiting, whatever saves it.
+
+**What replay adds on the FIFO processor.** Sampler, pipe switches on, one run each (so sizes are rough): the FIFO processor's code in the exe takes about 0.4 ms per frame more with replay, in two places: `push_gx_draw` (0.11 to 0.32) and `resolve_sampled_textures` (0.15 to 0.27). Its time in other modules (the graphics library) was lower by about as much in that run, and its total share of a CPU was the same (34.5%), so whether the frame's tail really grows by this is not settled; the A/B's part B (busy plus wait 9.25 against 9.37 to 9.67) points the same way.
+
+Why those two: a replayed draw sends its whole recorded material state every time (texture loads, TEV and blend registers), where the game's own code skips state that the previous draw already set. Aurora marks its texture bindings and its pipeline state dirty on every such write, even when the value is the one already loaded, and then does the work again per draw: `resolve_sampled_textures` plus `build_bind_groups`, and in `push_gx_draw` the rebuild-and-compare of the pipeline config (`aurora-main/lib/gx/command_processor.cpp`).
+
+**What would have to change for replay to pay.**
+
+1. The FIFO processor has to get faster or start earlier by about as much as replay saves (0.9 ms), or its work has to be split over threads. Until then replay can gain at most the 0.15 ms of slack.
+2. Cheap and useful with or without replay: in aurora, do not mark textures or pipeline state dirty when a write repeats the value already loaded (doc 33's "Repeated register writes" note). That is in `command_processor.cpp` and `gx.cpp`, which `w/fifo-pipe` owns; nothing was changed there.
+3. Further out: let the FIFO processor reuse its own result for a replayed burst (the bytes are the same every frame), so replay saves time on that thread too. A design job in aurora.
+
+Nothing was built in this round. Replay stays off.
 
 ## Slow starts: the GX worker under the other cache (Dec 7, 2026, branch `w/replay-loaders`)
 
