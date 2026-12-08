@@ -160,3 +160,62 @@ the game's own volumes for those objects switched off. That is a project of its 
 possible: aurora runs on WebGPU (Dawn), which has no ray-tracing API.
 
 **Suggested order:** softer edges first (most visible, all screens), then fading instead of popping.
+
+## Real shadows for moving things: study (Dec 8, 2026)
+
+The user asked to consider shadow-mapped shadows for karts, characters and items, cast along each course's
+sun direction, with the baked course lighting left alone.
+
+### Design that fits the game's own shadow step
+
+The game already has one place per screen where shadows become darkness: `DrawPathShadowVolume::DrawImpl`
+step 2 copies the counted volume alpha as a mask and draws one tint quad through it, in the path's own shadow
+colour. A shadow map should feed **that mask**, not add a second darkening pass:
+
+1. **Casters** (marked by the runtime) are rendered once per frame into a depth atlas from the sun: one
+   512x512 tile per kart+driver (12) and a few for large items (Bullet Bill, Mega/Thunder-sized karts are just
+   bigger tiles). The light view doesn't depend on any camera, so **one atlas serves all 8 screens equally**.
+2. At step 2 of each screen, before the mask is copied, a full-screen pass rebuilds each pixel's world position
+   from the restored depth and that screen's camera, looks it up in the atlas (PCF for a soft edge), and
+   writes the result into the EFB alpha with **max**, so it merges with the volume count.
+3. The game's own tint then darkens volume shadows and shadow-map shadows the same way, in the course's own
+   shadow colour. Overlaps don't double-darken (max), and the look stays the game's.
+
+### What the runtime must mark
+
+- **Caster draws:** begin/end markers around the kart, driver and item `ScnMdl` draws (`ModelDirector` for
+  racers and item objects), with an id, recorded by aurora as "this draw is caster N". The 8-view code already
+  walks racers' ClipInfos and models per screen, so the markers sit at an existing seam.
+- **Each screen's camera** (`Camera::GetCameraMtx`, already read for the shadow fix on screens 5-8) and the
+  **sun direction** (the course light set read through the game's light manager, or a table per course).
+- **Turning the matching volumes off:** in the `ShadowModelsMgr::Draw` hook, skip the directors of casters
+  that get map shadows (kart, driver, items). Volumes stay for everything else (item boxes, course objects),
+  so **nothing is shadowed twice** and nothing loses its shadow.
+- No game state changes: markers and the volume skip only touch drawing, so race traces stay identical.
+
+### Cost model
+
+- **GPU:** 12 tiles of 3-5k triangles depth-only (replayed from the recorded caster draws) plus one
+  full-screen lookup per screen (8 x 640x684 pixels, 9-tap PCF). Estimated well under 0.5 ms on this PC's
+  RTX 4070 SUPER; it doesn't grow with the screen count except for the 8 lookups.
+- **CPU, game thread:** the markers (a few calls per racer per frame). Nothing measurable expected.
+- **CPU, FIFO processor:** recording roughly 120 caster draws a second time with a depth-only pipeline
+  (about 5% more draws), and one extra pass per screen at step 2.
+
+### Hard parts and risks
+
+- Replaying recorded draws in a light view needs a depth-only GX pipeline variant that takes the light's view
+  and projection instead of the game's, and skinned drivers (matrix palettes) must use the same matrices.
+- World position from depth needs each screen's projection and viewport. 8-view sets these per screen, so
+  they must be captured at the right moment.
+- The sun direction must match the baked course lighting, or shadows point the wrong way. A table per course
+  is the safe start.
+
+### Go / no-go and size
+
+**No-go as the next step; go as its own project once soft edges and fading are in and playtested.** Those two
+fix most of what looks wrong today, at a fraction of the work, and the map design above reuses their hook
+(the mask copy at step 2).
+- Prototype (one screen, karts only, fixed sun per course, no item casters): about 3-5 days.
+- Full version (8 screens, items, per-course sun table, check modes, captures): about 2-3 weeks.
+- Ray tracing stays out: WebGPU (Dawn) has no ray-tracing API.
