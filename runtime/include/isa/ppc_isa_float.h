@@ -665,7 +665,8 @@ inline double PpcFmulsSingleMultiplierInline(double a, double c)
 //   slow path, which is the double form itself.
 // - FPSCR[NI] off: DAZ is off, the float op uses subnormal operands exactly, and the same
 //   53 >= 2p + 2 argument covers them; subnormal results are below 2^-100 anyway.
-// The fast test is `|result| >= 2^-100`: one compare and one branch, false for NaN as well.
+// The fast test is `|result| >= 2^-100`: one compare and one branch, false for NaN as well. An exact
+// +-0 result is also fast when neither operand is a single subnormal (PpcShadowZeroResultIsFastInline).
 // Checked old-vs-new over the whole float range in runtime/tests/ppc_float_shadow_single_tests.cpp.
 
 inline constexpr float kPpcShadowSingleFastFrom = 0x1p-100f;
@@ -704,6 +705,21 @@ inline bool PpcShadowSingleResultIsFastInline(float result)
     return std::fabs(result) >= kPpcShadowSingleFastFrom;
 }
 
+// A single subnormal, from the bits (a float compare would read it as zero under DAZ).
+inline bool PpcShadowOperandIsSubnormalInline(float value)
+{
+    return (PpcSingleBitsOpaqueInline(value) & 0x7FFFFFFFu) - 1u < 0x007FFFFFu;
+}
+
+// An exact +-0 result is the double form's result too unless an operand was a subnormal the float op
+// read as zero (DAZ): 0 * x, x - x and 0 + 0 give the same signed zero in float and in double, and the
+// single rounding leaves +-0 alone. Exact zeros are common (matrix entries), so they take this check
+// instead of the slow path; the sampler put 0.6% of the game thread on the slow paths without it.
+inline bool PpcShadowZeroResultIsFastInline(float result, float a, float b)
+{
+    return result == 0.0f && !PpcShadowOperandIsSubnormalInline(a) && !PpcShadowOperandIsSubnormalInline(b);
+}
+
 // The slow paths are the double forms the generated code used before, on the exactly widened
 // operands (PpcForce25BitInline is the identity on a widened single, so fmuls needs no rounding
 // of its multiplier).
@@ -731,7 +747,10 @@ inline float PpcShadowFaddsInline(float a, float b)
 {
     const float result = a + b;
     if (!PpcShadowSingleResultIsFastInline(result)) [[unlikely]]
-        return PpcShadowFaddsSlowInline(a, b);
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, b))
+            return PpcShadowFaddsSlowInline(a, b);
+    }
     return result;
 }
 
@@ -739,7 +758,10 @@ inline float PpcShadowFsubsInline(float a, float b)
 {
     const float result = a - b;
     if (!PpcShadowSingleResultIsFastInline(result)) [[unlikely]]
-        return PpcShadowFsubsSlowInline(a, b);
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, b))
+            return PpcShadowFsubsSlowInline(a, b);
+    }
     return result;
 }
 
@@ -747,7 +769,10 @@ inline float PpcShadowFmulsInline(float a, float c)
 {
     const float result = a * c;
     if (!PpcShadowSingleResultIsFastInline(result)) [[unlikely]]
-        return PpcShadowFmulsSlowInline(a, c);
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, c))
+            return PpcShadowFmulsSlowInline(a, c);
+    }
     return result;
 }
 
@@ -758,7 +783,10 @@ inline float PpcShadowFdivsInline(float a, float b)
     // (or inf): infinities go to the slow path as well.
     if (!PpcShadowSingleResultIsFastInline(result) ||
         std::fabs(result) > std::numeric_limits<float>::max()) [[unlikely]]
-        return PpcShadowFdivsSlowInline(a, b);
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, b))
+            return PpcShadowFdivsSlowInline(a, b);
+    }
     return result;
 }
 
