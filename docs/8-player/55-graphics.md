@@ -94,7 +94,7 @@ clocks at this load, so read power alongside busy %).
    frame is larger than the window) rather than an environment variable; that is a `settings_overlay.cpp`
    change for its owner.
 3. MSAA 4x: smooth edges at window resolution; recheck the end-of-frame wait first.
-4. Per-pixel lighting (e): worth a prototype only if the user wants smoother kart shading after trying 1-3.
+4. Per-pixel lighting (e): built as an off-by-default setting (see below); subtle on karts, no cost.
 
 ## How to try them
 
@@ -107,6 +107,45 @@ $env:AURORA_PRESENT_AREA = '1'   # with Resolution 6x or 8x
 
 `AURORA_CAPTURE_PRESENTED=1` (testing only) makes `MKW_CAPTURE_STEPS` save the frame as shown in the window
 instead of the rendered frame, so captures at different internal resolutions compare at one size.
+
+## Per-pixel lighting (setting, Dec 8, 2026)
+
+**What it is:** Graphics menu checkbox "Per-pixel lighting" (applies at next start), `[video] per_pixel_lighting`,
+off by default; `AURORA_PER_PIXEL_LIGHTING=1` forces it for tests. Shaders for lit materials compute the GX
+light channels per pixel from interpolated view-space position and normal instead of per vertex. Same lights,
+same formulas; only where they are evaluated changes. With the setting off the pipeline keys and shaders are
+unchanged (one spare ShaderConfig bit).
+
+**Look (captures `gfx-captures/ppl/<course>/{off,on}`, Luigi Circuit, Rainbow Road 0x0D, a night course 0x0A,
+steps 900/2400/4200, 8 screens, window-size frame):**
+
+| Course | Pixels changed | Changed by more than 16/255 | Mean change |
+|---|---|---|---|
+| Luigi Circuit | 2.5-4.8% | 0.01-0.02% | 0.07-0.13 |
+| Rainbow Road (0x0D) | 1.5-10.1% | 0.02-0.06% | 0.04-0.13 |
+| Night course (0x0A) | 2.0-2.9% | 0.01-0.03% | 0.05-0.08 |
+
+- Only karts and drivers change; the track is baked lighting and stays identical. Average brightness is the
+  same to 0.1/255 everywhere.
+- On karts the shading follows the curved surfaces a little more smoothly, and small specular highlights sit
+  slightly sharper (largest single change 46/255, on a kart edge highlight on the night course). In an
+  eight-way split the difference is hard to see without the difference image.
+- Toon-style and emissive materials (Rainbow Road, night course): no banding, seams or missing lighting found;
+  no shader errors in any log.
+
+**Cost (2 alternating rounds of 110 s, 8 screens, 60 fps; `ppl_perf` logs):**
+
+| | Game busy ms | GX worker ms | Render worker ms | End-of-frame wait ms | FIFO processor busy |
+|---|---|---|---|---|---|
+| Off | 9.08 | 4.63 | 6.54 | 0.30 | 32.7% |
+| On | 8.80 | 4.59 | 6.74 | 0.40 | 33.3% |
+
+Game thread and FIFO processor are unchanged within run-to-run noise (off varied 8.5-9.6 ms between its own
+two rounds). GPU busy was within noise (GPU logger missed the first "off" round, which ran just before the
+night hold). M8 passes with it on.
+
+**Verdict:** works and is cheap, but the gain is small in 8-screen play. Keep it off by default; it is a
+"try it" option for players on large single screens.
 
 ## Shadow models (study, Dec 8, 2026)
 
