@@ -49,6 +49,9 @@ limit as soon as the game thread gets shorter (draw threads) or at 12 screens.
 
 ## FIFO processor: 6.3 ms
 
+*Correction (see the last section): the index build and vertex copy rows are about half timer overhead, and
+the decode row is larger by the same amount. The total and the per-draw rows hold.*
+
 | Part | ms per frame | Share | What it is |
 |---|---|---|---|
 | Command decode and register state | 1.70 | 27% | the decode loop and the BP/XF/CP register handlers: 58,000 BP writes, 16,500 CP writes and 18,100 XF loads (77,700 words) a frame, 3.4 MB of commands |
@@ -107,7 +110,7 @@ measured here.
 | 4 | **Split the uniform block** into the part that changes per draw and the part a material keeps. | part of uniform build and 3-4 MB a frame of upload | 0.2-0.3 ms | medium: shader layout change, every pipeline affected |
 | 5 | **Direct D3D12/Vulkan for the hot path** (bypass Dawn for encode and submit). | part of encode and of Finish/Submit | at most 1.2-1.5 ms, on the thread that has 13 ms of slack | very large, per-backend, loses Dawn's portability; not justified by these numbers |
 
-Recommended order: 2, then 1. Together they take the FIFO processor from 6.3 ms to roughly 3.3-3.8 ms, which also
+*Option 2 was built and measured: 0.2 ms (last section).* Recommended order as first written: 2, then 1. Together they take the FIFO processor from 6.3 ms to roughly 3.3-3.8 ms, which also
 halves what stage 5 would have to parallelise. Option 5 should stay off the list unless a later profile shows the
 render worker on the critical path.
 
@@ -128,3 +131,48 @@ render worker on the critical path.
   `lib/gfx/recording.cpp`, `lib/aurora.cpp`. Off unless `AURORA_RENDER_PROFILE` is set.
 - Logs and the symbolizer script: the worker's scratch folder (`stage1\rp-prof1.log`, `rp-prof2.log`,
   `rp2-fifo.log`, `rp2-render.log`, `render\sym.py`).
+
+## Option 2 tried: `AURORA_INDEX_ONCE` (Dec 8, 2026). Exact, but worth 0.2 ms, not 1.0-1.5
+
+**What it does** (aurora branch `w/index-once`, `lib/gx/command_processor.cpp`; off by default; `1` on, `check`
+compares): a primitive that merges into the open draw is noted as a segment (type, first vertex, count) instead
+of building and staging its indices on the spot. The draw's indices are built and staged in one piece when the
+run of draw commands ends: before any other command is handled, before a draw that does not merge, and when
+`process()` returns. Nothing else stages indices or reads the open draw in between, so the index bytes, their
+place in the staging buffer and the draw's ranges are the ones the per-primitive path produces.
+
+**Checks** (build `IndexOnceTest`: tip `7678915` plus the change, thin LTO and PGO):
+
+- `check` mode over an M8 race: 6.6 million draws, 0 mismatches.
+- Visual-Check, switch off vs `AURORA_INDEX_ONCE=1`: all 7 captures identical.
+- Pre-Playtest-Check M8: PASS with the switch on and off.
+- aurora's `gx_fifo_tests`: 247 of 247 pass with the switch off, on and in check mode.
+
+**Timing** (headless M8, three alternating pairs, last steady window of each run, `AURORA_RENDER_PROFILE=1`):
+
+| | off | on |
+|---|---|---|
+| FIFO processor, total | 6.47 ms (6.47-6.48) | **6.25 ms** (6.21-6.29) |
+| index work as the profile reports it | 2.03 (per primitive, sampled) | 1.39 (per primitive, sampled) + 0.61 (per draw, timed in full) |
+
+The sampler without timers (two pairs) puts the FIFO processor at 6.65-6.75 ms off and 6.38-6.67 ms on. So the
+saving is real and repeatable but small: **about 0.2 ms a frame, 3.5% of the thread**. What goes away is the
+per-primitive call into the staging buffer (the time outside the executable drops from 8.5% to 6% of the thread);
+building the indices themselves costs the same either way.
+
+**Why the estimate was wrong, and what it changes above.** The profile timed the per-primitive steps for 1
+primitive in 16 and scaled up. Each of those steps takes about 20 ns, and so does the pair of timestamp reads
+around it, so the "index build 1.93 ms" and "vertex copy 0.89 ms" rows were about half timer. The per-draw flush,
+timed in full, is the honest figure for index building: **0.6 ms**. Two more facts the counters show now: only
+77 KB of indices are staged per frame (about 38,000 indices for 68,000 merged primitives), because most merged
+primitives are plain triangle lists that need no indices at all. The thread's total and the rows timed per draw
+(pipeline, uniform, textures, bind groups) were not affected; the missing time belongs to "command decode and
+register state", which is therefore larger than its row says. The sampler's leaf view is the better guide for
+the per-primitive path: `process` 1.0-1.2 ms, `draw_prim` 0.75-1.2 ms, `prepare_idx_buffer` 0.45 ms.
+
+**What it means for the options.** Option 2 is done and is not worth turning on by itself. The repeat counts are
+unaffected by the timer problem (they are counts, not times), so option 1 still stands, and its saving is better
+stated from the sampler: the per-primitive path (`process`, `draw_prim`, `prepare_idx_buffer`, the staging copies)
+is 2.5-3.0 ms of the thread, and 84-89% of it repeats inside the frame, which gives **about 2.2-2.6 ms** if a
+repeated display list costs almost nothing. That number should be confirmed with a prototype's own check mode
+before more is built on it.
