@@ -186,8 +186,9 @@ void UpdateTvBoard(CpuContext* ctx) {
     const uint32_t tv = g_tvFirst;
     const float cols = static_cast<float>(GridColumns());
     board.cellX = static_cast<float>(GridColumn(tv)) / cols;
-    const float rows = static_cast<float>(GridRows());
-    board.cellY = static_cast<float>(GridRow(tv)) / rows;
+    const CellPos cell = CellAt(tv);
+    const float rows = static_cast<float>(cell.rows);
+    board.cellY = static_cast<float>(cell.row) / rows;
     board.cellW = 1.0f / cols;
     board.cellH = 1.0f / rows;
     board.stage = stage;
