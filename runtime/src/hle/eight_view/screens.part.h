@@ -549,6 +549,21 @@ extern "C" void Racedata_IsAutoCameraSlot_80531fc8(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80531FC8, Racedata_IsAutoCameraSlot_80531fc8, "Racedata_IsAutoCameraSlot_80531fc8");
 
+// Racedata::GetPlayerIdOfLocalPlayer(racedata, slot) (USA 0x8052D428, PAL 0x80531F70) returns hudPlayerIds[slot]
+// with no bound: the HUD controls of slots 8-11 (12 screens) read RaceNumber, LapCount and the next bytes as their
+// racer, so screens 9-12 showed other racers' places (Dec 9, 2026). Slots 8-11 answer from the race table.
+extern "C" void Racedata_GetPlayerIdOfLocalPlayer_80531f70(CpuContext* ctx) {
+    const uint32_t slot = ctx->gpr[4];
+    MKW_GUEST_NEXT(80531F70)(ctx);
+    if (g_state.active && slot >= mkw::Settings::kHudPlayerIdsWithOverlap && slot < g_state.screens) {
+        const int32_t racer = ScreenRacerAt(slot);
+        if (racer >= 0) {
+            ctx->gpr[3] = static_cast<uint32_t>(racer);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80531F70, Racedata_GetPlayerIdOfLocalPlayer_80531f70, "Racedata_GetPlayerIdOfLocalPlayer_80531f70");
+
 // GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens, (MKW_EIGHT_VIEW_SIX) a 3x2
 // grid for 6 and (MKW_TWELVE_VIEW) a 4x3 grid for 12: 152 x 152 EFB units a cell, whole units.
 constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen viewport is 608 x 456)
