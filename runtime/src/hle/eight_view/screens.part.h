@@ -678,13 +678,15 @@ extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x805A8468, RaceCameraMgr_ct_805a8468, "RaceCameraMgr_ct_805a8468");
 REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_ct_8058fb2c");
 
-// RouteHolder::Init (USA 0x806DC884, PAL 0x806F0AD8) allocates its route array (new[], its first allocation)
-// for a KMP section's routes plus 8 spare ones, and OpeningPan::Init (the course flyover camera) adds one
-// route per screen into the spares: with 12 screens routes 9-12 were written past the array, over the next
-// heap block (MKW_GUEST_HEAP_CHECK, Dec 9, 2026). So while Init runs, its first new[] gets one more slot per
-// screen past 8. (Raising the section's count instead made Init read past the course's routes.)
+// RouteHolder::Init (USA 0x806DC884, PAL 0x806F0AD8) makes two arrays with new[], both with 8 spare slots:
+// routes (+4: the KMP section's routes + 8, count at +12) and route controllers (+8: routes x screens + 8,
+// count at +14). OpeningPan::Init (the course flyover camera) adds one route and its controller per screen
+// into the spares: with 12 screens routes 9-12 were written past both arrays, over the next heap blocks
+// (MKW_GUEST_HEAP_CHECK, Dec 9, 2026). So while Init runs, its two new[] get one more slot per screen past 8.
+// (Raising the section's count instead made Init read past the course's routes.)
 namespace {
-uint32_t g_routeArrayExtra = 0; // bytes to add to the next new[] (armed by RouteHolder::Init only)
+uint32_t g_routeArrayExtra = 0;  // bytes to add to each of the next new[] (armed by RouteHolder::Init only)
+uint32_t g_routeArraysLeft = 0;  // how many new[] still get them
 }
 extern "C" void RouteHolder_Init_806f0ad8(CpuContext* ctx) {
     const uint32_t extra = g_state.active && g_state.screens > kBankedScreens ? g_state.screens - kBankedScreens : 0u;
@@ -694,10 +696,11 @@ extern "C" void RouteHolder_Init_806f0ad8(CpuContext* ctx) {
     }
     {
         const mkw::ScopedValue<uint32_t> armed(g_routeArrayExtra, extra * 4u); // off again even if Init throws
+        const mkw::ScopedValue<uint32_t> arrays(g_routeArraysLeft, 2u);
         MKW_GUEST_NEXT(806F0AD8)(ctx);
-        if (g_routeArrayExtra != 0) {
-            RT_LOGF("eight-view", "twelve-screen: ERROR: RouteHolder::Init made no array; flyover routes 9-%u have no room%c",
-                    g_state.screens, 10);
+        if (g_routeArraysLeft != 0) {
+            RT_LOGF("eight-view", "twelve-screen: ERROR: RouteHolder::Init made %u of its 2 arrays; flyover routes 9-%u lack room%c",
+                    2u - g_routeArraysLeft, g_state.screens, 10);
         }
     }
 }
@@ -705,12 +708,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, RouteHolder_Init_806f0ad8, "RouteHolder_I
 
 // operator new[] (USA 0x80229A6C, PAL 0x80229DF0): unchanged except for the route array above.
 extern "C" void OperatorNewArray_80229df0(CpuContext* ctx) {
-    if (g_routeArrayExtra != 0) {
-        const uint32_t extra = g_routeArrayExtra;
-        g_routeArrayExtra = 0;
-        ctx->gpr[3] += extra;
-        RT_LOGF("eight-view", "twelve-screen: route array grown by %u slots to %u bytes (one flyover route per screen)%c",
-                extra / 4u, ctx->gpr[3], 10);
+    if (g_routeArraysLeft != 0) {
+        --g_routeArraysLeft;
+        ctx->gpr[3] += g_routeArrayExtra;
+        RT_LOGF("eight-view", "twelve-screen: route%s array grown by %u slots to %u bytes (one flyover route per screen)%c",
+                g_routeArraysLeft == 1 ? "" : " controller", g_routeArrayExtra / 4u, ctx->gpr[3], 10);
     }
     MKW_GUEST_NEXT(80229DF0)(ctx);
 }
