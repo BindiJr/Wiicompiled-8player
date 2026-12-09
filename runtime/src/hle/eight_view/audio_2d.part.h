@@ -18,7 +18,7 @@ namespace {
 constexpr uint32_t kItemWarnings = 0x14;
 constexpr uint32_t kItemWarningSize = 12;
 constexpr uint32_t kItemWarningMgrSize = 68; // what CreateInstance allocates: 4 warnings
-constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + kMaxScreens * kItemWarningSize;
+constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + kBankedScreens * kItemWarningSize;
 bool g_growItemWarningMgr = false;
 uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
 
@@ -92,7 +92,7 @@ extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
     if (!grown || !IsGuestPointer(mgr)) {
         return;
     }
-    for (uint32_t i = kNativeLocals; i < kMaxScreens; ++i) {
+    for (uint32_t i = kNativeLocals; i < kBankedScreens; ++i) {
         const uint32_t warning = mgr + kItemWarnings + i * kItemWarningSize;
         Memory::Write8(warning, 0xFF);
         Memory::Write32(warning + 8, 0);
@@ -111,7 +111,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
 extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
     if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8) {
         uint32_t count = 0;
-        for (uint32_t s = 0; s < g_state.screens && s < kMaxScreens; ++s) {
+        for (uint32_t s = 0; s < g_state.screens && s < kBankedScreens; ++s) {
             if (RaceTableLive().Has(s, kEvPlayerAudio)) {
                 count = s + 1;
             }
@@ -131,7 +131,7 @@ extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
     if (mgr != 0 && mgr == g_itemWarningMgr8) {
         g_itemWarningMgr8 = 0;
         const SavedRegs regs = SaveRegisters(ctx);
-        for (uint32_t i = kNativeLocals; i < kMaxScreens; ++i) {
+        for (uint32_t i = kNativeLocals; i < kBankedScreens; ++i) {
             ctx->gpr[3] = mgr + kItemWarnings + i * kItemWarningSize;
             ctx->gpr[4] = 0; // destroy only, no delete
             MKW_GUEST_FUNC(806F7F70)(ctx); // ItemWarning::~ItemWarning (detaches its sound)

@@ -18,11 +18,16 @@ inline constexpr uint32_t kNativeLocals = 4;
 inline constexpr uint32_t kMaxLocals = 8;
 // Players 5-8: the mod's extra pads, extra holders and "bank" tables (index = player - kNativeLocals).
 inline constexpr uint32_t kExtraLocals = kMaxLocals - kNativeLocals;
-// The screens 8-view can show (screens 0-7).
-inline constexpr uint32_t kMaxScreens = 8;
+// The screens the race grid can show (screens 0-11): 12 only with the 12-screen test switch
+// (MKW_TWELVE_VIEW=1, docs/8-player/66-twelve-player-plan.md section 7), 8 otherwise.
+inline constexpr uint32_t kMaxScreens = 12;
+// The screens with every per-screen feature today (screens 0-7): the game's own 4 plus one "bank" of
+// the mod's copies (HUD, Lakitu, listeners, POW/Blooper screen bits, the second culling pass). Screens
+// 8-11 have none of those yet: hooks that index a bank table check `screen < kBankedScreens`.
+inline constexpr uint32_t kBankedScreens = 8;
 // Screens 4-7: the screens past the game's own 4 (index = screen - kNativeLocals). Not the same as
 // kExtraLocals: a screen past the 4th can show a spectated CPU, not only player 5-8.
-inline constexpr uint32_t kExtraScreens = kMaxScreens - kNativeLocals;
+inline constexpr uint32_t kExtraScreens = kBankedScreens - kNativeLocals;
 
 // An array with every entry set to value: for per-player arrays that start at -1, where a {-1, -1, -1, -1}
 // initializer would leave the entries past the 4th at 0 once the array grows.
