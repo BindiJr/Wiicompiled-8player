@@ -99,7 +99,7 @@ extern "C" void Page_InitControlGroup_8060245c(CpuContext* ctx) {
         return;
     }
     if (g_buildingConnect && ctx->gpr[4] == kNativeLocals) {
-        ctx->gpr[4] = kNativeLocals + ExtraPlayers() + SparePlayers();
+        ctx->gpr[4] = kNativeLocals + ConnectExtras();
     }
     MKW_GUEST_NEXT(8060245C)(ctx);
 }
@@ -123,7 +123,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80601350, PadControl_Load_80601350, "PadControl_Loa
 // Pages::RegisteredPads::OnInit(page) (USA 0x805DE708): players 5-N's boxes, then the 4x2 grid.
 extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    const uint32_t extras = ExtraPlayers();
+    const uint32_t extras = ConnectExtras();
     g_connect = {};
     // Test boot with MKW_TEST_MENU_PLAYERS=2..4: a plain 2-4 player game (none of the 5-8 code runs),
     // to check those still behave as the game's own.
@@ -211,21 +211,10 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         g_connect.box[i] = box;
         g_connect.extras = i + 1;
     }
-    // Players 9-N (a 9-12 player game): their boxes, after players 5-8's.
-    const uint32_t spares = g_connect.extras == kExtraLocals ? SparePlayers() : 0u;
-    for (uint32_t i = 0; i < spares; ++i) {
-        const uint32_t box = addBox(kMaxLocals + i, i);
-        if (box == 0) {
-            break;
-        }
-        g_connect.spare[i] = box;
-        g_connect.spares = i + 1;
-    }
     *ctx = saved;
     g_connect.page = page;
     PlaceGrid(page);
-    RT_LOGF("eight-view", "menu: connect screen with %u boxes%s%c", kNativeLocals + g_connect.extras + g_connect.spares,
-            g_connect.spares > 0 ? " (players 9-12's shown, no pads yet)" : "", 10);
+    RT_LOGF("eight-view", "menu: connect screen with %u boxes%c", kNativeLocals + g_connect.extras, 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80602FE8, RegisteredPads_OnInit_80602fe8, "RegisteredPads_OnInit_80602fe8");
 
