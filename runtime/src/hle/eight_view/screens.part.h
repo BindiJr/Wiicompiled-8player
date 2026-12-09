@@ -352,6 +352,11 @@ extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
     if (Enabled()) {
         Activate();
     }
+    // aurora sizes its per-frame uniform staging for this race's screens now, while the race loads, so a race
+    // with frame interpolation never stalls to grow it (B15, docs/8-player/59).
+    if (const uint32_t scenario = RaceScenario(); scenario != 0) {
+        aurora_set_view_count(mkw::RaceScenario(scenario).ScreenCount().Get());
+    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805302C4, Racedata_InitRace_805302c4, "Racedata_InitRace_805302c4");
 
