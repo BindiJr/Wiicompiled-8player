@@ -66,6 +66,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_SPECTATOR_DETAIL", Tier::Kill},
     {"MKW_EIGHT_VIEW_TABLECHECK", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_TV_DIRECTOR", Tier::Kill},
+    {"MKW_EIGHT_VIEW_TV_GRAPHICS", Tier::OptIn},
     {"MKW_EIGHT_VIEW_TV_LIVE_SCALE", Tier::OptIn},
     {"MKW_EIGHT_VIEW_TV_TOWER", Tier::Kill},
     {"MKW_EXP_BOOT_BIKES", Tier::Test},
