@@ -354,3 +354,30 @@ size, 8 screens, steps 900/2400/4200: identical); at 8x MSAA 0.3-0.5% of pixels 
 
 **Checks:** Visual-Check (8 screens, steps 900/2400/4200, setting off): identical to the build before. M8 PASS with
 per-pixel lighting on. No shader errors at 8x MSAA.
+
+### Follow-up: no blinking after an MSAA change (Dec 9, 2026)
+
+The user wanted the remaining case gone too: the first minutes after switching MSAA (or anything else that
+invalidates the saved pipelines). Now **the game starts only once the start-up warm-up is built**, behind a
+"Preparing shaders" box with a progress bar (`runtime/src/main.cpp`, `WaitForShaderWarmup`, drawn before the GX
+worker starts). Extra start-up threads (all but two hardware threads, 18 on the 24-thread test PC) help build it
+and exit when it is done (aurora `pipeline_cache.cpp`). The log says how long it took:
+`shader warm-up: N pipelines waited for, S s before the game started`.
+
+| Start (1 player, 8x resolution, headless) | Pipelines | Wait before the game starts | Skipped draws in the race |
+|---|---|---|---|
+| Cold cache, 4x MSAA | 4,344 | 27 s | 0 |
+| Cold cache, 8x MSAA | 4,344 | 31 s | 0 |
+| Cold cache, 8x MSAA, per-pixel lighting | 4,344 | 25 s (77 s with only the 4 regular compile threads) | 0 |
+| Warm cache, 8x MSAA | 4,321 | 1.5 s | 0 |
+
+"Cold" is an empty shader cache (the bundled list only), which is harder than a real MSAA switch: the player's own
+cache then still has the shader code. Without MSAA the list is about half as long (no second layout).
+
+- Switches: `MKW_SHADER_WARMUP_WAIT=0` starts the game at once (the warm-up then runs during play, as before);
+  `AURORA_WARMUP_THREADS=<n>` sets the extra threads (0 = none).
+- Checks: Visual-Check (8 screens, steps 900/2400/4200, default settings) identical to the build before; M8 PASS.
+- Not seen on a real screen: all runs were headless, so the box itself has not been looked at yet.
+- MSAA and per-pixel lighting apply at the next start, so the start-up is the only place the wait is needed. A
+  render-target change during play (`rebuild_pipeline_cache` from `begin_pipeline_frame`) still warms up in the
+  background as before.
