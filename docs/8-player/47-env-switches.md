@@ -178,6 +178,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_UNLOCK_ALL` | setting |  | `runtime/src/settings_overlay.cpp:1672` |
 | `MKW_AUDIO_STATS` | diagnostic |  | `runtime/src/hle/eight_view/results_music.part.h:325` |
 | `MKW_CAPTURE_DIR` | diagnostic | yes | `runtime/src/frame_capture.cpp:52` |
+| `MKW_CAPTURE_FRAMES` | diagnostic |  | `runtime/src/frame_capture.cpp:103` |
 | `MKW_CAPTURE_STEPS` | diagnostic | yes | `runtime/src/frame_capture.cpp:33` |
 | `MKW_DRAW_REPLAY_PROFILE` | diagnostic |  | `runtime/src/hle/draw_replay.cpp:277` |
 | `MKW_DRAW_REPLAY_STUDY` | diagnostic |  | `runtime/src/hle/draw_replay_study.cpp:45` |

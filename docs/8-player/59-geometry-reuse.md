@@ -290,3 +290,38 @@ It happens with the cache off as well, so it is in the base. Interpolation at 12
 
 **Still open:** lines and points, runs over 65,535 vertices and runs that would merge into the draw before them
 take the usual path; across-frame reuse is not built; no PGO profile for the new code; 12 screens not run.
+
+## Addendum: the black Honeycoupe (backlog B16, Dec 8, 2026)
+
+**Verdict: not the geometry cache. Most likely not a bug at all:** Dry Bowser's Honeycoupe is black with
+light-blue headlights in the game's own art, and his other five karts are not black. That matches the report
+(one black vehicle in the list, the others normal, "fixed" after leaving and coming back, which fits coming back
+with another driver). The user has not confirmed which driver was picked.
+
+![Dry Bowser's vehicle list, cache off](images/b16-dry-bowser-honeycoupe.jpg)
+
+What was run (branch `w/honeycoupe`, headless, the playtest's settings, 1-player Grand Prix, 50cc):
+
+- A scripted pad goes title screen, Single Player, Grand Prix, 50cc, then nine times: pick a heavy driver, open
+  the vehicle screen, move down to the Honeycoupe, go back. Drivers in order: Wario, Waluigi, Donkey Kong,
+  Bowser, Dry Bowser, Funky Kong, Rosalina, King Boo, Wario. A frame is saved every second.
+- **Cache on, cache off, check mode:** the Honeycoupe looks the same in all three for every driver (compared
+  by eye on a sheet of all frames; menu frames are not byte-identical between runs because the background
+  animates on real time). Dry Bowser's is black in all three, cache off included.
+- **Check mode:** 2,198,147 reused draws compared, 0 mismatches. An earlier 8-player menu run: 558,759, 0.
+- One more cache-on run of ten entries with Wario only: nothing black.
+
+Why the cache could not do this anyway: it reuses only the vertex and index bytes of a run whose bytes hash the
+same. Textures, materials, lights and vertex arrays are never cached (see "Invalidation" above), and a black
+body with correct shape and lit headlights is a colour or texture difference, not a geometry one.
+
+If it turns out the driver was not Dry Bowser, the next suspect is the texture reuse rule in the runtime
+(`gx_objects.cpp`, `ValidatedLoad`): an upload is reused while the texture's 32-byte header is unchanged, and
+new pixels at the same address are only noticed after a cache flush or a disc read into that range. Menu kart
+models reload into the same memory when the driver changes. That is outside the geometry cache and was not
+reproduced here.
+
+**New test switch:** `MKW_CAPTURE_FRAMES=900,960,...` saves those drawn frames (counted from game start) to
+`MKW_CAPTURE_DIR` as `frame-000900.bmp`. `MKW_CAPTURE_STEPS` counts race steps, so it cannot capture menus.
+Headless notes: booting straight into the 1-player sections (`MKW_BOOT_SECTION=48` or `49`) hangs; boot the
+title section (`3F`) and press through with `MKW_EXP_PAD1_SCRIPT`.
