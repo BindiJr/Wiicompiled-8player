@@ -1,4 +1,4 @@
-# Retrains the profile that LocalBuild.ps1 uses for profile-guided optimisation (docs/8-player/30-pgo.md).
+﻿# Retrains the profile that LocalBuild.ps1 uses for profile-guided optimisation (docs/8-player/30-pgo.md).
 #
 # LocalBuild uses runtime\pgo\<project>.profdata.gz automatically when it exists. This script refreshes it:
 #   1. instrumented build of the BuildWorkspace's sources, in its own folder (BuildWorkspace\pgo-gen-all),
@@ -30,7 +30,9 @@ param(
     [string]$SourceTree = '',
     [int]$Jobs = 8,
     [int]$TrainSeconds = 110,
-    [switch]$SkipGenerate
+    [switch]$SkipGenerate,
+    # stop after the instrumented build (train later with -SkipGenerate, when no game is running)
+    [switch]$GenerateOnly
 )
 $ErrorActionPreference = 'Stop'
 $ws = Join-Path $Root 'BuildWorkspace'
@@ -70,6 +72,7 @@ if (-not $SkipGenerate) {
     $ErrorActionPreference = 'Stop'
 }
 
+if ($GenerateOnly) { Write-Host 'PGO: instrumented build done (-GenerateOnly)'; return }
 Write-Host 'PGO: training'
 $train = Join-Path $Root 'PgoTrain'
 New-Item -ItemType Directory -Force -Path $train | Out-Null
@@ -88,14 +91,17 @@ $raw = Join-Path $train 'profraw'
 Remove-Item -Recurse -Force $raw -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $raw | Out-Null
 $exe = Join-Path $train 'WiiCompiled.exe'
-$eight = @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1'; MKW_BOOT_SECTION = '27' }
+# The opt-in switches the playtest launchers turn on (Play-8View-Merge.cmd, Dec 9): without them the
+# profile never sees the geometry cache, display-list digest and draw replay paths the players run.
+$play = @{ AURORA_GEOMETRY_REUSE = '1'; MKW_GX_DL_DIGEST = 'generation'; MKW_DRAW_REPLAY = '1'; MKW_CORE_PLACEMENT = 'flat' }
+$eight = $play + @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1'; MKW_BOOT_SECTION = '27' }
 $race = @('--race-players=4', '--race-cpu', '--headless')
 # The same races Build-Pgo.ps1 trained with: 8 screens at 60 fps (plain and interpolated), native 4
 # players, and 8 screens on another course.
 $scenarios = @(
     @{ name = '8p-60'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-60i'; env = $eight + @{ MKW_FRAMERATE = '60i' }; args = $race },
-    @{ name = '4p'; env = @{ MKW_BOOT_SECTION = '27'; MKW_FRAMERATE = '60' }; args = $race },
+    @{ name = '4p'; env = $play + @{ MKW_BOOT_SECTION = '27'; MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-course'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race + @('--race=0x0D') }
 )
 foreach ($s in $scenarios) {
@@ -115,6 +121,12 @@ $merged = Join-Path $train "$Project.profdata"
 $ErrorActionPreference = 'Continue'
 & $profdata merge -o $merged @files 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE -ne 0) { throw "llvm-profdata merge failed: $LASTEXITCODE" }
+# A game that crashed at start-up leaves an all-zero profile; never ship that (Dec 7 retrain).
+$summary = & $profdata show $merged 2>&1 | ForEach-Object { "$_" }
+$total = $summary | Where-Object { $_ -match 'Total functions:\s*(\d+)' } | ForEach-Object { [int64]$Matches[1] }
+$maxCount = $summary | Where-Object { $_ -match 'Maximum function count:\s*(\d+)' } | ForEach-Object { [int64]$Matches[1] }
+$summary | ForEach-Object { Write-Host "PGO: $_" }
+if (-not $maxCount) { throw "The merged profile has no counts (functions $total); did the game run? Not written." }
 $ErrorActionPreference = 'Stop'
 
 $commit = ''
@@ -140,6 +152,7 @@ $info = [ordered]@{
     Compiler = "$clangVersion"
     Scenarios = @($scenarios | ForEach-Object { $_.name })
     TrainSecondsEach = $TrainSeconds
+    Switches = @($play.Keys | Sort-Object | ForEach-Object { "$_=$($play[$_])" })
     Sha256 = (Get-MkwFileSha256 $merged)
     GzipSha256 = (Get-MkwFileSha256 $gz)
 }
@@ -153,3 +166,4 @@ foreach ($dir in $targets) {
     Write-Host "PGO: profile written to $dir"
 }
 Write-Host 'PGO: done. The next LocalBuild recompiles everything once with the new profile.'
+exit 0  # clang --version | Select-Object -First 1 leaves $LASTEXITCODE at -1
