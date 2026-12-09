@@ -82,6 +82,7 @@
 #include "problem_report.h"
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
+#include <imgui.h>
 #include <dolphin/gx/GXAurora.h>
 #include <dolphin/vi.h>
 
@@ -955,6 +956,49 @@ void RuntimeAuroraLogCallback(AuroraLogLevel level, const char* module,
     }
 }
 
+// Doc 55 (B17 follow-up): aurora queues every pipeline the game has used before for compiling at start
+// (the warm-up). After a change that invalidates them (MSAA, per-pixel lighting, a new driver) that is
+// thousands of pipelines, and a race reached before they were built had models blink out while their
+// pipeline compiled ("Skip draws while shaders compile"). So the game starts only once the warm-up has
+// finished, behind a "Preparing shaders" screen. With a warm shader cache this takes about a second.
+// MKW_SHADER_WARMUP_WAIT=0 starts the game at once (the warm-up then runs during play, as before).
+void WaitForShaderWarmup() {
+    if (const char* v = EnvSwitches::Get("MKW_SHADER_WARMUP_WAIT"); v != nullptr && v[0] == '0') {
+        RT_LOG(RT_TAG_RUNTIME) << "shader warm-up: not waited for (MKW_SHADER_WARMUP_WAIT=0)" << std::endl;
+        return;
+    }
+    uint32_t total = aurora_get_queued_pipeline_count();
+    const auto start = std::chrono::steady_clock::now();
+    while (true) {
+        const uint32_t left = aurora_get_queued_pipeline_count();
+        if (left == 0) {
+            break;
+        }
+        total = std::max(total, left);
+        UpdateAuroraAndProcessEvents();
+        if (BeginAuroraFrame()) {
+            const ImGuiViewport* viewport = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(420.f, 0.f), ImGuiCond_Always);
+            ImGui::Begin("##shader_warmup", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs);
+            ImGui::TextUnformatted("Preparing shaders");
+            const uint32_t done = total - left;
+            char label[64];
+            std::snprintf(label, sizeof(label), "%u / %u", done, total);
+            ImGui::ProgressBar(total != 0 ? static_cast<float>(done) / static_cast<float>(total) : 1.f,
+                               ImVec2(-1.f, 0.f), label);
+            ImGui::End();
+            EndAuroraFrame();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    RT_LOG(RT_TAG_RUNTIME) << "shader warm-up: " << total << " pipelines waited for, " << seconds
+                           << " s before the game started" << std::endl;
+}
+
 const TranslatedFunctionInfo* ResolveEntry() {
     const auto* entry = TranslatedFunctionRegistry::FindByAddressPtr(kDefaultEntryAddress);
     if (!entry) {
@@ -1673,6 +1717,8 @@ int RuntimeMain(int argc, char** argv) {
                   << (forceAspect ? (configWidescreen ? "16:9" : "4:3") : "surface (dynamic EGG canvas)")
                   << std::endl;
         g_auroraInitialized.store(true, std::memory_order_release);
+        WaitForShaderWarmup(); // before the GX worker starts: frames are drawn inline here
+        RuntimeCrash::LogStartupStep("shader warm-up done");
         GxWorker::SetWaitCallback(ServiceGuestTimingDuringAuroraFrameWait);
         GxWorker::Start();
 
