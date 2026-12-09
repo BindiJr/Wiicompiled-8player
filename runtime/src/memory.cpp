@@ -48,7 +48,7 @@ template uint16_t MemoryInline::ReadResolvedFallback<uint16_t>(uint32_t);
 template uint32_t MemoryInline::ReadResolvedFallback<uint32_t>(uint32_t);
 template uint64_t MemoryInline::ReadResolvedFallback<uint64_t>(uint32_t);
 double MemoryInline::ReadResolvedFallbackFloat32(uint32_t addr) {
-    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(Memory::Read32(addr)));
+    return PpcConvertToDoubleInline(Memory::Read32(addr));
 }
 double MemoryInline::ReadResolvedFallbackFloat64(uint32_t addr) { return Memory::ReadFloat64(addr); }
 template <typename T>

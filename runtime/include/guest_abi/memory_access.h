@@ -518,7 +518,7 @@ MKW_MEMORY_FORCE_INLINE uint64_t ReadResolved64(uint8_t* r, uint32_t o, uint32_t
 MKW_MEMORY_FORCE_INLINE double ReadResolvedFloat32(uint8_t* r, uint32_t o, uint32_t a) {
     uint32_t bits = 0;
     if (!ReadResolvedScalar(r, o, bits)) [[unlikely]] return ReadResolvedFallbackFloat32(a);
-    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(bits));
+    return PpcConvertToDoubleInline(bits);
 }
 MKW_MEMORY_FORCE_INLINE double ReadResolvedFloat64(uint8_t* r, uint32_t o, uint32_t a) {
     uint64_t bits = 0;
@@ -551,6 +551,21 @@ MKW_MEMORY_FORCE_INLINE void WriteResolvedFloat32KnownSingle(uint8_t* r, uint32_
     const uint32_t bits = ConvertPpcKnownSingleToSingleBits(v);
     if (WriteResolvedScalar(r, o, bits)) return;
     [[unlikely]] WriteResolvedFallbackFloat32(a, v);
+}
+// Shadow-single forms (isa/ppc_isa_float.h, "Shadow singles"): lfs as the float itself, stfs of a
+// float. The generated code reads these only where the translator proved the FPR single. A stfs
+// of a shadowed single stores its bits: ConvertPpcDoubleToSingleBits of the exact widening gives
+// back the same bits for every float (normals and zeros through the plain narrowing, subnormals
+// through the 874..896 arm, Inf/NaN with their payload), so the slow paths may take the widened
+// double as before.
+MKW_MEMORY_FORCE_INLINE float ReadResolvedSingle(uint8_t* r, uint32_t o, uint32_t a) {
+    uint32_t bits = 0;
+    if (!ReadResolvedScalar(r, o, bits)) [[unlikely]] return PpcBitCastToFloatInline(ReadResolvedFallback<uint32_t>(a));
+    return PpcBitCastToFloatInline(bits);
+}
+MKW_MEMORY_FORCE_INLINE void WriteResolvedSingle(uint8_t* r, uint32_t o, uint32_t a, float v) {
+    if (WriteResolvedScalar(r, o, PpcBitCastToU32Inline(v))) return;
+    [[unlikely]] WriteResolvedFallbackFloat32(a, PpcWidenSingleExactInline(v));
 }
 MKW_MEMORY_FORCE_INLINE void WriteResolvedFloat64(uint8_t* r, uint32_t o, uint32_t a, double v) {
     uint64_t bits; std::memcpy(&bits, &v, sizeof(bits));
@@ -597,7 +612,12 @@ MKW_MEMORY_FORCE_INLINE uint32_t FlatRead32(uint32_t address) {
 }
 
 MKW_MEMORY_FORCE_INLINE double FlatReadFloat32(uint32_t address) {
-    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(FlatRead32(address)));
+    return PpcConvertToDoubleInline(FlatRead32(address));
+}
+
+// lfs as the float itself (shadow singles, see ReadResolvedSingle).
+MKW_MEMORY_FORCE_INLINE float FlatReadSingle(uint32_t address) {
+    return PpcBitCastToFloatInline(FlatRead32(address));
 }
 
 MKW_MEMORY_FORCE_INLINE double FlatReadFloat64(uint32_t address) {
@@ -639,6 +659,13 @@ MKW_MEMORY_FORCE_INLINE void FlatWriteFloat32KnownSingle(uint32_t address, doubl
     const uint32_t bits = ConvertPpcKnownSingleToSingleBits(value);
     if (FlatWriteNeedsPolicy(address)) [[unlikely]] { WriteFloat32Slow(address, value); return; }
     FlatStore<uint32_t>(address, bits);
+}
+
+// stfs of a shadowed single: its bits (see WriteResolvedSingle).
+MKW_MEMORY_FORCE_INLINE void FlatWriteSingle(uint32_t address, float value) {
+    if (GuestFlat::RequiresCheckedAccess()) { Memory::WriteFloat32(address, PpcWidenSingleExactInline(value)); return; }
+    if (FlatWriteNeedsPolicy(address)) [[unlikely]] { WriteFloat32Slow(address, PpcWidenSingleExactInline(value)); return; }
+    FlatStore<uint32_t>(address, PpcBitCastToU32Inline(value));
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteFloat64(uint32_t address, double value) {
@@ -701,6 +728,10 @@ MKW_MEMORY_FORCE_INLINE void FlatWriteRamFloat32(uint32_t address, double value)
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRamFloat32KnownSingle(uint32_t address, double value) {
     FlatStore<uint32_t>(address, ConvertPpcKnownSingleToSingleBits(value));
+}
+
+MKW_MEMORY_FORCE_INLINE void FlatWriteRamSingle(uint32_t address, float value) {
+    FlatStore<uint32_t>(address, PpcBitCastToU32Inline(value));
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRamFloat64(uint32_t address, double value) {

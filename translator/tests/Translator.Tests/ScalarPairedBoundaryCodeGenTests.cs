@@ -254,12 +254,12 @@ public class ScalarPairedBoundaryCodeGenTests
             StringComparer.OrdinalIgnoreCase);
         types["r3"] = ValueRepresentation.UInt32;
         types["ctr"] = ValueRepresentation.UInt32;
-        return new CxxLinearCodeGenerator().Emit(
+        return ShadowSinglesTestScope.WithDoubleForms(() => new CxxLinearCodeGenerator().Emit(
             0x80006200,
             new SsaTransformer().Convert(function),
             new FunctionAbiClassification(
                 "scalar_paired_boundary",
                 ValueRepresentation.Void),
-            new RepresentationEnvironment(types));
+            new RepresentationEnvironment(types)));
     }
 }

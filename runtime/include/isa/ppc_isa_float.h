@@ -216,8 +216,37 @@ inline float PpcForceSingleValueSlowInline(double value)
 #endif
 }
 
+// MKW_FLOAT_FAST_PATHS (compile-time, default 1; docs/8-player/50-float-emulation.md): 0 builds
+// the reference forms of the fast paths in this header, for an A/B or to rule them out.
+#ifndef MKW_FLOAT_FAST_PATHS
+#define MKW_FLOAT_FAST_PATHS 1
+#endif
+
+// Below this magnitude a double may round to a single subnormal or +-FLT_MIN in any rounding mode:
+// FLT_MIN plus two float ulps, 2^-126 * (1 + 2^-22). From it up, every mode rounds to at least
+// FLT_MIN + 1 ulp.
+inline constexpr double kPpcForceSingleSlowBelow = 0x1.000004p-126;
+
 inline float PpcForceSingleValueInline(double value)
 {
+#if MKW_FLOAT_FAST_PATHS
+    // PpcForceSingleValueSlowInline is exact for every input; the plain conversion differs from it
+    // only for a result that is a single subnormal or +-FLT_MIN (see the reference form below). This
+    // picks the slow form for a superset of those, tested on the input with one double compare that
+    // runs beside the conversion: 0 < |value| < kPpcForceSingleSlowBelow. The reference form tested
+    // the converted bits, which moved the result to an integer register (vmovd) on every single op;
+    // the sampler put ~60% of this helper's samples on that check (doc 50). NaN fails both compares
+    // and converts, as before; a double subnormal that DAZ reads as zero converts to the same +-0
+    // the flush gives.
+    // The zero test is nested so the usual case is one compare and branch (clang tested zero
+    // first, two branches, when both were in one condition).
+    const double magnitude = std::fabs(value);
+    if (magnitude < kPpcForceSingleSlowBelow) [[unlikely]] {
+        if (magnitude != 0.0)
+            return PpcForceSingleValueSlowInline(value);
+    }
+    return static_cast<float>(value);
+#else
     // Convert first and take the exact pre-round check above only for a +-FLT_MIN or subnormal
     // result. A larger magnitude means |value| was at least 2^-126 (no rounding mode carries a
     // smaller one past FLT_MIN), +-0 is what the flush produces anyway, and NaN/infinity never
@@ -226,6 +255,7 @@ inline float PpcForceSingleValueInline(double value)
     if ((PpcBitCastToU32Inline(converted) & 0x7FFFFFFFu) - 1u < 0x00800000u) [[unlikely]]
         return PpcForceSingleValueSlowInline(value);
     return converted;
+#endif
 }
 
 inline float PpcFlushSingleForNiInline(float value)
@@ -594,6 +624,186 @@ inline double PpcFdivsKnownSingleInline(double a, double b)
 inline double PpcFmulsSingleMultiplierInline(double a, double c)
 {
     return static_cast<double>(PpcForceSingleValueInline(a * c));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shadow singles (docs/8-player/50-float-emulation.md, second pass).
+//
+// Beside an FPR local fN that the translator knows holds an exact single (KnownSingleFpr.cs: an
+// lfs result, a single-precision result, frsp, or a move/sign op of one), the generated code keeps
+// the float itself in a local fsN. The double stays authoritative: fN.d is written at every such
+// definition, so a consumer that needs it (a double op, stfd, a compare, a call, the context
+// write-back) reads it as before, and clang drops the widening where nothing reads it.
+// Single-precision arithmetic whose operands are both shadowed runs in float through the
+// PpcShadow* helpers below, and stfs of a shadowed value stores its bits (memory_access.h
+// *Single forms), so a chain of lfs / fmuls / fadds / stfs no longer converts to double and back
+// at every step. The single-result forms (*ToSingleInline) are the generic helpers returning the
+// float they rounded, so a shadow can be kept without a second conversion.
+//
+// Bit-exactness against the double forms these replace (only where both operands are proven
+// single):
+// - Operands normal, zero, infinite or NaN: the float op is the exact result rounded once to
+//   single; the double form rounds the exact result to double and then to single, the same thing
+//   since 53 >= 2 * 24 + 2 (for + - * /). One NaN operand is quieted with sign and payload kept
+//   either way (the lfs widening keeps the payload in the top mantissa bits, the narrowing takes
+//   those back). With two NaN operands the winner depends on the operand order clang picks, in
+//   the double form as much as here (see PpcResolveNanLanesInline).
+// - A single subnormal operand under FPSCR[NI] (host DAZ): the float op reads it as zero, the
+//   double form (the lfs widened it to a normal double) does not. The result test catches every
+//   case where that changes the answer and recomputes with the double form on the exactly widened
+//   operands:
+//   * fadds/fsubs: a zeroed operand changes the rounded sum only if the other operand is below
+//     2^-100 (|d| < 2^-126 is less than half an ulp of anything at or above 2^-100, and a tie would
+//     need |d| equal to half an ulp). Such a sum is below 2^-100: slow path.
+//   * fmuls: the product with a zeroed operand is +-0: slow path.
+//   * fdivs: +-0, +-inf, or NaN for 0/0: slow path (so fdivs also sends infinities there).
+//   The sum argument assumes round-to-nearest; the runtime never changes the host rounding mode
+//   (FPSCR[RN] is not modelled).
+// - NaN results take the slow path too: 0 * inf with a zeroed subnormal would be NaN here but
+//   +-inf in the double form.
+// - Results below 2^-100, a superset of what PpcForceSingleValueInline treats specially, take the
+//   slow path, which is the double form itself.
+// - FPSCR[NI] off: DAZ is off, the float op uses subnormal operands exactly, and the same
+//   53 >= 2p + 2 argument covers them; subnormal results are below 2^-100 anyway.
+// The fast test is `|result| >= 2^-100`: one compare and one branch, false for NaN as well. An exact
+// +-0 result is also fast when neither operand is a single subnormal (PpcShadowZeroResultIsFastInline).
+// Checked old-vs-new over the whole float range in runtime/tests/ppc_float_shadow_single_tests.cpp.
+
+inline constexpr float kPpcShadowSingleFastFrom = 0x1p-100f;
+
+inline double PpcConvertToDoubleInline(uint32_t value);  // the lfs widening, defined below
+
+// The bits of a float, in a way the compiler cannot see through. LLVM rewrites integer mask tests on
+// a bit-cast float (such as PpcSingleWidensOnHostInline's exponent test) into floating-point class
+// tests, and under the host's DAZ those read a subnormal as zero: the exhaustive test caught the
+// plain bit cast widening every subnormal single to 0.0 in NI mode.
+inline uint32_t PpcSingleBitsOpaqueInline(float value)
+{
+#if defined(__x86_64__)
+    uint32_t bits;
+    // movd (legacy encoding) is valid on every x86-64 profile the runtime builds for.
+    __asm__("movd {%1, %0|%0, %1}" : "=r"(bits) : "x"(value));
+    return bits;
+#elif defined(__aarch64__)
+    uint32_t bits;
+    __asm__("fmov %w0, %s1" : "=r"(bits) : "w"(value));
+    return bits;
+#else
+    return PpcBitCastToU32Inline(value);
+#endif
+}
+
+// The double an FPR holds for the single `value`: the lfs widening of its bits, exact for
+// subnormals (DAZ would zero a cvtss2sd) and for signalling NaNs (it would quiet them).
+inline double PpcWidenSingleExactInline(float value)
+{
+    return PpcConvertToDoubleInline(PpcSingleBitsOpaqueInline(value));
+}
+
+inline bool PpcShadowSingleResultIsFastInline(float result)
+{
+    return std::fabs(result) >= kPpcShadowSingleFastFrom;
+}
+
+// A single subnormal, from the bits (a float compare would read it as zero under DAZ).
+inline bool PpcShadowOperandIsSubnormalInline(float value)
+{
+    return (PpcSingleBitsOpaqueInline(value) & 0x7FFFFFFFu) - 1u < 0x007FFFFFu;
+}
+
+// An exact +-0 result is the double form's result too unless an operand was a subnormal the float op
+// read as zero (DAZ): 0 * x, x - x and 0 + 0 give the same signed zero in float and in double, and the
+// single rounding leaves +-0 alone. Exact zeros are common (matrix entries), so they take this check
+// instead of the slow path; the sampler put 0.6% of the game thread on the slow paths without it.
+inline bool PpcShadowZeroResultIsFastInline(float result, float a, float b)
+{
+    return result == 0.0f && !PpcShadowOperandIsSubnormalInline(a) && !PpcShadowOperandIsSubnormalInline(b);
+}
+
+// The slow paths are the double forms the generated code used before, on the exactly widened
+// operands (PpcForce25BitInline is the identity on a widened single, so fmuls needs no rounding
+// of its multiplier).
+inline float PpcShadowFaddsSlowInline(float a, float b)
+{
+    return PpcForceSingleValueInline(PpcWidenSingleExactInline(a) + PpcWidenSingleExactInline(b));
+}
+
+inline float PpcShadowFsubsSlowInline(float a, float b)
+{
+    return PpcForceSingleValueInline(PpcWidenSingleExactInline(a) - PpcWidenSingleExactInline(b));
+}
+
+inline float PpcShadowFmulsSlowInline(float a, float c)
+{
+    return PpcForceSingleValueInline(PpcWidenSingleExactInline(a) * PpcWidenSingleExactInline(c));
+}
+
+inline float PpcShadowFdivsSlowInline(float a, float b)
+{
+    return PpcForceSingleValueInline(PpcWidenSingleExactInline(a) / PpcWidenSingleExactInline(b));
+}
+
+inline float PpcShadowFaddsInline(float a, float b)
+{
+    const float result = a + b;
+    if (!PpcShadowSingleResultIsFastInline(result)) [[unlikely]]
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, b))
+            return PpcShadowFaddsSlowInline(a, b);
+    }
+    return result;
+}
+
+inline float PpcShadowFsubsInline(float a, float b)
+{
+    const float result = a - b;
+    if (!PpcShadowSingleResultIsFastInline(result)) [[unlikely]]
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, b))
+            return PpcShadowFsubsSlowInline(a, b);
+    }
+    return result;
+}
+
+inline float PpcShadowFmulsInline(float a, float c)
+{
+    const float result = a * c;
+    if (!PpcShadowSingleResultIsFastInline(result)) [[unlikely]]
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, c))
+            return PpcShadowFmulsSlowInline(a, c);
+    }
+    return result;
+}
+
+inline float PpcShadowFdivsInline(float a, float b)
+{
+    const float result = a / b;
+    // A zeroed subnormal divisor gives +-inf here where the double form gives a finite quotient
+    // (or inf): infinities go to the slow path as well.
+    if (!PpcShadowSingleResultIsFastInline(result) ||
+        std::fabs(result) > std::numeric_limits<float>::max()) [[unlikely]]
+    {
+        if (!PpcShadowZeroResultIsFastInline(result, a, b))
+            return PpcShadowFdivsSlowInline(a, b);
+    }
+    return result;
+}
+
+// Generic forms returning the rounded single (the same value the double forms widen back).
+inline float PpcFmulsToSingleInline(double a, double c)
+{
+    return PpcForceSingleValueInline(a * PpcForce25BitInline(c));
+}
+
+inline float PpcFmulsNoNiToSingleInline(double a, double c)
+{
+    return static_cast<float>(a * PpcForce25BitInline(c));
+}
+
+inline float PpcFmulsSingleMultiplierToSingleInline(double a, double c)
+{
+    return PpcForceSingleValueInline(a * c);
 }
 
 inline double PpcFmaddInline(double a, double c, double b)
@@ -1026,18 +1236,19 @@ inline uint32_t PpcConvertToSingleFTZInline(uint64_t value)
     return static_cast<uint32_t>((value >> 32) & 0x80000000ULL);
 }
 
-inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
+// Whether a single's bits take the host's one-instruction widening (cvtss2sd): normal singles
+// and signed zeros widen exactly whatever the host DAZ/FTZ state. Denormals (DAZ would flush
+// them) and Inf/NaN (the host would quiet an SNaN) take PpcConvertToDoubleBitsSlowInline.
+inline bool PpcSingleWidensOnHostInline(uint32_t value)
 {
-    // Normal singles and signed zeros widen exactly whatever the host DAZ/FTZ
-    // state, so the host conversion (one cvtss2sd) gives the same bits as the
-    // integer path below. Denormals (DAZ would flush them) and Inf/NaN (the
-    // host would quiet an SNaN) stay on the integer path.
     const uint32_t expBits = value & 0x7F800000u;
-    if ((expBits != 0 && expBits != 0x7F800000u) || (value & 0x7FFFFFFFu) == 0)
-    {
-        return PpcBitCastToU64Inline(static_cast<double>(PpcBitCastToFloatInline(value)));
-    }
+    return (expBits != 0 && expBits != 0x7F800000u) || (value & 0x7FFFFFFFu) == 0;
+}
 
+// The lfs widening for the singles PpcSingleWidensOnHostInline rejects (denormals, Inf, NaN); only
+// valid for those.
+inline uint64_t PpcConvertToDoubleBitsSlowInline(uint32_t value)
+{
     uint64_t x = value;
     uint64_t exp = (x >> 23) & 0xFFu;
     uint64_t frac = x & 0x007FFFFFu;
@@ -1057,6 +1268,31 @@ inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
     const uint64_t y = exp >> 7;
     const uint64_t z = (y << 61) | (y << 60) | (y << 59);
     return ((x & 0xC0000000ULL) << 32) | z | ((x & 0x3FFFFFFFULL) << 29);
+}
+
+// lfs widening as bits (the reference form; PpcConvertToDoubleInline gives the same bits).
+inline uint64_t PpcConvertToDoubleBitsInline(uint32_t value)
+{
+    if (PpcSingleWidensOnHostInline(value))
+        return PpcBitCastToU64Inline(static_cast<double>(PpcBitCastToFloatInline(value)));
+    return PpcConvertToDoubleBitsSlowInline(value);
+}
+
+// lfs widening as a double: the same bits as PpcConvertToDoubleBitsInline. Returning the double
+// from both arms keeps the merge of the two arms in a vector register. With the bits form, clang
+// merges them in an integer register, so every lfs paid xmm->gpr->xmm (two domain crossings)
+// after its cvtss2sd; measured at ~3% of the game thread for the lfs widening in all (doc 50).
+// Wrapping this in the bits form brings the integer merge back, so callers that want a double
+// must call this one.
+inline double PpcConvertToDoubleInline(uint32_t value)
+{
+#if MKW_FLOAT_FAST_PATHS
+    if (PpcSingleWidensOnHostInline(value)) [[likely]]
+        return static_cast<double>(PpcBitCastToFloatInline(value));
+    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsSlowInline(value));
+#else
+    return PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(value));
+#endif
 }
 
 inline double PpcPackPairedBitsInline(uint32_t ps0, uint32_t ps1)
