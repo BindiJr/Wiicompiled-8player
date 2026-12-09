@@ -214,11 +214,80 @@ struct LoadInfo {
 // A load is sent as recorded once it was the same this many times and never differed.
 constexpr uint32_t kTrustLoad = 8;
 
+// Every load's record, by signature. It is looked up for each load mark of each recorded draw and
+// again when the tape is compiled (about 1,800 times a frame at 8 screens), so it is one open table
+// (linear probing, at most half full) instead of a hash map with a heap block per load. A pointer
+// or reference into it is only good until the next insert.
+class LoadTable {
+public:
+    LoadInfo* Find(uint64_t signature) {
+        if (m_slots.empty()) {
+            return nullptr;
+        }
+        const uint64_t key = signature != 0 ? signature : 1; // 0 marks a free slot
+        for (size_t i = key & m_mask;; i = (i + 1) & m_mask) {
+            Slot& slot = m_slots[i];
+            if (slot.key == key) {
+                return &slot.info;
+            }
+            if (slot.key == 0) {
+                return nullptr;
+            }
+        }
+    }
+    LoadInfo& operator[](uint64_t signature) {
+        if (LoadInfo* found = Find(signature)) {
+            return *found;
+        }
+        if ((m_used + 1) * 2 > m_slots.size()) {
+            Grow();
+        }
+        ++m_used;
+        return *Place(signature != 0 ? signature : 1);
+    }
+    void clear() {
+        if (m_used != 0) {
+            std::fill(m_slots.begin(), m_slots.end(), Slot{});
+            m_used = 0;
+        }
+    }
+
+private:
+    struct Slot {
+        uint64_t key = 0;
+        LoadInfo info;
+    };
+    LoadInfo* Place(uint64_t key) {
+        size_t i = key & m_mask;
+        while (m_slots[i].key != 0) {
+            i = (i + 1) & m_mask;
+        }
+        m_slots[i].key = key;
+        return &m_slots[i].info;
+    }
+    void Grow() {
+        std::vector<Slot> old = std::move(m_slots);
+        m_slots.assign(old.empty() ? 2048 : old.size() * 2, Slot{});
+        m_mask = m_slots.size() - 1;
+        for (const Slot& slot : old) {
+            if (slot.key != 0) {
+                *Place(slot.key) = slot.info;
+            }
+        }
+    }
+    std::vector<Slot> m_slots;
+    size_t m_mask = 0;
+    size_t m_used = 0;
+};
+
 struct KeyState {
     uint32_t okChecks = 0;
     uint32_t sinceVerify = 0;
     uint32_t lastRepeatFrame = 0;
     uint32_t failures = 0;
+    // The frame of its latest first draw, and that draw's place in the pool (valid in that frame).
+    uint32_t drawnFrame = 0;
+    uint32_t recording = 0;
     bool hadRepeat = false;
     bool banned = false;
 };
@@ -234,18 +303,19 @@ enum Counter {
     kPlainBanned,
     kPlainUnsupported,
     kPlainNoRecording,
+    kCompiles,
     kCounterCount
 };
 const char* const kCounterNames[kCounterCount] = {"draws",        "first recorded", "first plain",    "replayed",
                                                   "check ok",     "check MISMATCH", "plain: z-sort",  "plain: banned",
-                                                  "plain: tape unsupported", "plain: no recording"};
+                                                  "plain: tape unsupported", "plain: no recording",
+                                                  "of which compile"};
 
 struct State {
-    std::unordered_map<Key, uint32_t, KeyHash> frame; // key -> index in pool, this frame
     std::vector<Recording> pool;
     uint32_t poolUsed = 0;
     std::unordered_map<Key, KeyState, KeyHash> keys;
-    std::unordered_map<uint64_t, LoadInfo> loads;
+    LoadTable loads;
     uint64_t loadsAsRecorded = 0, loadsCalled = 0, loadsNative = 0;
     uint64_t marksWithState = 0, marksWithout = 0;
     Tape predicted, real;
@@ -254,12 +324,13 @@ struct State {
     bool drewThisFrame = false;
     uint32_t framesWithDraws = 0;
     uint64_t counts[kCounterCount] = {};
-    double ms[kCounterCount] = {};
+    uint64_t ticks[kCounterCount] = {}; // time-stamp counter; Report turns them into ms
     uint64_t tapeWords = 0;
     std::map<std::string, uint64_t> causes;
     uint32_t causeLogs = 0;
     // Per loader: loads compared with the recording in a check, and what first differed.
-    std::map<std::string, uint64_t> loadCauses;
+    // (Keyed by a number, see CountCheckedLoad; the value is the label and the count.)
+    std::unordered_map<uint64_t, std::pair<std::string, uint64_t>> loadStats;
     // Survey.
     std::map<std::string, uint64_t> opCounts;
     std::map<uint32_t, uint64_t> memWrites; // guest address (word) -> draws that changed it
@@ -512,9 +583,12 @@ uint64_t LoadSignature(uint32_t id, uint32_t argument, uint32_t r4, uint32_t r5)
     return h ^ (h >> 31);
 }
 uint64_t LoadSignature(const uint32_t* w) { return LoadSignature(GuestId(w[0]), w[1], w[3], w[4]); }
-bool LoadTrusted(uint64_t signature) {
-    const auto known = g.loads.find(signature);
-    return known != g.loads.end() && !known->second.dependent && known->second.same >= kTrustLoad;
+// What is known of a load (null: nothing yet). One lookup answers LoadTrusted and NativeLoad.
+const LoadInfo* FindLoad(uint64_t signature) {
+    return g.loads.Find(signature);
+}
+bool LoadTrusted(const LoadInfo* known) {
+    return known != nullptr && !known->dependent && known->same >= kTrustLoad;
 }
 
 // MKW_DRAW_REPLAY_NATIVE=0 turns the native per-shape matrix replay off.
@@ -535,12 +609,11 @@ bool NativeEnabled() {
 //     LoadEnvMtx from this screen's normal array, the way the game's code builds it.
 // A load whose recorded output holds anything else from the stack is called again as before, and so
 // is any load of a model whose check failed (nativeBad).
-bool NativeLoad(uint32_t id, uint64_t signature) {
+bool NativeLoad(uint32_t id, const LoadInfo* known) {
     if (id != kGuestLoadTexSrtC || !NativeEnabled()) {
         return false;
     }
-    const auto known = g.loads.find(signature);
-    return known == g.loads.end() || !known->second.nativeBad;
+    return known == nullptr || !known->nativeBad;
 }
 
 // Whether the ops a load recorded (count words at w) can be sent again as NativeLoad describes.
@@ -745,18 +818,32 @@ bool ClassifyBurst(const uint8_t* p, size_t n, std::vector<uint32_t>& spans) {
 // starts at a command boundary), all are marked kBurstByRef: a replay has the worker read them
 // from the program, and feeds the vertex-state copy only the commands it has to see (rec.copySpans:
 // per burst a count, then that many offset/length pairs).
+void CompileBody(Recording& rec);
 void Compile(Recording& rec) {
+    const uint64_t start = __builtin_ia32_rdtsc();
+    CompileBody(rec);
+    ++g.counts[kCompiles];
+    g.ticks[kCompiles] += __builtin_ia32_rdtsc() - start;
+}
+void CompileBody(Recording& rec) {
     rec.compiled = true;
     rec.unusable = false;
     std::vector<uint32_t>& out = rec.program;
     out.clear();
+    out.reserve(rec.tape.words.size() * 3 / 2 + 16); // the most a program can need (a lone byte: 2 words to 3)
     rec.copySpans.clear();
     const uint32_t* words = rec.tape.words.data();
     const size_t n = rec.tape.words.size();
     size_t burstAt = SIZE_MAX; // index of the open burst op in out
     size_t nativeEnd = 0;      // tape index after the ops of the load being sent natively
     uint32_t nativeShape = 0;  // that load's argument
-    std::vector<uint8_t>& bytes = g.scratchBytes;
+    // The open burst's bytes: a tape of n words holds fewer than 4n bytes of gather-pipe data, so
+    // the scratch never grows inside the loop and a write is one store.
+    if (g.scratchBytes.size() < n * 4 + 8) {
+        g.scratchBytes.resize(n * 4 + 8);
+    }
+    uint8_t* const bytes = g.scratchBytes.data();
+    size_t byteCount = 0;
     bool allClean = true;
     const auto closeBurst = [&] {
         if (burstAt == SIZE_MAX) {
@@ -764,7 +851,7 @@ void Compile(Recording& rec) {
         }
         std::vector<uint32_t>& spans = g.scratchSpans;
         spans.clear();
-        const bool clean = ClassifyBurst(bytes.data(), bytes.size(), spans);
+        const bool clean = ClassifyBurst(bytes, byteCount, spans);
         allClean = allClean && clean;
         ++(clean ? g_burstsNeutral : g_burstsOther);
         if (clean) {
@@ -772,10 +859,10 @@ void Compile(Recording& rec) {
             rec.copySpans.push_back(static_cast<uint32_t>(spans.size() / 2));
             rec.copySpans.insert(rec.copySpans.end(), spans.begin(), spans.end());
         }
-        out[burstAt + 1] = static_cast<uint32_t>(bytes.size());
+        out[burstAt + 1] = static_cast<uint32_t>(byteCount);
         const size_t at = out.size();
-        out.resize(at + (bytes.size() + 3) / 4, 0);
-        std::memcpy(&out[at], bytes.data(), bytes.size());
+        out.resize(at + (byteCount + 3) / 4, 0);
+        std::memcpy(&out[at], bytes, byteCount);
         burstAt = SIZE_MAX;
     };
     for (size_t i = 0; i < n;) {
@@ -786,30 +873,32 @@ void Compile(Recording& rec) {
                 burstAt = out.size();
                 out.push_back(kTapeBurst);
                 out.push_back(0);
-                bytes.clear();
+                byteCount = 0;
             }
             if (op == kTapeFifo) {
+                // The low `size` bytes of the value, most significant first (1, 2 or 4 of them).
                 const uint32_t size = w[0] >> 8;
-                for (uint32_t k = 0; k < size; ++k) {
-                    bytes.push_back(static_cast<uint8_t>(w[1] >> (8u * (size - 1u - k))));
-                }
+                const uint32_t be = __builtin_bswap32(w[1] << (8u * (4u - size)));
+                std::memcpy(bytes + byteCount, &be, 4);
+                byteCount += size;
                 i += 2;
             } else {
-                const auto* p = reinterpret_cast<const uint8_t*>(w + 2);
-                bytes.insert(bytes.end(), p, p + w[1]);
+                std::memcpy(bytes + byteCount, w + 2, w[1]);
+                byteCount += w[1];
                 i += 2 + (w[1] + 3) / 4;
             }
             continue;
         }
         if (op == kTapeGuest && GuestId(w[0]) != kGuestLoadFog) {
-            if (LoadTrusted(LoadSignature(w))) {
+            const uint64_t signature = LoadSignature(w);
+            const LoadInfo* const known = FindLoad(signature);
+            if (LoadTrusted(known)) {
                 // Doesn't depend on the camera: what it sent goes out as recorded (the ops follow).
                 ++g.loadsAsRecorded;
                 i += GuestWords(w[0]);
                 continue;
             }
-            const uint64_t signature = LoadSignature(w);
-            if (NativeLoad(GuestId(w[0]), signature)) {
+            if (NativeLoad(GuestId(w[0]), known)) {
                 if (NativeEligible(w + GuestWords(w[0]), w[2], rec.args)) {
                     // Its recorded output goes out op by op, with this screen's matrices.
                     ++g.loadsNative;
@@ -1078,8 +1167,19 @@ std::string DiffWords(const uint32_t* a, uint32_t la, const uint32_t* b, uint32_
 // difference. p: the dry run (pointer arguments as the replay would pass them), r: the real draw.
 // The mark of a game load (kTapeGuest) is passed over on either side: what counts is what was sent,
 // whether a load sent it again or the replay sent it as recorded.
-bool Compare(const uint32_t* pw, size_t pn, const uint32_t* rw, size_t rn, const Args& now, std::string& cause,
-             std::string& detail) {
+// Where two tapes first differ, as pointers: the words for the log are only made when they are
+// wanted (Describe). A check compares every texture-matrix load of a draw as well, and the ones
+// that follow the camera differ every time, so writing each difference out cost more than finding it.
+struct Diff {
+    enum Kind : uint8_t { kNone, kFifo, kOrder, kOp, kReplayMore, kRealMore };
+    Kind kind = kNone;
+    const uint32_t* a = nullptr; // the dry run's op (kReplayMore/kRealMore: the first extra op)
+    const uint32_t* b = nullptr; // the real draw's op
+    uint32_t la = 0, lb = 0;
+    size_t fifoAt = 0; // kFifo: the differing byte, in g.runB (as left by the comparison)
+};
+
+bool Compare(const uint32_t* pw, size_t pn, const uint32_t* rw, size_t rn, Diff& diff) {
     size_t i = 0, j = 0;
     const auto isFifo = [](uint32_t op) { return op == kTapeFifo || op == kTapeBurst; };
     for (;;) {
@@ -1100,13 +1200,16 @@ bool Compare(const uint32_t* pw, size_t pn, const uint32_t* rw, size_t rn, const
                 while (at < g.runA.size() && at < g.runB.size() && g.runA[at] == g.runB[at]) {
                     ++at;
                 }
-                cause = "gather pipe: " + FifoCommandAt(g.runB, std::min(at, g.runB.empty() ? 0 : g.runB.size() - 1));
+                diff.kind = Diff::kFifo;
+                diff.fifoAt = std::min(at, g.runB.empty() ? 0 : g.runB.size() - 1);
                 return false;
             }
             continue;
         }
         if (op != (b[0] & 0xFF)) {
-            cause = "order: " + OpLabel(a, now) + " vs " + OpLabel(b, now);
+            diff.kind = Diff::kOrder;
+            diff.a = a;
+            diff.b = b;
             return false;
         }
         const uint32_t la = OpWords(a), lb = OpWords(b);
@@ -1144,19 +1247,81 @@ bool Compare(const uint32_t* pw, size_t pn, const uint32_t* rw, size_t rn, const
         default: same = false; break;
         }
         if (!same) {
-            cause = OpLabel(b, now);
-            detail = DiffWords(a, la, b, lb);
+            diff.kind = Diff::kOp;
+            diff.a = a;
+            diff.b = b;
+            diff.la = la;
+            diff.lb = lb;
             return false;
         }
         i += la;
         j += lb;
     }
     if (i < pn || j < rn) {
-        const uint32_t* extra = i < pn ? pw + i : rw + j;
-        cause = std::string(i != pn ? "replay has more: " : "real draw has more: ") + OpLabel(extra, now);
+        diff.kind = i < pn ? Diff::kReplayMore : Diff::kRealMore;
+        diff.a = i < pn ? pw + i : rw + j;
         return false;
     }
     return true;
+}
+
+// The difference in words. Call it before the next comparison (kFifo reads g.runB).
+void Describe(const Diff& diff, const Args& now, std::string& cause, std::string& detail) {
+    switch (diff.kind) {
+    case Diff::kFifo: cause = "gather pipe: " + FifoCommandAt(g.runB, diff.fifoAt); break;
+    case Diff::kOrder: cause = "order: " + OpLabel(diff.a, now) + " vs " + OpLabel(diff.b, now); break;
+    case Diff::kOp:
+        cause = OpLabel(diff.b, now);
+        detail = DiffWords(diff.a, diff.la, diff.b, diff.lb);
+        break;
+    case Diff::kReplayMore: cause = "replay has more: " + OpLabel(diff.a, now); break;
+    case Diff::kRealMore: cause = "real draw has more: " + OpLabel(diff.a, now); break;
+    default: break;
+    }
+}
+
+// Counts one checked load for the report ("<loader>: same as recorded" or "<loader>: differs at
+// <op>"). The count is kept under a number made from what the label is made from, and the label
+// itself is only written the first time that number is seen in a report.
+void CountCheckedLoad(const uint32_t* load, const Diff& diff, const Args& now) {
+    uint64_t key = GuestId(load[0]);
+    bool plain = true; // the label follows from the key alone
+    if (diff.kind == Diff::kOp) {
+        const uint32_t* b = diff.b;
+        const uint32_t op = b[0] & 0xFF;
+        uint64_t what = b[0];
+        if (op == kTapeClosure) {
+            what = (static_cast<uint64_t>(b[1]) << 8) | op; // the call type
+        } else if (op == kTapeNative) {
+            const uint32_t id = b[0] >> 8;
+            if (id == GxRecord::kNativeSetArray) {
+                what |= static_cast<uint64_t>(b[1]) << 32; // the attribute
+            } else if ((id >= GxRecord::kNativeLoadPosMtxImm && id <= GxRecord::kNativeLoadTexMtxImm) ||
+                       id == GxRecord::kNativeLoadLightObjImm || id == GxRecord::kNativeLoadTexObj) {
+                what |= (static_cast<uint64_t>(Classify(b[1], now)) + 1) << 32; // where its pointer points
+            }
+        }
+        key |= (what << 8) | 0x80;
+    } else if (diff.kind != Diff::kNone) {
+        plain = false;
+    }
+    std::string label;
+    if (!plain) {
+        std::string cause, detail;
+        Describe(diff, now, cause, detail);
+        label = OpLabel(load, now) + ": differs at " + cause;
+        key = (std::hash<std::string>{}(label) << 1) | 1ull;
+        key |= 1ull << 63;
+    }
+    auto& stat = g.loadStats[key];
+    if (stat.second++ == 0) {
+        if (plain && diff.kind == Diff::kNone) {
+            label = OpLabel(load, now) + ": same as recorded";
+        } else if (plain) {
+            label = OpLabel(load, now) + ": differs at " + OpLabel(diff.b, now);
+        }
+        stat.first = std::move(label);
+    }
 }
 
 // --- Survey ---------------------------------------------------------------------------------------
@@ -1222,25 +1387,29 @@ double Ms(Clock::time_point since) { return std::chrono::duration<double, std::m
 
 void Original(CpuContext* ctx) { MKW_GUEST_NEXT(80069000)(ctx); }
 
-void Count(Counter c, Clock::time_point since) {
+// The wrapper's own timers read the time-stamp counter (two clock reads per draw cost more than the
+// rest of its bookkeeping).
+uint64_t Ticks() { return __builtin_ia32_rdtsc(); }
+void Count(Counter c, uint64_t since) {
     ++g.counts[c];
-    g.ms[c] += Ms(since);
+    g.ticks[c] += Ticks() - since;
 }
 
 void Plain(CpuContext* ctx, Counter c) {
-    const auto start = Clock::now();
+    const uint64_t start = Ticks();
     g.inDraw = true;
     Original(ctx);
     g.inDraw = false;
     Count(c, start);
 }
 
-Recording& NewRecording(const Key& key) {
+Recording& NewRecording(KeyState& ks) {
     if (g.poolUsed == g.pool.size()) {
         g.pool.emplace_back();
     }
     Recording& rec = g.pool[g.poolUsed];
-    g.frame[key] = g.poolUsed++;
+    ks.drawnFrame = g.frameNo;
+    ks.recording = g.poolUsed++;
     rec.tape.Clear();
     rec.recorded = false;
     rec.compiled = false;
@@ -1265,7 +1434,6 @@ void ObserveLoads(const Tape& first, const Tape& real, const Args& now, bool fai
         return nullptr;
     };
     size_t i = 0, j = 0;
-    std::string cause, detail;
     for (;;) {
         const uint32_t* a = next(first, i);
         const uint32_t* b = next(real, j);
@@ -1285,19 +1453,19 @@ void ObserveLoads(const Tape& first, const Tape& real, const Args& now, bool fai
             g.loads[LoadSignature(b)].dependent = true;
             continue;
         }
-        if (Compare(a + GuestWords(a[0]), a[2], b + GuestWords(b[0]), b[2], now, cause, detail)) {
+        Diff diff;
+        if (Compare(a + GuestWords(a[0]), a[2], b + GuestWords(b[0]), b[2], diff)) {
             ++info.same;
-            ++g.loadCauses[OpLabel(a, now) + ": same as recorded"];
         } else {
             info.dependent = true;
-            ++g.loadCauses[OpLabel(a, now) + ": differs at " + cause];
         }
+        CountCheckedLoad(a, diff, now);
     }
 }
 
 // A repeat drawn as usual and compared with a dry run of the replay. Returns whether they matched.
 bool CheckedRepeat(CpuContext* ctx, Recording& rec, const Args& now, const Key& key) {
-    const auto start = Clock::now();
+    const uint64_t start = Ticks();
     const CpuContext saved = *ctx;
     g.predicted.Clear();
     g.inDraw = true;
@@ -1318,10 +1486,14 @@ bool CheckedRepeat(CpuContext* ctx, Recording& rec, const Args& now, const Key& 
         Original(ctx);
     }
     g.inDraw = false;
-    std::string cause, detail;
+    Diff diff;
     const bool ok = !g.predicted.unsupported && !g.real.unsupported &&
                     Compare(g.predicted.words.data(), g.predicted.words.size(), g.real.words.data(),
-                            g.real.words.size(), now, cause, detail);
+                            g.real.words.size(), diff);
+    std::string cause, detail;
+    if (!ok) {
+        Describe(diff, now, cause, detail); // before ObserveLoads compares again
+    }
     ObserveLoads(rec.tape, g.real, now, !ok);
     if (!ok) {
         if (cause.empty()) {
@@ -1339,7 +1511,7 @@ bool CheckedRepeat(CpuContext* ctx, Recording& rec, const Args& now, const Key& 
 }
 
 void Replay(CpuContext* ctx, Recording& rec, const Args& now) {
-    const auto start = Clock::now();
+    const uint64_t start = Ticks();
     if (!rec.compiled) {
         Compile(rec);
     }
@@ -1354,7 +1526,7 @@ void Replay(CpuContext* ctx, Recording& rec, const Args& now) {
 
 // The draw as usual, from a clean G3DState cache, put on rec's tape.
 void RecordedDraw(CpuContext* ctx, Recording& rec, const Args& now, bool survey) {
-    const auto start = Clock::now();
+    const uint64_t start = Ticks();
     const CpuContext saved = *ctx;
     InvalidateG3dState(ctx);
     *ctx = saved;
@@ -1385,6 +1557,11 @@ void RecordedDraw(CpuContext* ctx, Recording& rec, const Args& now, bool survey)
 
 void Report() {
     const double f = g.framesWithDraws;
+    // Ticks to ms, from the time since the last report (the first one: since the first frame).
+    const uint64_t tsc = __builtin_ia32_rdtsc();
+    const double msPerTick = g_profStartTsc != 0 ? Ms(g_profStartTime) / static_cast<double>(tsc - g_profStartTsc) : 0.0;
+    g_profStartTsc = tsc;
+    g_profStartTime = Clock::now();
     char line[900];
     int len = std::snprintf(line, sizeof(line), "per frame:");
     for (int c = 0; c < kCounterCount; ++c) {
@@ -1392,7 +1569,7 @@ void Report() {
             continue;
         }
         len += std::snprintf(line + len, sizeof(line) - len, " | %s %.1f (%.3f ms)", kCounterNames[c], g.counts[c] / f,
-                             g.ms[c] / f);
+                             g.ticks[c] * msPerTick / f);
     }
     if (g_compiled != 0) {
         RT_LOGF("draw-replay",
@@ -1423,10 +1600,14 @@ void Report() {
     for (size_t i = 0; i < causes.size() && i < 12; ++i) {
         RT_LOGF("draw-replay", "  mismatch cause: %.2f per frame  %s\n", causes[i].first / f, causes[i].second.c_str());
     }
-    for (const auto& [k, v] : g.loadCauses) {
+    std::map<std::string, uint64_t> loadCauses; // by label, in the label's order
+    for (const auto& [key, stat] : g.loadStats) {
+        loadCauses[stat.first] += stat.second;
+    }
+    for (const auto& [k, v] : loadCauses) {
         RT_LOGF("draw-replay", "  checked load: %.2f per frame  %s\n", v / f, k.c_str());
     }
-    g.loadCauses.clear();
+    g.loadStats.clear();
     if (GetMode() == Mode::Survey) {
         std::vector<std::pair<uint64_t, std::string>> ops;
         for (const auto& [k, v] : g.opCounts) ops.emplace_back(v, k);
@@ -1459,8 +1640,6 @@ void Report() {
         g.opCounts.clear();
     }
     if (Profiling()) {
-        const uint64_t tsc = __builtin_ia32_rdtsc();
-        const double msPerTick = g_profStartTsc != 0 ? Ms(g_profStartTime) / static_cast<double>(tsc - g_profStartTsc) : 0.0;
         for (int k = 0; k < kProfSlotCount; ++k) {
             if (g_profCount[k] != 0 && msPerTick != 0.0) {
                 RT_LOGF("draw-replay", "  replay profile: %-20s %.1f per frame, %.3f ms per frame\n", kProfNames[k],
@@ -1469,11 +1648,9 @@ void Report() {
             g_profTicks[k] = 0;
             g_profCount[k] = 0;
         }
-        g_profStartTsc = tsc;
-        g_profStartTime = Clock::now();
     }
     std::fill(std::begin(g.counts), std::end(g.counts), 0);
-    std::fill(std::begin(g.ms), std::end(g.ms), 0.0);
+    std::fill(std::begin(g.ticks), std::end(g.ticks), 0);
     g.tapeWords = 0;
     g.causes.clear();
     g.framesWithDraws = 0;
@@ -1491,9 +1668,12 @@ void DrawReplayEndFrame() {
         GxWorker::Sync();
         g_refsOutstanding = false;
     }
-    g.frame.clear();
     g.poolUsed = 0;
     ++g.frameNo;
+    if (g_profStartTsc == 0) {
+        g_profStartTsc = __builtin_ia32_rdtsc();
+        g_profStartTime = Clock::now();
+    }
     if (!g.drewThisFrame) {
         // No models this frame (loading, a scene change): what was learned is about models that may
         // be gone, so it starts over.
@@ -1526,12 +1706,14 @@ extern "C" void DrawResMdlDirectly_80069000(CpuContext* ctx) {
         Plain(ctx, kPlainZSort);
         return;
     }
-    const auto found = g.frame.find(key);
+    // One lookup per draw: a key's state also says where this frame's first draw of it is.
+    KeyState& ks = g.keys[key];
+    const bool first = ks.drawnFrame != g.frameNo;
     if (mode != Mode::Replay) {
-        if (found == g.frame.end()) {
-            RecordedDraw(ctx, NewRecording(key), now, mode == Mode::Survey);
+        if (first) {
+            RecordedDraw(ctx, NewRecording(ks), now, mode == Mode::Survey);
         } else {
-            Recording& rec = g.pool[found->second];
+            Recording& rec = g.pool[ks.recording];
             if (!rec.compiled && !rec.tape.unsupported) {
                 Compile(rec);
             }
@@ -1546,10 +1728,9 @@ extern "C" void DrawResMdlDirectly_80069000(CpuContext* ctx) {
         }
         return;
     }
-    KeyState& ks = g.keys[key];
-    if (found == g.frame.end()) {
+    if (first) {
         const bool record = !ks.banned && ks.hadRepeat && g.frameNo - ks.lastRepeatFrame <= kRepeatMemoryFrames;
-        Recording& rec = NewRecording(key);
+        Recording& rec = NewRecording(ks);
         if (record) {
             RecordedDraw(ctx, rec, now, false);
         } else {
@@ -1559,7 +1740,7 @@ extern "C" void DrawResMdlDirectly_80069000(CpuContext* ctx) {
     }
     ks.hadRepeat = true;
     ks.lastRepeatFrame = g.frameNo;
-    Recording& rec = g.pool[found->second];
+    Recording& rec = g.pool[ks.recording];
     if (ks.banned) {
         Plain(ctx, kPlainBanned);
     } else if (!rec.recorded) {
@@ -1600,11 +1781,16 @@ void MarkedGuestLoad(CpuContext* ctx, Tape* tape, uint32_t id, uint32_t argument
     const bool more = id == kGuestLoadTexSrtC; // the only one with further arguments
     const uint32_t r4 = more ? ctx->gpr[4] : 0, r5 = more ? ctx->gpr[5] : 0;
     // The state is kept unless this load is known not to be called again in a replay.
-    const uint64_t signature = LoadSignature(id, argument, r4, r5);
-    if (id == kGuestLoadResTexSrt && TexSrtUsesCamera(argument)) {
-        g.loads[signature].dependent = true;
+    bool withState = true; // fog is always called again
+    if (id != kGuestLoadFog) {
+        const uint64_t signature = LoadSignature(id, argument, r4, r5);
+        if (id == kGuestLoadResTexSrt && TexSrtUsesCamera(argument)) {
+            g.loads[signature].dependent = true; // so it is neither trusted nor native: with state
+        } else {
+            const LoadInfo* const known = FindLoad(signature);
+            withState = !(LoadTrusted(known) || NativeLoad(id, known));
+        }
     }
-    const bool withState = id == kGuestLoadFog || !(LoadTrusted(signature) || NativeLoad(id, signature));
     const uint32_t word0 = kTapeGuest | (id << 8) | (withState ? kGuestHasState : 0);
     const uint32_t header = GuestWords(word0);
     tape->words.resize(at + header);

@@ -816,6 +816,69 @@ About 20 minutes with the defaults (6 rounds, 90 s per run). Never point it at `
 
 Tried on saved runs of Dec 7: the function-order A/B gives `OK` (game busy +0.06 against a threshold of 0.40); the 40-start count, with the nine slow starts found and left out, flags game busy +0.37 for the keep-together rule with busy plus wait unchanged (the render worker under the same cache: see "The count" above).
 
+## Replay's own overhead (Dec 9, 2026, branch `w/replay-overhead`)
+
+Replay is now on in the user's launcher, so its own bookkeeping is paid every frame. This pass makes that bookkeeping cheaper without changing anything a replay sends. Luigi Circuit, 8 screens, headless, `AURORA_GEOMETRY_REUSE=1 MKW_GX_DL_DIGEST=generation MKW_DRAW_REPLAY=1` throughout.
+
+**Result: game busy 8.13 ms before, 7.90 ms after (about 0.23 ms a frame).** Four alternating pairs of the base build (`f219a54`) and this branch, 10:04 to 10:19 on a quiet PC (under 3% CPU before every run, no other game or build):
+
+| | Game busy, four runs | Mean | End-of-frame wait | Busy + wait | GX worker busy |
+|---|---|---|---|---|---|
+| Before | 8.070, 8.150, 8.168, 8.133 | 8.130 | 0.093 | 8.22 | 4.20 |
+| After | 7.915, 7.887, 7.892, 7.911 | 7.901 | 0.176 | 8.08 | 4.14 |
+
+The runs of the two builds do not overlap. The game thread now reaches the end of the frame a little before the GX worker has finished, so about 0.08 ms of the gain turns into waiting there: the frame as a whole (busy plus wait) is about 0.15 ms shorter.
+
+**Where the recorded first draw's time goes** was measured first, with two test-only modes on the same build (since removed): the models that would be recorded drawn as usual, and drawn as usual after `Invalidate`.
+
+| First draw of a model that is recorded (70 a frame) | Each | Per frame |
+|---|---|---|
+| Drawn as usual | 6.8 microseconds | 0.48 ms |
+| After `Invalidate` (the whole state is sent again), no tape | 8.3 | 0.58 |
+| Recorded, before this pass | 10.6 | 0.74 |
+| Recorded, now | 9.7 | 0.68 |
+
+So the "11 against 5 microseconds" above compared different models (single runs here, so the last digit is rough): the real overhead of a recorded draw was about 3.8 microseconds (0.27 ms a frame), of which 1.5 is the state the game's caches would have skipped and 2.3 was the tape. Compiling the tape at the first repeat, which had no timer of its own, is another 0.11 ms a frame.
+
+**What changed** (all in `draw_replay.cpp`, one line in `gx_record.h`):
+
+- One table lookup per draw. A model's state now also says where this frame's recording of it is; the per-frame map (a heap block per model per frame) is gone.
+- The wrapper's timers read the time-stamp counter; they were two clock reads per draw.
+- A recorded GX call is no longer hashed byte by byte. Nothing read the hash (the bytes follow it on the tape).
+- The record of every texture-matrix load is in one open table instead of a hash map with a heap block per load, and one lookup answers both questions asked of it. It is looked up about 1,800 times a frame.
+- Compiling a tape gathers a burst's bytes with word stores instead of one `push_back` per byte.
+- A check writes a difference out in words only when it is logged. Every check compares the model's texture-matrix loads too, and the ones that follow the camera differ every time (22 a frame); each of those built several strings for a counter in the report.
+- The report line has a new entry, "of which compile": tape compiles per frame and their time (inside "replayed" and "check ok").
+
+The wrapper's own timers, per frame, last report of a run:
+
+| | Before | After |
+|---|---|---|
+| First draws recorded (70.1) | 0.743 ms | 0.683 |
+| First draws drawn as usual (32.8) | 0.182 | 0.180 |
+| Replayed (200.6), with the tape compiles | 0.723 | 0.703 |
+| Checked (3.3) | 0.116 | 0.061 |
+| Sorted by depth (18.6) | 0.058 | 0.058 |
+| Sum | 1.82 | 1.69 |
+
+The rest of the 0.23 ms is outside these timers (the timers themselves, the per-frame map).
+
+**Exact:**
+
+- `MKW_DRAW_REPLAY=check`, 106 s race: about 1.5 million checked repeats (201 a frame), 0 mismatches.
+- `Visual-Check.ps1`, the base build against this one, both with the three switches: 7 of 7 identical.
+- `Test-SimDiff` with the three switches: PASS over 2,811 ticks.
+- `Pre-Playtest-Check -Only M8,B8` with the three switches: both pass.
+
+**Tried and not kept** (same build, switched by test-only variables, since removed):
+
+- *Joining gather-pipe writes into bursts as they are recorded.* A compile went from 1.5 to 1.3 microseconds (0.014 ms a frame) and the recorded draw did not change. Single writes are a small part of a tape: more than half of its 1,030 words is the saved G3DState of the loads that are called again (3.7 per recording, 148 words each). Not worth a change of the tape's format.
+- *Not recording a model that had only one repeat in its last frame* (about 19 of the 70). By per-model timers such a model takes 10.2 to 10.7 microseconds recorded and replayed once against 8.7 to 9.1 drawn twice as usual, so the rule should save 0.02 to 0.04 ms; the frame totals of runs with and without it did not show that (1.68 against 1.66 ms in the wrapper). Inside the noise, so left out.
+
+The same per-model timers show where replay's gain is made: about eight models are drawn in all eight screens (the course and other large ones), and they take 149 microseconds each a frame drawn as usual against 83 recorded and replayed. Models with two to four repeats gain 1 to 4 microseconds each.
+
+**What is left of replay's own cost** (per frame): the state sent again after `Invalidate` in recorded draws (about 0.1 ms), the tape and its load marks (about 0.1), compiling (0.1), checks (0.06, one repeat in 64). A replay itself is 3.0 microseconds (0.6 ms a frame), nearly all of it the GX layer's own work for what it sends. None of these has a cheap cut left that I found; the first would need a recorded draw that keeps the game's caches, which is a change to what makes a replay exact.
+
 ## Tools left in place
 
 - `MKW_DRAW_REPLAY=check|survey|1` and `MKW_DRAW_REPLAY_PROFILE=1` (`runtime/src/hle/draw_replay.cpp`; off by default; USA build only). Wrappers: `DrawResMdlDirectly` (moved here from the study, which is now called from it), `G3DState::LoadFog`, and the three texture-matrix loaders. All are in the indirect-dispatch table, so changing the set needs a full LocalBuild.
