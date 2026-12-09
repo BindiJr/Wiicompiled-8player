@@ -9,7 +9,7 @@
 // lights, lit for the controller's port 1-4, in one of five colour sets (orange, blue, salmon, lime,
 // white). Ports 5-8 have none, so pads 5-8 showed "???".
 //
-// In an 8-player race the icon is a 4x2 grid instead: players 1-4 on the top row, 5-8 on the bottom,
+// In an 8-player race the icon is a 4x2 grid instead (4x3 in a 9-12 player game or 12-screen race): players 1-4 on the top row, 5-8 on the bottom,
 // the player's cell lit, in the player's HUD colour (GetHudSlotIdColor). The 8 grids are made from the
 // font's own pixels when the font is loaded (ResFont::SetResource), in place of its white set (codes
 // 0xF128-0xF12F, glyphs 35-42), the colour for a player past 4, which local play never shows: the top
@@ -125,16 +125,26 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
             }
         }
     }
+    // A 9-12 player game or a 12-screen race: 4x3 grids (rows of players 1-4, 5-8, 9-12), else 4x2.
+    const uint32_t rows = TwelveColoursWanted() ? 3u : 2u;
     for (uint32_t player = 0; player < kMaxLocals; ++player) {
-        const std::vector<Texel>& top = player < kNativeLocals ? lit[player] : unlit;
-        const std::vector<Texel>& bottom = player >= kNativeLocals ? lit[player - kNativeLocals] : unlit;
+        const uint32_t playerRow = player / kNativeLocals;
         for (uint32_t y = 0; y < kFontCellH; ++y) {
-            // Rows 0-23: the bar's rows 1-24 (top line and cells); rows 24-49: its rows 5-30 (cells,
-            // bottom line and shadow), so the halves share one middle line.
-            const bool upper = y < 24;
-            const uint32_t srcY = kBarTop + (upper ? 1 + y : 5 + (y - 24));
+            // Two rows: rows 0-23 are the bar's rows 1-24 (top line and cells), rows 24-49 its rows 5-30
+            // (cells, bottom line and shadow), so the halves share one middle line. Three rows: the same
+            // with a middle row of bar rows 5-24 between them (70 rows), squeezed into the cell's 50.
+            uint32_t row = 0, srcY = 0;
+            if (rows == 2) {
+                row = y < 24 ? 0 : 1;
+                srcY = kBarTop + (row == 0 ? 1 + y : 5 + (y - 24));
+            } else {
+                const uint32_t v = (y * 70u + 35u) / kFontCellH; // 0-69
+                row = v < 24 ? 0 : (v < 44 ? 1 : 2);
+                srcY = kBarTop + (row == 0 ? 1 + v : (row == 1 ? 5 + (v - 24) : 5 + (v - 44)));
+            }
+            const std::vector<Texel>& source = row == playerRow ? lit[player % kNativeLocals] : unlit;
             for (uint32_t x = 0; x < kFontCellW; ++x) {
-                Texel t = (upper ? top : bottom)[srcY * kFontCellW + x];
+                Texel t = source[srcY * kFontCellW + x];
                 float h, sat, v;
                 RgbToHsv(t.r, t.g, t.b, h, sat, v);
                 const bool light = h > 2.4f && h < 4.5f; // the cyan light keeps its colour
