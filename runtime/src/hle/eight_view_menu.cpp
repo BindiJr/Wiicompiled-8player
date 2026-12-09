@@ -32,6 +32,7 @@
 #include <vector>
 
 uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Players pick (0 = none)
+uint32_t EightViewMenuTwelvePlayers(); // eight_view_mode.cpp: a 9-12 Players pick (0 = none; menus then run as 8)
 void EightViewMenuModelsB(bool on);        // below: players 5-8's model manager in or out
 bool InFiveToEightMenus();                 // below: a 5-8 player game's menus with 4 menu players
 bool IsExtraModelControl(uint32_t control); // below: one of players 5-8's model controls
@@ -93,6 +94,10 @@ struct ConnectScreen {
     uint32_t extras = 0; // boxes for players 5-N
     uint32_t portPlayers = 0; // players 1-4 who join on ports 1-4 here (2-4; 0 = no press-order join)
     std::array<uint32_t, kExtraLocals> box{};
+    // Boxes of players 9-N in a 9-12 player game: shown, not joinable (no pads 9-12 yet,
+    // docs/8-player/66-twelve-player-plan.md); the screen moves on once players 1-8 are in.
+    uint32_t spares = 0;
+    std::array<uint32_t, 4> spare{};
     std::array<bool, kExtraLocals> joined{};
     std::array<bool, kExtraLocals> aHeld{};
     std::array<bool, kExtraLocals> there{};
@@ -116,6 +121,11 @@ bool g_buildingConnect = false;
 uint32_t ExtraPlayers() {
     const uint32_t players = EightViewMenuPlayers();
     return players > kNativeLocals && players <= kMaxLocals ? players - kNativeLocals : 0;
+}
+// Players 9-N's boxes in a 9-12 player game (0-4).
+uint32_t SparePlayers() {
+    const uint32_t twelve = EightViewMenuTwelvePlayers();
+    return ExtraPlayers() == kExtraLocals && twelve > kMaxLocals ? std::min<uint32_t>(twelve - kMaxLocals, 4u) : 0u;
 }
 
 // The notes of the join sound (connect screen) and the pick sound (select pages) in a 5-8 player game,
@@ -171,38 +181,55 @@ void SetPos(uint32_t control, float x, float y, float sx, float sy) {
     Memory::WriteFloat32(control + kControlScreenPos + 0x10, sy);
 }
 
-// The 4x2 grid: players 1-4 on the top row, 5-8 below, left of the Wii Remote panel (join page) and
+// The 4x2 grid (4x3 with players 9-12): players 1-4 on the top row, 5-8 below, left of the Wii Remote panel (join page) and
 // the OK / Revise buttons (confirm page). Box size and place come from the control's position and
 // scale (UIControl +0x4; the root pane's scale is reset by the layout).
 // Base-game columns (docs/8-player/67-connect-menu-study.md): the game's own boxes are one frame apart
 // (EntryPlayerPad.brctr: 160 x 161 layout units at scale 1), and widescreen draws each box narrower
 // while positions stay, so its boxes touch top to bottom and its columns stand apart. Here the rows are
 // one frame apart at this scale (161 x 0.68 = 109.5, so rowY is half that) and the columns keep the gap.
+// 12 boxes (4x3): the same look at scale 0.62 (doc 67, "12 players"): rows 161 x 0.62 = 99.8 apart, the
+// column step scaled with the boxes (88 x 0.62 / 0.68 = 80.2); the top and bottom rows stay inside the
+// header and footer bars.
 constexpr uint32_t kCtrlRoot = 0xBC;     // LayoutUIControl: root nw4r::lyt::Pane
 constexpr uint32_t kPaneScale = 0x44;    // nw4r::lyt::Pane: scale (x, y)
 struct GridLook {
     float centreX = -112.0f, stepX = 88.0f, rowY = 54.75f, scale = 0.68f;
+    uint32_t rows = 2;
 };
-GridLook ConnectGridLook() {
+GridLook ConnectGridLook(bool threeRows) {
+    if (threeRows) {
+        constexpr float kScale = 0.62f;
+        return GridLook{-112.0f, 88.0f * kScale / 0.68f, 161.0f * kScale, kScale, 3};
+    }
     return GridLook{};
 }
 
 void PlaceGrid(uint32_t page) {
-    std::array<uint32_t, kMaxLocals> boxes{};
+    std::array<uint32_t, kMaxLocals + 4> boxes{};
     for (uint32_t i = 0; i < kNativeLocals; ++i) {
         boxes[i] = page + kRegisteredBoxes + i * kPadControlSize;
     }
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
         boxes[kNativeLocals + i] = g_connect.box[i];
     }
+    for (uint32_t i = 0; i < g_connect.spares; ++i) {
+        boxes[kMaxLocals + i] = g_connect.spare[i];
+    }
     RT_LOGF("eight-view", "menu: connect boxes 2x2 at x %.1f/%.1f y %.1f/%.1f%c", Memory::ReadFloat32(boxes[0] + kControlPos),
             Memory::ReadFloat32(boxes[1] + kControlPos), Memory::ReadFloat32(boxes[0] + kControlPos + 4),
             Memory::ReadFloat32(boxes[2] + kControlPos + 4), 10);
-    const GridLook look = ConnectGridLook();
-    for (uint32_t k = 0; k < kNativeLocals + g_connect.extras; ++k) {
+    const GridLook look = ConnectGridLook(g_connect.spares > 0);
+    const uint32_t count = g_connect.spares > 0 ? kMaxLocals + g_connect.spares : kNativeLocals + g_connect.extras;
+    for (uint32_t k = 0; k < count; ++k) {
+        if (!IsGuestPointer(boxes[k])) {
+            continue;
+        }
         const uint32_t col = k % 4;
+        const uint32_t row = k / 4;
         const float x = look.centreX + (static_cast<float>(col) - 1.5f) * look.stepX;
-        const float y = k < 4 ? look.rowY : -look.rowY;
+        // Rows top to bottom, centred on y 0 (rowY is the half step with 2 rows, the full step with 3).
+        const float y = look.rows == 3 ? (1.0f - static_cast<float>(row)) * look.rowY : (row == 0 ? look.rowY : -look.rowY);
         SetPos(boxes[k], x, y, look.scale, look.scale);
     }
 }

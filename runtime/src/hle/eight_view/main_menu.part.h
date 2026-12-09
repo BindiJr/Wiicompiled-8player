@@ -1,4 +1,4 @@
-// Part of eight_view_mode.cpp: main menu 5-8 Players buttons.
+// Part of eight_view_mode.cpp: main menu 5-8 and 9-12 Players buttons.
 // Included once from eight_view_mode.cpp, in order, so it is compiled in that file (one translation
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
@@ -15,6 +15,10 @@
 // 4P click (4 players join as usual) and records the pick, which turns this mode on for the race
 // with players 5-N on pads 5-8. Their text is the 4P text ("4", a size tag, "Players") with the
 // digit changed, given out under message ids the BMG lookups below answer.
+// A "9-12 Players" button sits to the right of 5-8 and works the same way (ids 13-16 for 9-12 Players):
+// a 9-12 pick plays as an 8-player game on the menus (players 5-8 join on pads 5-8) and races on the
+// 12-screen grid (TwelveViewSwitch, screens.part.h). Players 9-12 have no pads yet (the 12-player work,
+// docs/8-player/66-twelve-player-plan.md): their connect boxes show, and screens 9-12 follow the CPUs.
 namespace {
 constexpr uint32_t kMainMenuGroups = 1732;
 constexpr uint32_t kMainMenuGroupSize = 372;
@@ -33,24 +37,43 @@ bool g_multiLoadSeen = false;
 uint32_t g_multiCropName = 0;
 std::array<double, 4> g_multiCrop{};
 bool g_multiCropSeen = false;
-uint32_t g_extraTextBuffer = 0; // 10 x 256 bytes in the system heap: 4 button texts, 4 instructions, the 5-8 button's text and instruction
+uint32_t g_extraTextBuffer = 0; // kTextSlots x 256 bytes in the system heap (TextSlot below)
 int32_t g_lastExtraButton = -1;    // 5-8 player button last clicked (0-3), to select it again
 uint32_t g_instructionPlayers = 0; // while the instruction line is set for a 5-8 player button
 constexpr uint32_t kSyntheticInstruction = 0x20000000; // with kSyntheticIndex: instruction text
 constexpr uint32_t kExtraTextSlot = 256;
-std::array<uint32_t, 4> g_extraButtons{}; // this page's 5-8 player buttons
-// The 5-8 buttons are the Multiplayer box's 4 slots; more extra players need another picker.
+std::array<uint32_t, 4> g_extraButtons{}; // this page's 5-8 (or 9-12) player buttons
+// The count buttons are the Multiplayer box's first 4 slots, one per player of a range of 4.
 static_assert(kExtraLocals == 4, "the Multiplayer box holds one button per extra player");
 uint32_t g_extraButtonsPage = 0;
 
 // The in-box layout:
-// the Multiplayer box holds four buttons, 2, 3, 4 Players and "5-8 Players". Clicking 5-8 turns the
-// same four buttons into 5, 6, 7 and 8 Players (their ids and texts change; nothing is hidden or
-// added, so moving between them stays the game's own); B turns them back.
-constexpr uint32_t kMoreButtonId = 12;
-constexpr uint32_t kMorePlayers = kMaxLocals + 1; // the "player count" that stands for the 5-8 button's texts
-bool g_moreMode = false;
-std::array<uint32_t, 4> g_boxButtons{};    // 2P, 3P, 4P (the game's) and 5-8 (ours)
+// the Multiplayer box holds five buttons, 2, 3, 4 Players, "5-8 Players" and "9-12 Players". Clicking
+// 5-8 turns the first four into 5, 6, 7 and 8 Players and the fifth into "9-12 Players"; clicking 9-12
+// turns them into 9, 10, 11, 12 Players and "5-8 Players" (their ids and texts change; nothing is hidden
+// or added, so moving between them stays the game's own); B turns them back.
+constexpr uint32_t kMoreButtonId = 12;           // "5-8 Players"
+constexpr uint32_t kFirstTwelveButtonId = 13;    // 9, 10, 11, 12 Players: ids 13-16
+constexpr uint32_t kTwelveButtonId = 17;         // "9-12 Players"
+constexpr uint32_t kTwelvePlayers = 12;          // the largest pick
+constexpr uint32_t kMorePlayers = 13;    // the "player count" that stands for the 5-8 button's texts
+constexpr uint32_t kTwelveRange = 14;    // ... and for the 9-12 button's (both fit the 4-bit field)
+constexpr uint32_t kBoxButtons = 5;
+// The texts made here, one 256-byte slot each: buttons 5-12, their instructions, the two range buttons'.
+constexpr uint32_t kTextSlots = 2 * (kTwelvePlayers - kNativeLocals) + 4;
+uint32_t TextSlot(uint32_t players, bool instruction) {
+    if (players >= kMorePlayers) {
+        return 2 * (kTwelvePlayers - kNativeLocals) + (players - kMorePlayers) * 2 + (instruction ? 1 : 0);
+    }
+    return (instruction ? kTwelvePlayers - kNativeLocals : 0) + players - (kNativeLocals + 1);
+}
+bool IsMadeText(uint32_t players) { // a player count (5-12) or range token (13, 14) this file makes texts for
+    return players > kNativeLocals && players <= kTwelveRange;
+}
+enum class BoxMode { Normal, FiveToEight, NineToTwelve };
+BoxMode g_boxMode = BoxMode::Normal;
+uint32_t g_twelvePick = 0;   // 9-12 picked on the main menu (0: none); the menus then run as 8 players
+std::array<uint32_t, kBoxButtons> g_boxButtons{}; // 2P, 3P, 4P (the game's), 5-8 and 9-12 (ours)
 std::array<uint32_t, 3> g_gameMessages{};  // the 2P, 3P, 4P buttons' own texts
 std::vector<std::pair<uint32_t, uint32_t>> g_multiMessages; // (control, message) set while building
 uint32_t g_extraButtonsFourP = 0;
@@ -85,10 +108,10 @@ extern "C" void LayoutUIControl_CropMovie_8063e5c4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063E5C4, LayoutUIControl_CropMovie_8063e5c4, "LayoutUIControl_CropMovie_8063e5c4");
 
-// UIControl::InitControlGroup(group, count): room for the four extra buttons in the Multiplayer group.
+// UIControl::InitControlGroup(group, count): room for the 5-8 and 9-12 buttons in the Multiplayer group.
 extern "C" void UIControl_InitControlGroup_8063d268(CpuContext* ctx) {
     if (g_buildingMulti && ctx->gpr[4] == 3) {
-        ctx->gpr[4] = 4;
+        ctx->gpr[4] = kBoxButtons;
     }
     MKW_GUEST_NEXT(8063D268)(ctx);
 }
@@ -115,10 +138,11 @@ void SetControlPlace(uint32_t button, float x, float y, float sx, float sy, floa
     Memory::WriteFloat32(button + kControlScreenPos + 0x10, sy * parentScale);
 }
 
-// The four box buttons side by side where the game's three were: the same total width, each at
-// 3/4 of its size (uniform, so the text and the movie in it keep their shape), centred on the 3P
+// The five box buttons side by side where the game's three were: the same total width, each at
+// 3/5 of its size (uniform, so the text and the movie in it keep their shape), centred on the 3P
 // button's place.
-void PlaceBoxButtons(uint32_t twoP, uint32_t threeP, uint32_t fourP, uint32_t more) {
+void PlaceBoxButtons(const std::array<uint32_t, kBoxButtons>& buttons) {
+    const uint32_t threeP = buttons[1], fourP = buttons[2];
     const float x3 = Memory::ReadFloat32(threeP + kControlPos);
     const float y3 = Memory::ReadFloat32(threeP + kControlPos + 4);
     const float sx = Memory::ReadFloat32(threeP + kControlPos + 0xC);
@@ -130,10 +154,9 @@ void PlaceBoxButtons(uint32_t twoP, uint32_t threeP, uint32_t fourP, uint32_t mo
     const float parentScale = Memory::ReadFloat32(threeP + kControlScreenPos + 0xC) / sx;
     const float parentX = Memory::ReadFloat32(threeP + kControlScreenPos) - x3 * parentScale;
     const float parentY = Memory::ReadFloat32(threeP + kControlScreenPos + 4) - y3 * parentScale;
-    constexpr float k = 0.75f;
-    const uint32_t buttons[4] = {twoP, threeP, fourP, more};
-    for (uint32_t i = 0; i < 4; ++i) {
-        const float x = x3 + (static_cast<float>(i) - 1.5f) * step * k;
+    constexpr float k = 3.0f / kBoxButtons;
+    for (uint32_t i = 0; i < kBoxButtons; ++i) {
+        const float x = x3 + (static_cast<float>(i) - 0.5f * (kBoxButtons - 1)) * step * k;
         SetControlPlace(buttons[i], x, y3, sx * k, sy * k, parentX, parentY, parentScale);
     }
 }
@@ -153,20 +176,30 @@ void MoveCursorTo(CpuContext* ctx, uint32_t button) {
     *ctx = saved;
 }
 
-// Turns the box's four buttons into 5-8 Players (on) or back into 2, 3, 4 and 5-8 Players.
-void SetMoreMode(CpuContext* ctx, bool on) {
+// Turns the box's buttons into 5-8 Players, 9-12 Players, or back into 2, 3, 4, 5-8 and 9-12 Players.
+void SetBoxMode(CpuContext* ctx, BoxMode mode) {
     for (const uint32_t b : g_boxButtons) {
         if (!IsGuestPointer(b)) {
             return;
         }
     }
-    g_moreMode = on;
+    g_boxMode = mode;
     const CpuContext saved = *ctx;
-    for (uint32_t k = 0; k < 4; ++k) {
+    for (uint32_t k = 0; k < kBoxButtons; ++k) {
         const uint32_t button = g_boxButtons[k];
-        const uint32_t id = on ? kFirstExtraButtonId + k : (k < 3 ? k + 1 : kMoreButtonId);
-        const uint32_t message = on ? kExtraMessageBase + kNativeLocals + 1 + k
-                                    : (k < 3 ? g_gameMessages[k] : kExtraMessageBase + kMorePlayers);
+        uint32_t id = 0, message = 0;
+        if (mode == BoxMode::Normal) {
+            id = k < 3 ? k + 1 : (k == 3 ? kMoreButtonId : kTwelveButtonId);
+            message = k < 3 ? g_gameMessages[k] : kExtraMessageBase + (k == 3 ? kMorePlayers : kTwelveRange);
+        } else if (k == kBoxButtons - 1) {
+            // The last button takes you to the other range.
+            id = mode == BoxMode::FiveToEight ? kTwelveButtonId : kMoreButtonId;
+            message = kExtraMessageBase + (mode == BoxMode::FiveToEight ? kTwelveRange : kMorePlayers);
+        } else {
+            const bool twelve = mode == BoxMode::NineToTwelve;
+            id = (twelve ? kFirstTwelveButtonId : kFirstExtraButtonId) + k;
+            message = kExtraMessageBase + (twelve ? kMaxLocals : kNativeLocals) + 1 + k;
+        }
         Memory::Write32(button + kPushButtonId, id);
         ctx->gpr[3] = button;
         ctx->gpr[4] = message;
@@ -195,7 +228,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
     g_multiLoadSeen = false;
     g_multiCropSeen = false;
     g_multiMessages.clear();
-    g_moreMode = false;
+    g_boxMode = BoxMode::Normal;
     g_boxButtons = {};
     MKW_GUEST_NEXT(80850580)(ctx);
     g_buildingMulti = false;
@@ -208,7 +241,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
     const uint32_t fourPWrapper = fourP - kPushButtonWrapper;
     const uint32_t group = page + kMainMenuGroups + kMainMenuGroupSize;
     const CpuContext saved = *ctx;
-    for (uint32_t k = 0; k < 1u; ++k) {
+    for (uint32_t k = 0; k < kBoxButtons - 3; ++k) { // 5-8, then 9-12
         ctx->gpr[3] = kPushButtonSize;
         MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
         const uint32_t wrapper = ctx->gpr[3];
@@ -237,7 +270,7 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
         const uint32_t setup = Memory::Read32(Memory::Read32(page) + 140);
         ctx->ctr = setup;
         InvokeIndirectCpu(setup, ctx); // the page's button setup, as for its own
-        Memory::Write32(button + kPushButtonId, kMoreButtonId);
+        Memory::Write32(button + kPushButtonId, k == 0 ? kMoreButtonId : kTwelveButtonId);
         if (g_multiCropSeen) {
             ctx->gpr[3] = button;
             ctx->gpr[4] = g_multiCropName;
@@ -247,15 +280,15 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
             MKW_GUEST_NEXT(8063E5C4)(ctx); // LayoutUIControl::CropMovie
         }
         ctx->gpr[3] = button;
-        ctx->gpr[4] = kExtraMessageBase + kMorePlayers;
+        ctx->gpr[4] = kExtraMessageBase + (k == 0 ? kMorePlayers : kTwelveRange);
         ctx->gpr[5] = 0;
         MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
-        g_boxButtons[3] = button;
+        g_boxButtons[3 + k] = button;
     }
     g_extraButtonsPage = page;
     g_extraButtonsFourP = fourP;
     g_extraButtonsThreeP = threeP;
-    if (IsGuestPointer(g_boxButtons[3])) {
+    if (IsGuestPointer(g_boxButtons[3]) && IsGuestPointer(g_boxButtons[4])) {
         const uint32_t twoP = Memory::Read32(page + kMainMenuButtons + 1 * 4);
         g_boxButtons[0] = twoP;
         g_boxButtons[1] = threeP;
@@ -270,17 +303,19 @@ extern "C" void MainMenu_CreateControl_80850580(CpuContext* ctx) {
                 }
             }
         }
-        g_extraButtons = g_boxButtons; // in 5-8 mode they are the 5, 6, 7, 8 Players buttons
-        PlaceBoxButtons(twoP, threeP, fourP, g_boxButtons[3]);
-        // Back from a 5-8 player race: the box opens in 5-8 mode (MainMenu::OnActivate then
+        for (uint32_t k = 0; k < g_extraButtons.size(); ++k) {
+            g_extraButtons[k] = g_boxButtons[k]; // in 5-8 / 9-12 mode the 5..8 / 9..12 Players buttons
+        }
+        PlaceBoxButtons(g_boxButtons);
+        // Back from a 5-8 or 9-12 player race: the box opens in that mode (MainMenu::OnActivate then
         // selects the button last clicked).
         if (g_lastExtraButton >= 0 && g_menuPlayers > kNativeLocals) {
-            SetMoreMode(ctx, true);
+            SetBoxMode(ctx, g_twelvePick != 0 ? BoxMode::NineToTwelve : BoxMode::FiveToEight);
         }
     }
     *ctx = saved;
-    RT_LOGF("eight-view", "menu: added the 5-8 player %s (2P/3P/4P texts %X %X %X)%c",
-            "button in the Multiplayer box", g_gameMessages[0], g_gameMessages[1],
+    RT_LOGF("eight-view", "menu: added the 5-8 and 9-12 player %s (2P/3P/4P texts %X %X %X)%c",
+            "buttons in the Multiplayer box", g_gameMessages[0], g_gameMessages[1],
             g_gameMessages[2], 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80850580, MainMenu_CreateControl_80850580, "MainMenu_CreateControl_80850580");
@@ -289,24 +324,32 @@ REGISTER_NATIVE_WRAPPER_AS(0x80850580, MainMenu_CreateControl_80850580, "MainMen
 extern "C" void MainMenu_OnButtonClick_8085110c(CpuContext* ctx) {
     const uint32_t button = ctx->gpr[4];
     const uint32_t id = IsGuestPointer(button) ? Memory::Read32(button + kPushButtonId) : 0;
-    if (id == kMoreButtonId) {
-        // 5-8 Players: the box's buttons become 5, 6, 7 and 8 Players, the cursor on 5.
-        SetMoreMode(ctx, true);
+    if (id == kMoreButtonId || id == kTwelveButtonId) {
+        // 5-8 (9-12) Players: the box's first four buttons become 5-8 (9-12) Players, the cursor on 5 (9).
+        SetBoxMode(ctx, id == kMoreButtonId ? BoxMode::FiveToEight : BoxMode::NineToTwelve);
         MoveCursorTo(ctx, g_boxButtons[0]);
-        RT_LOGF("eight-view", "menu: 5-8 Players opened%c", 10);
+        RT_LOGF("eight-view", "menu: %s Players opened%c", id == kMoreButtonId ? "5-8" : "9-12", 10);
         return;
     }
-    if (id >= kFirstExtraButtonId && id < kFirstExtraButtonId + 4) {
-        g_menuPlayers = kNativeLocals + 1 + (id - kFirstExtraButtonId);
-        g_lastExtraButton = static_cast<int32_t>(id - kFirstExtraButtonId);
-        RT_LOGF("eight-view", "menu: %u players picked (4 on the menus, %u on pads 5-8)%c", g_menuPlayers,
-                g_menuPlayers - kNativeLocals, 10);
+    const bool fiveToEight = id >= kFirstExtraButtonId && id < kFirstExtraButtonId + 4;
+    const bool nineToTwelve = id >= kFirstTwelveButtonId && id < kFirstTwelveButtonId + 4;
+    if (fiveToEight || nineToTwelve) {
+        const uint32_t k = id - (fiveToEight ? kFirstExtraButtonId : kFirstTwelveButtonId);
+        // A 9-12 pick runs the menus as an 8-player game (players 5-8 on pads 5-8) and remembers the
+        // count for the 12-screen race and the connect screen's boxes 9-12.
+        g_twelvePick = nineToTwelve ? kMaxLocals + 1 + k : 0;
+        g_menuPlayers = nineToTwelve ? kMaxLocals : kNativeLocals + 1 + k;
+        g_lastExtraButton = static_cast<int32_t>(k);
+        RT_LOGF("eight-view", "menu: %u players picked (4 on the menus, %u on pads 5-8%s)%c",
+                nineToTwelve ? g_twelvePick : g_menuPlayers, g_menuPlayers - kNativeLocals,
+                nineToTwelve ? ", 12 screens" : "", 10);
         Memory::Write32(button + kPushButtonId, 3);
         MKW_GUEST_NEXT(8085110C)(ctx);
         Memory::Write32(button + kPushButtonId, id);
         return;
     }
     g_menuPlayers = id >= 1 && id <= 3 ? id + 1 : 0;
+    g_twelvePick = 0;
     g_lastExtraButton = -1;
     MKW_GUEST_NEXT(8085110C)(ctx);
 }
@@ -334,7 +377,7 @@ extern "C" void BMGHolder_GetMsgId_805f8c88(CpuContext* ctx) {
         }
         return;
     }
-    if (message < kExtraMessageBase + kNativeLocals + 1 || message > kExtraMessageBase + kMorePlayers) {
+    if (message < kExtraMessageBase || !IsMadeText(message - kExtraMessageBase)) {
         MKW_GUEST_NEXT(805F8C88)(ctx);
         return;
     }
@@ -361,14 +404,14 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
     ctx->gpr[4] = (index & 0x0FFFFFF0u) >> 4;
     MKW_GUEST_NEXT(805F8CF0)(ctx);
     const uint32_t text = ctx->gpr[3];
-    if (!IsGuestPointer(text) || players <= kNativeLocals || players > kMorePlayers) {
+    if (!IsGuestPointer(text) || !IsMadeText(players)) {
         return;
     }
     if (g_extraTextBuffer == 0) {
         const CpuContext saved = *ctx;
         MKW_GUEST_FUNC(80008E84)(ctx); // RKSystem::GetStaticInstance
         const uint32_t heap = Memory::Read32(ctx->gpr[3] + 100); // system heap
-        ctx->gpr[3] = (2 * kExtraLocals + 2) * kExtraTextSlot; // 4 button texts, 4 instructions, the 5-8 button's two
+        ctx->gpr[3] = kTextSlots * kExtraTextSlot;
         ctx->gpr[4] = 4;
         ctx->gpr[5] = heap;
         MKW_GUEST_FUNC(80229814)(ctx); // EGG::Heap::Alloc
@@ -382,12 +425,14 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         char line[128];
         if (players == kMorePlayers) {
             std::snprintf(line, sizeof(line), "Race with 5 to 8 players. Players 5-8 use extra controllers.");
+        } else if (players == kTwelveRange) {
+            std::snprintf(line, sizeof(line), "Race with 9 to 12 players on 12 screens. Players 5-12 use extra controllers.");
         } else if (players == 5) {
             std::snprintf(line, sizeof(line), "Race with 5 players. Player 5 uses an extra controller.");
         } else {
             std::snprintf(line, sizeof(line), "Race with %u players. Players 5-%u use extra controllers.", players, players);
         }
-        const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 2 * kExtraLocals + 1 : kExtraLocals + players - (kNativeLocals + 1)) * kExtraTextSlot;
+        const uint32_t out = g_extraTextBuffer + TextSlot(players, true) * kExtraTextSlot;
         uint32_t i = 0;
         for (; line[i] != 0; ++i) {
             Memory::Write16(out + i * 2, static_cast<uint16_t>(line[i]));
@@ -396,10 +441,18 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         ctx->gpr[3] = out;
         return;
     }
-    const uint32_t out = g_extraTextBuffer + (players == kMorePlayers ? 2 * kExtraLocals : players - (kNativeLocals + 1)) * kExtraTextSlot;
+    const uint32_t out = g_extraTextBuffer + TextSlot(players, false) * kExtraTextSlot;
     // Copy up to the terminating 0; a tag (0x1A, then its length in bytes in the next unit's high
     // byte) is copied whole, as its parameters can hold zeros. The leading '4' becomes the player
-    // count ("5-8" for the 5-8 Players button).
+    // count ("5-8" / "9-12" for the range buttons).
+    char digits[8];
+    if (players == kMorePlayers) {
+        std::snprintf(digits, sizeof(digits), "5-8");
+    } else if (players == kTwelveRange) {
+        std::snprintf(digits, sizeof(digits), "9-12");
+    } else {
+        std::snprintf(digits, sizeof(digits), "%u", players);
+    }
     uint32_t i = 0;
     uint32_t o = 0;
     while (i < 31 && o < 120) {
@@ -413,12 +466,12 @@ extern "C" void BMGHolder_GetMessageById_805f8cf0(CpuContext* ctx) {
         }
         for (uint32_t u = 0; u < units && i < 31; ++u, ++i) {
             const uint16_t v = Memory::Read16(text + i * 2);
-            if (i == 0 && v == '4' && players == kMorePlayers) {
-                Memory::Write16(out + o++ * 2, '5');
-                Memory::Write16(out + o++ * 2, '-');
-                Memory::Write16(out + o++ * 2, '8');
+            if (i == 0 && v == '4') {
+                for (const char* d = digits; *d != 0; ++d) {
+                    Memory::Write16(out + o++ * 2, static_cast<uint16_t>(*d));
+                }
             } else {
-                Memory::Write16(out + o++ * 2, i == 0 && v == '4' ? static_cast<uint16_t>('0' + players) : v);
+                Memory::Write16(out + o++ * 2, v);
             }
         }
     }
@@ -447,11 +500,18 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F8D2C, BMGHolder_GetFontIndex_805f8d2c, "BMGHold
 extern "C" void MainMenu_OnExternalButtonSelect_8085151c(CpuContext* ctx) {
     const uint32_t button = ctx->gpr[4];
     const uint32_t id = IsGuestPointer(button) ? Memory::Read32(button + kPushButtonId) : 0;
-    if ((id < kFirstExtraButtonId || id >= kFirstExtraButtonId + 4) && id != kMoreButtonId) {
+    if (id == kMoreButtonId) {
+        g_instructionPlayers = kMorePlayers;
+    } else if (id == kTwelveButtonId) {
+        g_instructionPlayers = kTwelveRange;
+    } else if (id >= kFirstExtraButtonId && id < kFirstExtraButtonId + 4) {
+        g_instructionPlayers = kNativeLocals + 1 + (id - kFirstExtraButtonId);
+    } else if (id >= kFirstTwelveButtonId && id < kFirstTwelveButtonId + 4) {
+        g_instructionPlayers = kMaxLocals + 1 + (id - kFirstTwelveButtonId);
+    } else {
         MKW_GUEST_NEXT(8085151C)(ctx);
         return;
     }
-    g_instructionPlayers = id == kMoreButtonId ? kMorePlayers : kNativeLocals + 1 + (id - kFirstExtraButtonId);
     Memory::Write32(button + kPushButtonId, 3);
     MKW_GUEST_NEXT(8085151C)(ctx);
     Memory::Write32(button + kPushButtonId, id);
@@ -486,12 +546,32 @@ REGISTER_NATIVE_WRAPPER_AS(0x80850DB0, MainMenu_OnActivate_80850db0, "MainMenu_O
 // back into 2, 3, 4 and 5-8 Players (with 5-8 selected) instead of leaving the main menu.
 extern "C" void MainMenu_OnBackPress_808516ac(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
-    if (g_moreMode && page == g_extraButtonsPage) {
-        SetMoreMode(ctx, false);
-        MoveCursorTo(ctx, g_boxButtons[3]); // back on 5-8 Players
-        RT_LOGF("eight-view", "menu: back from 5-8 Players%c", 10);
+    if (g_boxMode != BoxMode::Normal && page == g_extraButtonsPage) {
+        const bool twelve = g_boxMode == BoxMode::NineToTwelve;
+        SetBoxMode(ctx, BoxMode::Normal);
+        MoveCursorTo(ctx, g_boxButtons[twelve ? 4 : 3]); // back on 5-8 / 9-12 Players
+        RT_LOGF("eight-view", "menu: back from %s Players%c", twelve ? "9-12" : "5-8", 10);
         return;
     }
     MKW_GUEST_NEXT(808516AC)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x808516AC, MainMenu_OnBackPress_808516ac, "MainMenu_OnBackPress_808516ac");
+
+// The 9-12 Players pick (9-12; 0 = none): the main menu's, else the test pick MKW_TEST_MENU_PLAYERS=9..12.
+// The menus run as an 8-player game meanwhile (EightViewMenuPlayers() is 8).
+uint32_t EightViewMenuTwelvePlayers() {
+    static const uint32_t s_test = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
+        const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+        return n > kMaxLocals && n <= kTwelvePlayers ? n : 0u;
+    }();
+    if (g_menuPlayers != 0) {
+        return g_twelvePick;
+    }
+    return s_test;
+}
+
+// Players 9-12's colours (divider.part.h): in a 9-12 player game, or a race with more than 8 screens.
+bool TwelveColoursWanted() {
+    return EightViewMenuTwelvePlayers() != 0 || (g_state.active && g_state.screens > kBankedScreens);
+}

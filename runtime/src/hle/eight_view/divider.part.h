@@ -103,15 +103,34 @@ void ResetDivider() {
     g_dividerSearched.clear();
 }
 
-// HUD colours of players 5-8 (GetHudSlotIdColor slots 4-7; two colours, RGBA): unlike players 1-4's
-// (yellow, blue, pink, green) and each other's by hue, saturation and brightness. Every player 5-8
-// colour comes from here (HUD, results rows, the reconnect icon); docs/8-player/11-player-colours.md.
-static constexpr int16_t kExtraHudColours[kExtraLocals][2][4] = {
-    {{150, 70, 255, 255}, {205, 165, 255, 255}}, // purple
-    {{150, 90, 40, 255}, {210, 165, 115, 255}},  // brown
-    {{0, 190, 160, 255}, {120, 235, 215, 255}},  // teal
-    {{190, 195, 205, 255}, {240, 240, 245, 255}}, // silver
+// HUD colours of players 5-12 (GetHudSlotIdColor slots 4-11; two colours, RGBA): unlike players 1-4's
+// (yellow, blue, red, green) and each other's by hue, saturation and brightness. Every player 5-12
+// colour comes from here (HUD, results rows, menu boxes, the reconnect icon);
+// docs/8-player/11-player-colours.md. User-approved set, Dec 9, 2026 (6 was brown, 8 silver).
+// Players 9-12 have no pads or HUD yet (12-player work, docs/8-player/66-twelve-player-plan.md): their
+// colours are used by the 9-12 player menus' boxes and, in a 12-screen race, slots 8-11.
+constexpr uint32_t kColouredPlayers = 12; // players with a colour: the game's 4, then this table
+static constexpr int16_t kExtraHudColours[kColouredPlayers - kNativeLocals][2][4] = {
+    {{150, 70, 255, 255}, {205, 165, 255, 255}},  // 5 purple
+    {{255, 130, 0, 255}, {255, 195, 110, 255}},   // 6 orange
+    {{0, 190, 160, 255}, {120, 235, 215, 255}},   // 7 teal
+    {{255, 80, 170, 255}, {255, 170, 215, 255}},  // 8 pink
+    {{150, 90, 40, 255}, {210, 165, 115, 255}},   // 9 brown
+    {{170, 240, 30, 255}, {215, 255, 140, 255}},  // 10 lime
+    {{235, 235, 240, 255}, {255, 255, 255, 255}}, // 11 white
+    {{40, 40, 48, 255}, {110, 110, 125, 255}},    // 12 black (outlined light where drawn on dark)
 };
+// Players 1-4's HUD colour A (the game's table, USA 0x8088FD18): the results rows of players 1-4 are
+// recoloured to these in 8- and 12-player races (their own animation has P1 orange, which is now
+// player 6's colour).
+static constexpr int16_t kNativeHudColours[kNativeLocals][4] = {
+    {255, 255, 0, 255}, {0, 111, 255, 255}, {255, 0, 0, 255}, {0, 186, 0, 255},
+};
+// Colour A of player slot 0-11.
+const int16_t* HudColourA(uint32_t slot) {
+    return slot < kNativeLocals ? kNativeHudColours[slot] : kExtraHudColours[(slot - kNativeLocals) % std::size(kExtraHudColours)][0];
+}
+bool TwelveColoursWanted(); // main_menu.part.h: a 9-12 player pick, or a race with more than 8 screens
 
 // ControlManipulator::GetHudSlotIdColor(slot, outA, outB): the HUD's two player colours (RGBA as
 // s16) for slots 0-3 (yellow, blue, red, green); any other slot gets a neutral default. Slots 4-7
@@ -120,9 +139,9 @@ static constexpr int16_t kExtraHudColours[kExtraLocals][2][4] = {
 // screen instead of its racer index (see CtrlRaceNameBalloon_UpdateInfo below).
 static int32_t g_colourSlotOverride = -1;
 
-// Players 5-8's two HUD colours (slot 4-7), for eight_view_menu.cpp's menu cursors.
+// Players 5-12's two HUD colours (slot 4-11), for eight_view_menu.cpp's menu cursors.
 void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]) {
-    const auto& colour = kExtraHudColours[(slot - kNativeLocals) % kExtraLocals];
+    const auto& colour = kExtraHudColours[(slot - kNativeLocals) % std::size(kExtraHudColours)];
     for (uint32_t i = 0; i < 4; ++i) {
         a[i] = colour[0][i];
         b[i] = colour[1][i];
@@ -134,8 +153,10 @@ extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
         ctx->gpr[3] = static_cast<uint32_t>(g_colourSlotOverride);
     }
     const uint32_t slot = ctx->gpr[3];
-    // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp).
-    if (!((g_state.active && g_state.screens > kNativeLocals) || EightViewMenuPlayers() > kNativeLocals) || slot < kNativeLocals || slot >= kMaxLocals) {
+    // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp);
+    // slots 8-11 (players 9-12) only in a 9-12 player game or a 12-screen race.
+    const uint32_t lastSlot = TwelveColoursWanted() ? kColouredPlayers : kMaxLocals;
+    if (!((g_state.active && g_state.screens > kNativeLocals) || EightViewMenuPlayers() > kNativeLocals) || slot < kNativeLocals || slot >= lastSlot) {
         MKW_GUEST_NEXT(805F0440)(ctx);
         return;
     }
