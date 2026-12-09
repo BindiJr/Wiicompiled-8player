@@ -206,3 +206,12 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_RACE_TRACE` | diagnostic |  | `runtime/src/hle/eight_view/tv_director.part.h:809` |
 | `MKW_TIMEBASE_TRACE` | diagnostic |  | `runtime/src/timebase_trace.cpp:22` |
 | `MKW_VIEW_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/detail_culling.part.h:833` |
+
+## Build-time switches (not environment variables)
+
+Some kill switches change the generated code, so they are set when the game is built, not when it runs:
+
+| Switch | Turns off | Where |
+| --- | --- | --- |
+| `--no-shadow-singles` (translator option on `translate-recursive` / `translate-mod`) | float pass 2: translated single-precision chains kept in float (doc 50) | `translator/src/Translator.Cli/Program.cs`, `CxxLinearCodeGenerator.KnownSingleFpr.cs` |
+| `-DMKW_FLOAT_FAST_PATHS=0` (compiler define) | float pass 1: the `lfs` widening and single-rounding fast paths (doc 50) | `runtime/include/isa/ppc_isa_float.h` |
