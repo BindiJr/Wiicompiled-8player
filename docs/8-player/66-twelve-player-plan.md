@@ -39,13 +39,105 @@ events; parity for players 5-8 comes first ([20](20-local-parity.md)).
 
 ## 1. Every place the count is fixed
 
-INVENTORY_PLACEHOLDER
+Paths are under `runtime/src/hle/` unless given otherwise. "aurora" paths are in the aurora submodule (read in the
+BuildWorkspace copy, since the worktree's submodule is not checked out). Class: **A** = just raise a constant,
+**B** = needs a design change in our code, **C** = set by the game's data. Every row was read in the code [V],
+except where it says [I].
+
+### 1a. Where the counts start
+
+`eight_view_counts.h:16-25` [V]: `kNativeLocals = 4`, `kMaxLocals = 8`, `kExtraLocals = 4`, `kMaxScreens = 8`,
+`kExtraScreens = 4`. The header says the 12-player work should begin by changing `kMaxLocals` and `kMaxScreens` and
+following the compiler. That works, because **ten `static_assert`s stop the build at 12** and each one marks a
+design change:
+
+| static_assert | What it guards | Class |
+|---|---|---|
+| `eight_view/main_menu.part.h:43` `kExtraLocals == 4` | the Multiplayer box has 4 button slots (2/3/4/"5-8") | B |
+| `eight_view/menu_connect.part.h:26` `kExtraLocals <= 4` | the white controller-icon set has 4 bars | B |
+| `eight_view/menu_kart_select.part.h:343` `kMaxLocals <= 8` | menu kart archives in ArchiveMgr holder `4+i` | C [I: the holder count, likely 12 for 12 racers, was not checked] |
+| `eight_view/menu_models.part.h:56` `kExtraLocals <= kNativeLocals` | one menu model bank copying the game's 4 slots | B |
+| `eight_view/items.part.h:24` `kMaxScreens <= 8` | POW/Blooper visibility through ModelDirector bit `0x10000 << screen` | C/B |
+| `eight_view/audio_3d.part.h:45` `kExtraScreens <= kNativeLocals` | one shadow sound manager with 4 listener slots | B |
+| `eight_view_audio.cpp:199` `kExtraScreens <= kFaders` | ambience fader shadow, 4 slots | B |
+| `eight_view/detail_culling.part.h:505` `kExtraScreens <= ClipInfo::kScreenSlots` | one extra culling pass into ClipInfo's 4 slots | B |
+| `eight_view/lakitu.part.h:27` `kExtraScreens <= Lakitu kMaxPlayers` | one 40-byte Lakitu holder for 4 screens | B |
+| `eight_view/menu_texts.part.h:54, 263`; `src/settings_overlay.cpp:219` | ordinal names, pad ports vs player tables, F10 ports | A |
+
+### 1b. By area
+
+| Area | Where | Fixed at | Class |
+|---|---|---|---|
+| **Race: racers** | `mkw/guest_types.h:269` `kRacerCount = 12`; `kNoRacer = 12` sentinels (`:1222, :1245`); `eight_view_mode.cpp:51` | 12 | C: the ceiling |
+| **Race: screens the game follows** | `hudPlayerIds[4]` at settings `+0x1C` (`guest_types.h:337-349`, `screens.part.h:166-171`); 4-7 sit on `cupId`, 8-11 would hit `RaceNumber`, `LapCount`, `ModeFlags` (throws) | 4 (8 with overlap) | C: **blocker**, fix by keeping screens 4+ off the game's array (audit A3) |
+| Race: local count | Racedata `+38`, kept at 4 on purpose: AI sizes its CPU work from it ([46](46-localcount-inventory.md), [38](38-race-screen-table.md)) | 4 | C, but already worked around; no change at 12 |
+| Race: screen count | Racedata `+37` set to 6/8, capped to 4 around game code with 4-entry arrays; scenario `+0x7` stays 2-4 (8 crashed `LoadBones`) (`screens.part.h:281-282`) | 4 inside game code | C, worked around; the cap list is unchanged at 12 |
+| Race: CPU behaviour | AI "near a player" / target picks only see players 1-4 ([46](46-localcount-inventory.md)) | 4 | C; moot with 12 humans (no CPUs), matters at 9-11 |
+| Race table | `race_table.part.h:19,159,176,221` `std::array<…, 8>` literals; `eight_view_race_table.h:60-70` `bank`, `padSlot` (int8) | 8 | A |
+| Spectators | `screens.part.h:199-250` `PickSpectated` | — | A (returns 0 at 12 humans) |
+| Teams | `menu_team_select.part.h:32` `kTeamMax = 6` | 6 per team | C, fits 6v6 |
+| **Cameras / layout** | `screens.part.h:180-188, 277-283, 463-479` `ScreensFor` returns 8, `CalcDimensions` handles 6 and 8 with `height / 2`; HUD, coin stacks, wipe, TV tower, dividers all assume **2 rows** (`screens.part.h:30-34`, `hud.part.h:318-320, 672-690`, `coin_stacks.part.h:111-115`, `wipe.part.h:374-376`, `tv_tower.part.h:187-189`, `divider.part.h:88-89`) | 2 rows, 3-4 columns | B: one grid table with rows |
+| Culling | `detail_culling.part.h:478-505, 944, 1011`: second `ClipInfoMgr` pass with the camera list shifted by 4; slot = `screen % 4`; `g_spectatorClip`/`g_spectatorDistance` sized `kExtraScreens` | 2 passes | B: a pass per bank |
+| Culling: "don't draw here" mask | `detail_culling.part.h:973-987` u16 `1 << screen` | 16 | A |
+| Driver view rings | `detail_culling.part.h:1295-1330`, grown to screens + 1 | — | A (heap cost) |
+| **Model screen bits** | ModelDirector flags `+0x4`, bit `16 + screen` for 0-3; bits for 4-7 are other default flags (0x00B00000), so side tables are used (`guest_types.h:867-871`, `screens.part.h:323-338`, `items.part.h:7-25`, Gesso `:132`) | 4 | C (bit width) → B: side tables for a third bank |
+| Lakitu | `lakitu.part.h:17-27`, one holder for screens 4-7 | 4 per holder | B: two holders |
+| Items: Pow/Gesso screen arrays | `items.part.h` (Pow 40 B, screens at `+0x18`; Gesso 84 B at `+0x44`), regrown for 8 | 8 | A, plus the screen-bit row above |
+| **Audio: 3D listeners** | `eight_view/audio_3d.part.h:15-68, 184-208`: native pass plus one shadow sound manager | 2 banks | B: a third pass |
+| Audio: ambience | `audio_3d.part.h:337-424` `passA`/`passB`, `screen % 4`; `eight_view_audio.cpp:197-379` | 2 banks | B |
+| Audio: item sounds | `eight_view_audio.cpp:466-498`, `race_input.part.h:33-69`: a bool "bank" means screen + 4; `Item::Player +564` must be < 4 | 2 banks | B + C |
+| Audio: sound budget table | `audio_3d.part.h:555-604`, `guest_types.h:588`: one row per kind, 8 screen counts per row | 8 columns | C: keep passing 4 and patch, as now |
+| Audio: triggers, `EchoMgr`, `ItemWarningMgr` | `eight_view_audio.cpp:68-74`, `audio_2d.part.h:20-21`, sized `kMaxScreens` | 8 | A |
+| Audio: pan | `screens.part.h:58`, `audio_2d.part.h:188` `kPan4` by column | 4 columns | B (follows the grid; 4x3 keeps 4 columns) |
+| Audio: `LocalsRacing` | `guest_types.h:577`, at most 4 | 4 | C, worked around |
+| **Input: aurora** | `include/dolphin/pad.h:31` `PAD_MAX_CONTROLLERS 8` (`PAD_CHANMAX 4` console ports); `lib/dolphin/pad/pad.cpp:813-819` rumble bits in a u32 | 8 | A |
+| Input: port memory | aurora `lib/gamepad.cpp:48, 182-197` `controller_ports.dat` v4: 4 records + a counted extra block (≤ 64) | 64 | A: already fits 12 |
+| Input: Switch lights | aurora `lib/input/pad_cache.cpp:210, 227` `kPattern[8]`, `index % 8` (4 LEDs) | 8 | B: patterns for 9-12 (4 LEDs allow 15) |
+| Input: config | `include/runtime_config.h:129, 932` `[…][8]`, `kControllerPortCount = 8`; `:475-482` key `a_<n>` parses **one digit** `1..8`; `:557` `solo_player ≤ 8` | 8 | A, plus a two-digit key parse (small B) |
+| Input: runtime pads | `hle/input/pad.cpp:240` `g_testPortPad{0..7}` listed by hand; `:405-407, 596` `PADReadSlots`; `src/input_bindings.cpp:28`, `trigger_feel.cpp:190`; `eight_view_pads.cpp:26, 67` (`kMaxControllers = 16`, test count `8u`); `pads.part.h:51` literal 4 | 8 | A |
+| Input: game holders | `guest_types.h:1112` `Input::Manager` 4 real holders; the mod builds extra holders; GameCube id `(1+extra) << 8 \| 0x24`, channel `4 + slot` (`race_input.part.h:296, 323`) | 4 (game) | C, worked around; the id nibble fits 15 |
+| Input: menu pads | `eight_view_pads.h:104-106`: one borrowed SectionPad slot (the game has 5) | 5 | C, enough (one slot lent at a time) |
+| **Menus** | `main_menu.part.h:28-55, 134` 4-button box, player count in a 4-bit field (13 fits); `menu_connect.part.h:27` + `reconnect.part.h:109-130, 216, 252` icon of 4 bars, lights as two rows; `menu_models.part.h:40-56` one model bank; `eight_view_layout.cpp:120-128` 2 columns x ceil(N/2) rows; `menu_texts.part.h:53` "first".."eighth" | 8 | B (picker, icon, model bank), A (layout, names) |
+| Menus: game pages | `ControlsManipulatorManager` 5 player blocks per page ([18](18-menu-flow.md)); `SectionParams kPicksInGame = 4` (`guest_types.h:414`) | 4-5 | C, worked around by banks of 4 |
+| HUD colours | `divider.part.h:109-114`, `wipe.part.h:176` `kExtraHudColours[kExtraLocals]`; `src/settings_overlay.cpp:2865-2868, 1685-1689` `kRgb[8]`, players 1..8 | 8 | A + four new colours to design |
+| Results rows | `results_music.part.h:6-12`, `wipe.part.h:114-117`: rows animate as players 1-4, screens 4-7 use screen - 4 then a retint | 2 bands | B (one more band); the game's results are 12-row already |
+| HUD drawing | `hle/hud_control_group.cpp:5-8`: drawn once per cell | — | perf only (section 5) |
+| **Rendering** | aurora `lib/gx`, runtime `hle/gx`, `gx_worker.h`: no limit on views, viewports or EFB-copy pools found; frame interpolation keyed by viewport (`lib/gx/frame_interpolation.cpp:157`) | none | perf only; staging buffer B15 (section 4) |
+| Replays | `hle/race_determinism.cpp:184-185, 643-649, 819` humans as a u32 racer mask, `racer >= 32` guard; `:233` `racer & 0xFF` | 32 | A |
+| Ghost / save / network | No per-player save or ghost file sized at 8 found. The game's online structures are 12-player rooms and unused offline [I] | — | — |
+| TV / director | `tv_director.part.h:183`, `audio_3d.part.h:501`, `detail_culling.part.h:1718`: arrays of 12 | 12 | A |
 
 ---
 
 ## 2. What grows cleanly and what is a hard limit
 
-GROWS_PLACEHOLDER
+**Hard limits in the game's data (C), and what each means at 12:**
+
+| Limit | At 12 |
+|---|---|
+| 12 racers | Exactly enough. 12 humans = 0 CPUs, so spectated-CPU screens and the CPU-only quirks (AI sees players 1-4) disappear at 12 and stay only for 9-11 players [V/I] |
+| `hudPlayerIds[4]` | **Blocks 12 outright.** Screens 4+ must be answered from host state (race table) at every game reader. Already planned as audit A3 [V] |
+| ModelDirector screen bits (4) | Bits for screens 4+ belong to other flags. Screen-exclusive models (POW, Blooper, Lakitu, Boo, drivers) need a side table per bank; today's side tables become arrays over banks [V] |
+| ClipInfo 4 slots, Lakitu 4 players, sound manager 4 listeners, ambience 4 faders, 4 real input holders, 4-5 menu player blocks | All already handled by "the game's code run again for bank 1". At 12, run it for banks 1 and 2. Same mechanism, one more loop [V for the mechanisms, I that the third pass works unchanged] |
+| Local count and screen count kept at 4 inside game code | No change: the caps are scoped and stay at 4 [V] |
+| Sound budget table (8 screen counts a row) | Keep passing 4 as now [V] |
+| `Item::Player +564 < 4` | Item sounds keep bank + slot, the slot stays < 4 [V] |
+| Team size 6 | 6v6 fits [V] |
+
+**Grows cleanly (A):** the counts header, aurora's `PAD_MAX_CONTROLLERS`, F10 port tables, `controller_ports.dat`
+(already a counted block), pad slots and holders, race-table arrays, Pow/Gesso/trigger/Echo/ItemWarning arrays
+(sized by `kMaxScreens`), the u16 culling mask, the u32 replay mask, HUD colour arrays (once four colours are
+picked), menu ordinals, the vehicle-page 2-column layout, everything already sized 12 (TV director, budget lists),
+and aurora's renderer (no view limits).
+
+**Needs our own design change (B), smallest first:** two-digit `a_10..a_12` config keys; Switch light patterns
+9-12; the results-row retint band; grid rows (`CalcDimensions`, HUD, wipe, dividers, coin stacks, tower); a
+pass per bank for culling, listeners, ambience, item sounds, Lakitu; the menu model bank; the Multiplayer picker
+("9-12 Players"); the connect/reconnect icon (4 bars per set).
+
+**Pattern worth naming:** today "bank 1" is written as `screen - 4`, `screen % 4`, `screen < 4 ? A : B`, or one
+shadow object. The safe route to 12 is to give the bank a type (`bank = screen / 4`, `slot = screen % 4`,
+`kBanks = kMaxScreens / 4`) in step 2, so step 3 is a loop, not twelve hand edits.
 
 ---
 
@@ -175,10 +267,55 @@ the limit. Group-event PCs are not known; that is the real risk.
 
 Sizes: S = up to 2 days, M = up to a week, L = 1-3 weeks. All [E].
 
-ORDER_PLACEHOLDER
+The rule from memory still holds: players 5-8 parity comes first, so none of this should take a worker from parity
+work. Steps 0-3 are groundwork that also makes the 8-player code cleaner, so they are worth doing early.
+
+| # | Step | What it is | Size | Depends on |
+|---|---|---|---|---|
+| 0 | **Measure** | Race-heap headroom at 4 and 8 players (log `ExpHeap::Create` and free space), one player-detail archive's size; game-thread time at 4, 6 and 8 screens on today's build for a clean per-screen slope (fold into P9). Measurement only | S | — |
+| 1 | **Screens 4+ out of guest memory** (audit A3) | Finish the race table ([38](38-race-screen-table.md) steps) so no mod code reads `hudPlayerIds[4..]` or the racer `+0x5` screen byte back; hook the game's few readers of `hudPlayerIds` (`RaceCameraMgr::__ct`, `Racedata_IsAutoCameraSlot`, the screen hand-out at USA `0x8052A9A0`) to answer screens 4+ from the table. Fixes the cup-id overlap at 8 as a bonus | M-L | — |
+| 2 | **Finish the counts pass** (audit D7) | Replace the remaining literal 4s and 8s in menus, HUD, TV and culling with `eight_view_counts.h` names, and give "bank" a name (`kBankSize = 4`, `kBanks = kMaxScreens / 4`). A mechanical sweep: alone, right after a merge (CLAUDE.md) | M | — |
+| 3 | **Banks for N** | Turn every "bank 1" mechanism into a loop over banks 1..`kBanks-1`: the ClipInfo spectator pass and its 4 slots, `g_spectatorClip`/`g_spectatorDistance`, the shadow sound manager listeners, ambience faders, `EchoMgr`, `ItemWarningMgr`, Lakitu holders, Pow/Gesso screen arrays (sized from `kMaxScreens`), model screen-bit side tables, the menu model bank. Each one flagged by a `static_assert` today (section 1) | L | 2 |
+| 4 | **Layout** | A grid table for 9 (3x3), 10-12 (4x3); `CalcDimensions` with rows; HUD scale and sides per grid; dividers, minimap place, wipe, reconnect icon; spare cells as TV | M | — |
+| 5 | **Pads 9-12** | Runtime pad slots 9-12, F10 rows, `controller_ports.dat` layout, holders for racers 9-12, rumble, player lights (4 LEDs: patterns for 9-12), HUD colours 9-12 (four new distinguishable colours, [11](11-player-colours.md)) | M | 2 |
+| 6 | **Race build for 12 humans** | Racers 9-12 built local; 0 CPUs (the AI tables already hold racers filed as CPU, clamp 0..12, [46](46-localcount-inventory.md)); results rows (the game's results are already 12-row, [11](11-player-colours.md)); finish, Lakitu, FINISH!, name balloons; race table kinds for 12 | M | 1, 3, 5 |
+| 7 | **Audio for 12** | Third bank of listeners and per-screen sound state; stereo pan by column for 4 columns (as 4x2 today) | M | 3 |
+| 8 | **Menus** | "9-12 Players" (the Multiplayer box's 4 slots are used: another picker level), connect page with 12 boxes (4x3), 12 cursors on the shared roster, 12 vehicle boxes, drift/team pages, a third menu model bank, the connect icon glyph | L | 2, 5 |
+| 9 | **Battle at 12** | Balloon and coin HUD, 6v6 teams, coin manager pointers ([24](24-battle-mode.md)) | M-L | 3, 6 |
+| 10 | **TV for spare cells** | 9-player 3x3 has none; 10 and 11 players get 2 and 1 TV cells; the director picks for more than one | S-M | 4 |
+| — | **Performance track** (separate) | Per-screen draw threads (doc 53), draw-phase untangling (doc 63), parallel karts (doc 64): each multiplies by 12/8 in value. Fix B15 (staging buffer) before 12 with interpolation | — | — |
+
+**Total to a playable 12-player race from the menus:** steps 0-8, roughly **6-10 weeks of worker time** [E], with
+1-3 parallel to 4-5. Battle and TV add 2-3 weeks.
 
 ---
 
 ## 7. First milestone: 12 screens running at all
 
-MILESTONE_PLACEHOLDER
+**What it shows:** 12 screens in a 4x3 grid, all moving, at whatever frame rate they get, in a headless boot race.
+It answers "does the engine draw 12 screens" and gives the first measured 12-screen frame times. It is not
+playable by 12 people.
+
+**Setup:** the boot race (`MKW_BOOT_SECTION`, `--race-players=4 --race-cpu`) with 8-view in spectator mode
+(`MKW_EIGHT_VIEW=1`, no pads 5+): players 1-4 on screens 1-4, the 8 CPUs on screens 5-12 with chase cameras. That
+avoids pads, menus, local typing, items-per-player and results for racers 9-12.
+
+**Smallest set of changes (an experiment branch, behind a switch, `kMaxScreens = 12`):**
+1. `kMaxScreens = 12`; `ScreensFor` returns 12 in spectator mode (keep `kMaxLocals = 8`, so the menu, pad and
+   model-bank asserts stay quiet).
+2. `CalcDimensions` 4x3 (rows parameter).
+3. Cameras for screens 8-11 **without** writing `hudPlayerIds[8..11]`: build the cameras with the array as today
+   (screens 8-11 reading a safe value), then write each camera's racer index (`RaceCamera +0x9C`) after the
+   constructor, as `RotateTvCamera` already does for the TV screen (`tv_director.part.h:836` [V]). [I] that the
+   constructor tolerates it; that is the main thing the milestone tests.
+4. Culling for screens 8-11: run the second `ClipInfoMgr` pass a second time with the camera list shifted by 8, or
+   for the milestone use the existing kill switch `MKW_EIGHT_VIEW_CULL=0` (doc 47 [V]) and accept the extra draws.
+5. Screens 8-11 with no HUD, no Lakitu, no POW/Blooper and no listener (the asserts for those are left alone
+   because the features stay 8-wide; their hooks must skip screens ≥ 8).
+
+**Done means:** the race runs to the finish with 12 moving screens; a `MKW_CAPTURE_STEPS` frame shows the grid;
+`MKW_PERF_STATS=2` gives game, GX worker, FIFO processor and render worker times at 12 to check against section 5.
+**Size: about a week** [E], most of it in step 3 and in making the 8-wide hooks skip screens 8-11 safely.
+
+**Then:** the second milestone is 12 humans in a race from the boot path (steps 1-6 of section 6: race table,
+banks, pads 9-12, race build), and the third is the menus (step 8).
