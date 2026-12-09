@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using Translator.Core.Analysis;
 using Translator.Core.Analysis.Ssa;
 using Translator.Core.Ir;
@@ -314,6 +315,120 @@ public sealed partial class CxxLinearCodeGenerator
     /// <summary>Whether an operand of the instruction being emitted is exactly a float.</summary>
     private static bool IsKnownSingleOperand(IrValue value, IReadOnlyDictionary<string, bool> localPaired) =>
         _knownSingleFprsBefore.IsSingle(value) && IsScalarOperand(value, localPaired);
+
+    // Shadow singles (ppc_isa_float.h, "Shadow singles"; docs/8-player/50-float-emulation.md). Beside
+    // every resident FPR local fN the body declares a float local fsN. Each definition that makes fN
+    // known single (lfs, single-precision arithmetic, frsp, a move or sign op of a known single) also
+    // writes fsN with the float fN.d is the exact widening of; the double is still written, so
+    // every other reader is unchanged and the host compiler drops the widening nobody reads. Where
+    // both operands of fadds/fsubs/fmuls/fdivs are known single the op runs in float on the shadows
+    // (PpcShadow*Inline), and stfs of a known single stores the shadow's bits (*Single store forms).
+    // Only resident bodies have the locals; the context-addressed emission keeps the double forms.
+    // The translate command's --no-shadow-singles option turns the whole thing off (a command-line
+    // option, so the step provenance sees it; an environment variable would not be recorded).
+
+    /// <summary>Process-wide setting, from the command line (Translator.Cli: --no-shadow-singles clears it).</summary>
+    public static bool ShadowSinglesEnabled { get; set; } = true;
+
+    /// <summary>Per-thread override of <see cref="ShadowSinglesEnabled"/>, for the code generation tests.</summary>
+    [ThreadStatic]
+    internal static bool? ShadowSinglesOverride;
+
+    private static bool ShadowSinglesConfigured => ShadowSinglesOverride ?? ShadowSinglesEnabled;
+
+    /// <summary>
+    /// The context-addressed primary body of a state-free leaf variant is rewritten by the leaf register
+    /// cache (<c>ctx->fpr[N]</c> becomes <c>cached_fN</c>) and the cache pass declares the shadows for these
+    /// FPRs (bit N = fN), so the shadows work there too. Zero outside that emission.
+    /// </summary>
+    [ThreadStatic]
+    private static uint _ctxShadowFprMask;
+
+    private static bool ShadowSinglesActive =>
+        ShadowSinglesConfigured && (_activeResidency is not null || _ctxShadowFprMask != 0);
+
+    /// <summary>The float forms of the single-precision ops, taking and returning shadows (ppc_isa_float.h).</summary>
+    private static readonly Dictionary<string, string> ShadowSingleHelpers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["PPC_Fadds"] = "PpcShadowFaddsInline",
+        ["PPC_Fsubs"] = "PpcShadowFsubsInline",
+        ["PPC_Fmuls"] = "PpcShadowFmulsInline",
+        ["PPC_Fdivs"] = "PpcShadowFdivsInline"
+    };
+
+    /// <summary>The shadow local of FPR <paramref name="index"/>: <c>fs0</c>..<c>fs31</c>.</summary>
+    internal static string FprShadowSingleName(int index) => "fs" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The shadow local of an FPR destination or operand name, null for anything else.</summary>
+    private static string? ShadowSingleOf(string? registerName)
+    {
+        var bit = KnownSingleFprBit(registerName);
+        if (bit < 0)
+        {
+            return null;
+        }
+
+        // Without residency only the leaf-cached FPRs have a shadow local.
+        if (_activeResidency is null && (_ctxShadowFprMask & (1u << bit)) == 0)
+        {
+            return null;
+        }
+
+        return FprShadowSingleName(bit);
+    }
+
+    /// <summary>
+    /// Whether an operand of the instruction being emitted can be read from its shadow local:
+    /// shadows are active, the operand has one, and it is a known single held as a scalar.
+    /// </summary>
+    private static bool IsShadowedSingleOperand(IrValue value, IReadOnlyDictionary<string, bool> localPaired) =>
+        ShadowSinglesActive && IsKnownSingleOperand(value, localPaired) && ShadowSingleOf(value.RegisterName) is not null;
+
+    /// <summary>
+    /// The shadow-single spelling of a float32 memory helper: <c>FlatReadFloat32</c> becomes
+    /// <c>FlatReadSingle</c>, <c>FlatWriteRamFloat32</c> becomes <c>FlatWriteRamSingle</c>, and so
+    /// on (memory_access.h defines each).
+    /// </summary>
+    private static string SingleLoadHelper(string float32Helper) =>
+        float32Helper.Replace("Float32", "Single", StringComparison.Ordinal);
+
+    private static string SingleStoreHelper(string float32Helper) =>
+        float32Helper.Replace("Float32", "Single", StringComparison.Ordinal);
+
+    /// <summary>Appends <c>fsN = expression;</c> when shadows are active and the destination is an FPR.</summary>
+    private static void AppendShadowSingle(StringBuilder sb, string pad, string? destination, string expression)
+    {
+        if (!ShadowSinglesActive)
+        {
+            return;
+        }
+
+        if (ShadowSingleOf(destination) is { } shadow)
+        {
+            sb.AppendLine($"{pad}{shadow} = {expression};");
+        }
+    }
+
+    /// <summary>
+    /// Emits a known-single definition through its shadow: <c>fsN = single; fN.d = widen(fsN);</c>.
+    /// <paramref name="widen"/> is <c>static_cast&lt;double&gt;</c> for a rounded single (never a
+    /// subnormal the host flush mode could read differently) and PpcWidenSingleExactInline for an
+    /// lfs value. Returns false, emitting nothing, when the shadow cannot be used.
+    /// </summary>
+    private static bool TryEmitShadowSingleDefinition(
+        StringBuilder sb, string pad, string? destination, string dest, string singleExpression, bool exactWiden)
+    {
+        if (!ShadowSinglesActive || ShadowSingleOf(destination) is not { } shadow)
+        {
+            return false;
+        }
+
+        sb.AppendLine($"{pad}{shadow} = {singleExpression};");
+        sb.AppendLine(exactWiden
+            ? $"{pad}{dest} = PpcWidenSingleExactInline({shadow});"
+            : $"{pad}{dest} = static_cast<double>({shadow});");
+        return true;
+    }
 
     /// <summary>
     /// Whether an operand of the instruction being emitted is a single-precision result rounded in

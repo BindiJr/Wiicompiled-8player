@@ -100,6 +100,9 @@ if (unrecognizedOption is not null)
     return 2;
 }
 var preferCachedInputs = enabledFlags.Contains("--prefer-cached-inputs");
+// Shadow singles (CxxLinearCodeGenerator.KnownSingleFpr.cs) are on unless the command says otherwise; a
+// command-line option rather than an environment variable so the step provenance records it.
+Translator.Core.CodeGen.CxxLinearCodeGenerator.ShadowSinglesEnabled = !enabledFlags.Contains("--no-shadow-singles");
 var dolFile = new Lazy<DolFile>(LoadDol);
 var relFile = new Lazy<RelFile?>(LoadRel);
 var image = new Lazy<ProgramImage>(LoadImage);
@@ -3936,10 +3939,12 @@ static (string? Positional, CommandOption[] Options)? CommandSpec(string command
         new("--prune-stale"),
         new("--emit-build-shards", "generated/build_shards"),
         new("--native-source-dir", "path"),
-        new("--native-index", "path")
+        new("--native-index", "path"),
+        new("--no-shadow-singles")
     }),
     "translate-mod" => (null, new CommandOption[]
     {
+        new("--no-shadow-singles"),
         new("--code-pul", "path/to/Code.pul", Required: true),
         new("--base-manifest", "path", Required: true),
         new("--out", "path", Required: true),
