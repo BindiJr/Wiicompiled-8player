@@ -348,3 +348,51 @@ above explains the report in full, so it was left alone.
 `MKW_CAPTURE_DIR` as `frame-000900.bmp`. `MKW_CAPTURE_STEPS` counts race steps, so it cannot capture menus.
 Headless notes: booting straight into the 1-player sections (`MKW_BOOT_SECTION=48` or `49`) hangs; boot the
 title section (`3F`) and press through with `MKW_EXP_PAD1_SCRIPT`.
+
+## B15: interpolation at 240 overflowed the uniform staging range (fixed Dec 8, 2026)
+
+**Cause.** The overflow above was aurora's per-frame *uniform* range (24 MiB of the mapped staging buffer).
+Frame interpolation stages one uniform copy per slot for most draws (3 slots at 240, 1 at 120). Copies were
+budgeted against a fixed 2 MiB reserve, so they could fill the range before the frame's own last draws were
+recorded; the next own draw then asked for more than the range held and aurora aborted. Cache on or off alike.
+
+**Fix (aurora `w/interp-240`): the range starts at 24 MiB and grows only when a frame needs it.**
+- A frame that drops interpolation copies, or uses over 3/4 of the range, asks for more (24 MiB steps, cap
+  160 MiB so the whole staging buffer stays under WebGPU's default 256 MiB). Before the next frame aurora drains
+  the render worker, waits until every staging buffer is mapped again (then no frame or staging slot is in use),
+  and makes the five staging buffers, the GPU uniform buffer and its bind group anew. Bind groups made elsewhere
+  from the old buffer are cached by descriptor, so the new buffer gets new ones and the old ones expire. The
+  runtime never touches the uniform buffer. Uniforms now sit last in each staging buffer, so the other ranges keep
+  fixed offsets.
+- The copy budget also keeps free what the last frame's own draws still need, so the frame that runs out loses
+  interpolation on its last draws (logged once: `interpolation: uniform staging full`) instead of aborting.
+- Log lines (aurora::gfx): `uniform staging grown A -> B MiB before frame N: stall X ms (drain, make, map)`, and
+  `staging peak (MiB used of capacity)` for all five ranges whenever a peak grows by 1 MiB, uniforms split into
+  own draws and interpolation copies.
+- An earlier version of this fix simply set 80 MiB from the start; the conductor turned it down because every
+  player, also 1 player without interpolation, would have paid ~336 MiB more.
+
+**Measured (headless, Dec 8-9).**
+
+| Run | Before (24 MiB fixed) | After (grows) |
+|---|---|---|
+| M8 at 240, cache off | abort, `ByteBuffer overflow` | PASS; grew 24 -> 48 (frame 369) -> 72 (frame 668); peak 39.4 MiB (own 7.04, copies 32.43) |
+| M8 at 240, cache on | abort, `ByteBuffer overflow` | PASS, twice: once 24 -> 48 -> 72, once 24 -> 48 only |
+| M8, B8 at normal settings | | PASS |
+| Visual-Check (before vs after build) | | 7 of 7 identical, twice |
+| 1 player (saved settings, and at 240) | uniforms peak 4.0 of 24 MiB | no growth, peak 4.0 of 24; staging buffers 88 MiB x 5 as before |
+| 1 player, peak private memory | 1,520 / 1,526 / 1,537 MiB | 1,525 / 1,540 / 1,523 MiB (noise) |
+
+No run at 80 MiB fixed or with growth dropped copies after growing. With the 80 MiB version the exact peak was
+40.24 MiB (own 7.20, copies 33.04). Other ranges at that peak: verts 3.0 of 16, indices 2.0 of 8, storage 5.3 of
+16, texture upload 12.5 of 24.
+
+**Cost of growing: one stall per step at race start.** Timed: 188 ms (drain 17, making the buffers 171, map 0)
+for 24 -> 48; untimed steps took 145-750 ms on a PC busy with other builds. The making part is new buffers of
+112-136 MiB x 5 plus the GPU buffer. Players at 240 with 5+ screens see one or two hitches when the first such
+race starts, then never again that session. If that is too visible, the next step would be growing to the
+expected size in one step (from screen count and slot count), or growing one staging buffer per frame.
+
+**Headroom.** 8 screens at 240 settle at 72 MiB (peak 40). 12 screens at 240 should peak near 60 MiB and settle
+at 96. 8 screens at 5 slots (300 Hz and up) about 62 MiB, also 96. 12 screens at 5 slots (~90) would settle at
+120. All under the 160 cap. Not run: 12 screens, windowed play at 240.
