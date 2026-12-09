@@ -50,6 +50,12 @@ constexpr float kItemFromSide = 70.0f;
 constexpr float kRankFromBottom = 105.0f;
 constexpr float kLapFromBottom = 32.0f;
 constexpr float kItemFromTop = 70.0f;
+// 4x3 (12 screens): the cells are two thirds as tall, so at the 4x2 margins the place sat near the middle of
+// the cell (user, Dec 9, 2026: "should be closer to the edge"). There it goes nearer the outer bottom corner,
+// just above the lap counter.
+constexpr float kRankMarginTwelve = 0.6f;      // share of the left-side margin
+constexpr float kRankMarginTwelveRight = 0.9f; // right side: the "th" ends past the anchor (0.6 clipped it)
+constexpr float kRankFromBottomTwelve = 78.0f;
 // Battle (no rank or lap): the balloon / coin count (CtrlRacePoint) takes the place's corner, 88
 // units from the side as in the 4-player layout (x -350 in a 438-wide quadrant); its "+1 / -1"
 // pop-up (BattleAddPoint) sits 142 units further in and 45 up, also as in the 4-player layout.
@@ -235,8 +241,10 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     float x = 0.0f;
     float y = 0.0f;
     if (rank) {
-        x = leftHalf ? left + kRankFromLeft * k : right - kRankFromRight * k;
-        y = bottom + kRankFromBottom * k;
+        const bool twelve = GridRows() == 3;
+        x = leftHalf ? left + kRankFromLeft * (twelve ? kRankMarginTwelve : 1.0f) * k
+                     : right - kRankFromRight * (twelve ? kRankMarginTwelveRight : 1.0f) * k;
+        y = bottom + (twelve ? kRankFromBottomTwelve : kRankFromBottom) * k;
     } else if (lap) {
         x = leftHalf ? left + kLapFromLeft * k : right - kLapFromRight * k;
         y = bottom + kLapFromBottom * k;
