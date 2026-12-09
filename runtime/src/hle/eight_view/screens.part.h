@@ -41,8 +41,8 @@ constexpr uint32_t kSixScreens = 6;
 // element = rank, lap, item window and battle points as a share of their 4-player size, from the game's own
 // 1P -> 2P -> 4P curve capped by the cell; map and topCentre = the shared minimap and battle timer; balloon =
 // the name balloons' pane scale; mapY = where the minimap's centre sits, as a share of the half height above
-// the screen centre (0 = the centre; 4x3's centre is the edge between cells 6 and 7, so there it sits on the
-// corner where cells 2, 3, 6 and 7 meet); compact = "1/3" without the word LAP, name balloons for players only.
+// the screen centre (0 = the centre: in 4x3 too, the user's pick on Dec 9, 2026, over the corner of cells 2,
+// 3, 6 and 7); compact = "1/3" without the word LAP, name balloons for players only.
 struct GridShape {
     uint32_t screens, columns, rows;
     float element, map, topCentre, balloon, mapY;
@@ -51,7 +51,7 @@ struct GridShape {
 constexpr GridShape kGrids[] = {
     {kSixScreens, 3, 2, 0.80f, 0.50f, 0.60f, 0.75f, 0.0f, false},          // 3x2 (MKW_EIGHT_VIEW_SIX)
     {kBankedScreens, 4, 2, 0.72f, 0.55f, 0.55f, 0.70f, 0.0f, true},        // 4x2
-    {kMaxScreens, 4, 3, 0.62f, 0.45f, 0.50f, 0.65f, 1.0f / 3.0f, true},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
+    {kMaxScreens, 4, 3, 0.62f, 0.45f, 0.50f, 0.65f, 0.0f, true},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
 };
 const GridShape* GridFor(uint32_t screens) {
     for (const GridShape& g : kGrids) {
