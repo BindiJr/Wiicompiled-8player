@@ -41,6 +41,7 @@ void ResetPerRaceState() {
     g_testSwitchSteps = {};
     g_driverAnimationRandom = 0; // detail_culling.part.h: started again from the next race's seed
     g_booModels.clear();
+    g_balloonRacers.clear();
     CoinMatrixReset();
     ResetCoinPiles();
     ResetExtraCoinStacks();
