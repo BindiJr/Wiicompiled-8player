@@ -85,6 +85,9 @@ void CoinMatrixNoteManager(uint32_t mgr) {
     if (CoinMatrixOn()) {
         g_coinMatrix.mgr = mgr;
         RT_LOGF("eight-view", "coinmatrix: coin manager %08X\n", mgr);
+        // The HUD's element scale in this grid (the grid table), which the screens' coin stacks follow
+        // (Launcher/Test-CoinMatrix.ps1 reads it for the stacks' expected size).
+        RT_LOGF("eight-view", "coinhud: grid %ux%u element %.3f%c", GridColumns(), GridRows(), RaceGrid().element, 10);
     }
 }
 

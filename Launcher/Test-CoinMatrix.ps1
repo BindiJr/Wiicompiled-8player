@@ -254,12 +254,19 @@ if ($hud.Count -gt 0) {
     }
     Write-Host ("Own coin HUD: {0} samples, {1} screens ({2}x{3})" -f $hud.Count, $nScreens, $cols, $rows)
     # The own stacks' size: the 4-player reference's (-RefStackSize, the median there) times the HUD's element
-    # scale in the grid (0.62 in 4x2, 0.72 in 3x2: hud.part.h ElementScale), as the count is drawn. Medians:
-    # a stack grows and shrinks for a moment when its coins change.
+    # scale in the grid, as the count is drawn: the game logs it from the grid table ("coinhud: grid CxR element
+    # S", screens.part.h kGrids); builds before that line get the scales of the time (0.62 in 4x2, 0.72 in 3x2).
+    # Medians: a stack grows and shrinks for a moment when its coins change.
     if ($sizes.Count -gt 0) {
         $sorted = @($sizes | Sort-Object)
         $median = $sorted[[int]($sorted.Count / 2)]
-        $want = $RefStackSize * $(switch ($cols) { 2 { 1.0 } 3 { 0.72 } default { 0.62 } })
+        $gridElement = 0.0
+        foreach ($line in [IO.File]::ReadLines($Log)) {
+            $g = [regex]::Match($line, 'coinhud: grid \d+x\d+ element ([\d.]+)')
+            if ($g.Success) { $gridElement = [double]$g.Groups[1].Value; break }
+        }
+        $element = if ($cols -eq 2) { 1.0 } elseif ($gridElement -gt 0) { $gridElement } else { switch ($cols) { 3 { 0.72 } default { 0.62 } } }
+        $want = $RefStackSize * $element
         Write-Host ("  own stack size on screen: median {0:N4} (min {1:N4}, max {2:N4}); want {3:N4}" -f $median, $sorted[0], $sorted[-1], $want)
         if ($RefStackSize -gt 0 -and [math]::Abs($median - $want) -gt $SizeTolerance * $want) {
             $failures += "screen stacks are not sized like their counts (median {0:N4}, want {1:N4})" -f $median, $want
