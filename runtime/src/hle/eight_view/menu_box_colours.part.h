@@ -99,6 +99,10 @@ void RecolourBox(uint32_t box, int slot, bool ownShade) {
     if (panes.size() != g_colourMapPanes) {
         return;
     }
+    int16_t colourA[4], colourB[4];
+    EightViewSlotColours(kNativeLocals + static_cast<uint32_t>(slot), colourA, colourB);
+    const bool dark = std::max({colourA[0], colourA[1], colourA[2]}) < 80;
+    constexpr float kOutlineFrom = 0.6f; // spots at least this bright in the box's own shade
     for (const ColourSpot& spot : g_colourMap) {
         const uint32_t addr = SpotAddress(panes[spot.pane], spot.kind, spot.index);
         if (addr == 0) {
@@ -117,7 +121,14 @@ void RecolourBox(uint32_t box, int slot, bool ownShade) {
         for (uint32_t k = 0; k < 3; ++k) {
             rgb[k] = static_cast<float>(ownShade ? ReadComponent(addr, spot.kind, k) : spot.rgb[k]);
         }
+        // A dark player colour (12, black) would vanish on the screen's black: the box's bright parts
+        // (its rim and glow) are drawn light grey instead, a light outline around a black box.
+        const float spotV = std::max({rgb[0], rgb[1], rgb[2]}) / 255.0f;
         EightViewRetint(rgb[0], rgb[1], rgb[2], slot);
+        if (dark && spotV >= kOutlineFrom) {
+            rgb[0] = rgb[1] = spotV * 215.0f;
+            rgb[2] = spotV * 225.0f;
+        }
         for (uint32_t k = 0; k < 3; ++k) {
             rgb[k] *= bright;
         }
@@ -143,6 +154,16 @@ void EightViewMenuBeforeLayoutDraw(uint32_t control) {
                     LearnColourMap(one, one + kPadControlSize);
                 }
                 RecolourBox(control, static_cast<int>(i), true);
+                return;
+            }
+        }
+        for (uint32_t i = 0; i < g_connect.spares; ++i) {
+            if (g_connect.spare[i] == control) { // players 9-12: colour slots 8-11
+                if (g_colourMap.empty()) {
+                    const uint32_t one = g_connect.page + kRegisteredBoxes;
+                    LearnColourMap(one, one + kPadControlSize);
+                }
+                RecolourBox(control, static_cast<int>(kExtraLocals + i), true);
                 return;
             }
         }

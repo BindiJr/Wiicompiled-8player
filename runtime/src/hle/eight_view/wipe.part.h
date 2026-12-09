@@ -165,15 +165,15 @@ void HsvToRgb(float h, float sat, float v, float& r, float& g, float& b) {
     b = bb + m;
 }
 
-// Gives (r, g, b) the slot colour's hue, and its saturation and brightness scaled by the slot
-// colour's (so the gradient keeps its shape, and grey or dark slot colours come out grey or dark).
-void Retint(float& r, float& g, float& b, int slot) {
+// Gives (r, g, b) player slot 0-11's colour's hue, and its saturation and brightness scaled by the
+// slot colour's (so the gradient keeps its shape, and grey or dark slot colours come out grey or dark).
+void Retint(float& r, float& g, float& b, uint32_t slot) {
     float h, sat, v, th, ts, tv;
     RgbToHsv(r, g, b, h, sat, v);
     if (sat < 0.15f) {
         return; // white, black, grey: leave
     }
-    const auto& hud = kExtraHudColours[slot][0]; // the HUD's own colour for players 5-8 (divider.part.h)
+    const int16_t* hud = HudColourA(slot); // the HUD's own colour (divider.part.h)
     RgbToHsv(static_cast<float>(hud[0]), static_cast<float>(hud[1]), static_cast<float>(hud[2]), th, ts, tv);
     HsvToRgb(th, sat * ts, v * (tv / 255.0f), r, g, b);
 }
@@ -214,7 +214,7 @@ void WriteComp(const ColourField& f, uint32_t k, int value) {
     }
 }
 
-void RecolourField(const ColourField& f, int slot) {
+void RecolourField(const ColourField& f, uint32_t slot) {
     bool aPlain = true, bPlain = true, ab = true;
     for (uint32_t k = 0; k < 4; ++k) {
         aPlain = aPlain && ReadComp(f, 1, k) == ReadComp(f, 3, k);
@@ -241,11 +241,12 @@ void RecolourField(const ColourField& f, int slot) {
     WriteComp(f, 3, ReadComp(f, 1, 3));
 }
 
-// Recolours `row` (running human A's colour animation) for player slot 4-7, comparing it with two
+// Recolours `row` (running human A's colour animation) for player slot 0-11, comparing it with two
 // rows of players in different colours (A, B) and a plain row. Without a plain row, pass B again:
-// every field where A and B differ is then a player colour.
+// every field where A and B differ is then a player colour. A row of player 1-4 is recoloured in place
+// (row = human A): its animation sets its colours again before each draw.
 void RecolourRowFrom(uint32_t row, uint32_t slot, uint32_t humanA, uint32_t humanB, uint32_t plainRow) {
-    if (slot < kNativeLocals || slot >= kMaxLocals || !IsGuestPointer(humanA) || !IsGuestPointer(humanB) || !IsGuestPointer(plainRow)) {
+    if (slot >= kColouredPlayers || humanA == humanB || !IsGuestPointer(humanA) || !IsGuestPointer(humanB) || !IsGuestPointer(plainRow)) {
         return;
     }
     std::array<std::vector<uint32_t>, 4> panes;
@@ -257,7 +258,7 @@ void RecolourRowFrom(uint32_t row, uint32_t slot, uint32_t humanA, uint32_t huma
     if (panes[1].size() != n || panes[2].size() != n || panes[3].size() != n) {
         return;
     }
-    const int s = static_cast<int>(slot - kNativeLocals);
+    const uint32_t s = slot;
     for (size_t i = 0; i < n; ++i) {
         uint32_t mats[4];
         bool ok = true;
@@ -318,8 +319,8 @@ void RecolourResultRow(uint32_t row, uint32_t slot) {
 
 // For eight_view_menu.cpp (players 5-8's menu boxes recoloured like the results rows).
 void EightViewRetint(float& r, float& g, float& b, int extraSlot) {
-    if (extraSlot >= 0 && extraSlot < static_cast<int>(kExtraLocals)) {
-        Retint(r, g, b, extraSlot);
+    if (extraSlot >= 0 && extraSlot < static_cast<int>(std::size(kExtraHudColours))) {
+        Retint(r, g, b, kNativeLocals + static_cast<uint32_t>(extraSlot));
     }
 }
 void EightViewCollectPanes(uint32_t root, std::vector<uint32_t>& out) {
@@ -341,12 +342,32 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
             }
         }
     }
+    // Players 1-4's rows in an 8- or 12-player race: their own animation's colours (P1 orange, P3
+    // pink-red) become their HUD colours, as player 6 is orange now (docs/8-player/11-player-colours.md).
+    // g_humanRows is only filled in those races (NoteResultRow); 2-4 player races keep the game's rows.
+    if (IsGuestPointer(g_plainRow)) {
+        const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
+        for (uint32_t s = 0; s < kNativeLocals; ++s) {
+            if (g_humanRows[s] != ctrl) {
+                continue;
+            }
+            for (const uint32_t other : g_humanRows) {
+                if (IsGuestPointer(other) && other != ctrl) {
+                    RecolourRowFrom(ctrl, s, ctrl, other, g_plainRow);
+                    break;
+                }
+            }
+        }
+    }
     if (g_awardRows[kNativeLocals] != 0) {
         const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
-        for (uint32_t slot = kNativeLocals; slot < g_awardRows.size(); ++slot) {
+        for (uint32_t slot = 0; slot < g_awardRows.size(); ++slot) {
             if (g_awardRows[slot] == ctrl) {
                 // Award rows have no plain row on screen: A and B (slots 0 and 1) differ only in colour.
-                RecolourRowFrom(ctrl, slot, g_awardRows[0], g_awardRows[1], g_awardRows[1]);
+                // Slots 0 and 1 compare with each other (row = A, recoloured in place).
+                const uint32_t a = slot == 0 ? g_awardRows[0] : (slot == 1 ? g_awardRows[1] : g_awardRows[0]);
+                const uint32_t b = slot == 0 ? g_awardRows[1] : (slot == 1 ? g_awardRows[0] : g_awardRows[1]);
+                RecolourRowFrom(ctrl, slot, a, b, b);
             }
         }
     }

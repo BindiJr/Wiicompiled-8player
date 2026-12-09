@@ -98,7 +98,7 @@ extern "C" void Page_InitControlGroup_8060245c(CpuContext* ctx) {
         return;
     }
     if (g_buildingConnect && ctx->gpr[4] == kNativeLocals) {
-        ctx->gpr[4] = kNativeLocals + ExtraPlayers();
+        ctx->gpr[4] = kNativeLocals + ExtraPlayers() + SparePlayers();
     }
     MKW_GUEST_NEXT(8060245C)(ctx);
 }
@@ -170,22 +170,23 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     const uint32_t scratch = (ctx->gpr[1] - 0x200u) & ~0xFu; // the variant name, below the stack
     ctx->gpr[1] = scratch - 0x100u;
-    for (uint32_t i = 0; i < extras; ++i) {
+    // One more box, built as the game builds its own (in player 1+colour's colour; recoloured at draw).
+    auto addBox = [&](uint32_t index, uint32_t colour) -> uint32_t {
         ctx->gpr[3] = kPadControlSize;
         MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
         const uint32_t box = ctx->gpr[3];
         if (!IsGuestPointer(box)) {
-            break;
+            return 0;
         }
         ctx->gpr[3] = box;
         MKW_GUEST_FUNC(806012BC)(ctx); // PadControl::__ct
         ctx->gpr[3] = page;
-        ctx->gpr[4] = kNativeLocals + i;
+        ctx->gpr[4] = index;
         ctx->gpr[5] = box;
         ctx->gpr[6] = 0;
         MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
         char variant[16];
-        std::snprintf(variant, sizeof(variant), "Pad%uP_Div4", i + 1);
+        std::snprintf(variant, sizeof(variant), "Pad%uP_Div4", colour + 1);
         for (uint32_t c = 0; c < sizeof(variant); ++c) {
             Memory::Write8(scratch + c, static_cast<uint8_t>(variant[c]));
         }
@@ -193,19 +194,37 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         ctx->gpr[4] = g_connect.loadDir;
         ctx->gpr[5] = g_connect.loadCtrl;
         ctx->gpr[6] = scratch;
-        ctx->gpr[7] = i; // the box colour of player 1+i (5-8 have none of their own yet)
+        ctx->gpr[7] = colour; // the box colour of player 1+colour (5-12 are recoloured at draw)
         ctx->gpr[8] = g_connect.loadFlag8;
         ctx->gpr[9] = g_connect.loadFlag9;
         ctx->gpr[10] = g_connect.loadFlag10;
         MKW_GUEST_NEXT(80601350)(ctx); // PadControl::Load
+        g_padControlVtable = Memory::Read32(box);
+        return box;
+    };
+    for (uint32_t i = 0; i < extras; ++i) {
+        const uint32_t box = addBox(kNativeLocals + i, i);
+        if (box == 0) {
+            break;
+        }
         g_connect.box[i] = box;
         g_connect.extras = i + 1;
-        g_padControlVtable = Memory::Read32(box);
+    }
+    // Players 9-N (a 9-12 player game): their boxes, after players 5-8's.
+    const uint32_t spares = g_connect.extras == kExtraLocals ? SparePlayers() : 0u;
+    for (uint32_t i = 0; i < spares; ++i) {
+        const uint32_t box = addBox(kMaxLocals + i, i);
+        if (box == 0) {
+            break;
+        }
+        g_connect.spare[i] = box;
+        g_connect.spares = i + 1;
     }
     *ctx = saved;
     g_connect.page = page;
     PlaceGrid(page);
-    RT_LOGF("eight-view", "menu: connect screen with %u boxes%c", kNativeLocals + g_connect.extras, 10);
+    RT_LOGF("eight-view", "menu: connect screen with %u boxes%s%c", kNativeLocals + g_connect.extras + g_connect.spares,
+            g_connect.spares > 0 ? " (players 9-12's shown, no pads yet)" : "", 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80602FE8, RegisteredPads_OnInit_80602fe8, "RegisteredPads_OnInit_80602fe8");
 

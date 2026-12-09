@@ -29,9 +29,10 @@ bool SixScreenSwitch() {
 // MKW_TWELVE_VIEW=1 (test switch, first 12-player milestone, docs/8-player/66-twelve-player-plan.md
 // section 7): a 4-local-player race gets 12 screens in a 4x3 grid. Screens 5-8 are as in the 8-screen
 // race (pads 5-8 or spectated CPUs); screens 9-12 follow the next CPUs with chase cameras.
+// A 9-12 Players pick on the main menu turns it on too (main_menu.part.h).
 bool TwelveViewSwitch() {
     static bool s_kept = false;
-    return RaceSetting(s_kept, EnvOrSetting("MKW_TWELVE_VIEW", false));
+    return RaceSetting(s_kept, EnvOrSetting("MKW_TWELVE_VIEW", false) || EightViewMenuTwelvePlayers() != 0);
 }
 
 // The race grids this mode adds, one row per screen count: the only place a count becomes a shape.
