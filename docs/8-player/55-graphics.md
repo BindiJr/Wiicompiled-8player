@@ -436,6 +436,7 @@ saving. MSAA at 6x on a 2560-wide window costs 4.9 ms busy with 8x MSAA.
 
 ### "Auto" resolution per screen
 
+(Corrected in the next section: the frame was the window's size, but the picture shown was only part of it, enlarged.)
 Already there: Resolution "Auto (window size)" renders the frame at the window's size. All screens are parts of
 that one frame, so each screen matches its share of the window at any screen count. Nothing to add. A supersampled
 "Auto" (for example twice the window) would only replace the fixed multipliers by window-relative ones.
@@ -458,3 +459,58 @@ The menu's "recommended" mark already points at about twice the window's width.
   this setting.
 - M8 PASS, B8 PASS (default settings).
 - Default settings unchanged: without MSAA the resolve code does not run, and the timing log is off unless asked.
+
+## Auto resolution draws the picture at the window's size (Dec 9, 2026)
+
+The user saw heavy floor shimmer and a doubled, "3D without glasses" look at resolution Auto with MSAA off on a
+2560x1369 window; 2x or 3x with MSAA fixed it. The log said `Using framebuffer size 1659x1369`, which looked like
+Auto keeping the Wii's 640x528 shape and stretching it 1.54x.
+
+**What was really happening.** The 1659x1369 size lasts only until the game sets its display policy (a frame or two);
+from then on the old build rendered 2560x1369 (new log line `Render size WxH for window WxH` after every change). The
+real cause is the display copy: the picture on screen is the game's copy of **608x456 of its 640x528 frame** (MKW
+races), so at Auto that copy was 2432x1182 and was enlarged unevenly, 1.05x wide and 1.16x tall, to fill the window.
+That enlargement softens everything and makes fine floor textures crawl. At 2x/3x the copy is larger than the window
+and is shrunk instead, which is why those looked right.
+
+**Fix (aurora `window.cpp`).** Auto now sizes the frame from the area the picture is shown in and the display copy's
+source size (recorded at each display copy, `set_display_copy_source`): frame = shown size x 640/608 by 528/456. On
+2560x1369 that is 2695x1585, and the copy comes out at exactly 2560x1369, one pixel per window pixel. The shown area
+follows the display setting: the whole window (stretch), 16:9 bars, or 4:3. The multipliers (1x-8x) are unchanged.
+One resize happens when the first display copy arrives, none after.
+
+| Auto, window 2560x1369 (headless, step 600) | render size | picture (display copy) |
+|---|---|---|
+| before, any screen count | 2560x1369 | 2432x1182, enlarged to 2560x1369 |
+| 1, 4 and 8 screens, windowed and borderless, stretch | 2695x1585 | 2560x1369 |
+| 1 and 8 screens, 16:9 setting | 2562x1585 | 2434x1369 (the 16:9 area) |
+| 1 and 8 screens, 4:3 setting | 1931x1585 | 1834x1369 (the 4:3 area) |
+
+All screens are parts of the one frame, so each screen gets its share of the window at any screen count.
+
+Capture, 1 player, Auto, no MSAA, step 1800, as shown (`ppl-flicker-out/auto-res-before-after.png`, top before,
+bottom after, 2x crop of the kart and floor): the floor and kart edges are visibly sharper; the image's average edge
+contrast rose from 7.10 to 8.93.
+
+**GPU cost** (`AURORA_GPU_TIMING=300`, 1 player, Auto, 2560x1369, busy ms over 5 windows). Auto now draws 22% more
+pixels. At this light load the GPU clocks down, so single windows swing widely (1.3-5.3 ms):
+
+| 1 player, Auto | before | after |
+|---|---|---|
+| no MSAA | 4.59 | 4.31 |
+| 4x MSAA (two runs each) | 2.90, 3.12 | 4.06, 4.92 |
+
+So roughly 1-2 ms more at 4x MSAA, about 5 ms of a 16.7 ms frame in all.
+
+**Settings page.** The Resolution menu shows each choice with the size it renders at in this window ("Auto
+(2695x1585)", "3x (2962x1584)", ...; `aurora_get_render_size_for_scale`) and a line under the list on how the chosen
+size reaches the screen: one pixel per screen pixel, drawn larger and shrunk (sharper, more GPU work), or drawn
+smaller and enlarged (softer), plus the sideways stretch where the Wii's pixel shape is kept (the multipliers in
+stretch mode, about 1.10x). "Native (1x)" is now "1x (Wii)". With MSAA off the anti-aliasing setting notes that
+edges and distant floors shimmer and that 4x smooths them.
+
+**Defaults for new setups:** a newly written Config.toml has `resolution_multiplier = 0` (Auto) and `msaa = 4`
+(was 1x, no MSAA). Existing configs keep their values.
+
+**Checks:** Visual-Check 7/7 identical at a non-Auto setting (2x, no MSAA, 8 screens) against the base build
+(a5a0851a + aurora 6b4f335); M8 PASS, B8 PASS (Auto, no MSAA).
