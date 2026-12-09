@@ -34,9 +34,32 @@ bool TwelveViewSwitch() {
     return RaceSetting(s_kept, EnvOrSetting("MKW_TWELVE_VIEW", false));
 }
 
-// The race's grid: 4x2 for 8 screens, 3x2 for 6, 4x3 for 12. Screens fill row by row.
-uint32_t GridColumns() { return g_state.screens == 6 ? 3u : 4u; }
-uint32_t GridRows() { return g_state.screens > kBankedScreens ? 3u : 2u; }
+// The race grids this mode adds, one row per screen count: the only place a count becomes a shape.
+// Screens fill row by row. (2-4 screens are the game's own layouts.)
+constexpr uint32_t kSixScreens = 6;
+struct GridShape {
+    uint32_t screens, columns, rows;
+};
+constexpr GridShape kGrids[] = {
+    {kSixScreens, 3, 2},    // 3x2 (MKW_EIGHT_VIEW_SIX)
+    {kBankedScreens, 4, 2}, // 4x2
+    {kMaxScreens, 4, 3},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
+};
+const GridShape* GridFor(uint32_t screens) {
+    for (const GridShape& g : kGrids) {
+        if (g.screens == screens) {
+            return &g;
+        }
+    }
+    return nullptr;
+}
+// This race's grid; the 4x2 one outside 8-view races (as before).
+const GridShape& RaceGrid() {
+    const GridShape* g = GridFor(g_state.screens);
+    return g != nullptr ? *g : kGrids[1];
+}
+uint32_t GridColumns() { return RaceGrid().columns; }
+uint32_t GridRows() { return RaceGrid().rows; }
 uint32_t GridColumn(uint32_t screen) { return screen % GridColumns(); }
 uint32_t GridRow(uint32_t screen) { return screen / GridColumns(); }
 // A cell's width against a 4-player quadrant's (0.5 in 4x2, 2/3 in 3x2).
@@ -50,6 +73,36 @@ float CellEdge(float left, float total, uint32_t col) {
     const float exact = total * static_cast<float>(col) / static_cast<float>(GridColumns());
     return left + std::floor(exact + 0.5f);
 }
+// ---- The race grid's cells: the one place for "where is screen N" (docs/8-player/66, section 8) ----
+// Layer units, y up: a cell spans [x, x + w] x [top - h, top] in a layer [-halfW, halfW] x [-halfH, halfH]
+// (the HUD's orthographic layer). Columns and rows of equal size.
+struct Rect {
+    float x, top, w, h;
+};
+Rect CellInLayer(uint32_t screen, float halfW, float halfH) {
+    const float w = 2.0f * halfW / static_cast<float>(GridColumns());
+    const float h = 2.0f * halfH / static_cast<float>(GridRows());
+    return Rect{-halfW + static_cast<float>(GridColumn(screen)) * w, halfH - static_cast<float>(GridRow(screen)) * h, w, h};
+}
+// Viewport units, y down, for a scissor: columns start on whole units (CellEdge), rows are equal shares.
+struct ViewRect {
+    float x, y, w, h;
+};
+ViewRect CellInViewport(uint32_t screen, float vx, float vy, float vw, float vh) {
+    const float h = vh / static_cast<float>(GridRows());
+    const float left = CellEdge(vx, vw, GridColumn(screen));
+    return ViewRect{left, vy + static_cast<float>(GridRow(screen)) * h, CellEdge(vx, vw, GridColumn(screen) + 1) - left, h};
+}
+} // namespace
+extern "C" void GX__SetScissor_80173430(uint32_t l, uint32_t t, uint32_t w, uint32_t h);
+namespace {
+// Clips the next draws to screen N's cell of the viewport (x, y, w, h).
+void ScissorToCell(uint32_t screen, float vx, float vy, float vw, float vh) {
+    const ViewRect c = CellInViewport(screen, vx, vy, vw, vh);
+    GX__SetScissor_80173430(static_cast<uint32_t>(c.x + 0.5f), static_cast<uint32_t>(c.y + 0.5f),
+                            static_cast<uint32_t>(c.w + 0.5f), static_cast<uint32_t>(c.h + 0.5f));
+}
+
 // Which side of the screen a column is on: -1 left, 0 middle (3x2's middle column), +1 right.
 int ColumnSide(uint32_t screen) {
     const uint32_t cols = GridColumns();
@@ -194,16 +247,16 @@ void AssignSpectatorScreens() {
 // menus, players 5-6 on pads 5-6).
 uint32_t ScreensFor(uint32_t locals) {
     if (locals == 2) {
-        return 4u;
+        return kNativeLocals; // the game's own 2x2
     }
-    if (TwelveViewSwitch() && locals == 4) {
+    if (TwelveViewSwitch() && locals == kNativeLocals) {
         return kMaxScreens;
     }
     const uint32_t players = EightViewMenuPlayers();
-    if (SixScreenSwitch() && locals == 4 && (players == 5 || players == 6)) {
-        return 6u;
+    if (SixScreenSwitch() && locals == kNativeLocals && players > kNativeLocals && players <= kSixScreens) {
+        return kSixScreens;
     }
-    return 8u;
+    return kBankedScreens;
 }
 
 // The racers the extra screens follow, in screen order; returns how many (at most `extra`). The one
@@ -296,7 +349,7 @@ void Activate() {
     // (or 5-6 up to the 6-grid when that is the rule's count, 9-11 up to the 12-grid).
     const uint32_t want = ScreensFor(screens);
     state.screens = slot <= kNativeLocals                          ? slot
-                    : want == 6 && slot <= 6                       ? 6u
+                    : want == kSixScreens && slot <= kSixScreens   ? kSixScreens
                     : want == kMaxScreens && slot > kBankedScreens ? kMaxScreens
                                                                    : kBankedScreens;
     // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
@@ -317,12 +370,15 @@ void Activate() {
     if (g_tvFirst != 0xFF) {
         RT_LOGF("eight-view", "six-screen: %ux2 grid, screens %u-%u are TV screens (automatic camera, no HUD)%c",
                 GridColumns(), g_tvFirst + 1, state.screens, 10);
-    } else if (state.screens == 6) {
+    } else if (state.screens == kSixScreens) {
         RT_LOGF("eight-view", "six-screen: 3x2 grid, no TV screen%c", 10);
-    } else if (state.screens == kMaxScreens) {
-        RT_LOGF("eight-view", "twelve-screen: 4x3 grid, screens 9-12 follow racers %u, %u, %u, %u with chase cameras%c",
-                state.spectated[8 - screens] + 1u, state.spectated[9 - screens] + 1u, state.spectated[10 - screens] + 1u,
-                state.spectated[11 - screens] + 1u, 10);
+    } else if (state.screens > kBankedScreens) {
+        std::string racers;
+        for (uint32_t s = kBankedScreens; s < state.screens; ++s) {
+            racers += " " + std::to_string(state.spectated[s - screens] + 1u);
+        }
+        RT_LOGF("eight-view", "twelve-screen: %ux%u grid, screens %u-%u follow racers%s with chase cameras%c", GridColumns(),
+                GridRows(), kBankedScreens + 1, state.screens, racers.c_str(), 10);
     }
     // Team races (battle, team VS): each racer's team as the race was set up, so a playtest log shows
     // whether players 5-8's teams arrived (docs/8-player/24-battle-mode.md).
@@ -354,7 +410,7 @@ uint32_t RemapModelScreen(uint32_t modelDirector, uint32_t screen) {
     if (bits == 0xFu) {
         return 0;
     }
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < kNativeLocals; ++i) {
         if ((bits & (1u << i)) == 0) {
             return i;
         }
@@ -412,7 +468,7 @@ void AwardsRacersLocal() {
 }
 extern "C" void Racedata_InitAwards_80530864(CpuContext* ctx) {
     g_awardsLocalCount = 0;
-    for (uint32_t r = 4; r < kPlayerCount && g_awardsLocalCount < g_awardsLocals.size(); ++r) {
+    for (uint32_t r = kNativeLocals; r < kPlayerCount && g_awardsLocalCount < g_awardsLocals.size(); ++r) {
         if (g_lastRaceTable.RacerHas(r, kEvLocalAtBuild)) {
             g_awardsLocals[g_awardsLocalCount++] = static_cast<uint8_t>(r);
         }
@@ -491,14 +547,14 @@ constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen vie
 extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[3];
     const uint32_t count = ctx->gpr[4];
-    const bool six = count == 6 && g_state.active && g_state.screens == 6;
-    const bool twelve = count == kMaxScreens && g_state.active && g_state.screens == kMaxScreens;
-    if (count != 8 && !six && !twelve) {
+    // The 4x2 grid for any count of 8 (as before); the others only in an 8-view race of that count.
+    const GridShape* grid = GridFor(count);
+    if (grid == nullptr || (count != kBankedScreens && !(g_state.active && g_state.screens == count))) {
         MKW_GUEST_NEXT(80566E38)(ctx);
         return;
     }
-    const uint32_t cols = six ? 3u : 4u;
-    const uint32_t rows = twelve ? 3u : 2u;
+    const uint32_t cols = grid->columns;
+    const uint32_t rows = grid->rows;
     ctx->gpr[4] = 1; // full-screen layout: fills in the TV-mode width and height
     MKW_GUEST_NEXT(80566E38)(ctx);
     const mkw::GameScreen gameScreen(screen);

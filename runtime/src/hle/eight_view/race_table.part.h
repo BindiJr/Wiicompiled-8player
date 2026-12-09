@@ -233,6 +233,15 @@ int32_t ScreenRacer(uint32_t screen, int32_t guest) {
     }
     return table;
 }
+// The racer on screen N, the one question every hook asks: the race table while 8-view is live, else the
+// game's own hudPlayerIds entry (screens 0-7 only: the game's array has no entry past that, doc 66).
+int32_t ScreenRacerAt(uint32_t screen) {
+    const mkw::RaceScenario race = Scenario();
+    const int32_t guest = race.Valid() && screen < mkw::Settings::kHudPlayerIdsWithOverlap
+                              ? static_cast<int32_t>(race.Settings().HudPlayerId(screen).Get())
+                              : -1;
+    return ScreenRacer(screen, guest);
+}
 } // namespace
 
 bool EightViewScreenAt(uint32_t screen, EightViewScreenInfo& out) {

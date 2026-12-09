@@ -62,7 +62,7 @@ void RunWipeUpdate(CpuContext* ctx) {
         const uint32_t mgr = Memory::Read32(kKartObjectManager);
         if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < kBankedScreens) {
             const int8_t racer =
-                static_cast<int8_t>(ScreenRacer(screen, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen))));
+                static_cast<int8_t>(ScreenRacerAt(screen));
             const uint32_t list = Memory::Read32(mgr + 0x20);
             const uint32_t obj = racer >= 0 && IsGuestPointer(list) ? Memory::Read32(list + racer * 4) : 0;
             const uint32_t a = IsGuestPointer(obj) ? Memory::Read32(obj) : 0;
@@ -371,10 +371,11 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
     const float quadX = (screen & 1u) ? 0.0f : -halfW;
     const float quadTop = (screen < 2) ? halfH : 0.0f;
     const uint32_t target = g_wipeTarget >= 0 ? static_cast<uint32_t>(g_wipeTarget) : screen;
-    const float cellW = 2.0f * halfW / static_cast<float>(GridColumns());
-    const float cellX = -halfW + static_cast<float>(GridColumn(target)) * cellW;
-    const float cellH = 2.0f * halfH / static_cast<float>(GridRows()); // halfH in the 2-row grids
-    const float cellTop = halfH - static_cast<float>(GridRow(target)) * cellH;
+    const Rect cell = CellInLayer(target, halfW, halfH);
+    const float cellW = cell.w;
+    const float cellX = cell.x;
+    const float cellH = cell.h; // halfH in the 2-row grids
+    const float cellTop = cell.top;
     const float rowScale = cellH / halfH; // cell height / quarter height: 1 in the 2-row grids
     // The wipe doesn't quite reach the quarter's outer (TV) edge, which in a cell leaves a strip
     // uncovered on one side (about 5% of the cell, more in wider windows), so it is drawn 25% larger about the cell's
@@ -427,13 +428,7 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
             }
         }
     } restore{panes, saved, sl, st, sw, sh};
-    const float cw = g_viewportState[2] / static_cast<float>(GridColumns());
-    const float ch = g_viewportState[3] / static_cast<float>(GridRows());
-    const float cl = CellEdge(g_viewportState[0], g_viewportState[2], GridColumn(target));
-    GX__SetScissor_80173430(static_cast<uint32_t>(cl + 0.5f),
-                            static_cast<uint32_t>(g_viewportState[1] + GridRow(target) * ch + 0.5f),
-                            static_cast<uint32_t>(CellEdge(g_viewportState[0], g_viewportState[2], GridColumn(target) + 1) - cl + 0.5f),
-                            static_cast<uint32_t>(ch + 0.5f));
+    ScissorToCell(target, g_viewportState[0], g_viewportState[1], g_viewportState[2], g_viewportState[3]);
     MKW_GUEST_NEXT(805E9268)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805E9268, MainLayout_Draw_805e9268, "MainLayout_Draw_805e9268");

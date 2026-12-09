@@ -164,7 +164,7 @@ bool IsHumanRacer(int32_t racer) {
     }
     const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
     for (uint32_t i = 0; i < HudSlots(); ++i) {
-        if (static_cast<uint8_t>(settings.HudPlayerId(i).Get()) == static_cast<uint32_t>(racer)) {
+        if (static_cast<uint8_t>(ScreenRacerAt(i)) == static_cast<uint32_t>(racer)) {
             return true;
         }
     }
@@ -197,7 +197,7 @@ void UpdateTvBoard(CpuContext* ctx) {
     const mkw::RaceScenario race(scenario);
     const auto playerOf = [&](uint32_t racer) -> uint8_t {
         for (uint32_t i = 0; i < players; ++i) {
-            if (static_cast<uint8_t>(race.Settings().HudPlayerId(i).Get()) == racer) {
+            if (static_cast<uint8_t>(ScreenRacerAt(i)) == racer) {
                 return static_cast<uint8_t>(i + 1);
             }
         }

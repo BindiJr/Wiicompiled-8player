@@ -278,7 +278,7 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
         if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - kNativeLocals] & 0x20u) != 0) {
             continue;
         }
-        const int32_t hudRacer = ScreenRacer(slot, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + slot)));
+        const int32_t hudRacer = ScreenRacerAt(slot);
         if (teams) {
             ctx->gpr[3] = obj;
             ctx->gpr[4] = static_cast<uint32_t>(hudRacer) & 0xFFu;

@@ -291,8 +291,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     if (thunderScreen >= 1 && thunderScreen <= static_cast<long>(kBankedScreens) && ++thunderFrames >= 700 && (thunderFrames - 700) % 600 == 0) {
         const mkw::Racedata racedata = mkw::Racedata::Get();
         const uint32_t slot = static_cast<uint32_t>(thunderScreen - 1);
-        const int8_t racer = racedata.Valid() ? static_cast<int8_t>(ScreenRacer(
-                                                    slot, racedata.Race().Settings().HudPlayerId(slot).Get()))
+        const int8_t racer = racedata.Valid() ? static_cast<int8_t>(ScreenRacerAt(slot))
                                               : -1;
         if (racer >= 0) {
             const SavedRegs regs = SaveRegisters(ctx);
@@ -324,8 +323,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         (itemFrames - 1000) % 600 == 0) {
         const mkw::Racedata racedata = mkw::Racedata::Get();
         const uint32_t slot = static_cast<uint32_t>(testItem.second - 1);
-        const int8_t racer = racedata.Valid() ? static_cast<int8_t>(ScreenRacer(
-                                                    slot, racedata.Race().Settings().HudPlayerId(slot).Get()))
+        const int8_t racer = racedata.Valid() ? static_cast<int8_t>(ScreenRacerAt(slot))
                                               : -1;
         const mkw::item::Player itemPlayer =
             racer >= 0 ? mkw::item::Manager::Get().PlayerFor(static_cast<uint32_t>(racer)) : mkw::item::Player();
