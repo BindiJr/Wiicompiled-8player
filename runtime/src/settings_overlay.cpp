@@ -44,6 +44,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -155,7 +156,10 @@ int g_msaaChoice = [] {
     default: return 0;
     }
 }();
-const int g_msaaAtStart = g_msaaChoice;
+// Live changes (MSAA samples, per-pixel lighting 0/1) the menu asks for; ApplyLiveVideoChanges applies
+// them between two frames. 0 / -1 = none.
+std::atomic<uint32_t> g_liveMsaaRequest{0};
+std::atomic<int> g_livePerPixelLightingRequest{-1};
 bool g_forceAnisotropy = RuntimeConfigFile::ForceAnisotropy();
 // Per-pixel lighting (doc 55): applied before the first pipeline is built; a change takes effect at the next start.
 const bool g_perPixelLightingAtStart = [] {
@@ -268,9 +272,49 @@ constexpr uint32_t kBootShaderNoticeThreshold = 100;
 constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
 
 constexpr std::array<ResolutionItem, 8> kResolutions = {{
-    {"Auto (window size)", 0.0f}, {"Native (1x)", 1.0f}, {"1.5x", 1.5f}, {"2x", 2.0f},
+    {"Auto", 0.0f}, {"1x (Wii)", 1.0f}, {"1.5x", 1.5f}, {"2x", 2.0f},
     {"3x", 3.0f}, {"4x", 4.0f}, {"6x", 6.0f}, {"8x", 8.0f},
 }};
+
+// "3x (2962x1584)": the choice with the size it renders at in this window (doc 55).
+std::string ResolutionLabelWithSize(const ResolutionItem& item) {
+    const AuroraRenderSize size = aurora_get_render_size_for_scale(item.scale);
+    if (size.width == 0 || size.height == 0) {
+        return item.label;
+    }
+    return std::string(item.label) + " (" + std::to_string(size.width) + "x" + std::to_string(size.height) + ")";
+}
+
+// One line on how the chosen render size reaches the screen: as is, shrunk, or enlarged.
+std::string ResolutionShownNote(float scale) {
+    const AuroraRenderSize size = aurora_get_render_size_for_scale(scale);
+    if (size.picture_width == 0 || size.picture_height == 0 || size.shown_width == 0 || size.shown_height == 0) {
+        return {};
+    }
+    // The picture is the part of the render the game shows (its display copy), not all of it.
+    const std::string shown = std::to_string(size.shown_width) + "x" + std::to_string(size.shown_height);
+    const float sx = static_cast<float>(size.picture_width) / static_cast<float>(size.shown_width);
+    const float sy = static_cast<float>(size.picture_height) / static_cast<float>(size.shown_height);
+    const float s = std::min(sx, sy);
+    char buffer[200];
+    if (std::fabs(sx - 1.f) < 0.01f && std::fabs(sy - 1.f) < 0.01f) {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s, one drawn pixel per screen pixel.", shown.c_str());
+    } else if (s >= 1.f) {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s: drawn %.1fx larger and shrunk (sharper, more GPU work).",
+                      shown.c_str(), s);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s: drawn smaller and enlarged %.1fx (softer).",
+                      shown.c_str(), 1.f / s);
+    }
+    std::string note = buffer;
+    if (std::fabs(sy / sx - 1.f) > 0.02f) {
+        std::snprintf(buffer, sizeof(buffer), sy > sx ? " Widened %.2fx (the Wii's pixel shape)."
+                                                       : " Narrowed %.2fx (the Wii's pixel shape).",
+                      sy > sx ? sy / sx : sx / sy);
+        note += buffer;
+    }
+    return note;
+}
 
 // The resolution the menu marks as recommended: about twice the window's width (supersampling, shrunk
 // with the area downscale), capped at the largest choice. Event PCs vary, so it is a hint, not the default.
@@ -1722,16 +1766,21 @@ void DrawEightPlayerSettings() {
 
 void DrawGraphicsSettings() {
     g_displayMode = static_cast<int>(aurora_get_display_mode());
-    if (ImGui::BeginCombo("Aspect ratio (restart required)", g_widescreen ? "16:9" : "4:3")) {
+    if (ImGui::BeginCombo("Aspect ratio", g_widescreen ? "16:9" : "4:3")) {
         if (ImGui::Selectable("16:9", g_widescreen)) {
             g_widescreen = true;
             RuntimeConfigFile::SetWidescreen(true);
+            SetMkwWidescreen(true);
         }
         if (ImGui::Selectable("4:3", !g_widescreen)) {
             g_widescreen = false;
             RuntimeConfigFile::SetWidescreen(false);
+            SetMkwWidescreen(false);
         }
         ImGui::EndCombo();
+    }
+    if (g_widescreen != MkwWidescreenInUse()) {
+        ImGui::TextDisabled("Applies at the next menu or race.");
     }
     if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
         SetMkwForceAspect(g_forceAspect);
@@ -1915,9 +1964,10 @@ void DrawGraphicsSettings() {
         ImGui::SetNextItemWidth(160.0f);
         if (ImGui::Combo("Anti-aliasing", &g_msaaChoice, kMsaaNames, IM_ARRAYSIZE(kMsaaNames))) {
             RuntimeConfigFile::SetMsaa(kMsaaSamples[g_msaaChoice]);
+            g_liveMsaaRequest.store(kMsaaSamples[g_msaaChoice], std::memory_order_release);
         }
-        if (g_msaaChoice != g_msaaAtStart) {
-            ImGui::TextDisabled("Takes effect after restarting the game.");
+        if (g_msaaChoice == 0) {
+            ImGui::TextDisabled("Off: edges and distant floors shimmer. 4x MSAA smooths them.");
         }
     }
     if (ImGui::Checkbox("Sharper textures (16x anisotropic filtering)", &g_forceAnisotropy)) {
@@ -1927,9 +1977,7 @@ void DrawGraphicsSettings() {
     }
     if (ImGui::Checkbox("Per-pixel lighting (smoother shading on karts and characters)", &g_perPixelLighting)) {
         RuntimeConfigFile::SetPerPixelLighting(g_perPixelLighting);
-    }
-    if (g_perPixelLighting != g_perPixelLightingAtStart) {
-        ImGui::TextDisabled("Takes effect after restarting the game.");
+        g_livePerPixelLightingRequest.store(g_perPixelLighting ? 1 : 0, std::memory_order_release);
     }
     if (ImGui::Checkbox("Softer shadow edges (not with MSAA)", &g_shadowSoftEdges)) {
         GX_SYNC_INLINE();
@@ -2608,8 +2656,10 @@ void DrawTopBar() {
     const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
         return std::fabs(item.scale - g_resolutionScale) < 0.001f;
     });
-    const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
-    const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
+    const std::string resolutionLabel =
+        resolutionIt != kResolutions.end() ? ResolutionLabelWithSize(*resolutionIt) : std::string("Custom");
+    // "###" keeps the menu's id the same while the size in its label changes with the window.
+    const std::string resolutionMenuLabel = "Resolution: " + resolutionLabel + "###Resolution";
     if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
         const float recommendedScale = RecommendedResolutionScale();
         for (const auto& resolution : kResolutions) {
@@ -2617,12 +2667,21 @@ void DrawTopBar() {
             const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
             ImGui::BeginDisabled(disabled);
             const bool recommended = std::fabs(resolution.scale - recommendedScale) < 0.001f;
-            const bool clicked = ImGui::MenuItem(resolution.label, recommended ? "recommended" : nullptr, selected);
+            const std::string itemLabel = ResolutionLabelWithSize(resolution) + "###" + resolution.label;
+            const bool clicked = ImGui::MenuItem(itemLabel.c_str(), recommended ? "recommended" : nullptr, selected);
             ImGui::EndDisabled();
             if (clicked) {
                 SetResolutionScale(resolution.scale);
             }
         }
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        if (const std::string note = ResolutionShownNote(g_resolutionScale); !note.empty()) {
+            ImGui::TextDisabled("%s", note.c_str());
+        }
+        ImGui::TextDisabled("Auto draws at the window's size. Higher choices are sharper and cost more; "
+                            "split screen shares the size between the screens.");
+        ImGui::PopTextWrapPos();
         ImGui::EndMenu();
     }
 
@@ -2880,7 +2939,7 @@ static void DrawTvBoard() {
     const ImGuiIO& io = ImGui::GetIO();
     float px = 0.0f, py = 0.0f, pw = io.DisplaySize.x, ph = io.DisplaySize.y;
     if (g_forceAspect && pw > 0.0f && ph > 0.0f) {
-        const float aspect = g_widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+        const float aspect = MkwWidescreenInUse() ? 16.0f / 9.0f : 4.0f / 3.0f;
         if (pw / ph > aspect) {
             px = (pw - ph * aspect) * 0.5f;
             pw = ph * aspect;
@@ -3048,6 +3107,78 @@ void Draw() noexcept {
     DrawStartupScreen();
 }
 
+// Live video settings (doc 55): MSAA and per-pixel lighting apply during play. The menu only records
+// the request; it is applied here, on the game thread between two presented frames, and the game
+// waits behind the "Preparing shaders" box until every pipeline it has used is built for the new
+// setting, so no model blinks out or draws with an old pipeline afterwards. The frames drawn meanwhile
+// carry only the box. MKW_SHADER_WARMUP_WAIT=0 applies the change without waiting (as at start-up).
+void ApplyLiveVideoChanges() noexcept {
+    const uint32_t msaa = g_liveMsaaRequest.exchange(0, std::memory_order_acq_rel);
+    const int ppl = g_livePerPixelLightingRequest.exchange(-1, std::memory_order_acq_rel);
+    if (msaa == 0 && ppl < 0) {
+        return;
+    }
+    if (msaa != 0) {
+        aurora_set_msaa(msaa);
+    }
+    if (ppl >= 0) {
+        aurora_set_per_pixel_lighting(ppl != 0);
+    }
+    RT_LOG(RT_TAG_RUNTIME) << "live video change:" << (msaa != 0 ? " msaa " + std::to_string(msaa) + "x" : "")
+                           << (ppl >= 0 ? (ppl != 0 ? " per-pixel lighting on" : " per-pixel lighting off") : "")
+                           << std::endl;
+    if (const char* v = EnvSwitches::Get("MKW_SHADER_WARMUP_WAIT"); v != nullptr && v[0] == '0') {
+        return;
+    }
+    const auto start = Clock::now();
+    const bool audioWasHeld = g_startupAudioHeld;
+    if (!audioWasHeld) {
+        AudioBackend::Instance().SetStartupHold(true);
+    }
+    // These frames have no game frame to pace against.
+    aurora_set_present_schedule(0, 0);
+    uint32_t total = 0;
+    uint32_t frames = 0;
+    // The change and the warm-up it queues take effect at the next frame's begin, so the count is
+    // only trusted from the third frame on.
+    while (true) {
+        const uint32_t left = aurora_get_queued_pipeline_count();
+        total = std::max(total, left);
+        if (frames >= 3 && left == 0) {
+            break;
+        }
+        if (Clock::now() - start > kBootShaderWaitLimit) {
+            RT_LOG(RT_TAG_RUNTIME) << "live video change: warm-up wait gave up with " << left << " left" << std::endl;
+            break;
+        }
+        UpdateAuroraAndProcessEvents();
+        if (BeginAuroraFrame()) {
+            const ImGuiViewport* viewport = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(420.f, 0.f), ImGuiCond_Always);
+            ImGui::Begin("##live_shader_warmup", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs);
+            ImGui::TextUnformatted("Preparing shaders");
+            const uint32_t done = total - std::min(total, left);
+            char label[64];
+            std::snprintf(label, sizeof(label), "%u / %u", done, total);
+            ImGui::ProgressBar(total != 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f,
+                               ImVec2(-1.f, 0.f), label);
+            ImGui::End();
+            EndAuroraFrame();
+            ++frames;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    if (!audioWasHeld) {
+        AudioBackend::Instance().SetStartupHold(false);
+    }
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    RT_LOG(RT_TAG_RUNTIME) << "live video change: " << total << " pipelines waited for, " << seconds << " s, "
+                           << frames << " frames" << std::endl;
+}
+
 bool StartupScreenVisible() noexcept {
     return !g_strapInputAccepted.load(std::memory_order_acquire) ||
            !g_bootShadersReady.load(std::memory_order_acquire) ||
@@ -3062,7 +3193,66 @@ void NotifyStrapInputAccepted() noexcept {
     }
 }
 
-void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }
+// MKW_TEST_LIVE_VIDEO=<frame>:<change>,... (testing): makes the menu's live changes at those presented
+// frames: msaa1/msaa2/msaa4/msaa8, ppl0/ppl1, ws0/ws1 (4:3 / 16:9). It also turns "Skip draws while
+// shaders compile" on, as players have it, and logs the skipped-draw count at each change, so a check
+// can see that no draw was dropped after the wait.
+void RunLiveVideoTestSchedule() noexcept {
+    struct Change {
+        uint64_t frame;
+        std::string what;
+    };
+    static const std::vector<Change> s_changes = [] {
+        std::vector<Change> changes;
+        const char* text = EnvSwitches::Get("MKW_TEST_LIVE_VIDEO");
+        for (const char* p = text; p != nullptr && *p != 0;) {
+            char* end = nullptr;
+            const unsigned long long frame = std::strtoull(p, &end, 10);
+            if (end == p || *end != ':') {
+                ++p;
+                continue;
+            }
+            const char* what = end + 1;
+            const char* stop = what;
+            while (*stop != 0 && *stop != ',') {
+                ++stop;
+            }
+            changes.push_back({frame, std::string(what, stop)});
+            p = stop;
+        }
+        if (!changes.empty()) {
+            aurora_set_skip_unready_pipelines(true);
+        }
+        return changes;
+    }();
+    for (const auto& change : s_changes) {
+        if (change.frame != g_presentedFrame) {
+            continue;
+        }
+        RT_LOG(RT_TAG_RUNTIME) << "live video test: frame " << g_presentedFrame << " " << change.what
+                               << ", skipped draws so far " << aurora_get_skipped_draw_count() << std::endl;
+        if (change.what.rfind("msaa", 0) == 0) {
+            g_liveMsaaRequest.store(static_cast<uint32_t>(std::strtoul(change.what.c_str() + 4, nullptr, 10)),
+                                    std::memory_order_release);
+        } else if (change.what == "ppl0" || change.what == "ppl1") {
+            g_livePerPixelLightingRequest.store(change.what[3] == '1' ? 1 : 0, std::memory_order_release);
+        } else if (change.what == "ws0" || change.what == "ws1") {
+            SetMkwWidescreen(change.what[2] == '1');
+        }
+    }
+    static uint64_t s_lastReport = 0;
+    if (!s_changes.empty() && g_presentedFrame >= s_lastReport + 60) {
+        s_lastReport = g_presentedFrame;
+        RT_LOG(RT_TAG_RUNTIME) << "live video test: frame " << g_presentedFrame << ", skipped draws so far "
+                               << aurora_get_skipped_draw_count() << std::endl;
+    }
+}
+
+void AdvancePresentedFrame() noexcept {
+    ++g_presentedFrame;
+    RunLiveVideoTestSchedule();
+    ApplyLiveVideoChanges();
+}
 } // namespace settings_overlay
 
 // split_screen_experiment.cpp: the split-screen frame rate controller's interpolation for the

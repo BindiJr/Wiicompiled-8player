@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include "aurora_events.h"
+#include "runtime_log.h"
 #include "hle/gx/gx_dynamic_aspect.h"
 
 #include <dolphin/vi.h>
@@ -195,6 +196,30 @@ void UpdateMkwDynamicAspectSurface(uint32_t surfaceWidth, uint32_t surfaceHeight
 
 void SetMkwForceAspect(bool enabled) {
     g_requestedForceAspect.store(enabled, std::memory_order_release);
+}
+
+namespace {
+// 16:9 / 4:3 chosen in the settings menu during play (-1 = no change). The game asks SCGetAspectRatio
+// when it sets up a scene's screens, so the change is taken there, at the next menu or race load,
+// never in the middle of a scene.
+std::atomic_int g_requestedWidescreen{-1};
+}
+
+void SetMkwWidescreen(bool widescreen) {
+    g_requestedWidescreen.store(widescreen ? 1 : 0, std::memory_order_release);
+}
+
+bool MkwWidescreenInUse() { return g_widescreen; }
+
+bool MkwWidescreenForSceneLoad() {
+    const int requested = g_requestedWidescreen.exchange(-1, std::memory_order_acq_rel);
+    if (requested >= 0 && (requested != 0) != g_widescreen) {
+        g_widescreen = requested != 0;
+        g_policyDirty = true;
+        RT_LOG(RT_TAG_RUNTIME) << "aspect ratio " << (g_widescreen ? "16:9" : "4:3") << " from this load on (frame "
+                               << g_gxFrameCount << ")" << std::endl;
+    }
+    return g_widescreen;
 }
 
 void ConfigureMkwDynamicAspect(bool widescreen, bool forceAspect, uint32_t surfaceWidth, uint32_t surfaceHeight) {
