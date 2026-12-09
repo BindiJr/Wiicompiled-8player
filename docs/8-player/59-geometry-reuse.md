@@ -290,3 +290,34 @@ It happens with the cache off as well, so it is in the base. Interpolation at 12
 
 **Still open:** lines and points, runs over 65,535 vertices and runs that would merge into the draw before them
 take the usual path; across-frame reuse is not built; no PGO profile for the new code; 12 screens not run.
+
+## B15: interpolation at 240 overflowed the uniform staging range (fixed Dec 8, 2026)
+
+**Cause.** The overflow above was aurora's per-frame *uniform* range (24 MiB of the mapped staging buffer).
+Frame interpolation stages one uniform copy per slot for most draws (3 slots at 240, 1 at 120). Copies were
+budgeted against a fixed 2 MiB reserve, so they could fill the range before the frame's own last draws were
+recorded; the next own draw then asked for more than the range held and aurora aborted. Cache on or off alike.
+
+**Fix (aurora `w/interp-240`).**
+- Uniform range 24 -> 80 MiB (`UniformBufferSize`, lib/gfx/resources.hpp). The whole staging buffer is 144 MiB,
+  under WebGPU's default 256 MiB buffer limit; five staging buffers plus the GPU copy add 336 MiB over 24 MiB.
+- The copy budget also keeps free what the last frame's own draws still need, so a full range can only cost the
+  frame's last draws their interpolated copies (logged once: `interpolation: uniform staging full`), never abort.
+  Not seen in any run with 80 MiB.
+- A log line `staging peak (MiB used of capacity)` (aurora::gfx) for all five ranges, each time a peak grows by
+  1 MiB, with uniforms split into own draws and interpolation copies.
+
+**Measured (headless M8, 8 screens, 240).**
+
+| Run | Before (24 MiB) | After (80 MiB) |
+|---|---|---|
+| cache off | abort, `ByteBuffer overflow` | PASS, uniforms peak 40.24 MiB (own 7.20, copies 33.04) |
+| cache on | abort, `ByteBuffer overflow` | PASS, peak 26.7-37.7 MiB over three runs |
+| M8, B8 at normal settings | | PASS (M8 peak 11.2 MiB at the saved 120) |
+| Visual-Check (before vs after build) | | 7 of 7 identical |
+
+Other ranges at the same peak: verts 3.0 of 16, indices 2.0 of 8, storage 5.3 of 16, texture upload 12.5 of 24.
+
+**Headroom.** 12 screens at 240 should need about 1.5 x 40 = 60 MiB (25% under 80). 8 screens at 5 slots
+(300 Hz and up) about 7 + 33 x 5/3 = 62 MiB. 12 screens at 5 slots (~90 MiB) would not fit: those draws would
+drop to uninterpolated instead of crashing. Not run: 12 screens, windowed play at 240.
