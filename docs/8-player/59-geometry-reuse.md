@@ -293,33 +293,56 @@ take the usual path; across-frame reuse is not built; no PGO profile for the new
 
 ## Addendum: the black Honeycoupe (backlog B16, Dec 8, 2026)
 
-**Verdict: not the geometry cache. Most likely not a bug at all:** Dry Bowser's Honeycoupe is black with
-light-blue headlights in the game's own art, and his other five karts are not black. That matches the report
-(one black vehicle in the list, the others normal, "fixed" after leaving and coming back, which fits coming back
-with another driver). The user has not confirmed which driver was picked.
+**Verdict: not the geometry cache and not the texture reuse rule. Reproduced and fixed.** The 1-player vehicle
+list's kart pictures are captured once and kept. In menus those small captures were allowed to skip draws whose
+shader was still compiling (the F10 setting "Skip draws while shaders compile", on by default). A kart whose
+shader was not built yet was captured without its body and wheels and stayed a black silhouette until the
+screen was entered again.
 
-![Dry Bowser's vehicle list, cache off](images/b16-dry-bowser-honeycoupe.jpg)
+| Before (empty shader cache, skipping on) | After the fix, same run |
+|---|---|
+| ![before](images/b16-cold-shader-cache-before.jpg) | ![after](images/b16-cold-shader-cache-after.jpg) |
 
-What was run (branch `w/honeycoupe`, headless, the playtest's settings, 1-player Grand Prix, 50cc):
+**Why the first verdict here was wrong.** The first round of this addendum blamed Dry Bowser's stock colours.
+The user's screenshot then showed Rosalina, with a flat black Honeycoupe (wheels included). The first round
+also could not have hit the bug: headless test boots turn shader skipping off (`main.cpp`, `BootRace::Requested`),
+and the test folder had a warm shader cache.
 
-- A scripted pad goes title screen, Single Player, Grand Prix, 50cc, then nine times: pick a heavy driver, open
-  the vehicle screen, move down to the Honeycoupe, go back. Drivers in order: Wario, Waluigi, Donkey Kong,
-  Bowser, Dry Bowser, Funky Kong, Rosalina, King Boo, Wario. A frame is saved every second.
-- **Cache on, cache off, check mode:** the Honeycoupe looks the same in all three for every driver (compared
-  by eye on a sheet of all frames; menu frames are not byte-identical between runs because the background
-  animates on real time). Dry Bowser's is black in all three, cache off included.
-- **Check mode:** 2,198,147 reused draws compared, 0 mismatches. An earlier 8-player menu run: 558,759, 0.
-- One more cache-on run of ten entries with Wario only: nothing black.
+**Repro** (branch `w/honeycoupe`, headless, scripted pad from the title screen: Single Player, Grand Prix,
+150cc, Rosalina, vehicle screen; frames saved with `MKW_CAPTURE_FRAMES`):
 
-Why the cache could not do this anyway: it reuses only the vertex and index bytes of a run whose bytes hash the
-same. Textures, materials, lights and vertex arrays are never cached (see "Invalidation" above), and a black
-body with correct shape and lit headlights is a colour or texture difference, not a geometry one.
+- A local, uncommitted one-line override kept shader skipping on in the test boot, and the test folder's shader
+  caches (`UserData\Cache`, `initial_pipeline_cache.db`) were removed.
+- First entry: Offroader, Piranha Prowler and Honeycoupe are black silhouettes and stay black (checked 200
+  frames later). The log shows about 300 skipped draws while 92 pipelines are built.
+- Second entry in the same run: all twelve are right. That is what the user saw.
+- **Geometry cache off: the same three black karts.** So the cache is not involved. Check mode over the warm
+  runs: 2,198,147 reused draws compared, 0 mismatches.
+- The user's PC had a mostly warm cache, so only one kart's shader was new: hence one black kart, seen once.
 
-If it turns out the driver was not Dry Bowser, the next suspect is the texture reuse rule in the runtime
-(`gx_objects.cpp`, `ValidatedLoad`): an upload is reused while the texture's 32-byte header is unchanged, and
-new pixels at the same address are only noticed after a cache flush or a disc read into that range. Menu kart
-models reload into the same memory when the driver changes. That is outside the geometry cache and was not
-reproduced here.
+**Fix** (`runtime/src/hle/pipeline_popin_log.cpp`): small captures always wait for compiling shaders, in menus
+as in races. The menu exception came with the pop-in work, on the belief that menu pictures are redrawn every
+frame; the vehicle list's are not. Aurora already waits for a capture's first 8 frames
+(`GXFrameBuffer.cpp`, `CopyWarmupFrames`), which did not cover this case. Aurora is unchanged.
+
+- Same cold run with the fix: 0 skipped draws on the vehicle screen, all twelve pictures right.
+- Visual-Check against the build before the fix (same settings): 7 of 7 frames identical. M8: PASS.
+  (The tested build also carried the inactive test override; the committed code does not.)
+- Cost: a hitch the first time a model's shaders are built, with a cold shader cache only. Not measured.
+- A narrower fix (wait only on the vehicle list, keep skipping for the big rotating model) would need aurora to
+  tell kept captures from per-frame ones.
+
+**Dry Bowser's Honeycoupe** is dark in the game's own art. In every correct run it is a textured black car with
+grey wheels, red seats and highlights, unlike the bug's flat silhouette:
+
+![Dry Bowser's vehicle list](images/b16-dry-bowser-honeycoupe.jpg)
+
+It was not compared against the raw texture file from the disc.
+
+**The texture reuse rule** (`gx_objects.cpp`, `ValidatedLoad`: an upload is reused while the texture's 32-byte
+header is unchanged; new pixels at the same address are noticed only after a cache flush or a disc read) was
+the suspect in between. Nine entries with eight different heavy drivers showed no stale texture, and the bug
+above explains the report in full, so it was left alone.
 
 **New test switch:** `MKW_CAPTURE_FRAMES=900,960,...` saves those drawn frames (counted from game start) to
 `MKW_CAPTURE_DIR` as `frame-000900.bmp`. `MKW_CAPTURE_STEPS` counts race steps, so it cannot capture menus.
