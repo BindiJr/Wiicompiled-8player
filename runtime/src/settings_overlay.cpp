@@ -284,26 +284,32 @@ std::string ResolutionLabelWithSize(const ResolutionItem& item) {
 // One line on how the chosen render size reaches the screen: as is, shrunk, or enlarged.
 std::string ResolutionShownNote(float scale) {
     const AuroraRenderSize size = aurora_get_render_size_for_scale(scale);
-    if (size.width == 0 || size.height == 0 || size.shown_width == 0 || size.shown_height == 0) {
+    if (size.picture_width == 0 || size.picture_height == 0 || size.shown_width == 0 || size.shown_height == 0) {
         return {};
     }
+    // The picture is the part of the render the game shows (its display copy), not all of it.
     const std::string shown = std::to_string(size.shown_width) + "x" + std::to_string(size.shown_height);
-    const float sx = static_cast<float>(size.width) / static_cast<float>(size.shown_width);
-    const float sy = static_cast<float>(size.height) / static_cast<float>(size.shown_height);
+    const float sx = static_cast<float>(size.picture_width) / static_cast<float>(size.shown_width);
+    const float sy = static_cast<float>(size.picture_height) / static_cast<float>(size.shown_height);
+    const float s = std::min(sx, sy);
     char buffer[200];
-    if (std::fabs(sx / sy - 1.f) > 0.02f) {
-        std::snprintf(buffer, sizeof(buffer), "Shown at %s, stretched %.2fx wider than drawn.", shown.c_str(),
-                      sy / sx);
-    } else if (std::fabs(sx - 1.f) < 0.01f) {
+    if (std::fabs(sx - 1.f) < 0.01f && std::fabs(sy - 1.f) < 0.01f) {
         std::snprintf(buffer, sizeof(buffer), "Shown at %s, one drawn pixel per screen pixel.", shown.c_str());
-    } else if (sx > 1.f) {
+    } else if (s >= 1.f) {
         std::snprintf(buffer, sizeof(buffer), "Shown at %s: drawn %.1fx larger and shrunk (sharper, more GPU work).",
-                      shown.c_str(), sx);
+                      shown.c_str(), s);
     } else {
         std::snprintf(buffer, sizeof(buffer), "Shown at %s: drawn smaller and enlarged %.1fx (softer).",
-                      shown.c_str(), 1.f / sx);
+                      shown.c_str(), 1.f / s);
     }
-    return buffer;
+    std::string note = buffer;
+    if (std::fabs(sy / sx - 1.f) > 0.02f) {
+        std::snprintf(buffer, sizeof(buffer), sy > sx ? " Widened %.2fx (the Wii's pixel shape)."
+                                                       : " Narrowed %.2fx (the Wii's pixel shape).",
+                      sy > sx ? sy / sx : sx / sy);
+        note += buffer;
+    }
+    return note;
 }
 
 // The resolution the menu marks as recommended: about twice the window's width (supersampling, shrunk
