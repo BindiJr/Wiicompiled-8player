@@ -44,6 +44,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -155,7 +156,10 @@ int g_msaaChoice = [] {
     default: return 0;
     }
 }();
-const int g_msaaAtStart = g_msaaChoice;
+// Live changes (MSAA samples, per-pixel lighting 0/1) the menu asks for; ApplyLiveVideoChanges applies
+// them between two frames. 0 / -1 = none.
+std::atomic<uint32_t> g_liveMsaaRequest{0};
+std::atomic<int> g_livePerPixelLightingRequest{-1};
 bool g_forceAnisotropy = RuntimeConfigFile::ForceAnisotropy();
 // Per-pixel lighting (doc 55): applied before the first pipeline is built; a change takes effect at the next start.
 const bool g_perPixelLightingAtStart = [] {
@@ -1762,16 +1766,21 @@ void DrawEightPlayerSettings() {
 
 void DrawGraphicsSettings() {
     g_displayMode = static_cast<int>(aurora_get_display_mode());
-    if (ImGui::BeginCombo("Aspect ratio (restart required)", g_widescreen ? "16:9" : "4:3")) {
+    if (ImGui::BeginCombo("Aspect ratio", g_widescreen ? "16:9" : "4:3")) {
         if (ImGui::Selectable("16:9", g_widescreen)) {
             g_widescreen = true;
             RuntimeConfigFile::SetWidescreen(true);
+            SetMkwWidescreen(true);
         }
         if (ImGui::Selectable("4:3", !g_widescreen)) {
             g_widescreen = false;
             RuntimeConfigFile::SetWidescreen(false);
+            SetMkwWidescreen(false);
         }
         ImGui::EndCombo();
+    }
+    if (g_widescreen != MkwWidescreenInUse()) {
+        ImGui::TextDisabled("Applies at the next menu or race.");
     }
     if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
         SetMkwForceAspect(g_forceAspect);
@@ -1955,9 +1964,7 @@ void DrawGraphicsSettings() {
         ImGui::SetNextItemWidth(160.0f);
         if (ImGui::Combo("Anti-aliasing", &g_msaaChoice, kMsaaNames, IM_ARRAYSIZE(kMsaaNames))) {
             RuntimeConfigFile::SetMsaa(kMsaaSamples[g_msaaChoice]);
-        }
-        if (g_msaaChoice != g_msaaAtStart) {
-            ImGui::TextDisabled("Takes effect after restarting the game.");
+            g_liveMsaaRequest.store(kMsaaSamples[g_msaaChoice], std::memory_order_release);
         }
         if (g_msaaChoice == 0) {
             ImGui::TextDisabled("Off: edges and distant floors shimmer. 4x MSAA smooths them.");
@@ -1970,9 +1977,7 @@ void DrawGraphicsSettings() {
     }
     if (ImGui::Checkbox("Per-pixel lighting (smoother shading on karts and characters)", &g_perPixelLighting)) {
         RuntimeConfigFile::SetPerPixelLighting(g_perPixelLighting);
-    }
-    if (g_perPixelLighting != g_perPixelLightingAtStart) {
-        ImGui::TextDisabled("Takes effect after restarting the game.");
+        g_livePerPixelLightingRequest.store(g_perPixelLighting ? 1 : 0, std::memory_order_release);
     }
     if (ImGui::Checkbox("Softer shadow edges (not with MSAA)", &g_shadowSoftEdges)) {
         GX_SYNC_INLINE();
@@ -2934,7 +2939,7 @@ static void DrawTvBoard() {
     const ImGuiIO& io = ImGui::GetIO();
     float px = 0.0f, py = 0.0f, pw = io.DisplaySize.x, ph = io.DisplaySize.y;
     if (g_forceAspect && pw > 0.0f && ph > 0.0f) {
-        const float aspect = g_widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+        const float aspect = MkwWidescreenInUse() ? 16.0f / 9.0f : 4.0f / 3.0f;
         if (pw / ph > aspect) {
             px = (pw - ph * aspect) * 0.5f;
             pw = ph * aspect;
@@ -3102,6 +3107,78 @@ void Draw() noexcept {
     DrawStartupScreen();
 }
 
+// Live video settings (doc 55): MSAA and per-pixel lighting apply during play. The menu only records
+// the request; it is applied here, on the game thread between two presented frames, and the game
+// waits behind the "Preparing shaders" box until every pipeline it has used is built for the new
+// setting, so no model blinks out or draws with an old pipeline afterwards. The frames drawn meanwhile
+// carry only the box. MKW_SHADER_WARMUP_WAIT=0 applies the change without waiting (as at start-up).
+void ApplyLiveVideoChanges() noexcept {
+    const uint32_t msaa = g_liveMsaaRequest.exchange(0, std::memory_order_acq_rel);
+    const int ppl = g_livePerPixelLightingRequest.exchange(-1, std::memory_order_acq_rel);
+    if (msaa == 0 && ppl < 0) {
+        return;
+    }
+    if (msaa != 0) {
+        aurora_set_msaa(msaa);
+    }
+    if (ppl >= 0) {
+        aurora_set_per_pixel_lighting(ppl != 0);
+    }
+    RT_LOG(RT_TAG_RUNTIME) << "live video change:" << (msaa != 0 ? " msaa " + std::to_string(msaa) + "x" : "")
+                           << (ppl >= 0 ? (ppl != 0 ? " per-pixel lighting on" : " per-pixel lighting off") : "")
+                           << std::endl;
+    if (const char* v = EnvSwitches::Get("MKW_SHADER_WARMUP_WAIT"); v != nullptr && v[0] == '0') {
+        return;
+    }
+    const auto start = Clock::now();
+    const bool audioWasHeld = g_startupAudioHeld;
+    if (!audioWasHeld) {
+        AudioBackend::Instance().SetStartupHold(true);
+    }
+    // These frames have no game frame to pace against.
+    aurora_set_present_schedule(0, 0);
+    uint32_t total = 0;
+    uint32_t frames = 0;
+    // The change and the warm-up it queues take effect at the next frame's begin, so the count is
+    // only trusted from the third frame on.
+    while (true) {
+        const uint32_t left = aurora_get_queued_pipeline_count();
+        total = std::max(total, left);
+        if (frames >= 3 && left == 0) {
+            break;
+        }
+        if (Clock::now() - start > kBootShaderWaitLimit) {
+            RT_LOG(RT_TAG_RUNTIME) << "live video change: warm-up wait gave up with " << left << " left" << std::endl;
+            break;
+        }
+        UpdateAuroraAndProcessEvents();
+        if (BeginAuroraFrame()) {
+            const ImGuiViewport* viewport = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(420.f, 0.f), ImGuiCond_Always);
+            ImGui::Begin("##live_shader_warmup", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs);
+            ImGui::TextUnformatted("Preparing shaders");
+            const uint32_t done = total - std::min(total, left);
+            char label[64];
+            std::snprintf(label, sizeof(label), "%u / %u", done, total);
+            ImGui::ProgressBar(total != 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.f,
+                               ImVec2(-1.f, 0.f), label);
+            ImGui::End();
+            EndAuroraFrame();
+            ++frames;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    if (!audioWasHeld) {
+        AudioBackend::Instance().SetStartupHold(false);
+    }
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    RT_LOG(RT_TAG_RUNTIME) << "live video change: " << total << " pipelines waited for, " << seconds << " s, "
+                           << frames << " frames" << std::endl;
+}
+
 bool StartupScreenVisible() noexcept {
     return !g_strapInputAccepted.load(std::memory_order_acquire) ||
            !g_bootShadersReady.load(std::memory_order_acquire) ||
@@ -3116,7 +3193,10 @@ void NotifyStrapInputAccepted() noexcept {
     }
 }
 
-void AdvancePresentedFrame() noexcept { ++g_presentedFrame; }
+void AdvancePresentedFrame() noexcept {
+    ++g_presentedFrame;
+    ApplyLiveVideoChanges();
+}
 } // namespace settings_overlay
 
 // split_screen_experiment.cpp: the split-screen frame rate controller's interpolation for the

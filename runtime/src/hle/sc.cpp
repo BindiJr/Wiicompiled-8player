@@ -51,9 +51,15 @@ PPC_NATIVE_OVERRIDE(801B0220, SCCheckStatus_HLE, uint32_t, (), ());
 
 // 0x801B1BE4 -> SCGetAspectRatio()
 // Returns: 0 = 4:3, 1 = 16:9
+// The booted value (video.widescreen), or one chosen in the settings menu since, taken at the scene
+// load that asks (dynamic_aspect.cpp).
 extern "C" uint32_t SCGetAspectRatio_HLE()
 {
-    return RuntimeConfigFile::WidescreenEnabled(true) ? 1u : 0u;
+    static uint32_t s_calls = 0;
+    if (++s_calls <= 40) {
+        RT_LOG(RT_TAG_RUNTIME) << "SCGetAspectRatio call " << s_calls << std::endl;
+    }
+    return MkwWidescreenForSceneLoad() ? 1u : 0u;
 }
 
 PPC_NATIVE_OVERRIDE(801B1BE4, SCGetAspectRatio_HLE, uint32_t, (), ());
