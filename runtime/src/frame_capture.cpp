@@ -96,6 +96,36 @@ void FrameCaptureBeforeEndFrame() {
         g_namedCapture.clear();
         return;
     }
+    // MKW_CAPTURE_FRAMES=900,960,... (testing, for menus, where no race steps run): the frames with those
+    // numbers (drawn frames since the game started) go to MKW_CAPTURE_DIR as frame-000900.bmp and so on.
+    static const std::vector<uint32_t> s_frames = [] {
+        std::vector<uint32_t> frames;
+        const char* text = EnvSwitches::Get("MKW_CAPTURE_FRAMES");
+        for (const char* p = text; p != nullptr && *p != 0;) {
+            char* end = nullptr;
+            const unsigned long value = std::strtoul(p, &end, 10);
+            if (end == p) {
+                ++p;
+                continue;
+            }
+            frames.push_back(static_cast<uint32_t>(value));
+            p = end;
+        }
+        std::sort(frames.begin(), frames.end());
+        return frames;
+    }();
+    static uint32_t s_frame = 0;
+    ++s_frame;
+    if (!s_frames.empty() && std::binary_search(s_frames.begin(), s_frames.end(), s_frame)) {
+        const char* dir = EnvSwitches::Get("MKW_CAPTURE_DIR");
+        const std::filesystem::path base = dir != nullptr && *dir != 0 ? dir : "captures";
+        std::error_code ec;
+        std::filesystem::create_directories(base, ec);
+        char frameName[32];
+        std::snprintf(frameName, sizeof(frameName), "frame-%06u.bmp", s_frame);
+        aurora_capture_next_frame((base / frameName).string().c_str());
+        return;
+    }
     CaptureState* state = State();
     if (state == nullptr || state->due == 0) {
         return;
