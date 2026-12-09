@@ -381,3 +381,80 @@ cache then still has the shader code. Without MSAA the list is about half as lon
 - MSAA and per-pixel lighting apply at the next start, so the start-up is the only place the wait is needed. A
   render-target change during play (`rebuild_pipeline_cache` from `begin_pipeline_frame`) still warms up in the
   background as before.
+
+## GPU cost of each setting at 8x, and the MSAA depth resolve (G2, Dec 9, 2026)
+
+The user saw about 42 fps at 1 player, resolution 8x, 8x MSAA, per-pixel lighting and both bloom options on.
+Asked: what each setting costs on the GPU, and make the expensive ones cheaper without changing the picture.
+
+**How it was measured:** `AURORA_GPU_TIMING=<frames>` (new, aurora `gpu_prof.cpp`, works in every build, off by
+default) logs the GPU time of every pass from GPU timestamps, averaged over <frames> frames, plus the busy time
+(the sum of the passes). Headless boot race, Luigi Circuit, 1 player, resolution 8x on a 2560x1369 window, race
+windows of 300 frames after the start (4-6 per run), RTX 4070 SUPER. Busy time is the cost. The frame's first-to-last
+span is not: it includes waiting for the window to take the frame.
+
+Caveat: the GPU clocks down when it has little to do, so the same work takes longer at light load (the fixed-size
+present pass: 0.77 ms without MSAA, 0.24 ms with it). Settings are compared at the same MSAA level. Totals at
+different MSAA levels are not directly comparable, and the cost of MSAA itself is larger than the difference shows.
+
+| Setting (1 player, 8x) | No MSAA: busy ms | 8x MSAA: busy ms | Cost of the setting itself |
+|---|---|---|---|
+| base (all new settings off) | 6.17 | 10.15 | — |
+| per-pixel lighting | 6.14 | 10.13 | not measurable (< 0.1 ms) |
+| bloom soft threshold | 6.15 | 10.15 | 0.03-0.05 ms (its own pass) |
+| modern bloom blur | 6.18 | 10.19 | 0.07-0.22 ms (its own passes) |
+| 4x MSAA (base) | — | 5.79 | — |
+
+So none of the new graphics settings is what costs at 8x. The cost is MSAA on top of the 8x resolution:
+
+- the game's passes (`EFB`): 4.1 ms without MSAA, 4.4 ms at 4x, 8.4 ms at 8x;
+- the MSAA depth resolve: 0.8-1.3 ms per frame at 8x MSAA, run twice a frame.
+
+### Saving: the MSAA depth resolve (exact)
+
+With MSAA, depth reads need a single-sampled copy of the depth. Aurora resolved **the whole frame** every time a
+pass was marked for a depth snapshot, even though `depth_peek` takes a snapshot only when the game asks (at most
+30 times a second; none were taken in these races). It also resolved the whole frame for depth copies, though the
+only ones in a race are the lens flare's 4x4 probes. Now the snapshot path resolves only when a snapshot will be
+taken (`depth_peek::snapshot_due`), and a depth copy resolves only its rectangle plus a 2-pixel margin.
+
+| 1 player, 8x | Depth resolve before | after |
+|---|---|---|
+| 8x MSAA | 0.8-1.3 ms | 0.001 ms |
+| 4x MSAA | 0.5-0.8 ms | 0.001 ms |
+
+Captures at 8x and 4x MSAA (step 2100): pixel-identical before and after.
+
+### Declined: 8x MSAA using 4x when the resolution already supersamples
+
+Tried and measured, then **declined by the user (too hacky)**. When the frame is at least twice the window's size
+both ways, 8x MSAA on top barely shows: shown at window size, 8x vs 4x MSAA at resolution 8x differs by at most
+14/255, and only 0.04% of pixels change by more than 4/255 (`gfx-captures/ppl/G2-msaa8-vs-4-at-8x.png`: 8x, 4x,
+difference x12). Using 4x automatically there halved the game's passes (busy 9.1 -> 5.1 ms with the depth fix).
+It is not in the code: the MSAA choice is used as set. Choosing 4x MSAA by hand at 6x/8x resolution gives the same
+saving. MSAA at 6x on a 2560-wide window costs 4.9 ms busy with 8x MSAA.
+
+### "Auto" resolution per screen
+
+Already there: Resolution "Auto (window size)" renders the frame at the window's size. All screens are parts of
+that one frame, so each screen matches its share of the window at any screen count. Nothing to add. A supersampled
+"Auto" (for example twice the window) would only replace the fixed multipliers by window-relative ones.
+The menu's "recommended" mark already points at about twice the window's width.
+
+### Before and after (this branch)
+
+| 1 player, 8x resolution, 8x MSAA (busy ms, 5 windows of 300 frames) | before (timer only) | after |
+|---|---|---|
+| GPU busy per frame | 10.16 | **9.14** |
+| of which depth resolve | 0.8-1.3 | 0.001 |
+
+### Checks
+
+- Visual-Check 7/7 at default settings (Auto resolution, no MSAA): identical to a 5d8df212 build.
+- 1 player, 8x resolution, 8x and 4x MSAA (step 2100): pixel-identical to the build before.
+- Visual-Check at 8x resolution + 8x MSAA, 8 screens: **not pixel-repeatable even between two runs of the same
+  5d8df212 build** (7-1668 pixels of 27 million differ, up to 52/255, scattered single pixels). The branch differs
+  from the base by the same amount (1-1167 pixels), so nothing beyond that noise; a strict 7/7 is not possible at
+  this setting.
+- M8 PASS, B8 PASS (default settings).
+- Default settings unchanged: without MSAA the resolve code does not run, and the timing log is off unless asked.
