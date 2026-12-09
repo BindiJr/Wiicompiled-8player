@@ -1,0 +1,343 @@
+# 72 — Modular wireless controller bridge (study, Dec 9, 2026)
+
+Backlog row C1, step 5 ("Bluepad32 hubs"), worked out as a design. **No code, no hardware ordered, nothing
+built or tested.** Every outside claim below has its source. Things nobody has checked are marked
+*unverified* and are what the stage 1 prototype has to measure.
+
+Note on names: the backlog row C1 calls the serial-packet idea "route A" and standard USB gamepads "route B".
+This doc follows the conductor's brief instead: **route A = standard USB HID gamepads, route B = our own
+protocol read by a new input source in the game.**
+
+## The answer in short
+
+- **Board: Raspberry Pi Pico 2 W ($7)**, for the prototype and for the final build. It is the only cheap board
+  that has Bluetooth Classic (which Switch Pro, DualShock 4, DualSense and Wii U Pro pads need) and native USB at
+  the same time. Its Bluetooth stack licence covers any use, including paid events.
+- **About 4 controllers per module.** That is Bluepad32's default and what every project built on it claims.
+  More than 4 is untested.
+- **Route B (our own protocol, one input source in the game) is what makes it feel like one bridge.** Each
+  connected controller becomes its own SDL "virtual gamepad" inside the game. Players stay on their numbers
+  because the game identifies each pad by the controller's own Bluetooth address, whichever module it uses.
+  Rumble and lights go back to whichever module holds that controller.
+- **Route A (standard USB gamepads, SDL's SInput format) also works and needs no game code**, but a module
+  cannot report one controller leaving on its own: a USB device can't drop one of its interfaces. So it is
+  the "works in any game" fallback, not the main design.
+- **Stages:** 1 module on the PC → 3 modules on a USB hub, merged by the game → later, all of that inside one
+  box with an internal hub and one cable. A coordinator chip is not needed (see "Single box").
+- **Prior art:** Bluepad32 (the Bluetooth host, Apache-2.0) is the base. Joypad OS (Apache-2.0) is the best
+  reference and is already a working one-controller-per-board bridge. GP2040-CE (MIT) has no Bluetooth host.
+
+## 1. Hardware
+
+### Which chips do Bluetooth Classic
+
+| Board | Classic (BR/EDR) | Native USB device | Bluepad32 | Price |
+|---|---|---|---|---|
+| **Pico 2 W** (RP2350 + CYW43439) | yes | yes (RP2350 USB 1.1 full speed) | yes, all listed pads | **$7** |
+| Pico W (RP2040 + CYW43439) | yes | yes | yes, all listed pads | $6 |
+| Original ESP32 (WROOM-32 DevKitC) | yes | **no**, only a USB-to-serial chip (up to 3 Mbps) | yes, all listed pads | ~$8-10 |
+| ESP32-S3 / C3 / C5 / C6 / H2 | **no**, BLE only | S3 yes | only a subset of pads | ~$8-15 |
+
+Sources:
+- Bluepad32 README: "The original ESP32, Pico W, and Pico 2 W support all listed controllers"; the S3/C3/C5/C6/H2
+  "support only a subset" — https://github.com/ricardoquesada/bluepad32
+- `docs/supported_gamepads.md`: the S3/C3/C5/C6/H2 "do **not** support `BR/EDR`" —
+  https://github.com/ricardoquesada/bluepad32/blob/main/docs/supported_gamepads.md
+- Raspberry Pi docs: Pico W / Pico 2 W use the CYW43439 with "Support for Bluetooth Classic" —
+  https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html
+- Bluepad32's Pico W example links `pico_btstack_classic` and needs Pico SDK 2.3.0 or newer
+  (`examples/pico_w/CMakeLists.txt`, `docs/plat_picow.md`).
+- ESP32 DevKitC: "Single USB-to-UART bridge chip, providing transfer rates up to 3 Mbps" —
+  https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html
+- Prices: Pico W $6 and Pico 2 W $7 (official, raspberrypi.com product page and launch post); ESP32-DevKitC
+  roughly $8-10 at DigiKey (non-US pages, US price not confirmed).
+
+Which pads need Classic (Bluepad32 `supported_gamepads.md`): DualSense, DualShock 4/3, Switch Pro, Joy-Con,
+Wii U Pro, Wii Remote and 8BitDo pads are Classic. Switch 2 pads, Xbox Series (model 1914), Steam and Stadia
+pads are BLE. The Xbox One S pad (1708) is Classic on old firmware and BLE from v5. **Both kinds work on the
+Pico 2 W and the original ESP32.**
+
+### Can the Pico W run Bluepad32 and be a USB device at once?
+
+Yes. Bluepad32's own Pico W example already has USB stdio on (`pico_enable_stdio_usb(... 1)`), which in the
+Pico SDK is a TinyUSB CDC (serial) device. So "Bluetooth host plus USB serial device" is the example as it
+ships. Projects that do Bluetooth host plus USB *gamepad* on a Pico W: PicoSwitch-WirelessGamepadAdapter
+(Bluepad32 + TinyUSB, "Multiple gamepads support (4 max)", its roadmap says multi-pad "needs better testing")
+— https://github.com/juan518munoz/PicoSwitch-WirelessGamepadAdapter ; OGX-Mini (Bluetooth "in early testing")
+— https://github.com/wiredopposite/OGX-Mini ; and Joypad OS (below).
+
+### Why the Pico 2 W over the Pico W and the ESP32
+
+- **Pico 2 W over Pico W:** same radio, same price give or take $1, but the RP2350 has about twice the RAM
+  (520 KB against 264 KB). Bluepad32 says more connected pads cost more RAM (Kconfig help for
+  `BLUEPAD32_MAX_DEVICES`), so the headroom matters if we try 5-6 pads per module.
+- **Pico 2 W over the original ESP32:** native USB (no serial chip, and route A becomes possible), and the
+  licence. Bluepad32 sits on BTstack, whose licence allows use "solely for personal benefit and not for any
+  commercial purpose" (https://github.com/bluekitchen/btstack/blob/master/LICENSE). Raspberry Pi's licence
+  grant covers commercial use on "Pico W, Pico WH, Pico 2 W, Pico 2 WH, and RM2"
+  (`pico-sdk/src/rp2_common/pico_btstack/LICENSE.RP`). Club use is non-commercial either way, but a paid-entry
+  event on ESP32 boards is a grey area; on Pico boards it is covered. (Not legal advice.)
+- **The ESP32 is still a fine backup:** with route B the module talks serial anyway, so an ESP32 module can
+  speak the same protocol through its USB-to-serial chip and sit next to Pico modules.
+- Pico 2 W has only its on-board antenna. If range or crowding at events turns out to be a problem, the
+  ESP32-DevKitC-32UE (U.FL connector for an external antenna, ~$10) is the board to try. *Unverified* whether
+  it's needed; stage 1 measures it.
+
+### Parts lists (rough US prices, Dec 2026)
+
+**Prototype, 1 module (~$20-25):**
+
+| Part | Qty | ~Price |
+|---|---|---|
+| Raspberry Pi Pico 2 W (or Pico 2 WH, headers already fitted, ~$8) | 1 (+1 spare) | $7-14 |
+| USB-A to micro-USB data cable, 1-2 m (gets the board away from the PC case) | 1 | $5 |
+| Small case or 3D print (optional) | 1 | $0-5 |
+
+No soldering. The BOOTSEL button doubles as the pairing button (the Pico SDK can read it while running).
+
+**Bridge, 3 modules = 12 players (~$60-80):**
+
+| Part | Qty | ~Price |
+|---|---|---|
+| Raspberry Pi Pico 2 W | 3 (+1 spare) | $28 |
+| **Powered** USB 2.0 hub, 4-7 ports, with its own power supply | 1 | $20-30 |
+| USB data cables 1 m (spread the modules apart) | 3 | $10-15 |
+| Cases | 3 | $0-15 |
+| Optional: Pico 2 (no W, $5) or a status LED strip, for the single box later | — | — |
+
+A USB 2.0 hub on purpose: USB 3.0 ports and hubs leak noise into the 2.4 GHz band (a long-known issue, Intel
+white paper "USB 3.0 Radio Frequency Interference Impact on 2.4 GHz Wireless Devices", 2012). Keep modules
+off USB 3 ports and away from USB 3 cables.
+
+## 2. Controllers per module, airtime, latency
+
+**Limits that exist in code:**
+- Bluepad32 `BLUEPAD32_MAX_DEVICES`: default 4, no maximum given, "The higher the number, the more RAM it will
+  take" (`src/components/bluepad32/Kconfig`).
+- Pico W example `btstack_config.h`: `MAX_NR_HCI_CONNECTIONS 4`, `MAX_NR_HID_HOST_CONNECTIONS 4`,
+  `MAX_NR_L2CAP_CHANNELS 6`. A Classic HID pad normally opens 2 L2CAP channels (control and interrupt), so 6
+  already looks tight for 4 Classic pads. *Unverified*: whether these can be raised, and the CYW43439's own
+  Classic connection limit.
+- ESP32: `BTDM_CTRL_BR_EDR_MAX_ACL_CONN` range 1-7 (Bluepad32's example sets 5).
+- Bluetooth Classic itself: a piconet has at most 7 active devices besides the host (Bluetooth core spec).
+
+**In practice:** every Bluepad32-based adapter says "up to 4". There is an old issue titled "More than three
+Xboxone handles will cause problems" (bluepad32 #91). No reliable report of more than 4 per board was found.
+**Plan on 4 per module, 3 modules for 12.** Stage 1 tries 5 and 6 to see if a module can cover for a lost one.
+
+**Airtime:** the busiest pads are PlayStation pads, which report every 1-4 ms; a Switch Pro reports about every
+15 ms. Four DualSense pads on one radio are the worst case. That is also why several modules beat one radio
+even before Windows' own limits: each module is its own piconet with its own schedule.
+
+**Latency.** No Bluepad32 measurement exists. The nearest one is BlueRetro (another ESP32 Bluetooth adapter),
+controller press to adapter output: PS4/PS5 ≈ 5.4 ms, Xbox One 8.8, Switch Pro 12.4, Wii U Pro 13.2,
+8BitDo 16.2 ms (https://hackaday.io/project/170365/log/187443). DS4Windows' notes give the pads' own Bluetooth
+intervals as DS4 ~4 ms, DualSense ~3 ms, Switch Pro ~16 ms
+(https://kanuan.github.io/DS4WSite/troubleshooting/input-delay-bt). Most of that is the pad's own report
+interval, which a PC's Bluetooth radio pays too. What the bridge adds is the hop to the PC: one USB full-speed
+frame (1 ms) plus the PC reader thread handing it to SDL. **Expected: about 1-2 ms more than a pad paired
+straight to the PC**, against a 16.7 ms game frame. *Unverified*; stage 1 measures it (timestamps in the frames,
+below).
+
+## 3. Prior art (what to reuse)
+
+| Project | What it really does | Licence | Use it for |
+|---|---|---|---|
+| **Bluepad32** (ricardoquesada) | Bluetooth host library for ESP32 / Pico W / Pico 2 W: pad parsing, pairing, rumble (`play_dual_rumble`), player LEDs (`set_player_leds`, 4-bit), lightbar; each connection carries the pad's Bluetooth address (`uni_bt_conn_t.btaddr`). No USB output. | Apache-2.0, on BTstack (see licence above) | **The firmware's base.** |
+| **Joypad OS** (joypad-ai/joypad-os, formerly USBRetro) | Universal controller firmware for RP2040 / Pico W / Pico 2 W, ESP32-S3, nRF52840. Inputs: USB host (up to 10 pads via a hub), Bluetooth (Classic + BLE on Pico W), more. 14 USB output modes (HID, SInput, XInput, PS3/4, Switch, ..., CDC) plus retro consoles. Rumble and LEDs passed back. Its `bt2usb` build defaults to SInput. **But: "Max players: 1 per USB device output"** — several pads can only be merged into one. ~1.8k stars, monthly releases. | Apache-2.0 (keep NOTICE, don't use the Joypad name) | Reference for SInput output, feedback forwarding, pad quirks. **As-is it already gives "one Pico 2 W per player"** (stage 0 below). |
+| **GP2040-CE** | Firmware for building *one* controller (arcade sticks) on RP2040; 14 USB modes; USB-host add-ons; no Bluetooth host (the Pico W fork GP2040-BT was archived Apr 2026). One pad per board. | MIT | USB descriptors per mode, as reference only. |
+| OGX-Mini | Pico W / Pico 2 W / ESP32 adapter, USB out; `MAX_GAMEPADS` > 1 only in DInput/Switch modes. Bluetooth "early testing". | MIT + Apache-2.0/BTstack for Bluetooth builds | Read its `MAX_GAMEPADS` code before writing a multi-pad USB descriptor. |
+| BlueRetro (darthcloud) | ESP32, 4+ pads, but outputs to retro consoles; archived Dec 2025. | Apache-2.0 | Latency numbers above; nothing else. |
+| HID Remapper (jfedor2) | Pico W Bluetooth → USB HID remapper, aimed at mice/keyboards. | MIT | Nothing directly. |
+
+Sources: the repos' READMEs and LICENSE files; Joypad OS output modes:
+https://github.com/joypad-ai/joypad-os/blob/main/docs/output/usb-device.md ; GP2040-CE:
+https://github.com/OpenStickCommunity/GP2040-CE ; GP2040-BT archived: https://github.com/OpenStickCommunity/GP2040-BT .
+
+## 4. Host side: route A vs route B
+
+What the game already does (aurora `lib/gamepad.cpp`, doc 39 controller rules): a controller's port *is* its
+player number; nobody moves when someone else comes or goes; a controller that drops out and returns gets its
+number back **only on a sure match: the same serial or the same device path**
+(`place_new_controllers`, "Coming back: only on a sure match"). Player lights follow the port: Switch pads get
+a raw light packet from aurora's lights thread (`pad_cache.cpp`), every other pad gets
+`SDL_SetGamepadPlayerIndex`. So the bridge has to give SDL **a serial that belongs to the controller**, and
+has to turn a player index into that controller's lights.
+
+Facts from the SDL the game builds (SDL 3.4.10, `connect-ws\Dependencies\SDL`):
+- Windows paths name the USB interface (`\\?\HID#VID_..&PID_..&MI_nn#<instance>#...`): **a path can never
+  follow a controller from one module to another; only a serial can.**
+- **SInput** (`src/joystick/hidapi/SDL_hidapi_sinput.c`, new in SDL 3.4): a HID gamepad format made for
+  microcontrollers, VID 0x2E8A (Raspberry Pi) PID 0x10C6 and a few others (`SDL_IsJoystickSInputController`).
+  SDL asks the device for its FEATURES, and bytes 18-23 of the reply **become the gamepad's serial**
+  (`HIDAPI_SetDeviceSerial`). It has rumble, a raw player-LED command (`SINPUT_DEVICE_COMMAND_PLAYERLED` with
+  SDL's player index) and RGB. `IsSupportedDevice` does not check the interface number, so every interface of a
+  composite device should become its own pad (*unverified on Windows*). On by default (follows the HIDAPI hint;
+  the game doesn't turn it off).
+- Emulating Sony or Nintendo pads would also let us choose the serial (DS4 feature report 0x12, Switch Pro
+  status reply), but it means pretending to be another company's product, and DS4 player colours repeat after 7.
+  SInput is made for this; use it.
+- Xbox 360 emulation: avoid. XInput has 4 slots.
+- **SDL virtual gamepads** (`SDL_AttachVirtualJoystick`): any number, callbacks for `Rumble`, `SetLED`,
+  `SetPlayerIndex`, and the game can pick the vendor/product so SDL treats it as, say, a PS4 or Switch Pro pad.
+  **But no serial and no path** (`VIRTUAL_JoystickGetDevicePath` returns NULL, no serial field).
+
+### Route A — each module is standard USB gamepads (SInput)
+
+```
+ pads ))) [Pico 2 W: Bluepad32 → 4 SInput interfaces] ══USB══ hub ══ PC ── SDL HIDAPI SInput ── aurora
+```
+
+- **Good:** no game code at all. Steam, other games, any SDL 3.4 app sees them. Rumble and player LEDs work
+  through SDL's SInput driver. 4 interfaces fit easily (RP2350/RP2040 USB has 16 endpoints; 4 gamepads at 1 ms
+  is a few percent of a full-speed bus).
+- **The problem:** a USB device's set of interfaces is fixed while it is plugged in. When one controller turns
+  off, the module can't make just that pad disappear; it can only keep reporting a pad at rest, or re-enumerate
+  the whole module, which drops its other three players for a second and shows three "reconnect" windows.
+  And SDL reads the serial once, when the pad opens, so a serial per controller only holds if interface *k*
+  keeps the same controller.
+- **Stable slots in route A** therefore means: the serial is **module serial + interface number** (a fixed
+  "port", like a GameCube adapter), and the module itself keeps controller X on interface *k* (stored in flash).
+  Players then keep their number per module port, not per controller. A controller moved to another module
+  becomes a new pad. The game never learns that a controller turned off (no reconnect window). That is good
+  enough for "plug into any PC", not for "one continuous bridge".
+- **One Pico per player** removes the problem (each controller is its own USB device, so unplug = gone, and
+  Joypad OS does this today). 12 boards and 12 radios, though, and the user asked for ~4 per module.
+
+### Route B — our own protocol, merged by the game (recommended)
+
+```
+ pads ))) [module 1: Bluepad32 + USB CDC serial] ═╗
+ pads ))) [module 2]                              ═╬═ hub ═ PC ─ game: bridge input source ─┬─ SDL virtual gamepad per controller ─ aurora (unchanged rules)
+ pads ))) [module 3]                              ═╝                                         └─ rumble / player index → the module holding that controller
+ wired pads and pads paired to Windows ───────────────────────────── SDL as today ───────────┘
+```
+
+- One module = one USB serial port (CDC; an ESP32 module = its USB-to-serial chip, same protocol).
+- The game's **bridge input source** (one thread) finds the modules, reads their frames, and for every
+  controller that connects it attaches an **SDL virtual gamepad**; when the controller (or its whole module)
+  goes away it detaches it. From there on, aurora treats it like any other SDL pad: same port rules, same title
+  and join screens, same F10, same reconnect windows.
+- **Identity:** the controller's Bluetooth address. The one aurora change: let the bridge source tell aurora
+  "SDL pad #N has serial AA-BB-..." (virtual pads have none), read in `controller_identity()`. Then "coming back"
+  works by controller, whichever module it reconnects through.
+- **Rumble / lights:** the virtual pad's `Rumble` and `SetPlayerIndex` callbacks send a frame to the module
+  that holds that controller now (the source keeps address → module). Bluepad32 turns the index into the pad's
+  player LEDs (4-bit) or lightbar. Players 9-12 need their own 4-LED patterns (doc 66 step 5 already plans
+  that for Switch pads).
+- **Losing a module** = its serial port closes: only its pads are detached (their players get the usual
+  reconnect windows). The other modules are untouched.
+- **Coexists** with wired pads and pads paired to Windows: those still come through SDL as now. (Don't pair
+  the same controller to both Windows and a module.)
+- **Choosing the SDL type:** create the virtual pad with the real controller's vendor/product (Bluepad32
+  knows the model), so aurora's per-type defaults (face-button layout, `g_defaultButtons...`) apply as they do
+  for that pad over plain Bluetooth.
+
+**Why B:** it is the only route where a controller turning off, coming back on another module, or a module
+dying behaves exactly like the game's existing rules for any pad. The price is game code (one new source file,
+a small aurora hook) and a firmware protocol we own.
+
+**Both, one firmware:** the module firmware can offer route A as a second mode (a build or a held-button
+choice): SInput with "module + port" serials, for other games and for the stage 0 check. Route B's CDC link
+and route A's SInput interfaces can even be on the same USB device, with the game telling the module which to
+use; *unverified* whether that is worth it.
+
+### The wire protocol (route B), first draft
+
+Framed, little-endian, each frame `[0xB5][len][type][payload][crc8]`, module → PC unless marked.
+
+| Frame | Payload |
+|---|---|
+| `HELLO` | protocol version, firmware version, module serial (from the flash's unique ID), max pads, radio address |
+| `PAD_UP` | handle (0-7 on this module), Bluetooth address (6), model / vendor / product, name |
+| `PAD_STATE` | handle, sequence number, module timestamp (µs), buttons (32 bits), 6 axes (16 bits), battery |
+| `PAD_DOWN` | handle, reason (turned off, out of range, link lost) |
+| `LINK_STATS` (1/s) | per pad: reports per second, biggest gap, RSSI — this *is* C1 step 1's connection log, for free |
+| `HEARTBEAT` (4/s) | — (a module that stops sending is treated as lost after ~1 s, even if Windows keeps the port) |
+| PC → `RUMBLE` | handle, weak, strong (0-255), duration ms |
+| PC → `PLAYER` | handle, player number 1-12 (module picks the LED pattern), or 0 = off |
+| PC → `PAIRING` | on (seconds) / off |
+| PC → `FORGET` | Bluetooth address (drop its bond) |
+
+`PAD_STATE` is sent on every report from the pad (not on a timer), so no latency is added on the module.
+The timestamps let stage 1 measure radio-to-game latency and gaps per pad.
+
+## 5. Slots and pairing
+
+- **Player numbers stay the game's job** (doc 39): bridge pads join the same pool as every other pad. The
+  bridge never decides who is player 3; the title and join screens do. "Your number is your seat" then works
+  across modules, because the identity is the controller's address.
+- **Pairing** (a new pad): F10 → Controllers → "Pair a controller" (or the module's BOOTSEL button). The game
+  opens pairing on **the module with the fewest pads** (only one module listens at a time, so a pad never
+  bonds to two). Hold the pad's sync button; it bonds to that module. Bonds live in the module's flash.
+- **Reconnecting:** Classic pads (DS4, Switch Pro) page the host they last bonded with, so a pad goes back to
+  *its* module on its own. It keeps its player number anyway (identity = address), so "which module" never
+  shows in the game.
+- **Moving a pad to another module** (its module died, or to rebalance): forget it on the old one, pair on
+  the new one. Player number unchanged.
+- **Module full** (4 pads): it refuses new connections; pairing goes to another module. With 3 modules × 4
+  there is no spare seat, so a fourth module is the event spare.
+- **Lights:** pad lights show the player number, as for every pad (rule 1). Bluepad32 gives Switch-style pads
+  a 4-bit pattern and PlayStation pads a lightbar colour; the bridge source passes the number, the module picks.
+- **Health view:** `LINK_STATS` feeds C1 step 1's per-controller log and the connect screen's health view.
+
+## 6. Game side (for later; files only read for this study)
+
+| What | Where |
+|---|---|
+| Bridge input source: find modules, read frames, one SDL virtual gamepad per pad, callbacks back | **new** `runtime/src/input/bridge_input.cpp/.h` (a new folder next to `runtime/src/hle/input/`) |
+| Start / stop it (setting, off by default) | `runtime/src/main.cpp` (near the SDL hints, ~l.1670), `include/runtime_config.h` |
+| Identity for virtual pads (serial from the bridge) | aurora `lib/gamepad.cpp` `controller_identity()` / `place_new_controllers()`, a small API in `include/aurora/pad_cache.h` |
+| Player index → lights | nothing: aurora already calls `SDL_SetGamepadPlayerIndex` for non-Switch pads (`lib/input/pad_cache.cpp`), which reaches the virtual pad's `SetPlayerIndex` |
+| Rumble | nothing: `PADControlMotorForIndex` → SDL rumble → the virtual pad's `Rumble` callback |
+| F10 pairing / module list | `runtime/src/settings_overlay.cpp` (a shared file: one owner per round) |
+| 12 pads | doc 66 step 5 (`PAD_MAX_CONTROLLERS` 12, light patterns 9-12) — the bridge doesn't need it to start |
+| Tests | a fake module (a script speaking the protocol over a virtual COM pair, or an in-process fake) so headless tests need no hardware |
+
+`runtime/src/hle/input/pad.cpp` and `eight_view_pads.cpp` need **no change**: they reach pads through aurora's
+port list, and virtual pads are ordinary entries there. Route A needs no game change at all.
+
+## 7. Risks
+
+| Risk | Why | What we do |
+|---|---|---|
+| **2.4 GHz crowding at events** (Wi-Fi, phones, other Bluetooth) | Bluetooth hops around it (adaptive frequency hopping), but a crowded hall costs retries = gaps | modules spread out, up high, line of sight; 2.4 GHz Wi-Fi of the event PC off; Pico's own Wi-Fi off (firmware); `LINK_STATS` shows gaps live; ESP32-32UE with an external antenna as the backup |
+| USB 3 noise | USB 3 ports/cables radiate in the 2.4 GHz band | USB 2.0 hub, 1 m cables, modules away from the PC |
+| 4 Classic pads may not fit the Pico W's BTstack settings | `MAX_NR_L2CAP_CHANNELS 6` looks low for 4 HID pads (unverified) | stage 1 raises the limits and tests 4, 5, 6 DualSense/Switch Pro pads |
+| Latency | the pad's own Bluetooth interval dominates; bridge adds ~1-2 ms (unverified) | timestamps in `PAD_STATE`; compare against the same pad paired to Windows |
+| Reconnection | Classic pads reconnect to their bonded module; a dead module strands its pads | spare module; F10 "forget / pair on another"; player numbers survive the move |
+| SDL virtual pads and aurora's input thread | aurora opens pads on its own input thread (`pad_cache.cpp`); virtual pads are new to that path | stage 2 starts with a fake module in headless tests before hardware |
+| Route A on Windows | composite device with several SInput interfaces not tested; a pad turning off can't be reported | route A stays the fallback; stage 0/1 checks that SDL lists each interface |
+| Licence | BTstack non-commercial outside Raspberry Pi boards | Pico 2 W; firmware stays open source (Apache-2.0, as Bluepad32) |
+| Firmware bugs per pad model | many pad quirks (8BitDo, third-party Switch pads) | Bluepad32 already carries them; test the event's own pad mix |
+
+## 8. Staged plan
+
+**Stage 0 — no code, ~$15 (optional, an afternoon).** Flash Joypad OS `bt2usb` (released build, SInput
+output) on one Pico 2 W, pair one DualSense or Switch Pro, start the game. Checks: SDL sees an SInput pad, what
+serial it reports (Joypad OS may or may not put the pad's address there — *unverified*), rumble, lights,
+latency feel. Also shows whether "one Pico per player" is already good enough for a first event.
+
+**Stage 1 — one module, our firmware (prototype).** Bluepad32 Pico W example + TinyUSB CDC + the protocol
+above; a small PC test tool (not the game) that prints frames, gaps and latency. Done when: 4 Classic pads
+(mixed DualSense / Switch Pro / 8BitDo) run for 30 min with no gaps over 50 ms; try 5 and 6; latency measured
+against the same pad on Windows Bluetooth; rumble and player LEDs work per pad; turn a pad off and on, it comes
+back as the same address.
+
+**Stage 2 — three modules, merged by the game (PC-aggregated).** The bridge input source in the game (files
+above), behind a setting, off by default. Done when: 12 pads on 3 modules + 1 wired pad play a 12-player race;
+a pad switched off gets its reconnect window and comes back to its number; one module unplugged drops only its
+4 players; a pad re-paired to another module keeps its number; F10 pairing goes to the least-loaded module.
+Needs doc 66's pads 9-12 for the 12-player part; 8 players can test it before that.
+
+**Stage 3 — one box, one cable.** Put the USB 2.0 hub chip and the 3-4 modules in one case (antennas spaced,
+status LED per module). To the PC it is still a hub with 4 serial ports, and the game already merges them, so
+**no coordinator chip and no firmware change**. A coordinator (a Pico 2 talking to the modules over UART/SPI and
+showing one USB device) only earns its place if we want route A as *one* 12-pad USB device for other games, or
+the PC must see a single device; it adds a second firmware and a single point of failure, so it stays optional.
+
+## 9. Open questions for the user
+
+- Which pads will the event use (mix of PlayStation, Switch Pro, 8BitDo, Xbox)? It decides how many
+  PlayStation pads share a radio.
+- Stage 0 first (cheap, no code), or straight to stage 1?
