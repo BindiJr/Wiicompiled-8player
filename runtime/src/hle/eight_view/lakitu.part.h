@@ -11,20 +11,23 @@
 // a 40-byte object with room for four (players at +0x14, count at +0x24), and its disposer always
 // destroys the global instance, so a second real manager cannot be made safely.
 //
-// Instead the spectated racers' Lakitus live in a bare 40-byte holder: after the game's Init,
-// CreatePlayers runs on it with only the spectated karts marked local and each new Lakitu is
-// initialised, and the manager calls that just loop over the players (Update, StartCountdownAnm,
-// ToggleVisible) run on it too. The holder's
-// Lakitus are destroyed through their own virtual destructor just before the real manager's.
+// Instead the spectated racers' Lakitus live in bare 40-byte holders, one per bank of 4 screens (4-7,
+// and 8-11 with 12 screens): after the game's Init, CreatePlayers runs on each with only that bank's
+// karts marked local and each new Lakitu is initialised, and the manager calls that just loop over the
+// players (Update, StartCountdownAnm, ToggleVisible) run on them too. The holders' Lakitus are destroyed
+// through their own virtual destructor just before the real manager's.
 namespace {
 const uint32_t kKartObjectManager = MKW_GADDR(809C18F8); // KartObjectManager*: +0x20 KartObject*[]
 // The Lakitu manager and its players: mkw::lakitu::Manager / Player (mkw/guest_types.h). The holder
 // is a bare copy of the manager, mkw::lakitu::Manager::kSize bytes with room for kMaxPlayers.
 
-uint32_t g_lakituManager = 0; // the game's manager the holder is attached to
-uint32_t g_lakituHolder = 0;
-// One holder (the game manager's kMaxPlayers Lakitus) covers the extra screens; more needs a design change.
-static_assert(kExtraScreens <= mkw::lakitu::Manager::kMaxPlayers);
+uint32_t g_lakituManager = 0; // the game's manager the holders are attached to
+std::array<uint32_t, kExtraBanks> g_lakituHolders{}; // bank b + 1's holder, 0 when none
+// A holder has the game manager's kMaxPlayers Lakitus: one bank.
+static_assert(kBankSize <= mkw::lakitu::Manager::kMaxPlayers);
+bool AnyLakituHolder() {
+    return std::any_of(g_lakituHolders.begin(), g_lakituHolders.end(), [](uint32_t h) { return h != 0; });
+}
 
 // The kart flags of racer playerId (KartStatus +0x14: CPU / local bits); invalid if unreadable.
 mkw::KartStatus KartStatusOf(uint32_t playerId) { return mkw::KartObjectManager::Get().Status(playerId); }
@@ -60,11 +63,12 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     // The holder has room for four Lakitus; a spectator on screen 3 (3 local players) gets its Lakitu
     // from the game's own manager instead (see LakituManager_Init).
     // The flags are put back when the block ends (also if CreatePlayers throws).
-    const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
     constexpr uint32_t kLocal = mkw::KartStatus::kFlagLocal;
+    g_lakituManager = manager;
+    for (uint32_t bank = 1; bank < kBanks && bank * kBankSize < g_state.screens; ++bank) {
     uint32_t holder = 0;
     {
-        std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kBankedScreens> flagsLocal;
+        std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kMaxScreens> flagsLocal;
         for (uint32_t screen = 0; screen < g_state.screens && screen < flagsLocal.size(); ++screen) {
             const uint32_t playerId = static_cast<uint8_t>(ScreenRacerAt(screen));
             const mkw::KartStatus kart = playerId < kPlayerCount ? KartStatusOf(playerId) : mkw::KartStatus();
@@ -73,7 +77,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
             }
             const uint32_t flags = kart.Flags().Get();
             // A TV screen gets no Lakitu (as the 3-player race's 4th screen: its racer is a CPU).
-            const bool local = screen >= kNativeLocals && !IsTvScreen(screen);
+            const bool local = BankOf(screen) == bank && !IsTvScreen(screen);
             flagsLocal[screen].emplace(kart.Flags(), local ? (flags | kLocal) : (flags & ~kLocal));
         }
 
@@ -96,13 +100,14 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
         RestoreRegisters(ctx, regs);
     }
     if (!IsGuestPointer(holder)) {
-        RT_LOGF("eight-view", "Lakitu: could not allocate the spectator holder\n");
-        return;
+        RT_LOGF("eight-view", "Lakitu: could not allocate the spectator holder for screens %u-%u\n", bank * kBankSize + 1,
+                bank * kBankSize + kBankSize);
+        continue;
     }
-    g_lakituManager = manager;
-    g_lakituHolder = holder;
-    RT_LOGF("eight-view", "Lakitu: %u made for the spectator screens (game made %u)\n",
-            mkw::lakitu::Manager(holder).Count().Get(), mkw::lakitu::Manager(manager).Count().Get());
+    g_lakituHolders[bank - 1] = holder;
+    RT_LOGF("eight-view", "Lakitu: %u made for screens %u-%u (game made %u)\n", mkw::lakitu::Manager(holder).Count().Get(),
+            bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), mkw::lakitu::Manager(manager).Count().Get());
+    }
 }
 
 // Runs fn with the karts of the spectated racers on screens [first, last) flagged local (Lakitu
@@ -112,7 +117,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
 template <typename Fn>
 void WithSpectatorKartsLocal(uint32_t first, uint32_t last, Fn&& fn) {
     const uint32_t scenario = RaceScenario();
-    std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kBankedScreens> saved;
+    std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kMaxScreens> saved;
     uint32_t n = 0;
     for (uint32_t screen = std::max(first, g_state.nativeScreens);
          g_state.active && g_state.assigned && scenario != 0 && screen < std::min(last, g_state.screens) &&
@@ -129,18 +134,23 @@ void WithSpectatorKartsLocal(uint32_t first, uint32_t last, Fn&& fn) {
     fn(); // the flags are put back when `saved` goes out of scope, also if fn throws
 }
 
-// Runs a manager call, then the same call with the same arguments on the holder.
+// Runs a manager call, then the same call with the same arguments on each holder (its bank's karts local).
 void AlsoOnHolder(CpuContext* ctx, void (*next)(CpuContext*)) {
     const uint32_t manager = ctx->gpr[3];
     const SavedRegs before = SaveRegisters(ctx);
     WithSpectatorKartsLocal(0, kNativeLocals, [&] { next(ctx); });
-    if (g_lakituHolder == 0 || manager != g_lakituManager) {
+    if (!AnyLakituHolder() || manager != g_lakituManager) {
         return;
     }
     const SavedRegs after = SaveRegisters(ctx);
-    RestoreRegisters(ctx, before);
-    ctx->gpr[3] = g_lakituHolder;
-    WithSpectatorKartsLocal(kNativeLocals, kBankedScreens, [&] { next(ctx); });
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        if (g_lakituHolders[b] == 0) {
+            continue;
+        }
+        RestoreRegisters(ctx, before);
+        ctx->gpr[3] = g_lakituHolders[b];
+        WithSpectatorKartsLocal((b + 1) * kBankSize, (b + 2) * kBankSize, [&] { next(ctx); });
+    }
     RestoreRegisters(ctx, after);
 }
 } // namespace
@@ -154,18 +164,22 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     // four), so the game makes its Lakitu there: its kart counts as local for the call.
     WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
     g_lakituManager = 0;
-    g_lakituHolder = 0;
+    g_lakituHolders = {};
     g_spectatorLakituModels.clear();
     g_spectatorLakituShadows.clear();
     if (!g_state.active) {
         return;
     }
     CreateSpectatorLakitus(ctx, manager);
-    if (g_lakituHolder == 0) {
+    if (!AnyLakituHolder()) {
         return;
     }
     const SavedRegs regs = SaveRegisters(ctx);
-    const mkw::lakitu::Manager holder(g_lakituHolder);
+    for (const uint32_t holderAddress : g_lakituHolders) {
+    if (holderAddress == 0) {
+        continue;
+    }
+    const mkw::lakitu::Manager holder(holderAddress);
     const uint32_t count = std::min(holder.Count().Get(), mkw::lakitu::Manager::kMaxPlayers);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t player = holder.PlayerPointer(i).Get();
@@ -177,16 +191,17 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
         InvokeIndirectCpu(Memory::Read32(vtable + 0xC), ctx);
         const mkw::lakitu::Player lakitu(player);
         const uint32_t screen = lakitu.Screen().Get();
-        for (uint32_t m = 0; screen >= kNativeLocals && screen < kBankedScreens && m < mkw::lakitu::Player::kModelSlots; ++m) {
+        for (uint32_t m = 0; screen >= kNativeLocals && screen < kMaxScreens && m < mkw::lakitu::Player::kModelSlots; ++m) {
             const uint32_t md = lakitu.ModelPointer(m).Get();
             if (IsGuestPointer(md)) {
                 g_spectatorLakituModels.emplace_back(md, screen);
             }
         }
         const mkw::ModelDirector shadow = lakitu.Shadow();
-        if (screen >= kNativeLocals && screen < kBankedScreens && shadow.Valid()) {
+        if (screen >= kNativeLocals && screen < kMaxScreens && shadow.Valid()) {
             g_spectatorLakituShadows.emplace_back(shadow.Address(), screen);
         }
+    }
     }
     g_spectatorLakituVisible.fill(true);
     RestoreRegisters(ctx, regs);
@@ -205,9 +220,7 @@ extern "C" void LakituManager_ToggleVisible_8071e7ac(CpuContext* ctx) {
     const uint32_t playerId = ctx->gpr[4];
     const bool visible = (ctx->gpr[5] & 0xFF) != 0;
     const uint32_t scenario = RaceScenario();
-    // Screens 4-7 only: the holder has their Lakitus (screens 9-12 have none yet, doc 66 section 7).
-    for (uint32_t screen = g_state.nativeScreens;
-         g_lakituHolder != 0 && scenario != 0 && screen < g_state.screens && screen < kBankedScreens; ++screen) {
+    for (uint32_t screen = g_state.nativeScreens; AnyLakituHolder() && scenario != 0 && screen < g_state.screens; ++screen) {
         if (static_cast<uint8_t>(ScreenRacerAt(screen)) == playerId &&
             screen - kNativeLocals < g_spectatorLakituVisible.size()) {
             g_spectatorLakituVisible[screen - kNativeLocals] = visible;
@@ -236,11 +249,11 @@ extern "C" void LakituManager_DoEnableRespawnAction_8071e734(CpuContext* ctx) {
     EightViewTvEvent(kTvFall, static_cast<int32_t>(playerId), -1);
     AlsoOnHolder(ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8071E734)(c); });
     static const bool s_log = EnvSwitches::Get("MKW_EIGHT_VIEW_LAKITULOG") != nullptr;
-    if (!s_log || g_lakituHolder == 0) {
+    if (!s_log || g_lakituHolders[0] == 0) {
         return;
     }
-    // The respawn action flag is a byte at +5 of the object at Player +0x1FC.
-    const mkw::lakitu::Manager holder(g_lakituHolder);
+    // The respawn action flag is a byte at +5 of the object at Player +0x1FC. (Screens 5-8's holder only.)
+    const mkw::lakitu::Manager holder(g_lakituHolders[0]);
     const uint32_t count = std::min(holder.Count().Get(), mkw::lakitu::Manager::kMaxPlayers);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t player = holder.PlayerPointer(i).Get();
@@ -264,10 +277,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x8071E90C, LakituManager_SetSignal_8071e90c, "Lakitu
 // Lakitu::Manager::__dt: destroy the holder's Lakitus (virtual dtor at vtable +8, delete = 1) first.
 extern "C" void LakituManager_Destroy_8071e390(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
-    if (g_lakituHolder != 0 && manager == g_lakituManager) {
-        const uint32_t holder = g_lakituHolder;
-        g_lakituHolder = 0;
-        g_lakituManager = 0;
+    for (uint32_t& holderRef : g_lakituHolders) {
+        if (holderRef == 0 || manager != g_lakituManager) {
+            continue;
+        }
+        const uint32_t holder = holderRef;
+        holderRef = 0;
         const SavedRegs regs = SaveRegisters(ctx);
         const mkw::lakitu::Manager players(holder);
         const uint32_t count = std::min(players.Count().Get(), mkw::lakitu::Manager::kMaxPlayers);
@@ -285,9 +300,12 @@ extern "C" void LakituManager_Destroy_8071e390(CpuContext* ctx) {
         ctx->gpr[3] = holder;
         MKW_GUEST_FUNC(80229E14)(ctx); // operator delete
         RestoreRegisters(ctx, regs);
+        RT_LOGF("eight-view", "Lakitu: %u spectator Lakitus destroyed%c", count, 10);
+    }
+    if (manager == g_lakituManager) {
+        g_lakituManager = 0;
         g_spectatorLakituModels.clear();
         g_spectatorLakituShadows.clear();
-        RT_LOGF("eight-view", "Lakitu: %u spectator Lakitus destroyed%c", count, 10);
     }
     MKW_GUEST_NEXT(8071E390)(ctx);
 }

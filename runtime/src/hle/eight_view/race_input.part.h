@@ -31,7 +31,7 @@ bool EightViewAiDriven(uint32_t racer) {
 // outside these calls +564 keeps the game's own value (-1), so no other reader of +564 takes racer 5-8
 // for players 1-4 (docs/8-player/44-technical-audit.md D2).
 namespace {
-bool g_itemSoundBank = false;
+uint32_t g_itemSoundBank = 0; // the bank of the screen the running item call is for (0: none / screens 0-3)
 
 // Item::Player +24: the racer. Banks the call when it is for a racer on screen 4-7.
 class ItemSoundBankScope {
@@ -43,7 +43,7 @@ public:
             const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_ITEM_SOUND_BANK");
             return v != nullptr && std::strcmp(v, "0") == 0;
         }();
-        if (s_off || !g_state.active || g_state.screens <= kNativeLocals || !IsGuestPointer(itemPlayer) || g_itemSoundBank) {
+        if (s_off || !g_state.active || g_state.screens <= kNativeLocals || !IsGuestPointer(itemPlayer) || g_itemSoundBank != 0) {
             return;
         }
         const uint32_t scenario = RaceScenario();
@@ -52,20 +52,21 @@ public:
         }
         const uint8_t screen = static_cast<uint8_t>(
             mkw::RaceScenario(scenario).Player(Memory::Read8(itemPlayer + 24)).Screen().Get());
-        if (screen < kNativeLocals || screen >= kBankedScreens) {
+        if (screen < kNativeLocals || screen >= kMaxScreens) {
             return;
         }
-        slot_.emplace(mkw::GuestRef<uint32_t>(itemPlayer + 564), screen - kNativeLocals);
-        bank_.emplace(g_itemSoundBank, true);
+        slot_.emplace(mkw::GuestRef<uint32_t>(itemPlayer + 564), BankSlot(screen));
+        bank_.emplace(g_itemSoundBank, BankOf(screen));
     }
 
 private:
     std::optional<mkw::ScopedGuestWrite<uint32_t>> slot_;
-    std::optional<mkw::ScopedValue<bool>> bank_; // declared last: cleared first
+    std::optional<mkw::ScopedValue<uint32_t>> bank_; // declared last: cleared first
 };
 } // namespace
 
-bool EightViewItemSoundBank() {
+// The bank of the screen the running item call is for: 0 none (screens 0-3), 1 screens 4-7, 2 screens 8-11.
+uint32_t EightViewItemSoundBank() {
     return g_itemSoundBank;
 }
 

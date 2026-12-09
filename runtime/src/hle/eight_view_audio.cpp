@@ -198,33 +198,49 @@ constexpr uint32_t kAmbiences = 28;
 constexpr uint32_t kAmbienceSize = 116;
 constexpr uint32_t kAmbienceCount = 3;
 constexpr uint32_t kFaders = 4;
-// The shadow bank holds screens 4-7 in the game's per-ambience fader slots (slot = screen - kNativeLocals).
-static_assert(kExtraScreens <= kFaders, "the ambience shadow needs a fader slot per extra screen");
+// Each shadow holds one bank of screens in the game's per-ambience fader slots (slot = BankSlot(screen)).
+static_assert(kBankSize <= kFaders, "an ambience shadow needs a fader slot per screen of its bank");
 constexpr uint32_t kFaderSize = 28;
 constexpr uint32_t kFaderValue = 20;
 constexpr uint32_t kSoundPan = 168;
 const uint32_t kRaceRsarPlayer = MKW_GADDR(809C2850); // its +20 (u8) set: paused, ambiences untouched
 uint32_t g_ambienceMgr = 0;
-uint32_t g_ambienceShadow = 0;
+std::array<uint32_t, kExtraBanks> g_ambienceShadows{}; // bank b + 1's copy of the manager
+// The manager holding a screen's faders: the game's for screens 0-3, its bank's shadow after that.
+uint32_t AmbienceMgrFor(uint32_t screen) {
+    return BankOf(screen) == 0 ? g_ambienceMgr : g_ambienceShadows[BankOf(screen) - 1];
+}
 
 
 uint32_t Fader(uint32_t mgr, uint32_t ambience, uint32_t slot) {
     return mgr + kAmbiences + ambience * kAmbienceSize + 4 + slot * kFaderSize;
 }
 
-// The shadow sees the same sounds as the real manager.
-void SyncShadowSounds() {
+// A shadow sees the same sounds as the real manager.
+void SyncShadowSounds(uint32_t shadow) {
     for (uint32_t k = 0; k < kAmbienceCount; ++k) {
         const uint32_t off = kAmbiences + k * kAmbienceSize;
-        Memory::Write32(g_ambienceShadow + off, Memory::Read32(g_ambienceMgr + off));
+        Memory::Write32(shadow + off, Memory::Read32(g_ambienceMgr + off));
     }
 }
 
-bool ShadowReady() { return g_ambienceMgr != 0 && g_ambienceShadow != 0; }
+// Every shadow this race needs is there (one per bank past the game's own).
+bool ShadowReady() {
+    if (g_ambienceMgr == 0) {
+        return false;
+    }
+    const uint32_t screens = std::min(EightViewScreenCount(), kMaxScreens);
+    for (uint32_t b = 1; b < kBanks && b * kBankSize < screens; ++b) {
+        if (g_ambienceShadows[b - 1] == 0) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void ResetAmbienceBank() {
     g_ambienceMgr = 0;
-    g_ambienceShadow = 0;
+    g_ambienceShadows = {};
 }
 
 void DroppedAmbience(const char* what, uint32_t screen) {
@@ -240,27 +256,31 @@ void DroppedAmbience(const char* what, uint32_t screen) {
 // its shadow for screens 4-7 made from the freshly built manager.
 extern "C" void RaceAmbienceMgr_CreateInstance_806fb8b8(CpuContext* ctx) {
     g_ambienceMgr = 0;
-    g_ambienceShadow = 0;
+    g_ambienceShadows = {};
     const uint32_t mgr = CreateGrown(ctx, kAmbienceMgrSize, kAmbienceMgrSize, [&] { MKW_GUEST_NEXT(806FB8B8)(ctx); });
     if (mgr == 0) {
         return;
     }
     WriteGuard(g_guarded[2], "RaceAmbienceMgr", mgr, mgr + kAmbienceMgrSize);
-    const CpuContext saved = *ctx;
-    ctx->gpr[3] = kAmbienceMgrSize;
-    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new, from the same heap as the manager
-    const uint32_t shadow = ctx->gpr[3];
-    *ctx = saved;
-    if (!IsRam(shadow)) {
-        RT_LOGF("eight-view", "audio: no memory for screens 4-7's ambience faders%c", 10);
-        return;
-    }
-    for (uint32_t off = 0; off < kAmbienceMgrSize; off += 4) {
-        Memory::Write32(shadow + off, Memory::Read32(mgr + off));
+    const uint32_t screens = std::min(EightViewScreenCount(), kMaxScreens);
+    for (uint32_t b = 1; b < kBanks && b * kBankSize < screens; ++b) {
+        const CpuContext saved = *ctx;
+        ctx->gpr[3] = kAmbienceMgrSize;
+        MKW_GUEST_FUNC(80229DCC)(ctx); // operator new, from the same heap as the manager
+        const uint32_t shadow = ctx->gpr[3];
+        *ctx = saved;
+        if (!IsRam(shadow)) {
+            RT_LOGF("eight-view", "audio: no memory for screens %u-%u's ambience faders%c", b * kBankSize, b * kBankSize + 3, 10);
+            g_ambienceShadows = {};
+            return;
+        }
+        for (uint32_t off = 0; off < kAmbienceMgrSize; off += 4) {
+            Memory::Write32(shadow + off, Memory::Read32(mgr + off));
+        }
+        g_ambienceShadows[b - 1] = shadow;
+        RT_LOGF("eight-view", "audio: ambience faders for screens %u-%u at %08X%c", b * kBankSize, b * kBankSize + 3, shadow, 10);
     }
     g_ambienceMgr = mgr;
-    g_ambienceShadow = shadow;
-    RT_LOGF("eight-view", "audio: ambience faders for screens 4-7 at %08X%c", shadow, 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806FB8B8, RaceAmbienceMgr_CreateInstance_806fb8b8,
                            "RaceAmbienceMgr_CreateInstance_806fb8b8");
@@ -268,14 +288,15 @@ REGISTER_NATIVE_WRAPPER_AS(0x806FB8B8, RaceAmbienceMgr_CreateInstance_806fb8b8,
 // Audio::RaceAmbienceMgr::SetAllAmbiencesVolume(mgr, screen, ...) (USA 0x806F8038).
 extern "C" void RaceAmbienceMgr_SetAllAmbiencesVolume_806fcfa0(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[4];
-    if (screen >= kNativeLocals && screen < kBankedScreens) {
+    if (screen >= kNativeLocals && screen < kMaxScreens) {
         if (!ShadowReady() || ctx->gpr[3] != g_ambienceMgr) {
             DroppedAmbience("SetAllAmbiencesVolume", screen);
             return;
         }
-        SyncShadowSounds();
-        ctx->gpr[3] = g_ambienceShadow;
-        ctx->gpr[4] = screen - kNativeLocals;
+        const uint32_t shadow = AmbienceMgrFor(screen);
+        SyncShadowSounds(shadow);
+        ctx->gpr[3] = shadow;
+        ctx->gpr[4] = BankSlot(screen);
     }
     MKW_GUEST_NEXT(806FCFA0)(ctx);
 }
@@ -285,14 +306,15 @@ REGISTER_NATIVE_WRAPPER_AS(0x806FCFA0, RaceAmbienceMgr_SetAllAmbiencesVolume_806
 // Audio::RaceAmbienceMgr::SetAmbienceVolume(mgr, sound, ..., screen) (USA 0x806F7F94).
 extern "C" void RaceAmbienceMgr_SetAmbienceVolume_806fcefc(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[6];
-    if (screen >= kNativeLocals && screen < kBankedScreens) {
+    if (screen >= kNativeLocals && screen < kMaxScreens) {
         if (!ShadowReady() || ctx->gpr[3] != g_ambienceMgr) {
             DroppedAmbience("SetAmbienceVolume", screen);
             return;
         }
-        SyncShadowSounds();
-        ctx->gpr[3] = g_ambienceShadow;
-        ctx->gpr[6] = screen - kNativeLocals;
+        const uint32_t shadow = AmbienceMgrFor(screen);
+        SyncShadowSounds(shadow);
+        ctx->gpr[3] = shadow;
+        ctx->gpr[6] = BankSlot(screen);
     }
     MKW_GUEST_NEXT(806FCEFC)(ctx);
 }
@@ -305,7 +327,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806FCEFC, RaceAmbienceMgr_SetAmbienceVolume_806fcef
 // 0-3, and the fader values it wrote are moved to the shadow (the real ones put back).
 extern "C" void RaceAmbienceMgr_PlayAmbience_806fcda8(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[5];
-    if (screen < kNativeLocals || screen >= kBankedScreens) {
+    if (screen < kNativeLocals || screen >= kMaxScreens) {
         MKW_GUEST_NEXT(806FCDA8)(ctx);
         return;
     }
@@ -313,7 +335,8 @@ extern "C" void RaceAmbienceMgr_PlayAmbience_806fcda8(CpuContext* ctx) {
         DroppedAmbience("PlayAmbience", screen);
         return;
     }
-    const uint32_t slot = screen - kNativeLocals;
+    const uint32_t slot = BankSlot(screen);
+    const uint32_t shadow = AmbienceMgrFor(screen);
     std::array<uint32_t, kAmbienceCount> before{};
     for (uint32_t k = 0; k < kAmbienceCount; ++k) {
         before[k] = Memory::Read32(Fader(g_ambienceMgr, k, slot) + kFaderValue);
@@ -324,7 +347,7 @@ extern "C" void RaceAmbienceMgr_PlayAmbience_806fcda8(CpuContext* ctx) {
         const uint32_t real = Fader(g_ambienceMgr, k, slot) + kFaderValue;
         const uint32_t now = Memory::Read32(real);
         if (now != before[k]) {
-            Memory::Write32(Fader(g_ambienceShadow, k, slot) + kFaderValue, now);
+            Memory::Write32(Fader(shadow, k, slot) + kFaderValue, now);
             Memory::Write32(real, before[k]);
         }
     }
@@ -376,10 +399,9 @@ extern "C" void Ambience_Update_806fd818(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     float sum = 0.0f;
     float panned = 0.0f;
-    const uint32_t screens = std::min<uint32_t>(std::max<uint32_t>(EightViewScreenCount(), kNativeLocals + 1), kBankedScreens); // 6 or 8
+    const uint32_t screens = std::min<uint32_t>(std::max<uint32_t>(EightViewScreenCount(), kNativeLocals + 1), kMaxScreens); // 6, 8 or 12
     for (uint32_t s = 0; s < screens; ++s) {
-        const uint32_t mgr = s < kNativeLocals ? g_ambienceMgr : g_ambienceShadow;
-        const float v = UpdateFader(ctx, Fader(mgr, k, s % kNativeLocals));
+        const float v = UpdateFader(ctx, Fader(AmbienceMgrFor(s), k, BankSlot(s)));
         sum += v;
         panned += v * EightViewColumnPan(s);
     }
@@ -419,7 +441,7 @@ extern "C" void RaceMgr_UpdateLocalPlayerParams_80711514(CpuContext* ctx) {
     }
     uint8_t best = Memory::Read8(raceMgr + 62);
     int32_t leader = -1;
-    for (uint32_t screen = kNativeLocals; screen < kBankedScreens; ++screen) {
+    for (uint32_t screen = kNativeLocals; screen < kMaxScreens; ++screen) {
         // A TV screen's racer is a CPU, and in a 6-screen race hudPlayerIds[6..7] are other data.
         if (!EightViewIsPlayerScreen(screen)) {
             continue;
@@ -462,7 +484,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80711514, RaceMgr_UpdateLocalPlayerParams_80711514,
 // game's own code (one real flag raised for the call when only screens 4-7 asked), and the pan is set
 // afterwards by grid column over all 8 screens, as for the other per-player sounds.
 namespace {
-std::array<uint8_t, kExtraScreens> g_itemFlags{};         // screens 4-7
+std::array<uint8_t, kMaxScreens - kNativeLocals> g_itemFlags{}; // screens 4-11
 const uint32_t kItemSound = MKW_GADDR(809C283C);         // the item sound (BasicSound*), pan at +168
 void ResetItemSound() { g_itemFlags = {}; }
 } // namespace
@@ -471,14 +493,15 @@ void ResetItemSound() { g_itemFlags = {}; }
 // 0-3 through (unsigned "+564 < 4"), so for racers 5-8 eight_view_mode.cpp keeps their Item::Player
 // screen as 0-3 and, while one of their item updates runs, EightViewItemSoundBank() is true: the
 // screen asked for is then screen + 4 (a per-call bank 1).
-bool EightViewItemSoundBank(); // eight_view_mode.cpp
+uint32_t EightViewItemSoundBank(); // eight_view_mode.cpp: 0, or the bank of the item call's screen
 extern "C" void RaceRsarPlayer_RequestItemSound_80715648(CpuContext* ctx) {
     const uint32_t rsar = ctx->gpr[3];
     auto screen = static_cast<int8_t>(ctx->gpr[4] & 0xFF);
-    if (EightViewScreenCount() > kNativeLocals && screen >= 0 && screen < static_cast<int32_t>(kNativeLocals) && EightViewItemSoundBank()) {
-        screen = static_cast<int8_t>(screen + static_cast<int32_t>(kNativeLocals));
+    if (EightViewScreenCount() > kNativeLocals && screen >= 0 && screen < static_cast<int32_t>(kNativeLocals) &&
+        EightViewItemSoundBank() != 0) {
+        screen = static_cast<int8_t>(screen + static_cast<int32_t>(kBankSize * EightViewItemSoundBank()));
     }
-    if (EightViewScreenCount() <= kNativeLocals || screen < static_cast<int32_t>(kNativeLocals) || screen >= static_cast<int32_t>(kBankedScreens)) {
+    if (EightViewScreenCount() <= kNativeLocals || screen < static_cast<int32_t>(kNativeLocals) || screen >= static_cast<int32_t>(kMaxScreens)) {
         MKW_GUEST_NEXT(80715648)(ctx);
         return;
     }
@@ -510,9 +533,9 @@ extern "C" void RaceRsarPlayer_UpdateItemSound_807156f4(CpuContext* ctx) {
         MKW_GUEST_NEXT(807156F4)(ctx);
         return;
     }
-    std::array<uint8_t, kBankedScreens> asked{};
+    std::array<uint8_t, kMaxScreens> asked{};
     bool any = false;
-    for (uint32_t s = 0; s < kBankedScreens; ++s) {
+    for (uint32_t s = 0; s < kMaxScreens; ++s) {
         asked[s] = s < kNativeLocals ? Memory::Read8(rsar + 21 + s) : g_itemFlags[s - kNativeLocals];
         any |= asked[s] != 0;
     }
@@ -531,7 +554,7 @@ extern "C" void RaceRsarPlayer_UpdateItemSound_807156f4(CpuContext* ctx) {
     }
     float pan = 0.0f;
     int count = 0;
-    for (uint32_t s = 0; s < kBankedScreens; ++s) {
+    for (uint32_t s = 0; s < kMaxScreens; ++s) {
         if (asked[s]) {
             pan += EightViewColumnPan(s);
             ++count;

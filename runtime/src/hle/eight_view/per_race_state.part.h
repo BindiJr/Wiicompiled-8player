@@ -26,7 +26,7 @@ void ResetPerRaceState() {
     g_gessoMgr8 = 0;
     g_gessoModels = {};
     g_audioRaceMgr = 0;
-    g_shadowSoundMgr = 0;
+    g_shadowSoundMgrs = {};
     g_extraListenersReady = false;
     g_extraListeners = 0;
     g_spectatorFinishShown = {};

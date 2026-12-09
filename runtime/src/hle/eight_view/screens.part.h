@@ -148,8 +148,7 @@ uint32_t HudSlots() {
     if (RaceTableLive().active) {
         return RaceTableLive().hudSlots;
     }
-    // Screens 9-12 have no HUD slots yet (doc 66 section 7).
-    const uint32_t all = std::min(g_state.nativeScreens + g_state.spectatedCount, kBankedScreens);
+    const uint32_t all = std::min(g_state.nativeScreens + g_state.spectatedCount, kMaxScreens);
     return g_tvFirst < all ? g_tvFirst : all;
 }
 
