@@ -56,6 +56,8 @@ constexpr float kItemFromTop = 70.0f;
 constexpr float kRankMarginTwelve = 0.6f;      // share of the left-side margin
 constexpr float kRankMarginTwelveRight = 0.9f; // right side: the "th" ends past the anchor (0.6 clipped it)
 constexpr float kRankFromBottomTwelve = 78.0f;
+constexpr float kPlaceBesideLap = 105.0f;        // compact grids: the place's centre from the outer edge
+constexpr float kPlaceFromBottomCompact = 50.0f; // and from the bottom, level with the "1/3"
 // Battle (no rank or lap): the balloon / coin count (CtrlRacePoint) takes the place's corner, 88
 // units from the side as in the 4-player layout (x -350 in a 438-wide quadrant); its "+1 / -1"
 // pop-up (BattleAddPoint) sits 142 units further in and 45 up, also as in the 4-player layout.
@@ -234,7 +236,13 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     const float bottom = cell.top - cell.h;
     float x = 0.0f;
     float y = 0.0f;
-    if (rank) {
+    if (rank && RaceGrid().compact) {
+        // Compact grids (8 and 12 screens): the place beside the "1/3" on the bottom line, not stacked on it (user,
+        // Dec 9, 2026: the two fought over the corner). The lap keeps the outer corner, the place sits inward of it,
+        // as Mario Kart 8 Deluxe's split screens keep position and lap apart.
+        x = leftHalf ? left + kPlaceBesideLap * k : right - kPlaceBesideLap * k;
+        y = bottom + kPlaceFromBottomCompact * k;
+    } else if (rank) {
         const bool twelve = GridRows() == 3;
         x = leftHalf ? left + kRankFromLeft * (twelve ? kRankMarginTwelve : 1.0f) * k
                      : right - kRankFromRight * (twelve ? kRankMarginTwelveRight : 1.0f) * k;
@@ -580,9 +588,18 @@ void DrawSharedHud(CpuContext* ctx) {
                     const float wordLeft = left(word);
                     // 60% of the gap: the current lap's digit is drawn left of the slash, past the panes measured
                     // here (the full gap put it over the cell's edge, Dec 9, 2026 captures).
-                    constexpr float kLapSlideShare = 0.6f;
+                    constexpr float kLapSlideShare = 0.7f;
                     if (leftSide && digitsLeft < 1e8f && wordLeft < digitsLeft) {
                         Pane(pane).TransX().Set(Pane(pane).TransX().Get() - kLapSlideShare * (digitsLeft - wordLeft) * k);
+                    }
+                    // Further into the cell's outer bottom corner (user, Dec 9, 2026), in 4-player quadrant units:
+                    // down, and out on the right-hand side (the left-hand slide above already reaches the edge).
+                    constexpr float kLapCornerDown = 14.0f;
+                    constexpr float kLapCornerOut = 24.0f;
+                    const float cellK = CellScale();
+                    Pane(pane).TransY().Set(Pane(pane).TransY().Get() - kLapCornerDown * cellK);
+                    if (!leftSide) {
+                        Pane(pane).TransX().Set(Pane(pane).TransX().Get() + kLapCornerOut * cellK);
                     }
                     Pane(pane).ScaleX().Set(k * kLapDigitsGrow);
                     Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * kLapDigitsGrow);

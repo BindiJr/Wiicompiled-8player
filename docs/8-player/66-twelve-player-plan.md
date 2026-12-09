@@ -401,8 +401,10 @@ MEM1, not MEM2, is the limit at 12.
 HUD sizes: element (rank, lap, item, battle points) 0.80 / 0.72 / 0.62 of the 4-player size at 6 / 8 / 12 screens
 (was 0.72 / 0.62 / 0.5), minimap 0.50 / 0.55 / 0.45, battle timer 0.60 / 0.55 / 0.50, balloons 0.75 / 0.70 / 0.65.
 At 8 and 12 screens (`compact`): the lap counter is "1/3" without the word LAP (pane `lap_text` drawn at scale 0),
-the digits at 0.85 so the place stays the biggest thing in the cell (user: 1.3x felt too large), moved into the
-word's place on the left-hand cells; name balloons only for racers on a screen (CPUs' at scale 0). The minimap stays
+the digits at 0.85 so the place stays the biggest thing in the cell (user: 1.3x felt too large), in the cell's
+outer bottom corner; the place beside it on the same bottom line, inward of it, not stacked on it (user: the two
+fought over the corner; as in Mario Kart 8 Deluxe's split screens); name balloons only for racers on a screen
+(CPUs' at scale 0). The minimap stays
 at the screen centre in 4x3 too (user; a corner-of-cells spot was tried and dropped).
 
 **Checks [V]:** M12 PASS (HUD, balloons, places on 9-12; heap clean), M8 PASS, B8 PASS, Test-SimDiff PASS (races
