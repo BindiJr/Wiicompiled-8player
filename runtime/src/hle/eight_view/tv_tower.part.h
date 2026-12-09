@@ -388,7 +388,7 @@ void EightViewTvEvent(uint32_t type, int32_t a, int32_t b) {
 
 bool EightViewGetTvBoard(EightViewTvBoard& out) {
     std::lock_guard<std::mutex> lock(g_tvBoardMutex);
-    if (!g_tvBoardValid || !g_state.active) {
+    if (!g_tvBoardValid || !g_state.active || !TvGraphicsSwitch()) {
         return false;
     }
     out = g_tvBoard;

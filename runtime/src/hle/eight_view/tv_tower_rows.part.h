@@ -42,10 +42,20 @@ uint32_t LiveVtable() {
     return ok ? live : 0;
 }
 
+// The TV screen's broadcast graphics (tower, LIVE bug, lower third) are off by default since Dec 9,
+// 2026 (user: "I'd rather it be gone for now, we can add it back later"); MKW_EIGHT_VIEW_TV_GRAPHICS=1
+// brings them back. The camera director keeps running either way.
+bool TvGraphicsSwitch() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_TV_GRAPHICS");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
 bool TowerSwitch() {
     static const bool on = [] {
         const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_TV_TOWER");
-        return v == nullptr || std::strcmp(v, "0") != 0;
+        return TvGraphicsSwitch() && (v == nullptr || std::strcmp(v, "0") != 0);
     }();
     return on;
 }
