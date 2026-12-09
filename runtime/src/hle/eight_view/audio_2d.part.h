@@ -116,7 +116,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
 extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
     if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8) {
         uint32_t count = 0;
-        for (uint32_t s = 0; s < g_state.screens && s < kBankedScreens; ++s) {
+        for (uint32_t s = 0; s < g_state.screens && s < kMaxScreens; ++s) {
             if (RaceTableLive().Has(s, kEvPlayerAudio)) {
                 count = s + 1;
             }

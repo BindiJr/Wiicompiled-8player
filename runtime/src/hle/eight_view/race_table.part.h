@@ -40,12 +40,8 @@ const RaceTable& RaceTableLive() { return g_raceTable; }
 
 // The one place kinds become flags. A spectated CPU on screens 5-8 counts as a player (user, Dec 5,
 // 2026); the 3-player race's 4th screen is the game's free camera with no HUD, like a TV screen.
-// Screens 9-12 (MKW_TWELVE_VIEW) have no bank of their own yet (HUD, colour, Lakitu, audio, listener are
-// 8 wide, docs/8-player/66 section 7): a chase camera and the race waiting for the racer, nothing else.
-uint16_t FlagsFor(EightViewScreenKind kind, bool spectatorHud, uint32_t screen) {
-    if (screen >= kBankedScreens) {
-        return kind == EightViewScreenKind::kNone ? 0 : static_cast<uint16_t>(kEvChaseCamera | kEvRaceWaits);
-    }
+// Screens 9-12 (MKW_TWELVE_VIEW) get the same as screens 5-8 (equal-screens rule, doc 66 section 8).
+uint16_t FlagsFor(EightViewScreenKind kind, bool spectatorHud) {
     constexpr uint16_t kPlayer = kEvHud | kEvPlayerColour | kEvLakitu | kEvChaseCamera | kEvPlayerAudio |
                                  kEvRaceWaits | kEvListener;
     constexpr uint16_t kNoHud = static_cast<uint16_t>(kPlayer & ~(kEvHud | kEvPlayerColour));
@@ -103,7 +99,7 @@ void BuildRaceTable(const State& s, uint32_t tvFirst) {
     for (uint32_t sc = 0; sc < t.screens; ++sc) {
         EightViewScreenInfo e;
         e.screen = static_cast<uint8_t>(sc);
-        e.bank = sc >= kNativeLocals && sc < kBankedScreens ? static_cast<int8_t>(sc - kNativeLocals) : -1;
+        e.bank = sc >= kNativeLocals ? static_cast<int8_t>(BankOf(sc)) : -1;
         if (sc < s.nativeScreens) {
             e.racer = sc < kNativeLocals ? race.Settings().HudPlayerId(sc).Get() : -1;
             e.kind = e.racer >= 0 && e.racer < static_cast<int8_t>(kPlayerCount) &&
@@ -125,7 +121,7 @@ void BuildRaceTable(const State& s, uint32_t tvFirst) {
                 e.kind = EightViewScreenKind::kSpectatedCpu;
             }
         }
-        e.flags = FlagsFor(e.kind, spectatorHud, sc);
+        e.flags = FlagsFor(e.kind, spectatorHud);
         if ((e.flags & kEvHud) != 0) {
             e.hudSlot = static_cast<int8_t>(sc);
             t.hudSlots = static_cast<uint8_t>(sc + 1);
@@ -198,8 +194,7 @@ const RaceTable& RaceTableForResults() { return g_raceTable.active ? g_raceTable
 // TV screen; -1 for every other racer.
 int32_t ExtraPlayerScreen(const RaceTable& t, uint32_t racer) {
     const EightViewScreenInfo* e = t.OfRacer(racer);
-    // Screens 9-12 have no player colour or HUD slot yet (FlagsFor).
-    return e != nullptr && e->spectatorIndex >= 0 && e->screen < kBankedScreens &&
+    return e != nullptr && e->spectatorIndex >= 0 &&
                    (e->kind == EightViewScreenKind::kPadPlayer || e->kind == EightViewScreenKind::kSpectatedCpu)
                ? e->screen
                : -1;

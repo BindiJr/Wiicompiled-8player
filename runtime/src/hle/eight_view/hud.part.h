@@ -673,8 +673,8 @@ void DrawSharedHud(CpuContext* ctx) {
         }
     };
     for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
-        if (IsTvScreen(screen) || screen >= kBankedScreens) {
-            continue; // no HUD of its own (screens 9-12: no HUD slots yet, doc 66 section 7)
+        if (IsTvScreen(screen)) {
+            continue; // no HUD of its own
         }
         ScissorToCell(screen, vx, vy, vw, vh);
         drawWith(static_cast<int32_t>(screen));

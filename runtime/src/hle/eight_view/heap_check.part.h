@@ -165,7 +165,8 @@ std::string CheckExpHeap(uint32_t heap, uint32_t& blocks) {
 std::vector<uint32_t> HeapsToCheck(CpuContext* ctx) {
     std::vector<uint32_t> heaps;
     const uint32_t objects[] = {g_powMgr8, g_gessoMgr8, g_itemWarningMgr8,
-                                g_shadowSoundMgr != 0 ? g_shadowSoundMgr + kSoundListeners : 0u};
+                                g_shadowSoundMgrs[0] != 0 ? g_shadowSoundMgrs[0] + kSoundListeners : 0u,
+                                g_shadowSoundMgrs[kExtraBanks - 1] != 0 ? g_shadowSoundMgrs[kExtraBanks - 1] + kSoundListeners : 0u};
     for (const uint32_t object : objects) {
         if (!IsGuestPointer(object)) {
             continue;

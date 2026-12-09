@@ -1030,7 +1030,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x807A7D90, ObjFIB_PerScreen_807a7d90, "ObjFIB_PerScr
 // screen it belongs to, and whether the game currently wants each spectator screen's Lakitu shown.
 std::vector<std::pair<uint32_t, uint32_t>> g_spectatorLakituModels;
 std::vector<std::pair<uint32_t, uint32_t>> g_spectatorLakituShadows; // shadow ModelDirector -> screen
-std::array<bool, kExtraScreens> g_spectatorLakituVisible{};
+std::array<bool, kMaxScreens - kNativeLocals> g_spectatorLakituVisible{}; // screens 4-11
 
 bool IsSpectatorLakituShadow(uint32_t shadow, uint32_t screen) {
     for (const auto& [md, owner] : g_spectatorLakituShadows) {
@@ -1140,7 +1140,7 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
             // so check it as screen 0 with bit 16 set). Any other screen: hidden.
             const mkw::GuestRef<uint32_t> flags = mkw::ModelDirector(md).Flags();
             const uint32_t value = flags.Get();
-            const bool show = owner == screen && screen < kBankedScreens && g_spectatorLakituVisible[screen - kNativeLocals];
+            const bool show = owner == screen && g_spectatorLakituVisible[screen - kNativeLocals];
             const mkw::ScopedGuestWrite<uint32_t> asScreen0(flags, show ? (value | 0x10000u) : (value & ~0x10000u));
             ctx->gpr[4] = 0;
             MKW_GUEST_NEXT(8055CC0C)(ctx);
