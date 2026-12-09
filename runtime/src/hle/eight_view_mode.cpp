@@ -18,6 +18,8 @@
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
+#include <aurora/gfx.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
