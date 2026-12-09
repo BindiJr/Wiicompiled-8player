@@ -23,6 +23,12 @@
 extern "C" bool g_dynamicAspectRatioEnabled;
 void ConfigureMkwDynamicAspect(bool widescreen, bool forceAspect, uint32_t surfaceWidth, uint32_t surfaceHeight);
 void SetMkwForceAspect(bool enabled);
+// 16:9 (true) or 4:3 chosen during play; taken at the next scene load (MkwWidescreenForSceneLoad).
+void SetMkwWidescreen(bool widescreen);
+// SCGetAspectRatio's answer: applies a pending SetMkwWidescreen first. Game thread.
+bool MkwWidescreenForSceneLoad();
+// The aspect the current scene uses (true = 16:9). Game thread.
+bool MkwWidescreenInUse();
 void UpdateMkwDynamicAspectSurface(uint32_t surfaceWidth, uint32_t surfaceHeight);
 // Arms the "keep EGG::Frustum's projection scale" flag on every screen that
 // renders to a fixed-size offscreen target. Cheap and idempotent; called from
