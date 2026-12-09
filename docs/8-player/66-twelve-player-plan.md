@@ -319,3 +319,53 @@ avoids pads, menus, local typing, items-per-player and results for racers 9-12.
 
 **Then:** the second milestone is 12 humans in a race from the boot path (steps 1-6 of section 6: race table,
 banks, pads 9-12, race build), and the third is the menus (step 8).
+
+---
+
+## 8. First milestone built (Dec 9, 2026, branch `w/twelve-m1`)
+
+**What runs.** `MKW_TWELVE_VIEW=1` (test switch) with the boot race of 4 local players (`MKW_EIGHT_VIEW=1`,
+pads 5-8 CPU-driven, boot section 0x23): 12 screens in a 4x3 grid, 152 x 152 EFB units a cell. Screens 1-8 are
+exactly the 8-player race (HUD, Lakitu, listeners, pads 5-8); screens 9-12 follow racers 9-12 with chase cameras,
+their own culling pass, POW/Blooper and flyover routes, the stale-view and shadow fixes. Headless case **M12** in
+`Launcher/Pre-Playtest-Check.ps1` passes (race screens 4 -> 12, race ends, heap check clean, no unmapped touch).
+
+**Game thread [V, one run each, 60 fps, no playtest perf switches, same build]:** 8 screens 8.67 ms median game
+busy, 12 screens **12.57 ms** (11.7-13.6): about +1 ms per added screen, inside section 5's 12-13.5 ms.
+
+**What the game itself needed for 12 (found by running it):**
+- `hudPlayerIds[8..11]` stay off the game's array. `RaceCameraMgr::__ct` gets screens 9-12's racers in the 4 bytes
+  after `[4..7]` for the length of the call only, then each camera's racer (`RaceCamera +0x9C`) is written again.
+- `RouteHolder::Init` (USA 0x806DC884) sizes its two arrays (routes; routes x screens of controllers) with **8
+  spare slots**, and `OpeningPan::Init` (the course flyover) adds one route per screen into them: 12 screens wrote
+  4 routes past both arrays. Its two `new[]` get one slot more per screen past 8 (hooks on `RouteHolder::Init` and
+  `new[]`, PAL 0x806F0AD8 / 0x80229DF0). Raising the KMP count instead made Init read past the course's routes.
+- POW, Blooper, item warning, sound trigger and echo managers: grown to one entry per race screen (8 as before at
+  6 and 8 screens).
+- The six-screen TV rule is off in the 4x3 grid (it had turned screens 9-12 into TV screens).
+
+**Still 8 wide (screens 9-12 have none of these yet, the next milestone):** HUD slots and colours, name balloons,
+FINISH!, Lakitu, 3D listeners and per-screen audio, ambience, item sounds, the results rows, Boo groups. The race
+table gives screens 9-12 `kEvChaseCamera | kEvRaceWaits` only (`FlagsFor`); every hook for those features checks
+`screen < kBankedScreens`. The minimap sits on the centre edge between cells 6 and 7 (section 3's open question).
+HUD: elements at 0.5 of the 4-player size, place numbers nearer the outer bottom corner (user, Dec 9).
+
+### The screen interface (the tidy, same change)
+
+One place answers each of "how many screens", "which racer is on screen N" and "where is screen N":
+
+| Question | Where | Notes |
+|---|---|---|
+| Counts | `eight_view_counts.h`: `kNativeLocals` 4, `kMaxLocals` 8, `kBankedScreens` 8 (screens with every feature), `kMaxScreens` 12 (the grid), `kExtraScreens` = 8 - 4 | Bank tables are sized `kExtraScreens` and indexed `screen - kNativeLocals` behind `screen < kBankedScreens` |
+| This race's count | `g_state.screens`; `EightViewScreenCount()` for files outside the unity build | |
+| Racer on screen N | `ScreenRacerAt(screen)` (`race_table.part.h`): the race table, else the game's `hudPlayerIds` (screens 0-7 only) | Replaces the `ScreenRacer(i, settings.HudPlayerId(i))` pattern in items, Lakitu, balloons, wipe, TV director/tower |
+| Kind / features of screen N | the race table (`RaceTableLive().At(s)`, `FlagsFor`) | 12 entries |
+| Grid shape | `kGrids` / `GridFor(count)` / `RaceGrid()` (`screens.part.h`): 6 -> 3x2, 8 -> 4x2, 12 -> 4x3; `GridColumns/Rows/Column/Row` | `CalcDimensions` reads the same table |
+| Cell of screen N | `CellInLayer(s, halfW, halfH)` (HUD layer, y up), `CellInViewport(s, x, y, w, h)` and `ScissorToCell` (EFB, whole-unit columns) | HUD, wipe, coin stacks use them; the dividers draw a second horizontal line for 3 rows |
+| Screens per pick | `ScreensFor(locals)` | named counts, no literals |
+
+**Outside it still (later work):** the menus' own layout (`eight_view_layout.cpp`, 2 columns), the divider's column
+positions (`CellEdge` directly), the TV tower's normalised board cell, `ColumnPan`'s 4-column table, and the banks
+themselves (one shadow object per feature for screens 4-7: section 2's "a pass per bank" is done only for culling).
+The literal 4s left in the touched files are the game's own 4-entry tables (ClipInfo slots, colour RGBA, pane
+vectors), not screen counts.
