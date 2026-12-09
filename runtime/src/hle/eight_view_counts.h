@@ -21,12 +21,20 @@ inline constexpr uint32_t kExtraLocals = kMaxLocals - kNativeLocals;
 // The screens the race grid can show (screens 0-11): 12 only with the 12-screen test switch
 // (MKW_TWELVE_VIEW=1, docs/8-player/66-twelve-player-plan.md section 7), 8 otherwise.
 inline constexpr uint32_t kMaxScreens = 12;
-// The screens with every per-screen feature today (screens 0-7): the game's own 4 plus one "bank" of
-// the mod's copies (HUD, Lakitu, listeners, POW/Blooper screen bits, the second culling pass). Screens
-// 8-11 have none of those yet: hooks that index a bank table check `screen < kBankedScreens`.
+// The 8-screen sizes kept as they were: grown game managers have room for at least this many screens, and
+// the Boo groups, Coin Runners stacks and a few test switches stop here (12-screen battles are not built).
 inline constexpr uint32_t kBankedScreens = 8;
-// Screens 4-7: the screens past the game's own 4 (index = screen - kNativeLocals). Not the same as
-// kExtraLocals: a screen past the 4th can show a spectated CPU, not only player 5-8.
+// Banks: the game's per-screen objects hold 4 screens (Lakitu manager, sound listeners, ClipInfo slots,
+// ambience faders), so the mod runs a copy of one for each further 4 screens. Bank 0 is the game's own
+// (screens 0-3), bank 1 screens 4-7, bank 2 screens 8-11.
+inline constexpr uint32_t kBankSize = kNativeLocals;
+inline constexpr uint32_t kBanks = kMaxScreens / kBankSize;
+inline constexpr uint32_t kExtraBanks = kBanks - 1;
+static_assert(kMaxScreens % kBankSize == 0, "whole banks");
+constexpr uint32_t BankOf(uint32_t screen) { return screen / kBankSize; }
+constexpr uint32_t BankSlot(uint32_t screen) { return screen % kBankSize; }
+// Screens 4-7 in the 8-screen tables still sized that way (Coin Runners). Not the same as kExtraLocals: a
+// screen past the 4th can show a spectated CPU, not only player 5-8.
 inline constexpr uint32_t kExtraScreens = kBankedScreens - kNativeLocals;
 
 // An array with every entry set to value: for per-player arrays that start at -1, where a {-1, -1, -1, -1}

@@ -26,7 +26,7 @@ void ResetPerRaceState() {
     g_gessoMgr8 = 0;
     g_gessoModels = {};
     g_audioRaceMgr = 0;
-    g_shadowSoundMgr = 0;
+    g_shadowSoundMgrs = {};
     g_extraListenersReady = false;
     g_extraListeners = 0;
     g_spectatorFinishShown = {};
@@ -41,6 +41,7 @@ void ResetPerRaceState() {
     g_testSwitchSteps = {};
     g_driverAnimationRandom = 0; // detail_culling.part.h: started again from the next race's seed
     g_booModels.clear();
+    g_balloonRacers.clear();
     CoinMatrixReset();
     ResetCoinPiles();
     ResetExtraCoinStacks();

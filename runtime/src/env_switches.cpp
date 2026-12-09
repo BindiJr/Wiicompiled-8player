@@ -151,6 +151,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_TEST_TRIGGER_LOG", Tier::Diagnostic},
     {"MKW_TIMEBASE_TRACE", Tier::Diagnostic},
     {"MKW_TRIGGER_CLICK", Tier::Setting},
+    {"MKW_TWELVE_LAKITU", Tier::Test},
     {"MKW_TWELVE_VIEW", Tier::Test},
     {"MKW_UNLOCK_ALL", Tier::Setting},
     {"MKW_VIEW_CHECK", Tier::Diagnostic},

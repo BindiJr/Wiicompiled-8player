@@ -10,10 +10,10 @@
 // engine (Audio::Engine3D::UpdateAmbientParam, USA 0x806F296C) walks that list with no bound and
 // gives each listener one of a sound's four voice outputs, so the list must never hold more than four.
 //
-// So four more listeners follow cameras 4-7, kept outside the list: UpdatePlayerMatrix runs a second
-// time with the camera array shifted four entries on and the sound manager pointer aimed at a
-// shadow block whose listener array is the extra four (RaceMgr's own per-screen arrays are saved
-// and restored around it). The extra listeners are then heard through the mixing hook below
+// So four more listeners per bank follow cameras 4-7 (and 8-11 with 12 screens), kept outside the list:
+// UpdatePlayerMatrix runs once more per bank with the camera array shifted to the bank's first camera
+// and the sound manager pointer aimed at that bank's shadow block, whose listener array is the bank's
+// four (RaceMgr's own per-screen arrays are saved and restored around it). The extra listeners are then heard through the mixing hook below
 // (Audio_Engine3D_UpdateAmbientParam), which runs the engine once per group of four listeners and
 // folds the eight results into left and right.
 namespace {
@@ -34,38 +34,44 @@ constexpr uint32_t kListenerLink = 80; // ut::Link: +0 next, +4 prev
 constexpr uint32_t kCameraArray = 0x18;
 
 uint32_t g_audioRaceMgr = 0;
-uint32_t g_shadowSoundMgr = 0;
+std::array<uint32_t, kExtraBanks> g_shadowSoundMgrs{}; // bank b + 1's shadow sound manager
 bool g_extraListenersReady = false;
-uint32_t g_extraListeners = 0; // how many of the shadow listeners follow a camera (0 = none)
-std::array<uint32_t, kExtraScreens * 3> g_extraPositions{};  // the same for screens 4-7
+uint32_t g_extraListeners = 0; // how many of the shadow listeners follow a camera (screens 4.., 0 = none)
+constexpr uint32_t kExtraListenerSlots = kMaxScreens - kNativeLocals;
+std::array<uint32_t, kExtraListenerSlots * 3> g_extraPositions{};  // the shadow listeners' camera positions
 
-
-uint32_t ExtraListener(uint32_t i) { return g_shadowSoundMgr + kSoundListeners + i * kListenerSize; }
-// The shadow sound manager has the game's 4 listener slots, one per extra screen (12 players need more room).
-static_assert(kExtraScreens <= kNativeLocals, "the shadow sound manager has a listener slot per extra screen");
+// Extra listener i (screen 4 + i): its bank's shadow manager, the bank's slot.
+uint32_t ExtraListener(uint32_t i) {
+    return g_shadowSoundMgrs[i / kBankSize] + kSoundListeners + (i % kBankSize) * kListenerSize;
+}
+// A shadow sound manager has the game's 4 listener slots: one bank.
+static_assert(kBankSize <= kNativeLocals, "the shadow sound manager has a listener slot per screen of its bank");
 
 // Called right after Audio::RaceMgr::__ct, while the race heap takes allocations normally (not
 // from the per-frame update, where the game's heap refuses them).
 void AllocateExtraListeners(CpuContext* ctx, uint32_t raceMgr) {
     g_audioRaceMgr = 0;
-    g_shadowSoundMgr = 0;
+    g_shadowSoundMgrs = {};
     g_extraListenersReady = false;
     if (!g_state.active || g_state.screens <= kNativeLocals) {
         return;
     }
-    const SavedRegs regs = SaveRegisters(ctx);
-    ctx->gpr[3] = kShadowSoundMgrSize;
-    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
-    const uint32_t block = ctx->gpr[3];
-    RestoreRegisters(ctx, regs);
-    if (!IsGuestPointer(block)) {
-        RT_LOGF("eight-view", "audio: could not allocate the extra listeners%c", 10);
-        return;
+    for (uint32_t b = 0; b < kExtraBanks && (b + 1) * kBankSize < g_state.screens; ++b) {
+        const SavedRegs regs = SaveRegisters(ctx);
+        ctx->gpr[3] = kShadowSoundMgrSize;
+        MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
+        const uint32_t block = ctx->gpr[3];
+        RestoreRegisters(ctx, regs);
+        if (!IsGuestPointer(block)) {
+            RT_LOGF("eight-view", "audio: could not allocate the extra listeners%c", 10);
+            g_shadowSoundMgrs = {};
+            return;
+        }
+        for (uint32_t off = 0; off < kShadowSoundMgrSize; off += 4) {
+            Memory::Write32(block + off, 0);
+        }
+        g_shadowSoundMgrs[b] = block;
     }
-    for (uint32_t off = 0; off < kShadowSoundMgrSize; off += 4) {
-        Memory::Write32(block + off, 0);
-    }
-    g_shadowSoundMgr = block;
     g_audioRaceMgr = raceMgr;
 }
 
@@ -149,7 +155,7 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
     const uint32_t soundMgr = Memory::Read32(kSoundMgrPtr);
     const uint32_t cameraMgr = Memory::Read32(kRaceCameraMgrPtr);
     const uint32_t cameras = IsGuestPointer(cameraMgr) ? Memory::Read32(cameraMgr + kCameraArray) : 0;
-    const uint32_t extra = std::min(g_state.screens - kNativeLocals, kExtraScreens);
+    const uint32_t extra = std::min(g_state.screens - kNativeLocals, kExtraListenerSlots);
     if (!IsGuestPointer(soundMgr) || !IsGuestPointer(cameras)) {
         return;
     }
@@ -158,17 +164,19 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
             static bool s_warned = false;
             if (!s_warned) {
                 s_warned = true;
-                RT_LOGF("eight-view", "audio: no camera for screen %u; screens 4-7 get no listener%c", kNativeLocals + i, 10);
+                RT_LOGF("eight-view", "audio: no camera for screen %u; screens 5-%u get no listener%c", kNativeLocals + i + 1,
+                        g_state.screens, 10);
             }
             return;
         }
     }
     const SavedRegs after = SaveRegisters(ctx);
-    if (raceMgr != g_audioRaceMgr || g_shadowSoundMgr == 0) {
+    if (raceMgr != g_audioRaceMgr || g_shadowSoundMgrs[0] == 0 ||
+        g_shadowSoundMgrs[(extra - 1) / kBankSize] == 0) {
         return;
     }
     if (!g_extraListenersReady) { // copies of listeners 0-3 (their settings), not linked into any list
-        for (uint32_t i = 0; i < kExtraScreens; ++i) {
+        for (uint32_t i = 0; i < extra; ++i) {
             for (uint32_t off = 0; off < kListenerSize; off += 4) {
                 Memory::Write32(ExtraListener(i) + off,
                                 Memory::Read32(soundMgr + kSoundListeners + (i % kNativeLocals) * kListenerSize + off));
@@ -179,10 +187,13 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
         g_extraListenersReady = true;
         RT_LOGF("eight-view", "audio: %u extra 3D listeners for screens 4-%u%c", extra, kNativeLocals - 1 + extra, 10);
     }
-    Memory::Write32(g_shadowSoundMgr + kSoundMgrParam, Memory::Read32(soundMgr + kSoundMgrParam));
 
-    // Second pass over cameras 4.. into the shadow listeners; RaceMgr's per-screen data is put back.
+    // One more pass per bank over its cameras into its shadow listeners; RaceMgr's per-screen data is put back.
     const mkw::audio::RaceMgr mgr(raceMgr);
+    for (uint32_t first = 0; first < extra; first += kBankSize) {
+    const uint32_t shadow = g_shadowSoundMgrs[first / kBankSize];
+    const uint32_t inBank = std::min(extra - first, kBankSize);
+    Memory::Write32(shadow + kSoundMgrParam, Memory::Read32(soundMgr + kSoundMgrParam));
     std::array<uint32_t, (mkw::audio::RaceMgr::kScreenDataEnd - mkw::audio::RaceMgr::kScreenDataBegin) / 4> saved{};
     for (uint32_t i = 0; i < saved.size(); ++i) {
         saved[i] = mgr.ScreenDataWord(i).Get();
@@ -202,15 +213,16 @@ extern "C" void Audio_RaceMgr_UpdatePlayerMatrix_80711198(CpuContext* ctx) {
                 }
             }
         } restoreScreenData{mgr, saved};
-        const mkw::ScopedGuestWrite<uint8_t> count(mgr.ScreenCount(), static_cast<uint8_t>(extra));
+        const mkw::ScopedGuestWrite<uint8_t> count(mgr.ScreenCount(), static_cast<uint8_t>(inBank));
         const mkw::ScopedGuestWrite<uint32_t> cameraArray(mkw::GuestRef<uint32_t>(cameraMgr + kCameraArray),
-                                                          cameras + kNativeLocals * 4);
-        const mkw::ScopedGuestWrite<uint32_t> soundMgrPtr(mkw::GuestRef<uint32_t>(kSoundMgrPtr), g_shadowSoundMgr);
+                                                          cameras + (kNativeLocals + first) * 4);
+        const mkw::ScopedGuestWrite<uint32_t> soundMgrPtr(mkw::GuestRef<uint32_t>(kSoundMgrPtr), shadow);
         RestoreRegisters(ctx, before);
         MKW_GUEST_NEXT(80711198)(ctx);
-        for (uint32_t i = 0; i < extra * 3; ++i) { // the spectator cameras' positions, for the pan
-            g_extraPositions[i] = mgr.PositionWord(i).Get();
+        for (uint32_t i = 0; i < inBank * 3; ++i) { // the spectator cameras' positions, for the pan
+            g_extraPositions[first * 3 + i] = mgr.PositionWord(i).Get();
         }
+    }
     }
     RestoreRegisters(ctx, after);
     g_extraListeners = extra;
@@ -224,8 +236,8 @@ namespace {
 // listeners. For one engine call it can be pointed at four other listeners, then put back.
 struct ListSnapshot {
     uint32_t manager = 0;
-    std::array<uint32_t, kBankedScreens> nodes{};
-    std::array<std::pair<uint32_t, uint32_t>, kBankedScreens + 1> links{};
+    std::array<uint32_t, kMaxScreens> nodes{};
+    std::array<std::pair<uint32_t, uint32_t>, kMaxScreens + 1> links{};
     uint32_t count = 0;
 };
 
@@ -242,7 +254,7 @@ ListSnapshot RelinkListeners(uint32_t manager, uint32_t soundMgr, const uint32_t
         snap.nodes[i] = ListenerAt(soundMgr, i) + kListenerLink;
         snap.links[i] = {Memory::Read32(snap.nodes[i]), Memory::Read32(snap.nodes[i] + 4)};
     }
-    snap.links[kBankedScreens] = {Memory::Read32(sentinel), Memory::Read32(sentinel + 4)};
+    snap.links[kMaxScreens] = {Memory::Read32(sentinel), Memory::Read32(sentinel + 4)};
     uint32_t prev = sentinel;
     for (uint32_t c = 0; c < chosenCount; ++c) {
         const uint32_t index = chosen[c];
@@ -261,8 +273,8 @@ void RestoreListeners(const ListSnapshot& snap) {
         Memory::Write32(snap.nodes[i], snap.links[i].first);
         Memory::Write32(snap.nodes[i] + 4, snap.links[i].second);
     }
-    Memory::Write32(snap.manager + 0x10, snap.links[kBankedScreens].first);
-    Memory::Write32(snap.manager + 0x14, snap.links[kBankedScreens].second);
+    Memory::Write32(snap.manager + 0x10, snap.links[kMaxScreens].first);
+    Memory::Write32(snap.manager + 0x14, snap.links[kMaxScreens].second);
 }
 
 // Puts the listener list back when the scope ends, also if the engine call throws: a list left
@@ -294,7 +306,7 @@ private:
 bool FullListenerSet(uint32_t manager, uint32_t soundMgr) {
     // (12 screens: screens 9-12 have no listener yet, so the set is full at 4 extra.)
     return g_state.active && g_state.screens > kNativeLocals &&
-           g_extraListeners == std::min(g_state.screens - kNativeLocals, kExtraScreens) &&
+           g_extraListeners == std::min(g_state.screens - kNativeLocals, kExtraListenerSlots) &&
            IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
            IsGuestPointer(g_audioRaceMgr) && Memory::Read32(manager + 0xC) == kNativeLocals;
 }
@@ -336,47 +348,50 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
         return;
     }
     const SavedRegs before = SaveRegisters(ctx);
-    std::array<uint32_t, kAmbientSize / 4> passA{};
-    std::array<uint32_t, kAmbientSize / 4> passB{};
-    std::array<uint32_t, kAmbientSize / 4> input{};
+    using Pass = std::array<uint32_t, kAmbientSize / 4>;
+    std::array<Pass, kBanks> passes{}; // bank 0: screens 0-3; bank b: screens 4b..4b+3
+    Pass input{};
     for (uint32_t w = 0; w < input.size(); ++w) {
         input[w] = Memory::Read32(ambient + w * 4);
     }
 
     MKW_GUEST_NEXT(806F6DF4)(ctx); // screens 0-3
     const SavedRegs after = SaveRegisters(ctx);
-    for (uint32_t w = 0; w < passA.size(); ++w) {
-        passA[w] = Memory::Read32(ambient + w * 4);
+    for (uint32_t w = 0; w < input.size(); ++w) {
+        passes[0][w] = Memory::Read32(ambient + w * 4);
         Memory::Write32(ambient + w * 4, input[w]); // the engine may read what it is given
     }
 
-    static constexpr std::array<uint32_t, kExtraScreens> kExtraListenerIds = [] { // as many as there are extra screens
-        std::array<uint32_t, kExtraScreens> ids{};
-        for (uint32_t i = 0; i < kExtraScreens; ++i) {
-            ids[i] = kNativeLocals + i;
-        }
-        return ids;
-    }();
-    ListenerRelinkScope relinked(RelinkListeners(manager, soundMgr, kExtraListenerIds.data(), g_extraListeners));
+    // One more run per bank of extra listeners: screens 4-7, then 8-11.
     const mkw::audio::RaceMgr mgr(g_audioRaceMgr);
-    std::array<uint32_t, mkw::audio::RaceMgr::kPositionWords> positions{};
-    for (uint32_t w = 0; w < positions.size(); ++w) {
-        positions[w] = mgr.PositionWord(w).Get();
-        mgr.PositionWord(w).Set(g_extraPositions[w]);
-    }
-    RestoreRegisters(ctx, before);
-    MKW_GUEST_NEXT(806F6DF4)(ctx); // screens 4-7
-    for (uint32_t w = 0; w < positions.size(); ++w) {
-        mgr.PositionWord(w).Set(positions[w]);
-    }
-    relinked.Restore();
-    for (uint32_t w = 0; w < passB.size(); ++w) {
-        passB[w] = Memory::Read32(ambient + w * 4);
+    for (uint32_t first = 0; first < g_extraListeners; first += kBankSize) {
+        const uint32_t inBank = std::min(g_extraListeners - first, kBankSize);
+        std::array<uint32_t, kBankSize> ids{};
+        for (uint32_t i = 0; i < inBank; ++i) {
+            ids[i] = kNativeLocals + first + i;
+        }
+        ListenerRelinkScope relinked(RelinkListeners(manager, soundMgr, ids.data(), inBank));
+        std::array<uint32_t, mkw::audio::RaceMgr::kPositionWords> positions{};
+        for (uint32_t w = 0; w < positions.size(); ++w) {
+            positions[w] = mgr.PositionWord(w).Get();
+            mgr.PositionWord(w).Set(g_extraPositions[first * 3 + w]);
+        }
+        RestoreRegisters(ctx, before);
+        MKW_GUEST_NEXT(806F6DF4)(ctx); // this bank's screens
+        for (uint32_t w = 0; w < positions.size(); ++w) {
+            mgr.PositionWord(w).Set(positions[w]);
+        }
+        relinked.Restore();
+        Pass& pass = passes[1 + first / kBankSize];
+        for (uint32_t w = 0; w < pass.size(); ++w) {
+            pass[w] = Memory::Read32(ambient + w * 4);
+            Memory::Write32(ambient + w * 4, input[w]);
+        }
     }
     RestoreRegisters(ctx, after);
 
     // Fold the 8 voice outputs into left and right.
-    const auto outWord = [&](const std::array<uint32_t, kAmbientSize / 4>& pass, uint32_t slot, uint32_t field) {
+    const auto outWord = [&](const Pass& pass, uint32_t slot, uint32_t field) {
         return pass[(kAmbientVoiceOuts + slot * kVoiceOutSize) / 4 + field];
     };
     const auto asFloat = [](uint32_t bits) {
@@ -387,11 +402,10 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     float sum[2] = {0.0f, 0.0f};
     float loudest[2] = {-1.0f, -1.0f};
     int loudestScreen[2] = {-1, -1};
-    float maxA = 0.0f;
-    float maxB = 0.0f;
-    for (uint32_t screen = 0; screen < g_state.screens && screen < kBankedScreens; ++screen) {
-        const auto& pass = screen < kNativeLocals ? passA : passB;
-        const float volume = std::max(0.0f, asFloat(outWord(pass, screen % kNativeLocals, 0)));
+    std::array<float, kBanks> bankMax{}; // the loudest voice output of each bank's run
+    for (uint32_t screen = 0; screen < g_state.screens && screen < kNativeLocals + g_extraListeners; ++screen) {
+        const Pass& pass = passes[BankOf(screen)];
+        const float volume = std::max(0.0f, asFloat(outWord(pass, BankSlot(screen), 0)));
         // By grid column, as the screen's own 2D sounds are panned (ColumnPan: 4x2 -1, -0.4, +0.4, +1;
         // 3x2 -1, 0, +1), as a balance: the near side at full volume, the far side at 1 - |pan|. So
         // the outer columns are heard on their side only, 4x2's inner columns mostly on theirs, and
@@ -409,10 +423,11 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
                 loudestScreen[side] = static_cast<int>(screen);
             }
         }
-        (screen < kNativeLocals ? maxA : maxB) = std::max(screen < kNativeLocals ? maxA : maxB, volume);
+        bankMax[BankOf(screen)] = std::max(bankMax[BankOf(screen)], volume);
     }
-    // The fields before the voice outputs (overall volume, pitch, ...) from the louder pass.
-    const auto& header = maxB > maxA ? passB : passA;
+    // The fields before the voice outputs (overall volume, pitch, ...) from the loudest pass (the first on a tie).
+    const uint32_t loudestBank = static_cast<uint32_t>(std::max_element(bankMax.begin(), bankMax.end()) - bankMax.begin());
+    const Pass& header = passes[loudestBank];
     for (uint32_t w = 0; w < kAmbientVoiceOuts / 4; ++w) {
         Memory::Write32(ambient + w * 4, header[w]);
     }
@@ -420,7 +435,7 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     for (uint32_t slot = 0; slot < 4; ++slot) {
         const uint32_t side = slot & 1u; // slots 0, 2 left; 1, 3 right
         const int screen = loudestScreen[side];
-        const auto& pass = screen < static_cast<int>(kNativeLocals) ? passA : passB;
+        const Pass& pass = screen < 0 ? passes[0] : passes[BankOf(static_cast<uint32_t>(screen))];
         const uint32_t from = static_cast<uint32_t>(screen) % kNativeLocals;
         const uint32_t base = ambient + kAmbientVoiceOuts + slot * kVoiceOutSize;
         for (uint32_t field = 0; field < kVoiceOutSize / 4; ++field) {
@@ -432,9 +447,10 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
 
     static const bool s_log = EnvSwitches::Get("MKW_EIGHT_VIEW_AUDIOLOG") != nullptr;
     if (s_log) {
+        const float maxB = *std::max_element(bankMax.begin() + 1, bankMax.end());
         if (maxB > 0.001f) {
             ++g_audioSpectatorHeard;
-            if (maxA <= 0.001f) {
+            if (bankMax[0] <= 0.001f) {
                 ++g_audioSpectatorOnly;
             }
         }
@@ -464,11 +480,11 @@ extern "C" void Sound3DManager_GetAmbientPriority_8009da00(CpuContext* ctx) {
     const float y = Memory::ReadFloat32(actor + 4);
     const float z = Memory::ReadFloat32(actor + 8);
     const uint32_t listeners = kNativeLocals + g_extraListeners; // 8, or 6 in the 3x2 layout
-    std::array<uint32_t, kBankedScreens> order{};
-    for (uint32_t i = 0; i < kBankedScreens; ++i) {
+    std::array<uint32_t, kMaxScreens> order{};
+    for (uint32_t i = 0; i < kMaxScreens; ++i) {
         order[i] = i;
     }
-    std::array<float, kBankedScreens> distance{};
+    std::array<float, kMaxScreens> distance{};
     for (uint32_t i = 0; i < listeners; ++i) {
         distance[i] = ListenerDistanceSq(ListenerAt(soundMgr, i), x, y, z);
     }
@@ -504,7 +520,7 @@ std::array<uint32_t, 12> g_budgetSlots{};
 uint32_t g_budgetCount = 0;
 
 
-float SlotFloat(const std::array<uint32_t, 12>& slots, uint32_t i) {
+float SlotFloat(const uint32_t* slots, uint32_t i) {
     float f;
     std::memcpy(&f, &slots[i], sizeof(f));
     return f;
@@ -516,30 +532,30 @@ void AfterActorPosition(CpuContext* ctx) {
         return;
     }
     const float x = Memory::ReadFloat32(pos), y = Memory::ReadFloat32(pos + 4), z = Memory::ReadFloat32(pos + 8);
-    auto distance = [&](const std::array<uint32_t, 12>& slots, uint32_t i) {
+    auto distance = [&](const uint32_t* slots, uint32_t i) {
         return std::fabs(SlotFloat(slots, i * 3) - x) + std::fabs(SlotFloat(slots, i * 3 + 1) - y) +
                std::fabs(SlotFloat(slots, i * 3 + 2) - z);
     };
-    const std::array<uint32_t, 12>* bestSet = &g_budgetSlots;
+    const uint32_t* bestSet = g_budgetSlots.data();
     uint32_t best = 0;
-    float bestDistance = distance(g_budgetSlots, 0);
+    float bestDistance = distance(g_budgetSlots.data(), 0);
     for (uint32_t i = 1; i < g_budgetCount; ++i) {
-        if (const float d = distance(g_budgetSlots, i); d < bestDistance) {
+        if (const float d = distance(g_budgetSlots.data(), i); d < bestDistance) {
             bestDistance = d;
             best = i;
         }
     }
     for (uint32_t i = 0; i < g_extraListeners; ++i) {
-        if (const float d = distance(g_extraPositions, i); d < bestDistance) {
+        if (const float d = distance(g_extraPositions.data(), i); d < bestDistance) {
             bestDistance = d;
-            bestSet = &g_extraPositions;
+            bestSet = g_extraPositions.data();
             best = i;
         }
     }
     const mkw::audio::RaceMgr raceMgr(g_budgetRaceMgr);
     for (uint32_t i = 0; i < g_budgetCount; ++i) {
         for (uint32_t c = 0; c < 3; ++c) {
-            raceMgr.PositionWord(i * 3 + c).Set((*bestSet)[best * 3 + c]);
+            raceMgr.PositionWord(i * 3 + c).Set(bestSet[best * 3 + c]);
         }
     }
 }
@@ -557,7 +573,7 @@ void AfterActorPosition(CpuContext* ctx) {
 // 4-screen bytes of the two per-player rows hold the same rule for 8 players (+4 each: 9 and 10).
 constexpr uint8_t kBudgetKart4 = 5;  // the game's byte for 4 screens
 constexpr uint8_t kBudgetVoice4 = 6; // the game's byte for 4 screens
-constexpr uint8_t kBudgetExtraPlayers = static_cast<uint8_t>(kExtraLocals);
+constexpr uint8_t kBudgetExtraPlayers = static_cast<uint8_t>(kExtraListenerSlots); // screens 5-12
 constexpr uint32_t kBudgetListSlots = 12; // each kind's ranking list on the sort's stack
 
 

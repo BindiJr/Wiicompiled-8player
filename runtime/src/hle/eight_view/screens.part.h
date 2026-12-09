@@ -38,13 +38,21 @@ bool TwelveViewSwitch() {
 // The race grids this mode adds, one row per screen count: the only place a count becomes a shape.
 // Screens fill row by row. (2-4 screens are the game's own layouts.)
 constexpr uint32_t kSixScreens = 6;
+// Each grid's HUD sizes too (docs/8-player/71-hud-scaling-study.md, options B and C, user's pick Dec 9, 2026):
+// element = rank, lap, item window and battle points as a share of their 4-player size, from the game's own
+// 1P -> 2P -> 4P curve capped by the cell; map and topCentre = the shared minimap and battle timer; balloon =
+// the name balloons' pane scale; mapY = where the minimap's centre sits, as a share of the half height above
+// the screen centre (0 = the centre: in 4x3 too, the user's pick on Dec 9, 2026, over the corner of cells 2,
+// 3, 6 and 7); compact = "1/3" without the word LAP, name balloons for players only.
 struct GridShape {
     uint32_t screens, columns, rows;
+    float element, map, topCentre, balloon, mapY;
+    bool compact;
 };
 constexpr GridShape kGrids[] = {
-    {kSixScreens, 3, 2},    // 3x2 (MKW_EIGHT_VIEW_SIX)
-    {kBankedScreens, 4, 2}, // 4x2
-    {kMaxScreens, 4, 3},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
+    {kSixScreens, 3, 2, 0.80f, 0.40f, 0.60f, 0.75f, 0.0f, false},          // 3x2 (MKW_EIGHT_VIEW_SIX); map 0.40: user, Dec 9
+    {kBankedScreens, 4, 2, 0.72f, 0.55f, 0.55f, 0.70f, 0.0f, true},        // 4x2
+    {kMaxScreens, 4, 3, 0.62f, 0.45f, 0.50f, 0.65f, 0.0f, true},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
 };
 const GridShape* GridFor(uint32_t screens) {
     for (const GridShape& g : kGrids) {
@@ -149,8 +157,7 @@ uint32_t HudSlots() {
     if (RaceTableLive().active) {
         return RaceTableLive().hudSlots;
     }
-    // Screens 9-12 have no HUD slots yet (doc 66 section 7).
-    const uint32_t all = std::min(g_state.nativeScreens + g_state.spectatedCount, kBankedScreens);
+    const uint32_t all = std::min(g_state.nativeScreens + g_state.spectatedCount, kMaxScreens);
     return g_tvFirst < all ? g_tvFirst : all;
 }
 
@@ -543,6 +550,21 @@ extern "C" void Racedata_IsAutoCameraSlot_80531fc8(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80531FC8, Racedata_IsAutoCameraSlot_80531fc8, "Racedata_IsAutoCameraSlot_80531fc8");
 
+// Racedata::GetPlayerIdOfLocalPlayer(racedata, slot) (USA 0x8052D428, PAL 0x80531F70) returns hudPlayerIds[slot]
+// with no bound: the HUD controls of slots 8-11 (12 screens) read RaceNumber, LapCount and the next bytes as their
+// racer, so screens 9-12 showed other racers' places (Dec 9, 2026). Slots 8-11 answer from the race table.
+extern "C" void Racedata_GetPlayerIdOfLocalPlayer_80531f70(CpuContext* ctx) {
+    const uint32_t slot = ctx->gpr[4];
+    MKW_GUEST_NEXT(80531F70)(ctx);
+    if (g_state.active && slot >= mkw::Settings::kHudPlayerIdsWithOverlap && slot < g_state.screens) {
+        const int32_t racer = ScreenRacerAt(slot);
+        if (racer >= 0) {
+            ctx->gpr[3] = static_cast<uint32_t>(racer);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80531F70, Racedata_GetPlayerIdOfLocalPlayer_80531f70, "Racedata_GetPlayerIdOfLocalPlayer_80531f70");
+
 // GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens, (MKW_EIGHT_VIEW_SIX) a 3x2
 // grid for 6 and (MKW_TWELVE_VIEW) a 4x3 grid for 12: 152 x 152 EFB units a cell, whole units.
 constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen viewport is 608 x 456)
@@ -643,38 +665,47 @@ extern "C" void RaceScene_OnEnter_80553c50(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80553C50, RaceScene_OnEnter_80553c50, "RaceScene_OnEnter_80553c50");
 
-// RaceCameraMgr::__ct makes one camera per screen, following hudPlayerIds[screen]. Screens 8-11 have no
-// entry in the game's array (doc 66 section 1: the bytes after hudPlayerIds[4..7] are RaceNumber,
-// LapCount and two more settings bytes): while the constructor runs those 4 bytes hold screens 8-11's
-// racers, and they are put back when it returns (also if it throws). Each camera keeps its racer at
-// RaceCamera +0x9C (as the TV screen's does, tv_director.part.h), written again afterwards.
-extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
-    AssignSpectatorScreens();
+namespace {
+// Screens 8-11 have no entry in the game's hudPlayerIds (doc 66 section 1: the bytes after [4..7] are
+// RaceNumber, LapCount and two more settings bytes). For a game call that reads the array per screen
+// (RaceCameraMgr::__ct, Lakitu::Manager::CreatePlayers), those 4 bytes hold screens 8-11's racers while
+// fn runs and are put back when it returns (also if it throws). No-op below 9 screens.
+template <typename Fn>
+void WithRacersPastEightLent(Fn&& fn) {
     const uint32_t scenario = RaceScenario();
     if (!g_state.active || !g_state.assigned || g_state.screens <= kBankedScreens || scenario == 0) {
-        MKW_GUEST_NEXT(805A8468)(ctx);
+        fn();
         return;
     }
-    const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
-    const uint32_t past = settings.Address() + 0x1C + mkw::Settings::kHudPlayerIdsWithOverlap; // screen 8's byte
-    std::array<int8_t, kMaxScreens - kBankedScreens> racers{};
-    {
-        std::array<std::optional<mkw::ScopedGuestWrite<int8_t>>, kMaxScreens - kBankedScreens> lent;
-        for (uint32_t s = kBankedScreens; s < g_state.screens; ++s) {
-            const uint32_t i = s - g_state.nativeScreens;
-            racers[s - kBankedScreens] = i < g_state.spectatedCount ? static_cast<int8_t>(g_state.spectated[i]) : 0;
-            lent[s - kBankedScreens].emplace(mkw::GuestRef<int8_t>(past + (s - kBankedScreens)), racers[s - kBankedScreens]);
-        }
-        MKW_GUEST_NEXT(805A8468)(ctx);
+    const uint32_t past = mkw::RaceScenario(scenario).Settings().Address() + 0x1C + mkw::Settings::kHudPlayerIdsWithOverlap;
+    std::array<std::optional<mkw::ScopedGuestWrite<int8_t>>, kMaxScreens - kBankedScreens> lent;
+    for (uint32_t s = kBankedScreens; s < g_state.screens; ++s) {
+        lent[s - kBankedScreens].emplace(mkw::GuestRef<int8_t>(past + (s - kBankedScreens)),
+                                         static_cast<int8_t>(ScreenRacerAt(s)));
+    }
+    fn();
+}
+} // namespace
+
+// RaceCameraMgr::__ct makes one camera per screen, following hudPlayerIds[screen]: screens 8-11's racers are
+// lent for the call (WithRacersPastEightLent). Each camera keeps its racer at RaceCamera +0x9C (as the TV
+// screen's does, tv_director.part.h), written again afterwards.
+extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
+    AssignSpectatorScreens();
+    WithRacersPastEightLent([&] { MKW_GUEST_NEXT(805A8468)(ctx); });
+    if (!g_state.active || g_state.screens <= kBankedScreens) {
+        return;
     }
     const mkw::RaceCameraMgr mgr = mkw::RaceCameraMgr::Get();
+    std::string racers;
     for (uint32_t s = kBankedScreens; s < g_state.screens; ++s) {
-        if (const mkw::RaceCamera camera = mgr.Camera(s)) {
-            camera.Racer().Set(racers[s - kBankedScreens]);
+        const int32_t racer = ScreenRacerAt(s);
+        if (const mkw::RaceCamera camera = mgr.Camera(s); camera && racer >= 0) {
+            camera.Racer().Set(static_cast<int8_t>(racer));
         }
+        racers += " " + std::to_string(racer + 1);
     }
-    RT_LOGF("eight-view", "twelve-screen: cameras 9-%u built for racers %d %d %d %d%c", g_state.screens, racers[0] + 1,
-            racers[1] + 1, racers[2] + 1, racers[3] + 1, 10);
+    RT_LOGF("eight-view", "twelve-screen: cameras 9-%u built for racers%s%c", g_state.screens, racers.c_str(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805A8468, RaceCameraMgr_ct_805a8468, "RaceCameraMgr_ct_805a8468");
 REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_ct_8058fb2c");

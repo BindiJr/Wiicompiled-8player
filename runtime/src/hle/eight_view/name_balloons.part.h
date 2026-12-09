@@ -50,8 +50,18 @@ REGISTER_NATIVE_WRAPPER_AS(0x80858AE4, RaceHUD_UpdateRaceBalloons_80858ae4, "Rac
 
 // CtrlRaceNameBalloon::UpdatePosition places the balloon's pane (+0x180) at the racer's projected
 // position each frame. Balloons are sized for a 4-player quadrant and long names ran past the
-// edge of a cell, so shrink the pane around that anchor point.
-constexpr float kBalloonScale = 0.65f;
+// edge of a cell, so shrink the pane around that anchor point (the grid table's balloon scale,
+// screens.part.h). In the compact grids (8 and 12 screens, doc 71 option C) only players' racers keep a
+// balloon: a CPU's is drawn at scale 0.
+namespace {
+std::vector<std::pair<uint32_t, uint32_t>> g_balloonRacers; // balloon control -> racer it names (UpdateInfo)
+
+// A racer some screen follows as a player (not a CPU, not a TV screen's racer).
+bool IsPlayerRacer(uint32_t racer) {
+    const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
+    return e != nullptr && (e->flags & kEvHud) != 0;
+}
+} // namespace
 
 extern "C" void CtrlRaceNameBalloon_UpdatePosition_807f1094(CpuContext* ctx) {
     const uint32_t balloon = ctx->gpr[3];
@@ -60,10 +70,19 @@ extern "C" void CtrlRaceNameBalloon_UpdatePosition_807f1094(CpuContext* ctx) {
         return;
     }
     const uint32_t pane = Memory::Read32(balloon + 0x180);
-    if (pane != 0) {
-        Memory::WriteFloat32(pane + 0x44, kBalloonScale);
-        Memory::WriteFloat32(pane + 0x48, kBalloonScale);
+    if (pane == 0) {
+        return;
     }
+    float scale = RaceGrid().balloon;
+    if (RaceGrid().compact && RaceTableLive().active) {
+        for (const auto& [ctrl, racer] : g_balloonRacers) {
+            if (ctrl == balloon && !IsPlayerRacer(racer)) {
+                scale = 0.0f;
+            }
+        }
+    }
+    Memory::WriteFloat32(pane + 0x44, scale);
+    Memory::WriteFloat32(pane + 0x48, scale);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F1094, CtrlRaceNameBalloon_UpdatePosition_807f1094,
                            "CtrlRaceNameBalloon_UpdatePosition_807f1094");
@@ -75,6 +94,18 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F1094, CtrlRaceNameBalloon_UpdatePosition_807f10
 // players 5-8 here, so update theirs as a local racer's, coloured by their screen.
 extern "C" void CtrlRaceNameBalloon_UpdateInfo_807f0044(CpuContext* ctx) {
     const uint32_t racer = ctx->gpr[4];
+    if (g_hudPage != 0) {
+        bool known = false;
+        for (auto& [ctrl, named] : g_balloonRacers) {
+            if (ctrl == ctx->gpr[3]) {
+                named = racer;
+                known = true;
+            }
+        }
+        if (!known) {
+            g_balloonRacers.emplace_back(ctx->gpr[3], racer);
+        }
+    }
     const uint32_t scenario = RaceScenario();
     const int32_t screen = g_hudPage != 0 && scenario != 0 ? ExtraPlayerScreen(RaceTableLive(), racer) : -1;
     if (screen < 0) {
@@ -273,7 +304,7 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
     const bool teams = (Memory::Read32(racedata + 0xB90) & 2u) != 0; // Racedata modeFlags
     const uint32_t kind = Memory::Read32(obj + kItemObjKind);
     const uint32_t savedLr = ctx->lr;
-    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kBankedScreens; ++slot) {
+    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kMaxScreens; ++slot) {
         const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
         if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - kNativeLocals] & 0x20u) != 0) {
             continue;
@@ -336,7 +367,7 @@ extern "C" void RaceHUD_AfterControlUpdate_808574b8(CpuContext* ctx) {
         return;
     }
     const uint32_t far = Memory::Read32(balloons + kBalloonDistance); // slot 0, as the game just set it
-    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kBankedScreens; ++slot) {
+    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kMaxScreens; ++slot) {
         const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
         Memory::Write32(balloon + kBalloonTargeting, 0);
         Memory::Write32(balloon + kBalloonNearestBlue, 0);
