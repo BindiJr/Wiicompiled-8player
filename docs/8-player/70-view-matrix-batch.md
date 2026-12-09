@@ -11,7 +11,7 @@ Dec 9, 2026. Branch `w/view-matrix-batch`. Switch `MKW_VIEW_MATRIX_BATCH` (1 / c
 - The largest single cost in the pool is **our own stale-view check** (the hook's native code): 0.2 ms a frame,
   more than doc 60 measured (0.13). About a third of it is walking the same linked lists of models 8 times a frame (1,226 entries a screen in M8); the rest is the per-model check itself.
 - What is built: the check walks the model lists **once a frame for all screens** and keeps the list; the other
-  screens read only each model's flags. The per-model check is the same code. Result: exact (0 mismatches in check mode, same simulation, same pictures), and the hook gets about **0.06 to 0.1 ms a frame** cheaper by the sampler. The game-busy pairs were taken while another worker's build ran, so they are rough.
+  screens read only each model's flags. The per-model check is the same code. Result: exact (0 mismatches in check mode, same simulation, same pictures), and the hook gets about **0.06 to 0.1 ms a frame** cheaper by the sampler. A quiet re-run of the game-busy pairs gave a mean of 0.07 ms less, in two of three pairs.
 
 ## Where the time goes
 
@@ -133,6 +133,23 @@ kept. Treat these as rough; the minimum of each row is the least disturbed run.
 
 The medians differ by 3 ms, which is the other build, not this change. The pairs need a re-run in a quiet slot
 before the switch is judged against the 0.05 ms rule; the sampler number above is the better estimate for now.
+
+### Quiet re-run (Dec 9 2026, 06:10 to 06:28)
+
+Same build, same settings, 3 alternating off/on pairs, 80 s each, only undisturbed runs counted (the tool
+threw away and repeated runs that overlapped a build).
+
+| Pair | off, ms | on, ms | on minus off |
+|---|---|---|---|
+| 1 | 9.75 | 9.58 | -0.17 |
+| 2 | 9.78 | 9.63 | -0.15 |
+| 3 | 9.46 | 9.56 | +0.10 |
+| median | 9.75 | 9.58 | -0.17 |
+| mean | 9.66 | 9.59 | -0.07 |
+
+Two of three pairs are faster with the switch on and one is slower; the off runs alone spread over 0.32 ms.
+The mean (0.07 ms) agrees with the sampler (0.06 ms), but three pairs do not show it in every pair, so by the
+0.05 ms rule (3 or more timed pairs) this is **likely a small win, not yet shown**. More pairs would settle it.
 
 ## Not done
 
