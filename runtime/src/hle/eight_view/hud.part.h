@@ -547,8 +547,9 @@ void DrawSharedHud(CpuContext* ctx) {
             PlaceInCell(pane, q, cl, CellScale());
             PlaceOuterEdge(pane, c.name, cl, owner);
             // Compact grids (8 and 12 screens, doc 71 option C): the lap counter shows "1/3" without the word
-            // LAP (race_null's "lap_text", the widest thing in the cell), the digits a little larger, and on
-            // the left-hand side moved out into the word's place so they keep to the cell's outer edge.
+            // LAP (race_null's "lap_text", the widest thing in the cell), the digits a little smaller so the place
+            // stays the biggest thing in the cell (user, Dec 9, 2026: 1.3x felt too large next to the place), and
+            // on the left-hand side moved out into the word's place so they keep to the cell's outer edge.
             if (RaceGrid().compact && c.name.rfind("CtrlRaceLap", 0) == 0) {
                 const uint32_t group = FindChildPane(pane, "race_null");
                 const uint32_t word = group != 0 ? FindChildPane(group, "lap_text") : 0;
@@ -558,7 +559,7 @@ void DrawSharedHud(CpuContext* ctx) {
                                       Pane(word).ScaleY().Get()}});
                     Pane(word).ScaleX().Set(0.0f);
                     Pane(word).ScaleY().Set(0.0f);
-                    constexpr float kLapDigitsGrow = 1.3f;
+                    constexpr float kLapDigitsGrow = 0.85f;
                     const float k = Pane(pane).ScaleX().Get();
                     const bool leftSide = GridColumns() == 3 || ColumnSide(owner) < 0;
                     // The word's left edge and the digits' (the group's other children), in the group's units.
@@ -759,8 +760,9 @@ void DumpHudControls() {
     ++frames;
     if (enabled && (frames == 700 || frames == 1000 || frames == 1300)) {
         for (const HudControl& c : g_hudControls) {
-            if ((c.name.rfind("CtrlRaceItemWindow", 0) == 0 || c.name.rfind("CtrlRaceLap", 0) == 0) &&
-                (c.owner == 1 || c.owner == 5)) {
+            if ((c.name.rfind("CtrlRaceItemWindow", 0) == 0 || c.name.rfind("CtrlRaceLap", 0) == 0 ||
+                 c.name.rfind("CtrlRaceRankNum", 0) == 0) &&
+                (c.owner == 0 || c.owner == 1 || c.owner == 5)) {
                 RT_LOGF("eight-view", "  item window owner %d (frame %u):\n", c.owner, frames);
                 DumpPaneTree(UIControl(c.ctrl).RootPanePointer().Get(), 0);
             }
