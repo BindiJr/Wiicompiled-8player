@@ -164,7 +164,7 @@ bool IsHumanRacer(int32_t racer) {
     }
     const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
     for (uint32_t i = 0; i < HudSlots(); ++i) {
-        if (static_cast<uint8_t>(settings.HudPlayerId(i).Get()) == static_cast<uint32_t>(racer)) {
+        if (static_cast<uint8_t>(ScreenRacerAt(i)) == static_cast<uint32_t>(racer)) {
             return true;
         }
     }
@@ -186,9 +186,10 @@ void UpdateTvBoard(CpuContext* ctx) {
     const uint32_t tv = g_tvFirst;
     const float cols = static_cast<float>(GridColumns());
     board.cellX = static_cast<float>(GridColumn(tv)) / cols;
-    board.cellY = static_cast<float>(GridRow(tv)) * 0.5f;
+    const float rows = static_cast<float>(GridRows());
+    board.cellY = static_cast<float>(GridRow(tv)) / rows;
     board.cellW = 1.0f / cols;
-    board.cellH = 0.5f;
+    board.cellH = 1.0f / rows;
     board.stage = stage;
     const mkw::RaceCamera camera = cameras.Camera(tv);
     const int32_t tvRacer = camera.Valid() ? camera.Racer().Get() : -1;
@@ -196,7 +197,7 @@ void UpdateTvBoard(CpuContext* ctx) {
     const mkw::RaceScenario race(scenario);
     const auto playerOf = [&](uint32_t racer) -> uint8_t {
         for (uint32_t i = 0; i < players; ++i) {
-            if (static_cast<uint8_t>(race.Settings().HudPlayerId(i).Get()) == racer) {
+            if (static_cast<uint8_t>(ScreenRacerAt(i)) == racer) {
                 return static_cast<uint8_t>(i + 1);
             }
         }

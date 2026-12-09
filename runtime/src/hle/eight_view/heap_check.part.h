@@ -90,6 +90,37 @@ std::string CheckExpHeap(uint32_t heap, uint32_t& blocks) {
             if (signature != (used ? kUsedBlock : kFreeBlock)) {
                 std::snprintf(text, sizeof(text), "heap %08X: %s block %08X: signature %04X (header %08X %08X)", heap,
                               used ? "used" : "free", b, signature, Memory::Read32(b), size);
+                // The block just below the broken header is the likely writer: its size and first words (a vtable
+                // names the object).
+                uint32_t below = 0;
+                for (const bool u : {false, true}) {
+                    uint32_t n = 0;
+                    for (uint32_t c = Memory::Read32(heap + (u ? kUsedList : kFreeList)); c != 0 && c != b && n < kMaxBlocks;
+                         c = Memory::Read32(c + 0x0C), ++n) {
+                        if (c < b && c > below) {
+                            below = c;
+                        }
+                    }
+                }
+                if (below != 0) {
+                    const uint32_t p = below + kBlockHeader;
+                    RT_LOGF("eight-view", "heap-check: block below %08X: %08X size %08X ends %08X; words %08X %08X %08X %08X "
+                            "%08X %08X %08X %08X%c", b, below, Memory::Read32(below + 4), p + Memory::Read32(below + 4),
+                            Memory::Read32(p), Memory::Read32(p + 4), Memory::Read32(p + 8), Memory::Read32(p + 12),
+                            Memory::Read32(p + 16), Memory::Read32(p + 20), Memory::Read32(p + 24), Memory::Read32(p + 28), 10);
+                    for (const uint32_t at : {p, p + 4, b, b + 4, b + 8, b + 12}) {
+                        const uint32_t v = Memory::Read32(at);
+                        const uint32_t vt = IsGuestPointer(v) ? Memory::Read32(v) : 0u;
+                        RT_LOGF("eight-view", "heap-check: word at %08X = %08X -> %08X %08X %08X; vtable %08X %08X %08X %08X%c", at, v,
+                                vt, IsGuestPointer(v) ? Memory::Read32(v + 4) : 0u, IsGuestPointer(v) ? Memory::Read32(v + 8) : 0u,
+                                IsGuestPointer(vt) ? Memory::Read32(vt + 8) : 0u, IsGuestPointer(vt) ? Memory::Read32(vt + 12) : 0u,
+                                IsGuestPointer(vt) ? Memory::Read32(vt + 16) : 0u, IsGuestPointer(vt) ? Memory::Read32(vt + 20) : 0u, 10);
+                    }
+                    for (uint32_t w = b + kBlockHeader; w < b + kBlockHeader + 32; w += 16) {
+                        RT_LOGF("eight-view", "heap-check: broken block %08X +%02X: %08X %08X %08X %08X%c", b, w - b,
+                                Memory::Read32(w), Memory::Read32(w + 4), Memory::Read32(w + 8), Memory::Read32(w + 12), 10);
+                    }
+                }
                 return text;
             }
             if (Memory::Read32(b + 0x08) != prev) {

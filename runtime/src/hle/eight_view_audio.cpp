@@ -66,12 +66,15 @@ Grow g_grow;
 
 constexpr uint32_t kTriggerMgrSize = 24;
 constexpr uint32_t kTriggerScreens = 18; // u8[4] -> u8[8]
-constexpr uint32_t kTriggerMgrSize8 = kTriggerScreens + kMaxScreens;
+// The race managers below keep one entry per screen: room for 8 in the 6- and 8-screen races (as before),
+// for every screen with more (12 screens, MKW_TWELVE_VIEW).
+uint32_t GrownScreens() { return std::max(EightViewScreenCount(), kBankedScreens); }
+uint32_t TriggerMgrSize8() { return kTriggerScreens + GrownScreens(); }
 
 constexpr uint32_t kEchoMgrSize = 256;
 constexpr uint32_t kEchoBlocks = 16;
 constexpr uint32_t kEchoBlockSize = 60;
-constexpr uint32_t kEchoMgrSize8 = kEchoBlocks + kMaxScreens * kEchoBlockSize;
+uint32_t EchoMgrSize8() { return kEchoBlocks + GrownScreens() * kEchoBlockSize; }
 
 constexpr uint32_t kAmbienceMgrSize = 400;
 
@@ -144,35 +147,35 @@ void EightViewAudioReset() {
 
 // Audio::SoundTriggerMgr::CreateInstance (USA 0x80710548).
 extern "C" void SoundTriggerMgr_CreateInstance_80718414(CpuContext* ctx) {
-    const uint32_t mgr = CreateGrown(ctx, kTriggerMgrSize, kTriggerMgrSize8,
+    const uint32_t mgr = CreateGrown(ctx, kTriggerMgrSize, TriggerMgrSize8(),
                                      [&] { MKW_GUEST_NEXT(80718414)(ctx); });
     if (mgr == 0) {
         return;
     }
-    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < GrownScreens(); ++s) {
         Memory::Write8(mgr + kTriggerScreens + s, 0xFF);
     }
-    WriteGuard(g_guarded[0], "SoundTriggerMgr", mgr, mgr + kTriggerMgrSize8);
-    RT_LOGF("eight-view", "audio: sound triggers for 8 screens%c", 10);
+    WriteGuard(g_guarded[0], "SoundTriggerMgr", mgr, mgr + TriggerMgrSize8());
+    RT_LOGF("eight-view", "audio: sound triggers for %u screens%c", GrownScreens(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80718414, SoundTriggerMgr_CreateInstance_80718414,
                            "SoundTriggerMgr_CreateInstance_80718414");
 
 // Audio::EchoMgr::CreateInstance (USA 0x807170B4).
 extern "C" void EchoMgr_CreateInstance_80717f60(CpuContext* ctx) {
-    const uint32_t mgr = CreateGrown(ctx, kEchoMgrSize, kEchoMgrSize8, [&] { MKW_GUEST_NEXT(80717F60)(ctx); });
+    const uint32_t mgr = CreateGrown(ctx, kEchoMgrSize, EchoMgrSize8(), [&] { MKW_GUEST_NEXT(80717F60)(ctx); });
     if (mgr == 0) {
         return;
     }
     // Block 0 as the constructor left it (two faders: vtable at +8, values at +16..+24; nothing
     // points into the block itself).
-    for (uint32_t b = kNativeLocals; b < kMaxScreens; ++b) {
+    for (uint32_t b = kNativeLocals; b < GrownScreens(); ++b) {
         for (uint32_t off = 0; off < kEchoBlockSize; off += 4) {
             Memory::Write32(mgr + kEchoBlocks + b * kEchoBlockSize + off, Memory::Read32(mgr + kEchoBlocks + off));
         }
     }
-    WriteGuard(g_guarded[1], "EchoMgr", mgr, mgr + kEchoMgrSize8);
-    RT_LOGF("eight-view", "audio: echo blocks for 8 screens%c", 10);
+    WriteGuard(g_guarded[1], "EchoMgr", mgr, mgr + EchoMgrSize8());
+    RT_LOGF("eight-view", "audio: echo blocks for %u screens%c", GrownScreens(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80717F60, EchoMgr_CreateInstance_80717f60, "EchoMgr_CreateInstance_80717f60");
 
@@ -265,7 +268,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806FB8B8, RaceAmbienceMgr_CreateInstance_806fb8b8,
 // Audio::RaceAmbienceMgr::SetAllAmbiencesVolume(mgr, screen, ...) (USA 0x806F8038).
 extern "C" void RaceAmbienceMgr_SetAllAmbiencesVolume_806fcfa0(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[4];
-    if (screen >= kNativeLocals && screen < kMaxScreens) {
+    if (screen >= kNativeLocals && screen < kBankedScreens) {
         if (!ShadowReady() || ctx->gpr[3] != g_ambienceMgr) {
             DroppedAmbience("SetAllAmbiencesVolume", screen);
             return;
@@ -282,7 +285,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806FCFA0, RaceAmbienceMgr_SetAllAmbiencesVolume_806
 // Audio::RaceAmbienceMgr::SetAmbienceVolume(mgr, sound, ..., screen) (USA 0x806F7F94).
 extern "C" void RaceAmbienceMgr_SetAmbienceVolume_806fcefc(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[6];
-    if (screen >= kNativeLocals && screen < kMaxScreens) {
+    if (screen >= kNativeLocals && screen < kBankedScreens) {
         if (!ShadowReady() || ctx->gpr[3] != g_ambienceMgr) {
             DroppedAmbience("SetAmbienceVolume", screen);
             return;
@@ -302,7 +305,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806FCEFC, RaceAmbienceMgr_SetAmbienceVolume_806fcef
 // 0-3, and the fader values it wrote are moved to the shadow (the real ones put back).
 extern "C" void RaceAmbienceMgr_PlayAmbience_806fcda8(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[5];
-    if (screen < kNativeLocals || screen >= kMaxScreens) {
+    if (screen < kNativeLocals || screen >= kBankedScreens) {
         MKW_GUEST_NEXT(806FCDA8)(ctx);
         return;
     }
@@ -373,7 +376,7 @@ extern "C" void Ambience_Update_806fd818(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     float sum = 0.0f;
     float panned = 0.0f;
-    const uint32_t screens = std::min<uint32_t>(std::max<uint32_t>(EightViewScreenCount(), kNativeLocals + 1), kMaxScreens); // 6 or 8
+    const uint32_t screens = std::min<uint32_t>(std::max<uint32_t>(EightViewScreenCount(), kNativeLocals + 1), kBankedScreens); // 6 or 8
     for (uint32_t s = 0; s < screens; ++s) {
         const uint32_t mgr = s < kNativeLocals ? g_ambienceMgr : g_ambienceShadow;
         const float v = UpdateFader(ctx, Fader(mgr, k, s % kNativeLocals));
@@ -416,7 +419,7 @@ extern "C" void RaceMgr_UpdateLocalPlayerParams_80711514(CpuContext* ctx) {
     }
     uint8_t best = Memory::Read8(raceMgr + 62);
     int32_t leader = -1;
-    for (uint32_t screen = kNativeLocals; screen < kMaxScreens; ++screen) {
+    for (uint32_t screen = kNativeLocals; screen < kBankedScreens; ++screen) {
         // A TV screen's racer is a CPU, and in a 6-screen race hudPlayerIds[6..7] are other data.
         if (!EightViewIsPlayerScreen(screen)) {
             continue;
@@ -475,7 +478,7 @@ extern "C" void RaceRsarPlayer_RequestItemSound_80715648(CpuContext* ctx) {
     if (EightViewScreenCount() > kNativeLocals && screen >= 0 && screen < static_cast<int32_t>(kNativeLocals) && EightViewItemSoundBank()) {
         screen = static_cast<int8_t>(screen + static_cast<int32_t>(kNativeLocals));
     }
-    if (EightViewScreenCount() <= kNativeLocals || screen < static_cast<int32_t>(kNativeLocals) || screen >= static_cast<int32_t>(kMaxScreens)) {
+    if (EightViewScreenCount() <= kNativeLocals || screen < static_cast<int32_t>(kNativeLocals) || screen >= static_cast<int32_t>(kBankedScreens)) {
         MKW_GUEST_NEXT(80715648)(ctx);
         return;
     }
@@ -507,9 +510,9 @@ extern "C" void RaceRsarPlayer_UpdateItemSound_807156f4(CpuContext* ctx) {
         MKW_GUEST_NEXT(807156F4)(ctx);
         return;
     }
-    std::array<uint8_t, kMaxScreens> asked{};
+    std::array<uint8_t, kBankedScreens> asked{};
     bool any = false;
-    for (uint32_t s = 0; s < kMaxScreens; ++s) {
+    for (uint32_t s = 0; s < kBankedScreens; ++s) {
         asked[s] = s < kNativeLocals ? Memory::Read8(rsar + 21 + s) : g_itemFlags[s - kNativeLocals];
         any |= asked[s] != 0;
     }
@@ -528,7 +531,7 @@ extern "C" void RaceRsarPlayer_UpdateItemSound_807156f4(CpuContext* ctx) {
     }
     float pan = 0.0f;
     int count = 0;
-    for (uint32_t s = 0; s < kMaxScreens; ++s) {
+    for (uint32_t s = 0; s < kBankedScreens; ++s) {
         if (asked[s]) {
             pan += EightViewColumnPan(s);
             ++count;

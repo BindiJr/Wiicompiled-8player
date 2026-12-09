@@ -52,7 +52,7 @@ public:
         }
         const uint8_t screen = static_cast<uint8_t>(
             mkw::RaceScenario(scenario).Player(Memory::Read8(itemPlayer + 24)).Screen().Get());
-        if (screen < kNativeLocals || screen >= kMaxScreens) {
+        if (screen < kNativeLocals || screen >= kBankedScreens) {
             return;
         }
         slot_.emplace(mkw::GuestRef<uint32_t>(itemPlayer + 564), screen - kNativeLocals);

@@ -273,12 +273,12 @@ void TargetSpectatorBalloons(CpuContext* ctx, uint32_t obj) {
     const bool teams = (Memory::Read32(racedata + 0xB90) & 2u) != 0; // Racedata modeFlags
     const uint32_t kind = Memory::Read32(obj + kItemObjKind);
     const uint32_t savedLr = ctx->lr;
-    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kMaxScreens; ++slot) {
+    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kBankedScreens; ++slot) {
         const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
         if (Memory::Read8(balloon + kBalloonSlot) != slot || (g_spectatorClip[clipIndex][slot - kNativeLocals] & 0x20u) != 0) {
             continue;
         }
-        const int32_t hudRacer = ScreenRacer(slot, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + slot)));
+        const int32_t hudRacer = ScreenRacerAt(slot);
         if (teams) {
             ctx->gpr[3] = obj;
             ctx->gpr[4] = static_cast<uint32_t>(hudRacer) & 0xFFu;
@@ -336,7 +336,7 @@ extern "C" void RaceHUD_AfterControlUpdate_808574b8(CpuContext* ctx) {
         return;
     }
     const uint32_t far = Memory::Read32(balloons + kBalloonDistance); // slot 0, as the game just set it
-    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kMaxScreens; ++slot) {
+    for (uint32_t slot = kNativeLocals; slot < HudSlots() && slot < kBankedScreens; ++slot) {
         const uint32_t balloon = balloons + slot * kRaceBalloonsSize;
         Memory::Write32(balloon + kBalloonTargeting, 0);
         Memory::Write32(balloon + kBalloonNearestBlue, 0);
