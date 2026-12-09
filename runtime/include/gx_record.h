@@ -49,8 +49,8 @@ inline bool Note(uint32_t kind, uint32_t value, uint32_t size) {
 //   kTapeFifo     detail = write size (1, 2, 4); then the value. One gather-pipe write.
 //   kTapeBurst    then the byte count and the bytes (padded to words). One gather-pipe burst.
 //   kTapeClosure  one recorded GX call as the worker will run it: then the call type's index in
-//                 SubmitNames(), the closure's size, its run function (two words), a hash of its
-//                 bytes, and the bytes (padded). detail bit 0: not trivially copyable (can't be
+//                 SubmitNames(), the closure's size, its run function (two words), a spare word
+//                 (0), and the bytes (padded). detail bit 0: not trivially copyable (can't be
 //                 sent again).
 //   kTapeNative   a GX entry point that is sent again by calling it (it has game-thread work of its
 //                 own, or reads camera data through a pointer): detail = which (NativeId); then its
@@ -71,7 +71,7 @@ enum NativeId : uint32_t {
     kNativeLoadTexObj,         // texture object address, texture map
 };
 constexpr uint32_t kTapeNativeHeaderWords = 4;  // op, three arguments
-constexpr uint32_t kTapeClosureHeaderWords = 5; // type index, size, run (2), hash
+constexpr uint32_t kTapeClosureHeaderWords = 5; // type index, size, run (2), a spare word
 
 struct Tape {
     std::vector<uint32_t> words;
@@ -121,7 +121,9 @@ inline void TapeClosureBody(Tape* t, size_t at, uint32_t typeIndex, void (*run)(
     t->words[at + 1] = size;
     t->words[at + 2] = static_cast<uint32_t>(runBits);
     t->words[at + 3] = static_cast<uint32_t>(runBits >> 32);
-    t->words[at + 4] = HashBytes(closure, size);
+    // Was a hash of the bytes; nothing reads it (the bytes follow), and hashing every recorded call
+    // byte by byte cost more than copying it. The word stays so the layout is unchanged.
+    t->words[at + 4] = 0;
     std::memcpy(&t->words[at + kTapeClosureHeaderWords], closure, size);
 }
 inline void TapeClosure(uint32_t typeIndex, void (*run)(void*), const void* closure, uint32_t size, bool copyable) {
