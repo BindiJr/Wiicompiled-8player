@@ -984,7 +984,6 @@ void WaitForShaderWarmup() {
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs);
             ImGui::TextUnformatted("Preparing shaders");
-            ImGui::TextDisabled("Only after a graphics setting or driver change.");
             const uint32_t done = total - left;
             char label[64];
             std::snprintf(label, sizeof(label), "%u / %u", done, total);
