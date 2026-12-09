@@ -49,7 +49,7 @@ struct GridShape {
     bool compact;
 };
 constexpr GridShape kGrids[] = {
-    {kSixScreens, 3, 2, 0.80f, 0.50f, 0.60f, 0.75f, 0.0f, false},          // 3x2 (MKW_EIGHT_VIEW_SIX)
+    {kSixScreens, 3, 2, 0.80f, 0.40f, 0.60f, 0.75f, 0.0f, false},          // 3x2 (MKW_EIGHT_VIEW_SIX); map 0.40: user, Dec 9
     {kBankedScreens, 4, 2, 0.72f, 0.55f, 0.55f, 0.70f, 0.0f, true},        // 4x2
     {kMaxScreens, 4, 3, 0.62f, 0.45f, 0.50f, 0.65f, 0.0f, true},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
 };

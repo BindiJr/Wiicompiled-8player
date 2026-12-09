@@ -399,7 +399,7 @@ MEM1, not MEM2, is the limit at 12.
 
 **HUD per grid (doc 71 options B and C; user's pick).** The grid table (`kGrids`, `screens.part.h`) holds each grid's
 HUD sizes: element (rank, lap, item, battle points) 0.80 / 0.72 / 0.62 of the 4-player size at 6 / 8 / 12 screens
-(was 0.72 / 0.62 / 0.5), minimap 0.50 / 0.55 / 0.45, battle timer 0.60 / 0.55 / 0.50, balloons 0.75 / 0.70 / 0.65.
+(was 0.72 / 0.62 / 0.5), minimap 0.40 / 0.55 / 0.45 (6 screens: smaller, user Dec 9), battle timer 0.60 / 0.55 / 0.50, balloons 0.75 / 0.70 / 0.65.
 At 8 and 12 screens (`compact`): the lap counter is "1/3" without the word LAP (pane `lap_text` drawn at scale 0),
 the digits at 0.85 so the place stays the biggest thing in the cell (user: 1.3x felt too large), in the cell's
 outer bottom corner; the place beside it on the same bottom line, inward of it, not stacked on it (user: the two
