@@ -277,7 +277,7 @@ void Activate() {
     // CalcDimensions has layouts for 1, 2, 3-4 and (ours) 6 and 8 screens; pad 5-7 up to the 8-grid
     // (or 5-6 up to the 6-grid when that is the rule's count).
     const uint32_t want = ScreensFor(screens);
-    state.screens = slot <= kNativeLocals ? slot : (want == 6 && slot <= 6 ? 6u : kMaxScreens);
+    state.screens = slot <= kNativeLocals ? slot : (want == 6 && slot <= 6 ? 6u : kBankedScreens);
     // Only +0x5 changes. +0x7 (the raw count the kart and driver loaders read) keeps its 2-4 value:
     // setting it to 8 crashed DriverController::LoadBones on a table read past its end.
     raceScenario.ScreenCount().Set(static_cast<uint8_t>(state.screens));

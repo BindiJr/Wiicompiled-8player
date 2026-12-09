@@ -64,7 +64,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     constexpr uint32_t kLocal = mkw::KartStatus::kFlagLocal;
     uint32_t holder = 0;
     {
-        std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kMaxScreens> flagsLocal;
+        std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kBankedScreens> flagsLocal;
         for (uint32_t screen = 0; screen < g_state.screens && screen < flagsLocal.size(); ++screen) {
             const uint32_t playerId = static_cast<uint8_t>(ScreenRacer(screen, settings.HudPlayerId(screen).Get()));
             const mkw::KartStatus kart = playerId < kPlayerCount ? KartStatusOf(playerId) : mkw::KartStatus();
@@ -112,7 +112,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
 template <typename Fn>
 void WithSpectatorKartsLocal(uint32_t first, uint32_t last, Fn&& fn) {
     const uint32_t scenario = RaceScenario();
-    std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kMaxScreens> saved;
+    std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kBankedScreens> saved;
     uint32_t n = 0;
     for (uint32_t screen = std::max(first, g_state.nativeScreens);
          g_state.active && g_state.assigned && scenario != 0 && screen < std::min(last, g_state.screens) &&
@@ -140,7 +140,7 @@ void AlsoOnHolder(CpuContext* ctx, void (*next)(CpuContext*)) {
     const SavedRegs after = SaveRegisters(ctx);
     RestoreRegisters(ctx, before);
     ctx->gpr[3] = g_lakituHolder;
-    WithSpectatorKartsLocal(kNativeLocals, kMaxScreens, [&] { next(ctx); });
+    WithSpectatorKartsLocal(kNativeLocals, kBankedScreens, [&] { next(ctx); });
     RestoreRegisters(ctx, after);
 }
 } // namespace
@@ -177,14 +177,14 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
         InvokeIndirectCpu(Memory::Read32(vtable + 0xC), ctx);
         const mkw::lakitu::Player lakitu(player);
         const uint32_t screen = lakitu.Screen().Get();
-        for (uint32_t m = 0; screen >= kNativeLocals && screen < kMaxScreens && m < mkw::lakitu::Player::kModelSlots; ++m) {
+        for (uint32_t m = 0; screen >= kNativeLocals && screen < kBankedScreens && m < mkw::lakitu::Player::kModelSlots; ++m) {
             const uint32_t md = lakitu.ModelPointer(m).Get();
             if (IsGuestPointer(md)) {
                 g_spectatorLakituModels.emplace_back(md, screen);
             }
         }
         const mkw::ModelDirector shadow = lakitu.Shadow();
-        if (screen >= kNativeLocals && screen < kMaxScreens && shadow.Valid()) {
+        if (screen >= kNativeLocals && screen < kBankedScreens && shadow.Valid()) {
             g_spectatorLakituShadows.emplace_back(shadow.Address(), screen);
         }
     }

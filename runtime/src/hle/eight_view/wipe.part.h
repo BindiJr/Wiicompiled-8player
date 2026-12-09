@@ -60,7 +60,7 @@ void RunWipeUpdate(CpuContext* ctx) {
         const uint32_t screen = forScreen;
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const uint32_t mgr = Memory::Read32(kKartObjectManager);
-        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < kMaxScreens) {
+        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < kBankedScreens) {
             const int8_t racer =
                 static_cast<int8_t>(ScreenRacer(screen, static_cast<int8_t>(Memory::Read8(racedata + 0xB84 + screen))));
             const uint32_t list = Memory::Read32(mgr + 0x20);

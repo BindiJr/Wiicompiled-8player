@@ -447,7 +447,7 @@ extern "C" void ModelDirector_ScreenCheck_8055d2f4(CpuContext* ctx) {
     uint32_t distance = 0;
     std::optional<mkw::ScopedGuestWrite<uint32_t>> spectatorDistance;
     std::optional<mkw::ScopedGuestWrite<uint32_t>> clipRedirect;
-    if (g_state.active && screen >= kNativeLocals && screen < kMaxScreens && SpectatorDistance(md, screen, distanceAddr, distance)) {
+    if (g_state.active && screen >= kNativeLocals && screen < kBankedScreens && SpectatorDistance(md, screen, distanceAddr, distance)) {
         if (IsGuestPointer(g_distanceScratch)) {
             Memory::Write32(g_distanceScratch, distance);
             clipRedirect.emplace(mkw::ModelDirector(md).ClipPointer(), g_distanceScratch - 0x0Cu - 4u * screen);
@@ -719,7 +719,7 @@ int32_t SpectatorClipIndex(uint32_t modelDirector) {
 
 bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& value) {
     const int32_t index = SpectatorClipIndex(md);
-    if (index < 0 || static_cast<size_t>(index) >= g_spectatorDistance.size() || screen < kNativeLocals || screen >= kMaxScreens) {
+    if (index < 0 || static_cast<size_t>(index) >= g_spectatorDistance.size() || screen < kNativeLocals || screen >= kBankedScreens) {
         return false;
     }
     // Screen 4-7's distance goes where the game reads "slot" 4-7: past the four floats.
@@ -1064,7 +1064,7 @@ extern "C" void Obj_BTeresaBoo_Start_80752cb8(CpuContext* ctx) {
     const uint32_t boo = ctx->gpr[3];
     const uint32_t screen = Memory::Read32(boo + 192);
     const uint32_t md = Memory::Read32(boo + 8);
-    if (!g_state.active || screen < kNativeLocals || screen >= kMaxScreens || !IsGuestPointer(md)) {
+    if (!g_state.active || screen < kNativeLocals || screen >= kBankedScreens || !IsGuestPointer(md)) {
         MKW_GUEST_NEXT(80752CB8)(ctx);
         return;
     }
@@ -1091,7 +1091,7 @@ bool CoinPileVisibility(uint32_t md, uint32_t screen, bool& show);       // with
 extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
     {
         bool show = false;
-        if (g_state.active && ctx->gpr[4] < kMaxScreens &&
+        if (g_state.active && ctx->gpr[4] < kBankedScreens &&
             (PowSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show) ||
              GessoSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show) ||
              CoinPileVisibility(ctx->gpr[3], ctx->gpr[4], show))) {
@@ -1106,7 +1106,7 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
             return;
         }
     }
-    if (g_state.active && ctx->gpr[4] >= kNativeLocals && ctx->gpr[4] < kMaxScreens) {
+    if (g_state.active && ctx->gpr[4] >= kNativeLocals && ctx->gpr[4] < kBankedScreens) {
         const uint32_t md = ctx->gpr[3];
         const uint32_t screen = ctx->gpr[4];
         for (const auto& [model, owner] : g_booModels) {
@@ -1194,7 +1194,7 @@ TestStaleView GetTestStaleView() {
         const char* v = EnvSwitches::Get("MKW_TEST_STALE_VIEW");
         unsigned racer = 0, screen = 0;
         if (v != nullptr && std::sscanf(v, "%u:%u", &racer, &screen) == 2 && racer >= 1 && racer <= 12 &&
-            screen >= 1 && screen <= kMaxScreens) {
+            screen >= 1 && screen <= kBankedScreens) {
             r.racer = static_cast<int32_t>(racer - 1);
             r.screen = static_cast<int32_t>(screen - 1);
             RT_LOGF("view-check", "test: racer %u's driver drawn on screen %u without its view (MKW_TEST_STALE_VIEW)%c",
@@ -1215,8 +1215,8 @@ constexpr uint32_t kScnObjDrawOff = 0x60;    // opa 0x20 | xlu 0x40
 struct Mtx34 {
     float m[3][4];
 };
-std::array<Mtx34, kMaxScreens> g_screenCamera{};
-std::array<bool, kMaxScreens> g_screenCameraValid{};
+std::array<Mtx34, kBankedScreens> g_screenCamera{};
+std::array<bool, kBankedScreens> g_screenCameraValid{};
 
 Mtx34 ReadMtx34(uint32_t addr) {
     Mtx34 r;
@@ -1495,7 +1495,7 @@ bool InRoot(uint32_t scn, uint32_t root) {
 
 void ViewCheckAfterCalcView(CpuContext* ctx) {
     const int32_t index = ScreenBeingDrawn();
-    if (index < 0 || index >= static_cast<int32_t>(kMaxScreens) || !IsGuestPointer(g_viewRoot)) {
+    if (index < 0 || index >= static_cast<int32_t>(kBankedScreens) || !IsGuestPointer(g_viewRoot)) {
         return;
     }
     if (!g_ringsLogged) {
@@ -1586,7 +1586,7 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
                 // model may have moved since, so within a frame's travel).
                 int32_t from = -1;
                 float fromPos = 0.0f, fromRot = 0.0f;
-                for (uint32_t s = 0; s < kMaxScreens; ++s) {
+                for (uint32_t s = 0; s < kBankedScreens; ++s) {
                     if (s == static_cast<uint32_t>(index) || !g_screenCameraValid[s]) {
                         continue;
                     }
@@ -1634,7 +1634,7 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
         }
     }
     *ctx = savedCtx;
-    static std::array<bool, kMaxScreens> s_announced{};
+    static std::array<bool, kBankedScreens> s_announced{};
     if (!s_announced[static_cast<size_t>(index)] && drawn > 0) {
         s_announced[static_cast<size_t>(index)] = true;
         RT_LOGF("view-check", "screen %d: checking the views of %u drawn models (MKW_VIEW_CHECK %s)%c", index + 1,
@@ -1877,7 +1877,7 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
     const uint32_t node = g_state.active ? Memory::Read32(registry + 0x18) : 0;
     const mkw::GameScreen screen = node != 0 ? mkw::RendererNode(node).Screen() : mkw::GameScreen();
     const int32_t index = screen.Valid() ? screen.Index().Get() : -1;
-    if (index < static_cast<int32_t>(kNativeLocals) || index >= static_cast<int32_t>(kMaxScreens)) {
+    if (index < static_cast<int32_t>(kNativeLocals) || index >= static_cast<int32_t>(kBankedScreens)) {
         float cam[3];
         if (index >= 0 && index < static_cast<int32_t>(kNativeLocals) && ShadowFadeOn() &&
             ShadowCameraPosition(ctx, cam)) {
