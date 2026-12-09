@@ -14,8 +14,15 @@
 
 // The game's own local players and screens (players 1-4, screens 0-3).
 inline constexpr uint32_t kNativeLocals = 4;
-// The local players the mod supports (players 1-8).
-inline constexpr uint32_t kMaxLocals = 8;
+// The local players the mod supports (players 1-12).
+inline constexpr uint32_t kMaxLocals = 12;
+// The 5-8 range's top: the main menu's "5-8 Players" and "9-12 Players" ranges split here, and the 8-screen grid
+// holds this many players. Not a table size: tables of players are kMaxLocals (or kExtraLocals) long.
+inline constexpr uint32_t kEightLocals = 8;
+// The extra players who pick on the character, vehicle and drift pages (players 5-8): the menus' model and kart
+// banks copy the game's 4 slots once. In a 9-12 player game players 9-12 join on the connect page and race,
+// and don't pick on those pages yet (docs/8-player/66 section 10).
+inline constexpr uint32_t kMenuExtraLocals = kEightLocals - kNativeLocals;
 // Players 5-8: the mod's extra pads, extra holders and "bank" tables (index = player - kNativeLocals).
 inline constexpr uint32_t kExtraLocals = kMaxLocals - kNativeLocals;
 // The screens the race grid can show (screens 0-11): 12 only with the 12-screen test switch

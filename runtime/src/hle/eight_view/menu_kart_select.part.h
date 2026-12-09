@@ -340,7 +340,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     uint8_t* loader = g_bank.loader.data() + i * 24;
     PutBE32(loader + 12, 3); // loading
     g_bank.kartCharacter[i] = -1;
-    static_assert(kMaxLocals <= 8, "kart holder 4+i: check the ArchiveMgr has the holders before going past 8"); // 12 players: design change
+    static_assert(kMenuExtraLocals <= 4, "kart holder 4+i: check the ArchiveMgr has the holders before going past 8");
     const uint32_t holder = archives + kKartHolders + kKartHolderSize * (4 + i);
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives

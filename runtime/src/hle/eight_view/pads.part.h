@@ -48,7 +48,7 @@ int32_t g_extraPadUpdating = -1; // extra pad whose controller is being updated
 uint32_t g_extraPadUpdatingController = 0; // that controller (a race's, or a menu's: eight_view_picks.cpp)
 int32_t g_extraPadErr = 0;       // PAD error of the status just copied for it (0 = a pad is there)
 // Racers made local players for this race, with the scenario type they had, put back at race end.
-std::array<std::pair<uint8_t, uint32_t>, 4> g_madeLocal{};
+std::array<std::pair<uint8_t, uint32_t>, kExtraLocals> g_madeLocal{};
 uint32_t g_madeLocalCount = 0;
 
 uint32_t AiHolderFor(uint32_t racer) {
@@ -62,9 +62,14 @@ bool PadsForSpectators() {
     return on || g_menuPlayers > kNativeLocals || EightViewMenuPlayers() > kNativeLocals;
 }
 
-// How many of the spectated screens get a pad: players 5-N for a menu pick of N, else all four.
+// How many of the spectated screens get a pad: players 5-N for a menu pick of N (5-12), else all of them.
 uint32_t PadSlotCount() {
-    // The menu pick, or the test pick MKW_TEST_MENU_PLAYERS=5..8 (EightViewMenuPlayers answers both).
+    // A 9-12 pick (the menus run as 8 meanwhile), else the 5-8 pick or the test pick MKW_TEST_MENU_PLAYERS=5..12
+    // (EightViewMenuPlayers / EightViewMenuTwelvePlayers answer both).
+    const uint32_t twelve = EightViewMenuTwelvePlayers();
+    if (twelve > kEightLocals) {
+        return twelve - kNativeLocals;
+    }
     const uint32_t players = EightViewMenuPlayers();
     return players > kNativeLocals ? players - kNativeLocals : kExtraLocals;
 }
