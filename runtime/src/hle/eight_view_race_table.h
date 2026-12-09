@@ -36,7 +36,7 @@ struct EightViewScreenInfo {
     int8_t padSlot = -1;        // 0-3 = pad 5-8, -1 none
     int8_t hudSlot = -1;        // RaceHUD slot, -1 none
     int8_t colourSlot = -1;     // player colour slot, -1 plain
-    int8_t bank = -1;           // screen - kNativeLocals for screens 4-7 (index into the mod's kExtraLocals-entry tables); -1 for 8-11
+    int8_t bank = -1;           // BankOf(screen) for screens 4-11 (1: screens 4-7, 2: screens 8-11), -1 for 0-3
     uint8_t playerNumber = 0;   // 1-8 (9-12 with 12 screens) for player screens, 0 for CPUs and TV
 };
 

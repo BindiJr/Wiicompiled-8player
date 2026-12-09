@@ -165,7 +165,8 @@ std::string CheckExpHeap(uint32_t heap, uint32_t& blocks) {
 std::vector<uint32_t> HeapsToCheck(CpuContext* ctx) {
     std::vector<uint32_t> heaps;
     const uint32_t objects[] = {g_powMgr8, g_gessoMgr8, g_itemWarningMgr8,
-                                g_shadowSoundMgr != 0 ? g_shadowSoundMgr + kSoundListeners : 0u};
+                                g_shadowSoundMgrs[0] != 0 ? g_shadowSoundMgrs[0] + kSoundListeners : 0u,
+                                g_shadowSoundMgrs[kExtraBanks - 1] != 0 ? g_shadowSoundMgrs[kExtraBanks - 1] + kSoundListeners : 0u};
     for (const uint32_t object : objects) {
         if (!IsGuestPointer(object)) {
             continue;
@@ -199,7 +200,21 @@ void CheckGuestHeaps(CpuContext* ctx, const char* when) {
     }
     if (!g_heapCheckLoggedOk && !heaps.empty()) {
         g_heapCheckLoggedOk = true;
-        RT_LOGF("eight-view", "heap-check: ok (%s): %zu heap(s), %u blocks%c", when, heaps.size(), total, 10);
+        // Headroom (doc 66 step 0): the free blocks of each checked heap, total and largest.
+        std::string free;
+        for (const uint32_t heap : heaps) {
+            uint32_t sum = 0, largest = 0, n = 0;
+            for (uint32_t b = Memory::Read32(heap + kFreeList); b != 0 && n < kMaxBlocks; b = Memory::Read32(b + 0x0C), ++n) {
+                const uint32_t size = Memory::Read32(b + 4);
+                sum += size;
+                largest = std::max(largest, size);
+            }
+            char part[96];
+            std::snprintf(part, sizeof(part), " %08X: %u KB free (largest %u KB) of %u KB;", heap, sum / 1024, largest / 1024,
+                          (Memory::Read32(heap + kHeapEnd) - Memory::Read32(heap + kHeapStart)) / 1024);
+            free += part;
+        }
+        RT_LOGF("eight-view", "heap-check: ok (%s): %zu heap(s), %u blocks;%s%c", when, heaps.size(), total, free.c_str(), 10);
     }
 }
 } // namespace
