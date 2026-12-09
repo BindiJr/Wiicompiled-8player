@@ -56,7 +56,7 @@ constexpr float kItemFromTop = 70.0f;
 constexpr float kRankMarginTwelve = 0.6f;      // share of the left-side margin
 constexpr float kRankMarginTwelveRight = 0.9f; // right side: the "th" ends past the anchor (0.6 clipped it)
 constexpr float kRankFromBottomTwelve = 78.0f;
-constexpr float kPlaceBesideLap = 105.0f;        // compact grids: the place's centre from the outer edge
+constexpr float kPlaceBesideLap = 118.0f;        // compact grids: the place's centre from the outer edge
 constexpr float kPlaceFromBottomCompact = 50.0f; // and from the bottom, level with the "1/3"
 // Battle (no rank or lap): the balloon / coin count (CtrlRacePoint) takes the place's corner, 88
 // units from the side as in the 4-player layout (x -350 in a 438-wide quadrant); its "+1 / -1"
@@ -594,8 +594,8 @@ void DrawSharedHud(CpuContext* ctx) {
                     }
                     // Further into the cell's outer bottom corner (user, Dec 9, 2026), in 4-player quadrant units:
                     // down, and out on the right-hand side (the left-hand slide above already reaches the edge).
-                    constexpr float kLapCornerDown = 14.0f;
-                    constexpr float kLapCornerOut = 24.0f;
+                    constexpr float kLapCornerDown = -10.0f; // negative: up; 14 down touched the black border (user, Dec 9)
+                    constexpr float kLapCornerOut = 12.0f;
                     const float cellK = CellScale();
                     Pane(pane).TransY().Set(Pane(pane).TransY().Get() - kLapCornerDown * cellK);
                     if (!leftSide) {
