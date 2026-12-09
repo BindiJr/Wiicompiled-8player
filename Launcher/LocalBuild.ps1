@@ -219,7 +219,8 @@ if ($NoCompilerCache) {
             Join-Path (Split-Path -Parent $compilerCacheExe) 'cache'
         } else { $env:CCACHE_DIR }
         $compilerCacheEnv['CCACHE_DIR'] = $compilerCacheDir
-        $compilerCacheEnv['CCACHE_COMPILERCHECK'] = 'string:clang-22 sha256:' + (Get-MkwFileSha256 (Join-Path $toolchainBin 'clang-22.exe'))
+        $compilerCacheClangSha = Get-MkwFileSha256 (Join-Path $toolchainBin 'clang-22.exe')
+        $compilerCacheEnv['CCACHE_COMPILERCHECK'] = "string:clang-22 sha256:$compilerCacheClangSha"
         # Needed for precompiled headers (ccache manual, "Precompiled headers"), which are built with
         # -fno-pch-timestamp. The mtime/ctime entries keep direct mode on for
         # headers written moments before the compile, which the translator does for every shard.
@@ -570,6 +571,13 @@ try {
             Write-Host 'MKWCBUILD: The shipped configure flags do not match the build script; the native build cache cannot be trusted'
         }
 
+        $configureIdentityFile = Join-Path $build 'configure-identity.txt'
+        $configureIdentity = ''
+        if ($compilerCacheExe) {
+            $configureIdentity = (@('SchemaVersion 1', "clang-22 $compilerCacheClangSha",
+                "cmake $(Get-MkwFileSha256 $cmake)") + @($configure | ForEach-Object { "$_" })) -join "`n"
+        }
+
         # The build directory is kept whenever the exact toolchain that filled it is the one
         # installed now and its CMake cache still belongs to this workspace path. Object files are
         # only ever unsafe to reuse when the compiler/flags changed - source changes are what
@@ -606,12 +614,28 @@ try {
                 # module's bitcode hash, the LLVM version and every code-generation option, so a stale
                 # entry can never match, and keeping it saves the minute-long uncached link.
                 $keep = @('pgo')
-                if ($compilerCacheExe) { $keep += 'thinlto-cache' }
+                if ($compilerCacheExe) {
+                    $keep += 'thinlto-cache'
+                    # CMake's own results (compiler and feature checks, ~90 s of SDL/absl try-compiles)
+                    # are kept as well when the configure that produced them was this exact one: the
+                    # same clang and CMake binaries and the same complete argument list (every path,
+                    # flag and option, so also this workspace's location). Only CMakeCache.txt stays;
+                    # every object is compiled again, through the compiler cache's content hashes.
+                    if ((Test-Path -LiteralPath $configureIdentityFile -PathType Leaf) -and
+                        [IO.File]::ReadAllText($configureIdentityFile) -ceq $configureIdentity) {
+                        $keep += @('CMakeCache.txt', (Split-Path -Leaf $configureIdentityFile))
+                        Write-Host 'MKWCBUILD: Keeping the CMake configure results (same toolchain and arguments)'
+                    }
+                }
                 Get-ChildItem -LiteralPath $build -Force | Where-Object { $keep -notcontains $_.Name } |
                     Remove-Item -Recurse -Force
             }
         }
+        if (Test-Path -LiteralPath $configureIdentityFile) { Remove-Item -LiteralPath $configureIdentityFile -Force }
         Invoke-Checked $cmake $configure 'Configuring the bundled native toolchain' -StepId 'configure-native'
+        if ($compilerCacheExe) {
+            [IO.File]::WriteAllText($configureIdentityFile, $configureIdentity)
+        }
         if ($shippedFlagsCurrent -and -not [string]::IsNullOrWhiteSpace($NativeToolchainFingerprint)) {
             [ordered]@{
                 SchemaVersion = 2
