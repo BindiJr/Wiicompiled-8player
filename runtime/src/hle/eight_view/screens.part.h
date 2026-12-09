@@ -37,13 +37,21 @@ bool TwelveViewSwitch() {
 // The race grids this mode adds, one row per screen count: the only place a count becomes a shape.
 // Screens fill row by row. (2-4 screens are the game's own layouts.)
 constexpr uint32_t kSixScreens = 6;
+// Each grid's HUD sizes too (docs/8-player/71-hud-scaling-study.md, options B and C, user's pick Dec 9, 2026):
+// element = rank, lap, item window and battle points as a share of their 4-player size, from the game's own
+// 1P -> 2P -> 4P curve capped by the cell; map and topCentre = the shared minimap and battle timer; balloon =
+// the name balloons' pane scale; mapY = where the minimap's centre sits, as a share of the half height above
+// the screen centre (0 = the centre; 4x3's centre is the edge between cells 6 and 7, so there it sits on the
+// corner where cells 2, 3, 6 and 7 meet); compact = "1/3" without the word LAP, name balloons for players only.
 struct GridShape {
     uint32_t screens, columns, rows;
+    float element, map, topCentre, balloon, mapY;
+    bool compact;
 };
 constexpr GridShape kGrids[] = {
-    {kSixScreens, 3, 2},    // 3x2 (MKW_EIGHT_VIEW_SIX)
-    {kBankedScreens, 4, 2}, // 4x2
-    {kMaxScreens, 4, 3},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
+    {kSixScreens, 3, 2, 0.80f, 0.50f, 0.60f, 0.75f, 0.0f, false},          // 3x2 (MKW_EIGHT_VIEW_SIX)
+    {kBankedScreens, 4, 2, 0.72f, 0.55f, 0.55f, 0.70f, 0.0f, true},        // 4x2
+    {kMaxScreens, 4, 3, 0.62f, 0.45f, 0.50f, 0.65f, 1.0f / 3.0f, true},    // 4x3 (MKW_TWELVE_VIEW): 152 x 152 EFB units a cell
 };
 const GridShape* GridFor(uint32_t screens) {
     for (const GridShape& g : kGrids) {

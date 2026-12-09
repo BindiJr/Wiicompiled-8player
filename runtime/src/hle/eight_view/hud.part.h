@@ -31,17 +31,17 @@ constexpr uint32_t kCtrlPass = 0x84;     // u32, UIControl draw pass (UIControl:
 constexpr uint32_t kCtrlRootPane = 0xBC; // nw4r::lyt::Pane*, LayoutUIControl (UIControl::RootPanePointer)
 constexpr uint32_t kPaneTrans = 0x2C;    // vec3 (Pane::TransX/TransY)
 constexpr uint32_t kPaneScale = 0x44;    // vec2 (Pane::ScaleX/ScaleY)
-// The minimap is shrunk around the screen centre so it stays off the karts in the middle cells.
-// The racer icons on it are child controls (CtrlRace2DMapCharacter) in the map control's own
-// group with panes of their own, so they are scaled the same way.
-constexpr float kMapScale = 0.55f;
+// The minimap is shrunk around the screen centre (its size per grid: the grid table, screens.part.h) so it
+// stays off the karts in the middle cells. The racer icons on it are child controls
+// (CtrlRace2DMapCharacter) in the map control's own group with panes of their own, so they are scaled the
+// same way.
 // Cell layout after Mario Kart 8 Deluxe's 8-player HUD, in 4-player quadrant units before the
 // cell scale: the item window at the top and the place at the bottom with the lap counter under
 // it, all on the cell's outer side (left for the left half of the screen, right for the right
-// half), away from the minimap in the middle. Rank, lap and item are drawn a little larger than
-// half size so they stay readable. Margins come from the 4-player layout (rank 86 units from a
-// left quadrant's edge and 61 from a right one's, lap 91/66, item window 66).
-constexpr float kElementScale = 0.62f; // size of rank, lap and item relative to the 4-player HUD
+// half), away from the minimap in the middle. Rank, lap and item are drawn larger than the cell
+// scale so they stay readable (their size per grid: the grid table's element, screens.part.h). Margins
+// come from the 4-player layout (rank 86 units from a left quadrant's edge and 61 from a right one's,
+// lap 91/66, item window 66).
 constexpr float kRankFromLeft = 86.0f;
 constexpr float kRankFromRight = 61.0f;
 constexpr float kLapFromLeft = 91.0f;
@@ -63,13 +63,7 @@ constexpr float kPointFromSide = 88.0f;
 constexpr float kPointFromBottom = 60.0f;
 constexpr float kAddPointIn = 142.0f;
 constexpr float kAddPointUp = 45.0f;
-// Size of rank, lap and item: kElementScale in 4x2, larger in 3x2's wider cells.
-constexpr float kElementScaleSix = 0.72f;
-// 4x3 (12 screens): cells as wide as 4x2's but two thirds as tall, so smaller (doc 66 section 3: about 0.5).
-constexpr float kElementScaleTwelve = 0.5f;
-float ElementScale() {
-    return GridRows() == 3 ? kElementScaleTwelve : GridColumns() == 3 ? kElementScaleSix : kElementScale;
-}
+float ElementScale() { return RaceGrid().element; } // the grid table (screens.part.h, doc 71 option B)
 
 struct HudControl {
     uint32_t ctrl = 0;
@@ -215,7 +209,7 @@ uint32_t FindChildPane(uint32_t pane, const char* name) {
 bool IsTopCentreShared(const std::string& name) {
     return name.rfind("CtrlRaceTime", 0) == 0 || name.rfind("total_point", 0) == 0;
 }
-float TopCentreScale() { return GridColumns() == 3 ? 0.6f : 0.55f; }
+float TopCentreScale() { return RaceGrid().topCentre; }
 bool g_topCentreShown = false;             // a timer or team score is visible this frame
 constexpr float kItemBelowTopCentre = 100.0f; // 3x2 middle cell: item window this much lower (quadrant units)
 
@@ -328,9 +322,11 @@ void DrawSharedHud(CpuContext* ctx) {
     const auto cell = [&](uint32_t s) { return CellInLayer(s, halfW, halfH); };
     // The minimap: shrunk around the screen centre, as in Mario Kart 8 Deluxe's split screens (user
     // playtest Dec 1, 2026: not in the TV cell). Smaller in the 3-column layout.
-    const float mapScale = GridColumns() == 3 ? 0.5f : kMapScale;
+    const float mapScale = RaceGrid().map;
+    const float mapY = RaceGrid().mapY * halfH; // the map's centre above the screen centre (4x3: a cell corner)
     const auto moveMap = [&](uint32_t p) {
         ScaleAboutOrigin(p, mapScale);
+        Pane(p).TransY().Set(Pane(p).TransY().Get() + mapY);
     };
 
     struct Saved {
@@ -550,6 +546,47 @@ void DrawSharedHud(CpuContext* ctx) {
             const Rect cl = cell(owner);
             PlaceInCell(pane, q, cl, CellScale());
             PlaceOuterEdge(pane, c.name, cl, owner);
+            // Compact grids (8 and 12 screens, doc 71 option C): the lap counter shows "1/3" without the word
+            // LAP (race_null's "lap_text", the widest thing in the cell), the digits a little larger, and on
+            // the left-hand side moved out into the word's place so they keep to the cell's outer edge.
+            if (RaceGrid().compact && c.name.rfind("CtrlRaceLap", 0) == 0) {
+                const uint32_t group = FindChildPane(pane, "race_null");
+                const uint32_t word = group != 0 ? FindChildPane(group, "lap_text") : 0;
+                if (word != 0) {
+                    saved.push_back({word,
+                                     {Pane(word).TransX().Get(), Pane(word).TransY().Get(), Pane(word).ScaleX().Get(),
+                                      Pane(word).ScaleY().Get()}});
+                    Pane(word).ScaleX().Set(0.0f);
+                    Pane(word).ScaleY().Set(0.0f);
+                    constexpr float kLapDigitsGrow = 1.3f;
+                    const float k = Pane(pane).ScaleX().Get();
+                    const bool leftSide = GridColumns() == 3 || ColumnSide(owner) < 0;
+                    // The word's left edge and the digits' (the group's other children), in the group's units.
+                    const auto left = [](uint32_t p) {
+                        return Pane(p).TransX().Get() - 0.5f * Pane(p).Width().Get() * Pane(p).ScaleX().Get();
+                    };
+                    float digitsLeft = 1e9f;
+                    const uint32_t count = Pane(group).ChildCount().Get();
+                    const uint32_t head = Pane(group).ChildListHead();
+                    uint32_t node = Memory::Read32(head);
+                    for (uint32_t i = 0; i < count && i < 16 && node != head && node >= 0x80000000u; ++i) {
+                        const uint32_t child = node - Pane::kLinkOffset;
+                        if (child != word) {
+                            digitsLeft = std::min(digitsLeft, left(child));
+                        }
+                        node = Memory::Read32(node);
+                    }
+                    const float wordLeft = left(word);
+                    // 60% of the gap: the current lap's digit is drawn left of the slash, past the panes measured
+                    // here (the full gap put it over the cell's edge, Dec 9, 2026 captures).
+                    constexpr float kLapSlideShare = 0.6f;
+                    if (leftSide && digitsLeft < 1e8f && wordLeft < digitsLeft) {
+                        Pane(pane).TransX().Set(Pane(pane).TransX().Get() - kLapSlideShare * (digitsLeft - wordLeft) * k);
+                    }
+                    Pane(pane).ScaleX().Set(k * kLapDigitsGrow);
+                    Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * kLapDigitsGrow);
+                }
+            }
             // The rank, lap and item window slide in and out by animating their "race_null"
             // child (parked 360 units up before the countdown, and for an empty item window).
             // That offset is in the control's own units, so shrinking and moving the control made
@@ -722,7 +759,8 @@ void DumpHudControls() {
     ++frames;
     if (enabled && (frames == 700 || frames == 1000 || frames == 1300)) {
         for (const HudControl& c : g_hudControls) {
-            if (c.name.rfind("CtrlRaceItemWindow", 0) == 0 && (c.owner == 1 || c.owner == 5)) {
+            if ((c.name.rfind("CtrlRaceItemWindow", 0) == 0 || c.name.rfind("CtrlRaceLap", 0) == 0) &&
+                (c.owner == 1 || c.owner == 5)) {
                 RT_LOGF("eight-view", "  item window owner %d (frame %u):\n", c.owner, frames);
                 DumpPaneTree(UIControl(c.ctrl).RootPanePointer().Get(), 0);
             }
