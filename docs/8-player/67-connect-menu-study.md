@@ -107,3 +107,49 @@ identical (race unaffected: a menu-only change), Pre-Playtest-Check M8 and B8 PA
 How the mockups were made (no code change): box crops from the 8-player capture, scaled, pasted on the same
 background with the steps above (scratchpad scripts, not kept). Numbers in this note are layout units unless
 marked px.
+
+## 12 players: menus and colours (`w/twelve-menus`, Dec 9, 2026)
+
+**Main menu.** The Multiplayer box holds five buttons: 2, 3, 4, "5-8" and "9-12 Players" (each at 3/5 of the
+game's size, side by side where its three were). 9-12 works like 5-8: it turns the first four buttons into 9, 10,
+11, 12 Players, and the fifth becomes "5-8 Players" (in 5-8 mode the fifth is "9-12"), so you can switch range;
+B goes back. Instruction line: "Race with 9 to 12 players on 12 screens. Players 5-12 use extra controllers."
+(`main_menu.part.h`.) **Not captured:** the headless checks can't get past the title screen (neither test pads
+nor the port-1 script were taken there, in a window or headless), so the box was only checked through its log
+line ("added the 5-8 and 9-12 player buttons"). It needs a look in the playtest build.
+
+**What a 9-12 pick does.** The menus run as an 8-player game (players 5-8 join and pick on pads 5-8, as now);
+the count (9-12) is kept apart (`EightViewMenuTwelvePlayers`) and turns on the 12-screen race
+(`TwelveViewSwitch`, as `MKW_TWELVE_VIEW=1`). `MKW_TEST_MENU_PLAYERS=9..12` is the same as a test pick.
+**What the race side still lacks:** pads 9-12. Players 9-N's connect boxes are shown but can't be joined, the
+connect page moves on once players 1-8 are in, and screens 9-12 follow the CPUs (racers 9-12), as in M12. A 9-
+or 10-player pick still races on the 4x3 grid (no 3x3 grid yet).
+Checked: menu route with solo testing and `MKW_TEST_MENU_PLAYERS=12`: "connect screen with 12 boxes", players 5-8
+join, "race screens 4 -> 12", cameras 9-12 built, no fault.
+
+**Connect page, 4 × 3.** Base-style columns at scale 0.62: rows 161 × 0.62 = 99.8 apart (touching top to
+bottom), column step 88 × 0.62 / 0.68 = 80.2 (`ConnectGridLook(true)`). Players 9-12's boxes are recoloured like
+5-8's; player 12's black box gets a light rim (black alone vanished on the screen's black). The players' grid
+icon is 4 × 3 in a 9-12 game (three rows squeezed into the font glyph's 50 rows).
+
+![12 join](images/67-twelve-join.png)
+![12 confirm](images/67-twelve-confirm.png)
+![4x3 icon](images/67-twelve-icon.png)
+
+**Colours** (user-approved; doc [11](11-player-colours.md)): 5 purple, 6 orange (was brown), 7 teal, 8 pink (was
+silver), 9 brown, 10 lime, 11 white, 12 black. In 8- and 12-player races players 1-4's results rows take their HUD
+colours (P1 yellow, not the game's orange, which is now player 6's; P3 red, not pink-magenta); 2-4 player races
+keep the game's rows. A side effect: rows 1-4 lose the game's two-hue gradient (orange to amber, blue to cyan) and
+keep only its light-to-dark shading.
+
+| | Before | After |
+|---|---|---|
+| Results, 8 players | ![](images/67-results8-before.png) | ![](images/67-results8-after.png) |
+| HUD, 8 screens | ![](images/67-hud8-before.png) | ![](images/67-hud8-after.png) |
+
+Character select (12-player pick, menus as 8): cursors of players 6 and 8 in orange and pink.
+![characters](images/67-characters8-colours.png)
+
+**Checks** (build of `w/twelve-menus` vs `7e0ec3a9`): M8 PASS, B8 PASS, Test-SimDiff PASS (on = off over 2811
+ticks); Visual-Check 4 players: 7 of 7 identical; 8 players: differences only on the minimap's player icons
+(0.05-0.18 % of pixels; that race is team VS, whose HUD uses team colours).
