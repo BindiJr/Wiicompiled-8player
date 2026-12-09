@@ -34,6 +34,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_BOOT_SECTION", Tier::Test},
     {"MKW_CAPTURE_DIR", Tier::Diagnostic},
     {"MKW_CAPTURE_DRIFT_PAGE", Tier::Diagnostic},
+    {"MKW_CAPTURE_FRAMES", Tier::Diagnostic},
     {"MKW_CAPTURE_STEPS", Tier::Diagnostic},
     {"MKW_CORE_PLACEMENT", Tier::Setting},
     {"MKW_DRAW_REPLAY", Tier::OptIn},

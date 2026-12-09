@@ -1,7 +1,7 @@
 // Audit T4 (docs/8-player/09-audit.md): diagnostics for the course popping in during the pre-race
 // flyover. Logs, tagged with the race stage, how many draws aurora dropped because their pipeline
 // was still compiling (F10 "Skip draws while shaders compile") and how many pipelines were queued
-// and built. Quiet while nothing compiles. Also lets menu pictures skip compiling draws (below). Called once per presented frame from
+// and built. Quiet while nothing compiles. Also keeps menu pictures waiting for compiling draws (below). Called once per presented frame from
 // settings_overlay::Draw.
 #include "guest_abi/guest_region.h"
 #include "memory.h"
@@ -25,15 +25,16 @@ void PipelinePopInLogTick() noexcept {
     if ((raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < 0x94000000u)) {
         stage = Memory::Read32(raceinfo + 0x28);
     }
-    // Menus (no race): small every-frame copies, the menus' character and vehicle pictures, skip
-    // draws whose pipeline is still compiling instead of stalling the frame, as the main view does
-    // with F10 "Skip draws while shaders compile" on. A new model can be missing for a few frames
-    // the first time it shows. Races keep the wait (aurora GXFrameBuffer.cpp).
-    static int s_smallCopiesWait = -1;
-    const int smallCopiesWait = stage == -1 && aurora_get_skip_unready_pipelines() ? 0 : 1;
-    if (smallCopiesWait != s_smallCopiesWait) {
-        aurora_set_small_copies_wait_for_pipelines(smallCopiesWait != 0);
-        s_smallCopiesWait = smallCopiesWait;
+    // Small EFB copies (the menus' character and vehicle pictures) always wait for compiling
+    // pipelines. Until Dec 8, 2026 they skipped compiling draws in menus, so a frame never stalled
+    // on a new model. But the 1-player vehicle list's pictures are captured once and kept: a kart
+    // whose shader was still compiling stayed a black silhouette until the screen was entered again
+    // (backlog B16, docs/8-player/59-geometry-reuse.md addendum). Cost: a hitch the first time a
+    // model's shaders are built, on a cold shader cache only.
+    static bool s_smallCopiesWaitSet = false;
+    if (!s_smallCopiesWaitSet) {
+        aurora_set_small_copies_wait_for_pipelines(true);
+        s_smallCopiesWaitSet = true;
     }
 
     const uint32_t skipped = aurora_get_skipped_draw_count();
