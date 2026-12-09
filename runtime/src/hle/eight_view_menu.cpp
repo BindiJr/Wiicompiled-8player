@@ -171,14 +171,17 @@ void SetPos(uint32_t control, float x, float y, float sx, float sy) {
     Memory::WriteFloat32(control + kControlScreenPos + 0x10, sy);
 }
 
-// The 4x2 grid: players 1-4 on the top row, 5-8 below, across the whole screen (the Wii Remote
-// pairing panel on the right is hidden in this mode, see RegisterPad_OnInit). Box size and place
-// come from the control's position and scale (UIControl +0x4; the root pane's scale is reset by the
-// layout); the values were set by eye from screenshots.
+// The 4x2 grid: players 1-4 on the top row, 5-8 below, left of the Wii Remote panel (join page) and
+// the OK / Revise buttons (confirm page). Box size and place come from the control's position and
+// scale (UIControl +0x4; the root pane's scale is reset by the layout).
+// Base-game columns (docs/8-player/67-connect-menu-study.md): the game's own boxes are one frame apart
+// (EntryPlayerPad.brctr: 160 x 161 layout units at scale 1), and widescreen draws each box narrower
+// while positions stay, so its boxes touch top to bottom and its columns stand apart. Here the rows are
+// one frame apart at this scale (161 x 0.68 = 109.5, so rowY is half that) and the columns keep the gap.
 constexpr uint32_t kCtrlRoot = 0xBC;     // LayoutUIControl: root nw4r::lyt::Pane
 constexpr uint32_t kPaneScale = 0x44;    // nw4r::lyt::Pane: scale (x, y)
 struct GridLook {
-    float centreX = -112.0f, stepX = 88.0f, rowY = 60.0f, scale = 0.68f; // left of the OK / Change buttons
+    float centreX = -112.0f, stepX = 88.0f, rowY = 54.75f, scale = 0.68f;
 };
 GridLook ConnectGridLook() {
     return GridLook{};
