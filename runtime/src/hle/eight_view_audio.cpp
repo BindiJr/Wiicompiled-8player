@@ -66,12 +66,15 @@ Grow g_grow;
 
 constexpr uint32_t kTriggerMgrSize = 24;
 constexpr uint32_t kTriggerScreens = 18; // u8[4] -> u8[8]
-constexpr uint32_t kTriggerMgrSize8 = kTriggerScreens + kBankedScreens;
+// The race managers below keep one entry per screen: room for 8 in the 6- and 8-screen races (as before),
+// for every screen with more (12 screens, MKW_TWELVE_VIEW).
+uint32_t GrownScreens() { return std::max(EightViewScreenCount(), kBankedScreens); }
+uint32_t TriggerMgrSize8() { return kTriggerScreens + GrownScreens(); }
 
 constexpr uint32_t kEchoMgrSize = 256;
 constexpr uint32_t kEchoBlocks = 16;
 constexpr uint32_t kEchoBlockSize = 60;
-constexpr uint32_t kEchoMgrSize8 = kEchoBlocks + kBankedScreens * kEchoBlockSize;
+uint32_t EchoMgrSize8() { return kEchoBlocks + GrownScreens() * kEchoBlockSize; }
 
 constexpr uint32_t kAmbienceMgrSize = 400;
 
@@ -144,35 +147,35 @@ void EightViewAudioReset() {
 
 // Audio::SoundTriggerMgr::CreateInstance (USA 0x80710548).
 extern "C" void SoundTriggerMgr_CreateInstance_80718414(CpuContext* ctx) {
-    const uint32_t mgr = CreateGrown(ctx, kTriggerMgrSize, kTriggerMgrSize8,
+    const uint32_t mgr = CreateGrown(ctx, kTriggerMgrSize, TriggerMgrSize8(),
                                      [&] { MKW_GUEST_NEXT(80718414)(ctx); });
     if (mgr == 0) {
         return;
     }
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < GrownScreens(); ++s) {
         Memory::Write8(mgr + kTriggerScreens + s, 0xFF);
     }
-    WriteGuard(g_guarded[0], "SoundTriggerMgr", mgr, mgr + kTriggerMgrSize8);
-    RT_LOGF("eight-view", "audio: sound triggers for 8 screens%c", 10);
+    WriteGuard(g_guarded[0], "SoundTriggerMgr", mgr, mgr + TriggerMgrSize8());
+    RT_LOGF("eight-view", "audio: sound triggers for %u screens%c", GrownScreens(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80718414, SoundTriggerMgr_CreateInstance_80718414,
                            "SoundTriggerMgr_CreateInstance_80718414");
 
 // Audio::EchoMgr::CreateInstance (USA 0x807170B4).
 extern "C" void EchoMgr_CreateInstance_80717f60(CpuContext* ctx) {
-    const uint32_t mgr = CreateGrown(ctx, kEchoMgrSize, kEchoMgrSize8, [&] { MKW_GUEST_NEXT(80717F60)(ctx); });
+    const uint32_t mgr = CreateGrown(ctx, kEchoMgrSize, EchoMgrSize8(), [&] { MKW_GUEST_NEXT(80717F60)(ctx); });
     if (mgr == 0) {
         return;
     }
     // Block 0 as the constructor left it (two faders: vtable at +8, values at +16..+24; nothing
     // points into the block itself).
-    for (uint32_t b = kNativeLocals; b < kBankedScreens; ++b) {
+    for (uint32_t b = kNativeLocals; b < GrownScreens(); ++b) {
         for (uint32_t off = 0; off < kEchoBlockSize; off += 4) {
             Memory::Write32(mgr + kEchoBlocks + b * kEchoBlockSize + off, Memory::Read32(mgr + kEchoBlocks + off));
         }
     }
-    WriteGuard(g_guarded[1], "EchoMgr", mgr, mgr + kEchoMgrSize8);
-    RT_LOGF("eight-view", "audio: echo blocks for 8 screens%c", 10);
+    WriteGuard(g_guarded[1], "EchoMgr", mgr, mgr + EchoMgrSize8());
+    RT_LOGF("eight-view", "audio: echo blocks for %u screens%c", GrownScreens(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80717F60, EchoMgr_CreateInstance_80717f60, "EchoMgr_CreateInstance_80717f60");
 

@@ -292,7 +292,9 @@ private:
 // follow screens 0-3 whoever is on them (with 3 local players, screen 3 is a spectator's), so the
 // fold works by screen, not by who is human.
 bool FullListenerSet(uint32_t manager, uint32_t soundMgr) {
-    return g_state.active && g_state.screens > kNativeLocals && g_extraListeners == g_state.screens - kNativeLocals &&
+    // (12 screens: screens 9-12 have no listener yet, so the set is full at 4 extra.)
+    return g_state.active && g_state.screens > kNativeLocals &&
+           g_extraListeners == std::min(g_state.screens - kNativeLocals, kExtraScreens) &&
            IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
            IsGuestPointer(g_audioRaceMgr) && Memory::Read32(manager + 0xC) == kNativeLocals;
 }
@@ -387,7 +389,7 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     int loudestScreen[2] = {-1, -1};
     float maxA = 0.0f;
     float maxB = 0.0f;
-    for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
+    for (uint32_t screen = 0; screen < g_state.screens && screen < kBankedScreens; ++screen) {
         const auto& pass = screen < kNativeLocals ? passA : passB;
         const float volume = std::max(0.0f, asFloat(outWord(pass, screen % kNativeLocals, 0)));
         // By grid column, as the screen's own 2D sounds are panned (ColumnPan: 4x2 -1, -0.4, +0.4, +1;

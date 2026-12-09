@@ -20,24 +20,27 @@
 // is hidden again (UpdateModel, Init). ModelDirector::UpdateVisibility shows a screens 4-7 block
 // on its own screen only while that holds a racer.
 namespace {
-// The screens 4-7 blocks use ModelDirector flag bits 0x10000 << screen; more screens need a design change.
-static_assert(kBankedScreens <= 8);
-constexpr uint32_t kPowMgrSize8 = mkw::item::PowMgr::kScreensOffset + kBankedScreens * 4; // room for 8 PowScreen*
+// The screens 4+ blocks use ModelDirector flag bits 0x10000 << screen (a u32: 16 screens at most).
+static_assert(kMaxScreens <= 16);
+// Room for one PowScreen* per race screen: 8 for the 6- and 8-screen races (as before), 12 with 12.
+uint32_t PowMgrGrownSize() {
+    return mkw::item::PowMgr::kScreensOffset + std::max(g_state.screens, kBankedScreens) * 4;
+}
 bool g_growPowMgr = false;
 GrownBlocks g_powGrown;                // blocks grown during PowMgr::CreateInstance (audio_2d.part.h)
 uint32_t g_powMgr8 = 0;                // the PowMgr with room for 8 screens
-std::array<uint32_t, kExtraScreens> g_powModels{};  // screens 4-7: the POW block's ModelDirector
-std::array<bool, kExtraScreens> g_powDefaultBit{};  // screens 4-7: the flag bit's value before any call
+std::array<uint32_t, kMaxScreens - kNativeLocals> g_powModels{};  // screens 4-11: the POW block's ModelDirector
+std::array<bool, kMaxScreens - kNativeLocals> g_powDefaultBit{};  // screens 4-11: the flag bit's value before any call
 
 uint32_t PowScreenAt(uint32_t screen) {
     const mkw::item::PowMgr mgr(g_powMgr8);
-    return mgr.Valid() && screen < mgr.ScreenCount().Get() && screen < kBankedScreens ? mgr.ScreenPointer(screen).Get() : 0;
+    return mgr.Valid() && screen < mgr.ScreenCount().Get() && screen < kMaxScreens ? mgr.ScreenPointer(screen).Get() : 0;
 }
 
 // Puts the screens 4-7 blocks' screen bits back to their default flag values (those bits are
 // default ModelDirector flags for screens 4-7, so the game's own writes to them are undone).
 void RestorePowSpectatorBits() {
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
         const uint32_t md = g_powModels[s - kNativeLocals];
         if (!IsGuestPointer(md)) {
             continue;
@@ -52,7 +55,7 @@ void RestorePowSpectatorBits() {
 
 bool GrowPowMgrAllocation(CpuContext* ctx) {
     if (g_growPowMgr && ctx->gpr[3] == mkw::item::PowMgr::kSize) {
-        ctx->gpr[3] = kPowMgrSize8; // every 40-byte allocation in the call (GrownBlocks, audio_2d.part.h)
+        ctx->gpr[3] = PowMgrGrownSize(); // every 40-byte allocation in the call (GrownBlocks, audio_2d.part.h)
         return true;
     }
     return false;
@@ -83,7 +86,7 @@ extern "C" void Item_PowMgr_CreateInstance_807b1bc0(CpuContext* ctx) {
                 g_powMgr8, 10);
         g_powMgr8 = 0;
     }
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
         const uint32_t md = mkw::item::PowScreen(PowScreenAt(s)).Model();
         if (md != 0) {
             g_powModels[s - kNativeLocals] = md;
@@ -119,7 +122,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x807B29DC, Item_PowScreen_UpdateModel_807b29dc, "Ite
 // For ModelDirector::UpdateVisibility: whether md is a screens 4-7 POW block, and if so whether it
 // shows on this screen.
 bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
         if (g_powModels[s - kNativeLocals] != 0 && g_powModels[s - kNativeLocals] == md) {
             const mkw::item::PowScreen ps(PowScreenAt(s));
             show = screen == s && ps.Valid() && ps.Racer().Get() < mkw::item::PowScreen::kNoRacer;
@@ -143,20 +146,23 @@ bool PowSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
 // ModelDirector::UpdateVisibility shows a screens 4-7 squid on its own screen while it flies for a
 // racer.
 namespace {
-constexpr uint32_t kGessoMgrSize8 = mkw::item::GessoMgr::kScreensOffset + kBankedScreens * 4; // room for 8 GessoScreen*
+// Room for one GessoScreen* per race screen (8 at least, as before; 12 with 12 screens).
+uint32_t GessoMgrGrownSize() {
+    return mkw::item::GessoMgr::kScreensOffset + std::max(g_state.screens, kBankedScreens) * 4;
+}
 bool g_growGessoMgr = false;
 GrownBlocks g_gessoGrown; // blocks grown during GessoMgr::CreateInstance (audio_2d.part.h)
 uint32_t g_gessoMgr8 = 0;
-std::array<uint32_t, kExtraScreens> g_gessoModels{};  // screens 4-7: the squid's ModelDirector
-std::array<bool, kExtraScreens> g_gessoDefaultBit{};  // screens 4-7: the flag bit's value when created
+std::array<uint32_t, kMaxScreens - kNativeLocals> g_gessoModels{};  // screens 4-11: the squid's ModelDirector
+std::array<bool, kMaxScreens - kNativeLocals> g_gessoDefaultBit{};  // screens 4-11: the flag bit's value when created
 
 uint32_t GessoScreenAt(uint32_t screen) {
     const mkw::item::GessoMgr mgr(g_gessoMgr8);
-    return mgr.Valid() && screen < mgr.ScreenCount().Get() && screen < kBankedScreens ? mgr.ScreenPointer(screen).Get() : 0;
+    return mgr.Valid() && screen < mgr.ScreenCount().Get() && screen < kMaxScreens ? mgr.ScreenPointer(screen).Get() : 0;
 }
 
 void RestoreGessoSpectatorBits() {
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
         const uint32_t md = g_gessoModels[s - kNativeLocals];
         if (!IsGuestPointer(md)) {
             continue;
@@ -171,7 +177,7 @@ void RestoreGessoSpectatorBits() {
 // For ModelDirector::UpdateVisibility: whether md is a screens 4-7 squid, and if so whether it
 // shows on this screen.
 bool GessoSpectatorVisibility(uint32_t md, uint32_t screen, bool& show) {
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
         if (g_gessoModels[s - kNativeLocals] != 0 && g_gessoModels[s - kNativeLocals] == md) {
             using mkw::item::GessoScreen;
             const GessoScreen gs(GessoScreenAt(s));
@@ -202,7 +208,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x807A8750, Item_GessoScreen_UpdateModel_807a8750, "I
 
 bool GrowGessoMgrAllocation(CpuContext* ctx) {
     if (g_growGessoMgr && ctx->gpr[3] == mkw::item::GessoMgr::kSize) { // every one in the call
-        ctx->gpr[3] = kGessoMgrSize8;
+        ctx->gpr[3] = GessoMgrGrownSize();
         return true;
     }
     return false;
@@ -231,7 +237,7 @@ extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
         RT_LOGF("eight-view", "Blooper: ERROR: the manager's allocation was not grown (block %08X)%c", g_gessoMgr8, 10);
         g_gessoMgr8 = 0;
     }
-    for (uint32_t s = kNativeLocals; s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < kMaxScreens; ++s) {
         const uint32_t md = mkw::item::GessoScreen(GessoScreenAt(s)).Model();
         if (md != 0) {
             g_gessoModels[s - kNativeLocals] = md;

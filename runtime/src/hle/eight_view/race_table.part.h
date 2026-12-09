@@ -16,7 +16,7 @@ struct RaceTable {
     uint8_t hudSlots = 0; // last screen with kEvHud + 1
     uint8_t tvFirst = 0xFF;
     uint8_t padSlots = 0;
-    std::array<EightViewScreenInfo, 8> screen{};
+    std::array<EightViewScreenInfo, kMaxScreens> screen{};
     std::array<int8_t, kPlayerCount> screenOfRacer{};
 
     const EightViewScreenInfo* At(uint32_t s) const { return active && s < screens ? &screen[s] : nullptr; }
@@ -40,7 +40,12 @@ const RaceTable& RaceTableLive() { return g_raceTable; }
 
 // The one place kinds become flags. A spectated CPU on screens 5-8 counts as a player (user, Dec 5,
 // 2026); the 3-player race's 4th screen is the game's free camera with no HUD, like a TV screen.
-uint16_t FlagsFor(EightViewScreenKind kind, bool spectatorHud) {
+// Screens 9-12 (MKW_TWELVE_VIEW) have no bank of their own yet (HUD, colour, Lakitu, audio, listener are
+// 8 wide, docs/8-player/66 section 7): a chase camera and the race waiting for the racer, nothing else.
+uint16_t FlagsFor(EightViewScreenKind kind, bool spectatorHud, uint32_t screen) {
+    if (screen >= kBankedScreens) {
+        return kind == EightViewScreenKind::kNone ? 0 : static_cast<uint16_t>(kEvChaseCamera | kEvRaceWaits);
+    }
     constexpr uint16_t kPlayer = kEvHud | kEvPlayerColour | kEvLakitu | kEvChaseCamera | kEvPlayerAudio |
                                  kEvRaceWaits | kEvListener;
     constexpr uint16_t kNoHud = static_cast<uint16_t>(kPlayer & ~(kEvHud | kEvPlayerColour));
@@ -89,7 +94,7 @@ void BuildRaceTable(const State& s, uint32_t tvFirst) {
     const mkw::RaceScenario race = Scenario();
     t.active = true;
     t.nativeScreens = static_cast<uint8_t>(s.nativeScreens);
-    t.screens = static_cast<uint8_t>(std::min<uint32_t>(s.screens, 8));
+    t.screens = static_cast<uint8_t>(std::min<uint32_t>(s.screens, kMaxScreens));
     t.gameLocalCount = race.LocalCount().Get();
     t.tvFirst = static_cast<uint8_t>(std::min<uint32_t>(tvFirst, 0xFF));
     t.padSlots = PadsForSpectators() ? static_cast<uint8_t>(std::min(PadSlotCount(), s.spectatedCount)) : 0;
@@ -98,7 +103,7 @@ void BuildRaceTable(const State& s, uint32_t tvFirst) {
     for (uint32_t sc = 0; sc < t.screens; ++sc) {
         EightViewScreenInfo e;
         e.screen = static_cast<uint8_t>(sc);
-        e.bank = sc >= kNativeLocals ? static_cast<int8_t>(sc - kNativeLocals) : -1;
+        e.bank = sc >= kNativeLocals && sc < kBankedScreens ? static_cast<int8_t>(sc - kNativeLocals) : -1;
         if (sc < s.nativeScreens) {
             e.racer = sc < kNativeLocals ? race.Settings().HudPlayerId(sc).Get() : -1;
             e.kind = e.racer >= 0 && e.racer < static_cast<int8_t>(kPlayerCount) &&
@@ -120,7 +125,7 @@ void BuildRaceTable(const State& s, uint32_t tvFirst) {
                 e.kind = EightViewScreenKind::kSpectatedCpu;
             }
         }
-        e.flags = FlagsFor(e.kind, spectatorHud);
+        e.flags = FlagsFor(e.kind, spectatorHud, sc);
         if ((e.flags & kEvHud) != 0) {
             e.hudSlot = static_cast<int8_t>(sc);
             t.hudSlots = static_cast<uint8_t>(sc + 1);
@@ -193,7 +198,8 @@ const RaceTable& RaceTableForResults() { return g_raceTable.active ? g_raceTable
 // TV screen; -1 for every other racer.
 int32_t ExtraPlayerScreen(const RaceTable& t, uint32_t racer) {
     const EightViewScreenInfo* e = t.OfRacer(racer);
-    return e != nullptr && e->spectatorIndex >= 0 &&
+    // Screens 9-12 have no player colour or HUD slot yet (FlagsFor).
+    return e != nullptr && e->spectatorIndex >= 0 && e->screen < kBankedScreens &&
                    (e->kind == EightViewScreenKind::kPadPlayer || e->kind == EightViewScreenKind::kSpectatedCpu)
                ? e->screen
                : -1;
@@ -218,7 +224,7 @@ int32_t ScreenRacer(uint32_t screen, int32_t guest) {
     const bool waiting = screen >= g_raceTable.nativeScreens && !g_state.assigned;
     const int32_t table = e != nullptr && !waiting ? e->racer : -1;
     if (TableCheckOn() && table != guest) {
-        static std::array<bool, 8> s_logged{};
+        static std::array<bool, kMaxScreens> s_logged{};
         if (screen < s_logged.size() && !s_logged[screen]) {
             s_logged[screen] = true;
             RT_LOGF("eight-view", "table check: screen %u racer: game memory %d, race table %d (spectators %s)%c", screen + 1,

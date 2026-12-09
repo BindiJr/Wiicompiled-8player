@@ -59,7 +59,11 @@ constexpr float kAddPointIn = 142.0f;
 constexpr float kAddPointUp = 45.0f;
 // Size of rank, lap and item: kElementScale in 4x2, larger in 3x2's wider cells.
 constexpr float kElementScaleSix = 0.72f;
-float ElementScale() { return GridColumns() == 3 ? kElementScaleSix : kElementScale; }
+// 4x3 (12 screens): cells as wide as 4x2's but two thirds as tall, so smaller (doc 66 section 3: about 0.5).
+constexpr float kElementScaleTwelve = 0.5f;
+float ElementScale() {
+    return GridRows() == 3 ? kElementScaleTwelve : GridColumns() == 3 ? kElementScaleSix : kElementScale;
+}
 
 struct HudControl {
     uint32_t ctrl = 0;
@@ -316,8 +320,10 @@ void DrawSharedHud(CpuContext* ctx) {
         return Rect{(q & 1u) ? 0.0f : -halfW, (q < 2) ? halfH : 0.0f, halfW, halfH};
     };
     const float cellW = 2.0f * halfW / static_cast<float>(GridColumns());
+    const float cellH = 2.0f * halfH / static_cast<float>(GridRows()); // halfH in the 2-row grids
     const auto cell = [&](uint32_t s) {
-        return Rect{-halfW + static_cast<float>(GridColumn(s)) * cellW, GridRow(s) == 0 ? halfH : 0.0f, cellW, halfH};
+        return Rect{-halfW + static_cast<float>(GridColumn(s)) * cellW, halfH - static_cast<float>(GridRow(s)) * cellH,
+                    cellW, cellH};
     };
     // The minimap: shrunk around the screen centre, as in Mario Kart 8 Deluxe's split screens (user
     // playtest Dec 1, 2026: not in the TV cell). Smaller in the 3-column layout.
@@ -666,11 +672,11 @@ void DrawSharedHud(CpuContext* ctx) {
         }
     };
     for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
-        if (IsTvScreen(screen)) {
-            continue; // no HUD of its own
+        if (IsTvScreen(screen) || screen >= kBankedScreens) {
+            continue; // no HUD of its own (screens 9-12: no HUD slots yet, doc 66 section 7)
         }
         const float cw = vw / static_cast<float>(GridColumns());
-        const float ch = vh / 2.0f;
+        const float ch = vh / static_cast<float>(GridRows());
         const float cl = CellEdge(vx, vw, GridColumn(screen));
         GX__SetScissor_80173430(static_cast<uint32_t>(cl + 0.5f),
                                 static_cast<uint32_t>(vy + GridRow(screen) * ch + 0.5f),
@@ -684,7 +690,7 @@ void DrawSharedHud(CpuContext* ctx) {
     // The TV cell has no HUD of its own; it gets the tower's rows, clipped to the cell.
     if (tower) {
         const float cw = vw / static_cast<float>(GridColumns());
-        const float ch = vh / 2.0f;
+        const float ch = vh / static_cast<float>(GridRows());
         const float cl = CellEdge(vx, vw, GridColumn(g_tvFirst));
         GX__SetScissor_80173430(static_cast<uint32_t>(cl + 0.5f),
                                 static_cast<uint32_t>(vy + GridRow(g_tvFirst) * ch + 0.5f),
