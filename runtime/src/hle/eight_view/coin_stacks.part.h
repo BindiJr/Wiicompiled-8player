@@ -108,11 +108,11 @@ bool CoinStackInCell(uint32_t slot, const float in[3], float out[3]) {
         quadY = Memory::ReadFloat32(pane + kPointPaneTrans + 4);
     }
     // The count in the slot's cell, as PlaceOuterEdge puts it.
-    const float cellW = 2.0f * halfW / static_cast<float>(GridColumns());
+    const Rect cell = CellInLayer(slot, halfW, halfH);
+    const float cellW = cell.w;
     const float k = CellScale();
-    const float left = -halfW + static_cast<float>(GridColumn(slot)) * cellW;
-    const float cellH = 2.0f * halfH / static_cast<float>(GridRows()); // halfH in the 2-row grids
-    const float bottom = halfH - static_cast<float>(GridRow(slot) + 1) * cellH;
+    const float left = cell.x;
+    const float bottom = cell.top - cell.h;
     const bool leftSide = GridColumns() == 3 || ColumnSide(slot) < 0;
     const float cellX = leftSide ? left + kPointFromSide * k : left + cellW - kPointFromSide * k;
     const float cellY = bottom + kPointFromBottom * k;

@@ -66,7 +66,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     {
         std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kBankedScreens> flagsLocal;
         for (uint32_t screen = 0; screen < g_state.screens && screen < flagsLocal.size(); ++screen) {
-            const uint32_t playerId = static_cast<uint8_t>(ScreenRacer(screen, settings.HudPlayerId(screen).Get()));
+            const uint32_t playerId = static_cast<uint8_t>(ScreenRacerAt(screen));
             const mkw::KartStatus kart = playerId < kPlayerCount ? KartStatusOf(playerId) : mkw::KartStatus();
             if (!kart.Valid()) {
                 continue;
@@ -119,7 +119,7 @@ void WithSpectatorKartsLocal(uint32_t first, uint32_t last, Fn&& fn) {
          n < saved.size();
          ++screen) {
         const uint32_t playerId = static_cast<uint8_t>(
-            ScreenRacer(screen, mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get()));
+            ScreenRacerAt(screen));
         const mkw::KartStatus kart =
             playerId < kPlayerCount && !IsTvScreen(screen) ? KartStatusOf(playerId) : mkw::KartStatus();
         if (kart.Valid()) {
@@ -208,7 +208,7 @@ extern "C" void LakituManager_ToggleVisible_8071e7ac(CpuContext* ctx) {
     // Screens 4-7 only: the holder has their Lakitus (screens 9-12 have none yet, doc 66 section 7).
     for (uint32_t screen = g_state.nativeScreens;
          g_lakituHolder != 0 && scenario != 0 && screen < g_state.screens && screen < kBankedScreens; ++screen) {
-        if (static_cast<uint8_t>(ScreenRacer(screen, mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get())) == playerId &&
+        if (static_cast<uint8_t>(ScreenRacerAt(screen)) == playerId &&
             screen - kNativeLocals < g_spectatorLakituVisible.size()) {
             g_spectatorLakituVisible[screen - kNativeLocals] = visible;
         }
