@@ -7,9 +7,11 @@
 // CtrlRaceResult::Fill(row, ?, racer) (USA 0x807EB9C4) colours a row by setting the row's animation
 // group 4 (LayoutUIControl +0x98: groups of 0x44 bytes) to the racer's screen index: animations 0-3
 // are players 1-4's colours, 4 the plain row (CPUs), 5 and 6 the team colours. The spectated
-// racers' screens 4-7 asked for animations 4-7 (plain, team red, team blue, none). While Fill runs
-// for a spectated racer's row, a request of 4-7 for that group becomes the colour of the screen
-// above (screen - 4).
+// racers' screens 4-7 asked for animations 4-7 (plain, team red, team blue, none), and 8-11 for ones
+// that don't exist (a crash at the 12-screen results, Dec 9, 2026). While Fill runs for a spectated
+// racer's row, a request of 4-11 for that group becomes the colour of the same slot in bank 0
+// (screen % 4); rows 5-8 are retinted to their own colours afterwards (wipe.part.h). Rows 9-12 keep it
+// until players 9-12 have colours of their own.
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
 
@@ -108,9 +110,9 @@ REGISTER_NATIVE_WRAPPER_AS(0x807F5D24, CtrlRaceResult_SetHighlight_807f5d24, "Ct
 // AnimationGroup::SetAnimation(group, index, frame) (USA 0x8060B4FC).
 extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
     // With teams, Fill asks for 5/6 (team red/blue) for every racer: that is the row's colour, keep it.
-    if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= 4 && ctx->gpr[4] < 8 &&
-        !TeamsOn()) {
-        ctx->gpr[4] -= 4;
+    if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= kNativeLocals &&
+        ctx->gpr[4] < kMaxScreens && !TeamsOn()) {
+        ctx->gpr[4] = BankSlot(ctx->gpr[4]);
     }
     MKW_GUEST_NEXT(8063C91C)(ctx);
 }

@@ -52,6 +52,25 @@ void RestoreRegisters(CpuContext* ctx, const SavedRegs& s) {
     ctx->cr = s.cr;
 }
 
+// Free bytes in the expanded heap holding addr (MEM::FindContainHeap, PAL 0x80198658; its free list at
+// +0x3C, a block's size at +4), or 0 if it isn't one.
+uint32_t HeapFreeBytes(CpuContext* ctx, uint32_t addr) {
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = addr;
+    MKW_GUEST_FUNC(80198658)(ctx);
+    const uint32_t heap = ctx->gpr[3];
+    RestoreRegisters(ctx, regs);
+    if (!IsGuestPointer(heap) || Memory::Read32(heap) != 0x45585048u) { // "EXPH"
+        return 0;
+    }
+    uint32_t sum = 0;
+    uint32_t n = 0;
+    for (uint32_t b = Memory::Read32(heap + 0x3C); IsGuestPointer(b) && n < 200000; b = Memory::Read32(b + 0x0C), ++n) {
+        sum += Memory::Read32(b + 4);
+    }
+    return sum;
+}
+
 void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     const uint32_t scenario = RaceScenario();
     if (!HudForSpectators() || !g_state.assigned || scenario == 0) {
@@ -65,7 +84,23 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     // The flags are put back when the block ends (also if CreatePlayers throws).
     constexpr uint32_t kLocal = mkw::KartStatus::kFlagLocal;
     g_lakituManager = manager;
-    for (uint32_t bank = 1; bank < kBanks && bank * kBankSize < g_state.screens; ++bank) {
+    // Test switch MKW_TWELVE_LAKITU=0: no Lakitus for screens 9-12 (measuring the race heap's headroom).
+    static const bool s_noBank2 = [] {
+        const char* v = EnvSwitches::Get("MKW_TWELVE_LAKITU");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    // A bank's Lakitus load their graphics into the heap the game's manager lives in (MEM1, ~7 MB): with 12
+    // screens it has ~400 KB left, less than four more Lakitus need, and the load failed inside
+    // ModelDirector::LinkAnimation (Dec 9, 2026). So a bank is only made when the heap has room for what the
+    // previous bank took, plus a margin.
+    uint32_t bankBytes = 0;
+    for (uint32_t bank = 1; bank < kBanks && bank * kBankSize < g_state.screens && !(s_noBank2 && bank > 1); ++bank) {
+    const uint32_t freeBefore = HeapFreeBytes(ctx, manager);
+    if (bank > 1 && freeBefore < bankBytes + bankBytes / 4 + 64u * 1024u) {
+        RT_LOGF("eight-view", "Lakitu: none for screens %u-%u: their heap has %u KB free, the last bank took %u KB%c",
+                bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), freeBefore / 1024, bankBytes / 1024, 10);
+        break;
+    }
     uint32_t holder = 0;
     {
         std::array<std::optional<mkw::ScopedGuestWrite<uint32_t>>, kMaxScreens> flagsLocal;
@@ -79,6 +114,21 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
             // A TV screen gets no Lakitu (as the 3-player race's 4th screen: its racer is a CPU).
             const bool local = BankOf(screen) == bank && !IsTvScreen(screen);
             flagsLocal[screen].emplace(kart.Flags(), local ? (flags | kLocal) : (flags & ~kLocal));
+        }
+        // Banks past 1 (screens 8-11) are built as screens 4-7: Lakitu::Player::LoadGraphics keeps a table
+        // per screen that ends at 8 (screen 8 read garbage there, Dec 9, 2026). For the call the race has 8
+        // screens and hudPlayerIds[4..7] hold this bank's racers; each Lakitu gets its real screen after.
+        std::optional<mkw::ScopedGuestWrite<uint8_t>> asEight;
+        std::array<std::optional<mkw::ScopedGuestWrite<int8_t>>, kBankSize> lentRacers;
+        const uint32_t shift = (bank - 1) * kBankSize; // 0 for screens 4-7, 4 for screens 8-11
+        if (shift != 0) {
+            const mkw::RaceScenario race(scenario);
+            asEight.emplace(race.ScreenCount(), static_cast<uint8_t>(kBankedScreens));
+            for (uint32_t k = 0; k < kBankSize; ++k) {
+                const uint32_t screen = bank * kBankSize + k;
+                lentRacers[k].emplace(race.Settings().HudPlayerId(kNativeLocals + k),
+                                      static_cast<int8_t>(screen < g_state.screens ? ScreenRacerAt(screen) : -1));
+            }
         }
 
         const SavedRegs regs = SaveRegisters(ctx);
@@ -96,6 +146,12 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
             copy.Count().Set(0);
             ctx->gpr[3] = holder;
             MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
+            for (uint32_t i = 0; shift != 0 && i < std::min(copy.Count().Get(), mkw::lakitu::Manager::kMaxPlayers); ++i) {
+                const mkw::lakitu::Player lakitu(copy.PlayerPointer(i).Get());
+                if (lakitu.Valid()) {
+                    lakitu.Screen().Set(static_cast<uint8_t>(lakitu.Screen().Get() + shift));
+                }
+            }
         }
         RestoreRegisters(ctx, regs);
     }
@@ -105,6 +161,8 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
         continue;
     }
     g_lakituHolders[bank - 1] = holder;
+    const uint32_t freeAfter = HeapFreeBytes(ctx, manager);
+    bankBytes = freeBefore > freeAfter ? freeBefore - freeAfter : 0u;
     RT_LOGF("eight-view", "Lakitu: %u made for screens %u-%u (game made %u)\n", mkw::lakitu::Manager(holder).Count().Get(),
             bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), mkw::lakitu::Manager(manager).Count().Get());
     }

@@ -641,38 +641,47 @@ extern "C" void RaceScene_OnEnter_80553c50(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80553C50, RaceScene_OnEnter_80553c50, "RaceScene_OnEnter_80553c50");
 
-// RaceCameraMgr::__ct makes one camera per screen, following hudPlayerIds[screen]. Screens 8-11 have no
-// entry in the game's array (doc 66 section 1: the bytes after hudPlayerIds[4..7] are RaceNumber,
-// LapCount and two more settings bytes): while the constructor runs those 4 bytes hold screens 8-11's
-// racers, and they are put back when it returns (also if it throws). Each camera keeps its racer at
-// RaceCamera +0x9C (as the TV screen's does, tv_director.part.h), written again afterwards.
-extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
-    AssignSpectatorScreens();
+namespace {
+// Screens 8-11 have no entry in the game's hudPlayerIds (doc 66 section 1: the bytes after [4..7] are
+// RaceNumber, LapCount and two more settings bytes). For a game call that reads the array per screen
+// (RaceCameraMgr::__ct, Lakitu::Manager::CreatePlayers), those 4 bytes hold screens 8-11's racers while
+// fn runs and are put back when it returns (also if it throws). No-op below 9 screens.
+template <typename Fn>
+void WithRacersPastEightLent(Fn&& fn) {
     const uint32_t scenario = RaceScenario();
     if (!g_state.active || !g_state.assigned || g_state.screens <= kBankedScreens || scenario == 0) {
-        MKW_GUEST_NEXT(805A8468)(ctx);
+        fn();
         return;
     }
-    const mkw::Settings settings = mkw::RaceScenario(scenario).Settings();
-    const uint32_t past = settings.Address() + 0x1C + mkw::Settings::kHudPlayerIdsWithOverlap; // screen 8's byte
-    std::array<int8_t, kMaxScreens - kBankedScreens> racers{};
-    {
-        std::array<std::optional<mkw::ScopedGuestWrite<int8_t>>, kMaxScreens - kBankedScreens> lent;
-        for (uint32_t s = kBankedScreens; s < g_state.screens; ++s) {
-            const uint32_t i = s - g_state.nativeScreens;
-            racers[s - kBankedScreens] = i < g_state.spectatedCount ? static_cast<int8_t>(g_state.spectated[i]) : 0;
-            lent[s - kBankedScreens].emplace(mkw::GuestRef<int8_t>(past + (s - kBankedScreens)), racers[s - kBankedScreens]);
-        }
-        MKW_GUEST_NEXT(805A8468)(ctx);
+    const uint32_t past = mkw::RaceScenario(scenario).Settings().Address() + 0x1C + mkw::Settings::kHudPlayerIdsWithOverlap;
+    std::array<std::optional<mkw::ScopedGuestWrite<int8_t>>, kMaxScreens - kBankedScreens> lent;
+    for (uint32_t s = kBankedScreens; s < g_state.screens; ++s) {
+        lent[s - kBankedScreens].emplace(mkw::GuestRef<int8_t>(past + (s - kBankedScreens)),
+                                         static_cast<int8_t>(ScreenRacerAt(s)));
+    }
+    fn();
+}
+} // namespace
+
+// RaceCameraMgr::__ct makes one camera per screen, following hudPlayerIds[screen]: screens 8-11's racers are
+// lent for the call (WithRacersPastEightLent). Each camera keeps its racer at RaceCamera +0x9C (as the TV
+// screen's does, tv_director.part.h), written again afterwards.
+extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
+    AssignSpectatorScreens();
+    WithRacersPastEightLent([&] { MKW_GUEST_NEXT(805A8468)(ctx); });
+    if (!g_state.active || g_state.screens <= kBankedScreens) {
+        return;
     }
     const mkw::RaceCameraMgr mgr = mkw::RaceCameraMgr::Get();
+    std::string racers;
     for (uint32_t s = kBankedScreens; s < g_state.screens; ++s) {
-        if (const mkw::RaceCamera camera = mgr.Camera(s)) {
-            camera.Racer().Set(racers[s - kBankedScreens]);
+        const int32_t racer = ScreenRacerAt(s);
+        if (const mkw::RaceCamera camera = mgr.Camera(s); camera && racer >= 0) {
+            camera.Racer().Set(static_cast<int8_t>(racer));
         }
+        racers += " " + std::to_string(racer + 1);
     }
-    RT_LOGF("eight-view", "twelve-screen: cameras 9-%u built for racers %d %d %d %d%c", g_state.screens, racers[0] + 1,
-            racers[1] + 1, racers[2] + 1, racers[3] + 1, 10);
+    RT_LOGF("eight-view", "twelve-screen: cameras 9-%u built for racers%s%c", g_state.screens, racers.c_str(), 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805A8468, RaceCameraMgr_ct_805a8468, "RaceCameraMgr_ct_805a8468");
 REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_ct_8058fb2c");
