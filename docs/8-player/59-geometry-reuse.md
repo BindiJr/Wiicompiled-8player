@@ -396,3 +396,41 @@ expected size in one step (from screen count and slot count), or growing one sta
 **Headroom.** 8 screens at 240 settle at 72 MiB (peak 40). 12 screens at 240 should peak near 60 MiB and settle
 at 96. 8 screens at 5 slots (300 Hz and up) about 62 MiB, also 96. 12 screens at 5 slots (~90) would settle at
 120. All under the 160 cap. Not run: 12 screens, windowed play at 240.
+
+### B15 v3: size the range while the race loads (Dec 9, 2026)
+
+v2's growth stalls (150-750 ms) fell inside the first seconds of the race. v3 sets the size up front instead:
+
+- **Target.** `(4 + 0.45 x screens + 1.38 x screens x slots) x 1.3` MiB, rounded up to 8 MiB, clamped to
+  24..160. Slots = interpolation rate / 60 - 1 (3 at 240, 1 at 120, 0 off). Coefficients from the measured
+  peaks: own draws ~4 MiB + 0.45 per screen, copies ~1.38 MiB per screen per slot; 30% margin. 1 screen or no
+  interpolation always gives 24 MiB (unchanged). 8 screens at 240: 56 MiB. 12 at 240: 80. 8 at 5 slots: 88. 12
+  at 5 slots: 120.
+- **When.** The runtime tells aurora the screen count in the existing `Racedata_InitRace` wrapper
+  (`runtime/src/hle/eight_view/screens.part.h`, new `aurora_set_view_count`); changing the interpolation setting
+  (`aurora_set_frame_interpolation_fps`) also recomputes. The resize runs before the next frame, which during
+  race loading is invisible. The range also shrinks back (e.g. to 24 MiB after a 1-player race).
+- **Safety net kept.** Growth on demand (now when a frame uses over 7/8 of the range) and dropping interpolation
+  on the frame that runs out both stay; neither fired in any v3 run.
+- **Logs (aurora::gfx).** `uniform staging: N screens, interpolation F -> T MiB (C MiB now)`, then `uniform
+  staging sized for the race A -> B MiB before frame N: stall ...`. After the first interpolated frame of an
+  8-screen race: `race frame times, 600 frames from frame X: median, longest, over 20 ms, stalls (20 ms over the
+  median); uniform resizes in the window: R`. aurora::gx::interp logs `interpolation at F fps is [not] recording
+  (display refresh period ...)` when that changes.
+- **Test switch `AURORA_ASSUME_FAST_DISPLAY=1`.** Interpolation only records when the display refreshes faster
+  than the game's frames. While the monitor sleeps, SDL reports 60 Hz, and every 240 run after 23:23 on Dec 8
+  staged no copies at all (old and new builds alike). The switch keeps recording on for headless checks.
+
+**Measured (headless, Dec 9, with `AURORA_ASSUME_FAST_DISPLAY=1` for the 240 runs).**
+
+| Run | Result |
+|---|---|
+| M8 at 240, cache off | PASS; 24 -> 56 MiB before frame 356 (stall 116 ms, loading); race: median 33.3 ms, longest 43.0, 0 stalls, 0 resizes; peak 39.4 of 56 (own 7.04, copies 32.43) |
+| M8 at 240, cache on | PASS; 24 -> 56 before frame 356 (116 ms); race: median 16.7 ms, longest 33.3, 0 stalls, 0 resizes; peak 27.2 of 56 |
+| 1 player, saved settings | uniforms 4.0 of 24; peak private 1,591 (base) vs 1,595 MiB (v3) |
+| 1 player at 240 | stays 24 MiB, peak 5.2 (copies 3.65) |
+| M8, B8 at normal settings | PASS (stayed 24 MiB) |
+| Visual-Check, base 8db4d44 vs v3 | 7 of 7 identical |
+
+The 33 ms median with the cache off is 8 screens of interpolation rendered headless on a 60 Hz path, the same
+in every frame; it is load, not a hitch. Not run: 12 screens, windowed play at 240 on an awake 240 Hz monitor.
