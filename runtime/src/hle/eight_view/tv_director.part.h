@@ -187,13 +187,34 @@ constexpr float kStillPenalty = 1.0f;
 constexpr uint32_t kClosingMaxShot = 1800;  // 30 s: even the closing stretch cuts away from a held shot
 std::array<uint32_t, kPlayerCount> g_tvLastSeen{}; // g_tvRaceStep when each human was last shown
 
+// The first TV screen shows the director's racer. Any further TV screen (10 players on 12 screens: 2) shows the
+// best-placed racers the first one isn't showing, in place order, so two TV cells never show the same shot.
 void WriteTvRacer(uint32_t cameras, uint32_t racer) {
     (void)cameras; // the TV screens' cameras, from the RaceCameraMgr
     const mkw::RaceCameraMgr mgr = mkw::RaceCameraMgr::Get();
-    for (uint32_t screen = g_tvFirst; screen < g_state.screens; ++screen) {
-        const mkw::RaceCamera camera = mgr.Camera(screen);
-        if (camera && racer < kPlayerCount) {
-            camera.Racer().Set(static_cast<int8_t>(racer));
+    if (g_tvFirst >= g_state.screens || racer >= kPlayerCount) {
+        return;
+    }
+    if (const mkw::RaceCamera camera = mgr.Camera(g_tvFirst)) {
+        camera.Racer().Set(static_cast<int8_t>(racer));
+    }
+    if (g_tvFirst + 1 >= g_state.screens) {
+        return;
+    }
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    std::array<std::pair<uint32_t, uint32_t>, kPlayerCount> byPlace{}; // (place, racer)
+    uint32_t n = 0;
+    for (uint32_t r = 0; r < kPlayerCount && raceinfo.PlayersArray() != 0; ++r) {
+        const mkw::RaceinfoPlayer info = raceinfo.Player(r);
+        if (r != racer && info.Valid()) {
+            byPlace[n++] = {info.Position().Get(), r};
+        }
+    }
+    std::sort(byPlace.begin(), byPlace.begin() + n);
+    uint32_t next = 0;
+    for (uint32_t screen = g_tvFirst + 1; screen < g_state.screens && next < n; ++screen, ++next) {
+        if (const mkw::RaceCamera camera = mgr.Camera(screen)) {
+            camera.Racer().Set(static_cast<int8_t>(byPlace[next].second));
         }
     }
 }
