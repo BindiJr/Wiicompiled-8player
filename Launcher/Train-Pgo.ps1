@@ -166,3 +166,4 @@ foreach ($dir in $targets) {
     Write-Host "PGO: profile written to $dir"
 }
 Write-Host 'PGO: done. The next LocalBuild recompiles everything once with the new profile.'
+exit 0  # clang --version | Select-Object -First 1 leaves $LASTEXITCODE at -1
