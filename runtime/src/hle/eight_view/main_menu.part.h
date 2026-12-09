@@ -44,7 +44,8 @@ constexpr uint32_t kSyntheticInstruction = 0x20000000; // with kSyntheticIndex: 
 constexpr uint32_t kExtraTextSlot = 256;
 std::array<uint32_t, 4> g_extraButtons{}; // this page's 5-8 (or 9-12) player buttons
 // The count buttons are the Multiplayer box's first 4 slots, one per player of a range of 4.
-static_assert(kExtraLocals == 4, "the Multiplayer box holds one button per extra player");
+static_assert(kEightLocals - kNativeLocals == 4 && kMaxLocals - kEightLocals == 4,
+              "the Multiplayer box holds 4 buttons per range: 5-8 and 9-12");
 uint32_t g_extraButtonsPage = 0;
 
 // The in-box layout:
@@ -198,7 +199,7 @@ void SetBoxMode(CpuContext* ctx, BoxMode mode) {
         } else {
             const bool twelve = mode == BoxMode::NineToTwelve;
             id = (twelve ? kFirstTwelveButtonId : kFirstExtraButtonId) + k;
-            message = kExtraMessageBase + (twelve ? kMaxLocals : kNativeLocals) + 1 + k;
+            message = kExtraMessageBase + (twelve ? kEightLocals : kNativeLocals) + 1 + k;
         }
         Memory::Write32(button + kPushButtonId, id);
         ctx->gpr[3] = button;
@@ -337,8 +338,8 @@ extern "C" void MainMenu_OnButtonClick_8085110c(CpuContext* ctx) {
         const uint32_t k = id - (fiveToEight ? kFirstExtraButtonId : kFirstTwelveButtonId);
         // A 9-12 pick runs the menus as an 8-player game (players 5-8 on pads 5-8) and remembers the
         // count for the 12-screen race and the connect screen's boxes 9-12.
-        g_twelvePick = nineToTwelve ? kMaxLocals + 1 + k : 0;
-        g_menuPlayers = nineToTwelve ? kMaxLocals : kNativeLocals + 1 + k;
+        g_twelvePick = nineToTwelve ? kEightLocals + 1 + k : 0;
+        g_menuPlayers = nineToTwelve ? kEightLocals : kNativeLocals + 1 + k;
         g_lastExtraButton = static_cast<int32_t>(k);
         RT_LOGF("eight-view", "menu: %u players picked (4 on the menus, %u on pads 5-8%s)%c",
                 nineToTwelve ? g_twelvePick : g_menuPlayers, g_menuPlayers - kNativeLocals,
@@ -507,7 +508,7 @@ extern "C" void MainMenu_OnExternalButtonSelect_8085151c(CpuContext* ctx) {
     } else if (id >= kFirstExtraButtonId && id < kFirstExtraButtonId + 4) {
         g_instructionPlayers = kNativeLocals + 1 + (id - kFirstExtraButtonId);
     } else if (id >= kFirstTwelveButtonId && id < kFirstTwelveButtonId + 4) {
-        g_instructionPlayers = kMaxLocals + 1 + (id - kFirstTwelveButtonId);
+        g_instructionPlayers = kEightLocals + 1 + (id - kFirstTwelveButtonId);
     } else {
         MKW_GUEST_NEXT(8085151C)(ctx);
         return;
@@ -563,7 +564,7 @@ uint32_t EightViewMenuTwelvePlayers() {
     static const uint32_t s_test = [] {
         const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
         const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
-        return n > kMaxLocals && n <= kTwelvePlayers ? n : 0u;
+        return n > kEightLocals && n <= kTwelvePlayers ? n : 0u;
     }();
     if (g_menuPlayers != 0) {
         return g_twelvePick;

@@ -126,7 +126,7 @@ struct RuntimeUserConfig {
     // Per-port overrides of controllerButtons ("a_1" .. "right_4", the suffix is port + 1).
     // A port falls back to the shared controllerButtons entry while its override is unset, so
     // configs written before per-port bindings keep applying to every port unchanged.
-    std::array<std::array<std::optional<std::string>, 12>, 8> controllerPortButtons; // players 1-8 (kControllerPortCount)
+    std::array<std::array<std::optional<std::string>, 12>, 12> controllerPortButtons; // players 1-12 (kControllerPortCount)
     std::optional<bool> rumbleEnabled;
     // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
     std::optional<bool> motionTrick;
@@ -473,15 +473,22 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
             }
             // "<button>_<port + 1>" overrides of the shared [controller] bindings. No button
             // name contains an underscore, so the last underscore always splits off the port.
+            // The port is 1-12: one or two digits.
             const auto split = key.find_last_of('_');
-            if (split == std::string::npos || split == 0 || split + 2 != key.size() ||
-                key[split + 1] < '1' || key[split + 1] > '8' || !value.is_string()) {
+            const size_t digits = split == std::string::npos ? 0 : key.size() - split - 1;
+            if (split == std::string::npos || split == 0 || digits < 1 || digits > 2 || !value.is_string() ||
+                !std::isdigit(static_cast<unsigned char>(key[split + 1])) ||
+                (digits == 2 && !std::isdigit(static_cast<unsigned char>(key[split + 2])))) {
+                continue;
+            }
+            const size_t portNumber = static_cast<size_t>(std::stoul(key.substr(split + 1)));
+            if (portNumber < 1 || portNumber > config.controllerPortButtons.size()) {
                 continue;
             }
             const std::string button(key.substr(0, split));
             for (size_t index = 0; index < buttonKeys.size(); ++index) {
                 if (button == buttonKeys[index]) {
-                    config.controllerPortButtons[key[split + 1] - '1'][index] = value.as_string();
+                    config.controllerPortButtons[portNumber - 1][index] = value.as_string();
                     break;
                 }
             }
@@ -556,7 +563,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSixScreen = FindConfigValue<bool>(document, "eight_player", "six_screen");
     config.eightPlayerBattle = FindConfigValue<bool>(document, "eight_player", "battle");
     config.eightPlayerSoloTesting = FindConfigValue<bool>(document, "eight_player", "solo_testing");
-    if (auto value = FindConfigUint(document, "eight_player", "solo_player"); value && *value >= 1u && *value <= 8u) {
+    if (auto value = FindConfigUint(document, "eight_player", "solo_player"); value && *value >= 1u && *value <= 12u) {
         config.eightPlayerSoloPlayer = *value;
     }
     config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
@@ -931,7 +938,7 @@ inline bool SetControllerButton(size_t index, std::string value) {
 // Per-player bindings are stored as "[controller] <key>_<player>" (a_1 .. right_8: ports 1-4, then
 // players 5-8, aurora's player slots 5-8). The shared [controller] bindings remain the fallback for
 // players that were never rebound individually.
-inline constexpr size_t kControllerPortCount = 8;
+inline constexpr size_t kControllerPortCount = 12;
 
 inline std::string PortControllerButtonKey(uint32_t port, size_t index) {
     if (port >= kControllerPortCount || index >= kControllerButtonKeys.size()) {

@@ -50,7 +50,8 @@ uint32_t CustomMessage(uint32_t styleMessage, const char* text) {
 }
 
 const char* Ordinal(uint32_t player) {
-    static const char* const kNames[] = {"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"};
+    static const char* const kNames[] = {"first", "second", "third", "fourth", "fifth", "sixth",
+                                         "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"};
     static_assert(std::size(kNames) == kMaxLocals, "one ordinal name per player");
     return player >= 1 && player <= kMaxLocals ? kNames[player - 1] : "next";
 }

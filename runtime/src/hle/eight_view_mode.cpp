@@ -108,7 +108,7 @@ uint32_t EightViewMenuPlayers() {
     static const uint32_t s_test = [] {
         const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
         const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
-        return n > kMaxLocals && n <= 12u ? kMaxLocals : (n > kNativeLocals && n <= kMaxLocals ? n : 0u);
+        return n > kEightLocals && n <= kMaxLocals ? kEightLocals : (n > kNativeLocals && n <= kEightLocals ? n : 0u);
     }();
     return g_menuPlayers != 0 ? g_menuPlayers : s_test;
 }

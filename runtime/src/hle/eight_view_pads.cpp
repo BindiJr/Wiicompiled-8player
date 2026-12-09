@@ -64,7 +64,7 @@ void Tick() {
             ++g_missing[extra];
         }
     }
-    const uint32_t count = PAD_HLE_TestPadsActive() ? 8u : std::min<uint32_t>(PADCount(), kMaxControllers);
+    const uint32_t count = PAD_HLE_TestPadsActive() ? PAD_MAX_CONTROLLERS : std::min<uint32_t>(PADCount(), kMaxControllers);
     // Rebuilt from the controllers present now, so reconnects (new SDL instance ids) don't pile up (audit B5);
     // the scratch map is kept so this doesn't allocate every update.
     static std::unordered_map<uint64_t, bool> held;

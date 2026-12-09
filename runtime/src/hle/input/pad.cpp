@@ -174,10 +174,10 @@ extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads)
 }
 
 // PADRead: gathers every GameCube pad source for the frame and writes the statuses to guest memory.
-// MKW_TEST_PADS (testing): 8 virtual controllers, no real ones, so the menus can be driven headless
+// MKW_TEST_PADS (testing): 12 virtual controllers, no real ones, so the menus can be driven headless
 // with several players (eight_view_menu.cpp's tests). "<read>:<pad>:<BUTTON>[+<BUTTON>],..." presses
-// pad 1-8's buttons for 6 reads from that PAD read count (about 60 a second). Pads 1-4 are ports 1-4,
-// 5-8 are players 5-8's controllers (and joining sees them as controllers 5-8). Buttons: A B START UP
+// pad 1-12's buttons for 6 reads from that PAD read count (about 60 a second). Pads 1-4 are ports 1-4,
+// 5-12 are players 5-12's controllers (and joining sees them as controllers 5-12). Buttons: A B START UP
 // DOWN LEFT RIGHT, and OFF / ON: the pad reads as unplugged from that read on, until an ON (for
 // testing the reconnect screens). Real controllers are ignored while it's set.
 namespace {
@@ -200,7 +200,7 @@ const std::vector<TestPadEvent>& TestPadEvents() {
             }
             p = end + 1;
             e.pad = static_cast<uint32_t>(std::strtoul(p, &end, 10));
-            if (end == p || *end != ':' || e.pad < 1 || e.pad > 8) {
+            if (end == p || *end != ':' || e.pad < 1 || e.pad > PAD_MAX_CONTROLLERS) {
                 break;
             }
             p = end + 1;
@@ -235,9 +235,15 @@ uint16_t TestPadButtons(uint32_t pad) { // pad 0-7
     }
     return buttons & static_cast<uint16_t>(~(kTestPadOff | kTestPadOn));
 }
-// Which virtual pad is on port (player) 0-7 (MKW_TEST_PADS): pad i on port i until two trade ports
+// Which virtual pad is on port (player) 0-11 (MKW_TEST_PADS): pad i on port i until two trade ports
 // (PAD_HLE_TradePorts), as real controllers do (docs/8-player/39-controller-rules.md).
-std::array<uint32_t, PAD_MAX_CONTROLLERS> g_testPortPad{0, 1, 2, 3, 4, 5, 6, 7};
+std::array<uint32_t, PAD_MAX_CONTROLLERS> g_testPortPad = [] {
+    std::array<uint32_t, PAD_MAX_CONTROLLERS> a{};
+    for (uint32_t i = 0; i < a.size(); ++i) {
+        a[i] = i;
+    }
+    return a;
+}();
 // Whether test pad 0-7 is unplugged now (its last OFF / ON event so far was OFF).
 bool TestPadUnplugged(uint32_t pad) {
     const uint32_t reads = g_testPadReads.load(std::memory_order_relaxed);
