@@ -369,3 +369,46 @@ positions (`CellEdge` directly), the TV tower's normalised board cell, `ColumnPa
 themselves (one shadow object per feature for screens 4-7: section 2's "a pass per bank" is done only for culling).
 The literal 4s left in the touched files are the game's own 4-entry tables (ClipInfo slots, colour RGBA, pane
 vectors), not screen counts.
+
+---
+
+## 9. Milestone 2: screens 9-12 like 1-8, HUD per grid (Dec 9, 2026, branch `w/twelve-m2`)
+
+**Banks for N.** `eight_view_counts.h` has `kBankSize` (4), `kBanks` (3), `BankOf(screen)`, `BankSlot(screen)`. Every
+"bank 1" mechanism now loops over banks 1..2: the culling pass (milestone 1), the Lakitu holder (one per bank), the
+shadow sound manager with its 4 listeners (one per bank; the mixing hook runs the 3D engine once per bank and folds
+all 12 into left/right by column), ambience faders (one shadow per bank), the item-sound bank (a number now, not a
+bool), the sound budget (+1 kart and voice place per extra screen, up to 8). The race table gives screens 9-12 the
+same flags as 5-8; HUD slots, name balloons and the results rows go to 12.
+
+**What the game needed (found by running it) [V]:**
+- `Racedata::GetPlayerIdOfLocalPlayer` (USA 0x8052D428, PAL 0x80531F70) is `hudPlayerIds[slot]` with no bound: the
+  HUD controls of slots 8-11 showed other racers' places. Slots 8-11 now answer from the race table (hook).
+- `Lakitu::Manager::CreatePlayers` reads `hudPlayerIds[screen]` and `Lakitu::Player::LoadGraphics` keeps a per-screen
+  table that ends at 8: bank 2's Lakitus are built as screens 4-7 (racers 9-12 lent into `hudPlayerIds[4..7]`, the
+  screen count 8 for the call) and get their real screen afterwards.
+- Results rows ask the row animation for "screen 8-11" (only 0-6 exist; crash at the 12-screen results): mapped to
+  the bank slot like 5-8. Rows 9-12 keep players 1-4's colours until players 9-12 have colours (menu worker).
+
+**Lakitu for screens 9-12: not yet (memory) [V].** A bank of 4 Lakitus loads 587 KB into the MEM1 race heap (7.2 MB):
+**1246 KB free at 8 screens, 396 KB at 12** (heap check, M8/M12). Loading bank 2 failed inside
+`ModelDirector::LinkAnimation`. The holder is now made only when the heap has room (log line "Lakitu: none for
+screens 9-12: ..."). Next step: load bank 2's Lakitu graphics from a MEM2 scene heap (the scene's heap fields aren't
+mapped in our types yet), or free ~200 KB of MEM1 elsewhere. This is section 4's "measure the race heaps" answered:
+MEM1, not MEM2, is the limit at 12.
+
+**HUD per grid (doc 71 options B and C; user's pick).** The grid table (`kGrids`, `screens.part.h`) holds each grid's
+HUD sizes: element (rank, lap, item, battle points) 0.80 / 0.72 / 0.62 of the 4-player size at 6 / 8 / 12 screens
+(was 0.72 / 0.62 / 0.5), minimap 0.50 / 0.55 / 0.45, battle timer 0.60 / 0.55 / 0.50, balloons 0.75 / 0.70 / 0.65.
+At 8 and 12 screens (`compact`): the lap counter is "1/3" without the word LAP (pane `lap_text` drawn at scale 0),
+the digits at 0.85 so the place stays the biggest thing in the cell (user: 1.3x felt too large), moved into the
+word's place on the left-hand cells; name balloons only for racers on a screen (CPUs' at scale 0). The minimap stays
+at the screen centre in 4x3 too (user; a corner-of-cells spot was tried and dropped).
+
+**Checks [V]:** M12 PASS (HUD, balloons, places on 9-12; heap clean), M8 PASS, B8 PASS, Test-SimDiff PASS (races
+unchanged), Visual-Check 7/7 identical on the 4P case (1-4 screens unchanged; 8-screen frames change by design).
+**Game busy at 12 screens, 60 fps, one run: 13.3 ms median (12.4-14.4)**, 8 screens 8.6 ms, 6 screens 6.7 ms on the
+same build (milestone 1: 12.6 ms without screens 9-12's HUD, listeners and balloons).
+
+**Seen in passing (pre-existing, also on d45d9880 and the MergePlay exe):** in the boot test race the place of the
+two leaders (Mario, Funky Kong) is missing at race step 1500 and back by 1800; not seen in the Visual-Check race.
