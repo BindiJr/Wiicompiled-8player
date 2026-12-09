@@ -14,6 +14,8 @@
 // until players 9-12 have colours of their own.
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
+// (g_inResultRow: race_table.part.h.)
+constexpr uint32_t kRowAnimations = 7; // a row's colour animations: players 1-4, plain, team red, team blue
 
 // The rows read RaceTableForResults(): the live race's screen table, or after the race scene's exit
 // (the end-of-VS standings and the award scene fill their rows after Deactivate) the last race's.
@@ -76,6 +78,7 @@ extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     // Only for the spectated racers' rows: animation 4 is also the plain (no highlight) row.
     g_resultRowGroup =
         SpectatorHud(table) && ExtraPlayerScreen(table, racer) >= 0 && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    const mkw::ScopedValue<bool> inRow(g_inResultRow, true);
     // Local players' rows also get the moving highlight (group 2 animation 1); the spectated racers
     // are CPU-type, so their type reads local for the call, like for the name balloons.
     const uint32_t scenario = RaceScenario();
@@ -101,6 +104,7 @@ extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
     const uint32_t groups = Memory::Read32(row + 0x98);
     g_resultRowGroup =
         SpectatorHud(table) && ExtraPlayerScreen(table, racer) >= 0 && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    const mkw::ScopedValue<bool> inRow(g_inResultRow, true);
     WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5D24)(ctx); });
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
@@ -113,6 +117,8 @@ extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
     if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= kNativeLocals &&
         ctx->gpr[4] < kMaxScreens && !TeamsOn()) {
         ctx->gpr[4] = BankSlot(ctx->gpr[4]);
+    } else if (g_inResultRow && ctx->gpr[4] >= kRowAnimations && ctx->gpr[4] < kMaxScreens) {
+        ctx->gpr[4] = BankSlot(ctx->gpr[4]); // no such animation: never read past the row's
     }
     MKW_GUEST_NEXT(8063C91C)(ctx);
 }

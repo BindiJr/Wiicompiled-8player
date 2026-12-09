@@ -33,6 +33,10 @@ struct RaceTable {
         return e != nullptr && (e->flags & f) == f;
     }
 };
+// Inside any CtrlRaceResult::Fill or SetHighlight (results_music.part.h), the TV tower's fills included
+// (tv_tower_rows.part.h): a request for row animation 8-11 (a racer on screens 9-12; a row has animations 0-6)
+// is mapped to its bank slot (a 10-11 player race's results crashed on such a row, Dec 9, 2026).
+bool g_inResultRow = false;
 RaceTable g_raceTable;     // the live race
 RaceTable g_lastRaceTable; // read-only after "race scene exit", cleared when the next race starts
 

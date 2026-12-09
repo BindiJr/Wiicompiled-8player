@@ -95,6 +95,55 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
     }
     Memory::WriteFloat32(pane + kPaneTrans, x);
 }
+// Grids whose columns have different row counts (10 players as 3-2-3-2): the game's "+" can't be shifted into
+// place, so every line is drawn on its own. Column lines run the full height (the control drawn with its
+// horizontal line 0 wide, moved sideways); each column's row lines are the control drawn with its vertical line
+// 0 wide, moved up or down and clipped to that column.
+void DrawGridDividers(CpuContext* ctx, uint32_t pass, uint32_t tate, uint32_t yoko) {
+    const uint32_t root = Memory::Read32(g_dividerCtrl + kCtrlRootPane);
+    if (!IsGuestPointer(root) || tate == 0 || yoko == 0) {
+        return;
+    }
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 416.0f;
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
+    const float x0 = Memory::ReadFloat32(root + kPaneTrans);
+    const float y0 = Memory::ReadFloat32(root + kPaneTrans + 4);
+    const float tateW = Memory::ReadFloat32(tate + 0x4C);
+    const float yokoW = Memory::ReadFloat32(yoko + 0x4C);
+    const int32_t sl = g_scissorLeft, st = g_scissorTop, sw = g_scissorWidth, sh = g_scissorHeight;
+    const auto draw = [&] {
+        ctx->gpr[3] = g_dividerCtrl;
+        ctx->gpr[4] = pass;
+        MKW_GUEST_FUNC(8063DB84)(ctx); // LayoutUIControl::Draw
+    };
+    const GridShape& grid = RaceGrid();
+    // Column lines, full height.
+    Memory::WriteFloat32(yoko + 0x4C, 0.0f);
+    for (uint32_t c = 1; c < grid.columns; ++c) {
+        const float x = halfW * (2.0f * CellEdge(0.0f, kEfbWidth, c) / kEfbWidth - 1.0f);
+        Memory::WriteFloat32(root + kPaneTrans, x0 + x);
+        draw();
+    }
+    Memory::WriteFloat32(root + kPaneTrans, x0);
+    Memory::WriteFloat32(yoko + 0x4C, yokoW);
+    // Each column's row lines, clipped to the column.
+    Memory::WriteFloat32(tate + 0x4C, 0.0f);
+    const float vx = g_viewportState[0], vy = g_viewportState[1], vw = g_viewportState[2], vh = g_viewportState[3];
+    for (uint32_t c = 0; c < grid.columns; ++c) {
+        const uint32_t rows = grid.columnRows != nullptr ? grid.columnRows[c] : grid.rows;
+        const float left = CellEdge(vx, vw, c);
+        GX__SetScissor_80173430(static_cast<uint32_t>(left + 0.5f), static_cast<uint32_t>(vy + 0.5f),
+                                static_cast<uint32_t>(CellEdge(vx, vw, c + 1) - left + 0.5f), static_cast<uint32_t>(vh + 0.5f));
+        for (uint32_t r = 1; r < rows; ++r) {
+            Memory::WriteFloat32(root + kPaneTrans + 4, y0 + halfH - 2.0f * halfH * static_cast<float>(r) / static_cast<float>(rows));
+            draw();
+        }
+    }
+    Memory::WriteFloat32(root + kPaneTrans + 4, y0);
+    Memory::WriteFloat32(tate + 0x4C, tateW);
+    GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
+                            static_cast<uint32_t>(sh));
+}
 } // namespace
 
 void ResetDivider() {
@@ -249,6 +298,30 @@ extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
         const uint32_t page = ctx->gpr[3];
         const uint32_t pass = ctx->gpr[4];
         FindDivider(page);
+        // A grid with columns of different row counts draws every line itself (DrawGridDividers): the game's own
+        // "+" is drawn with both lines 0 wide.
+        if (page == g_dividerPage && !GridUniform() && IsGuestPointer(g_dividerCtrl)) {
+            const uint32_t root = Memory::Read32(g_dividerCtrl + kCtrlRootPane);
+            const uint32_t tate = FindChildPane(root, "tate_line");
+            const uint32_t yoko = FindChildPane(root, "yoko_line");
+            const float tateW = tate != 0 ? Memory::ReadFloat32(tate + 0x4C) : 0.0f;
+            const float yokoW = yoko != 0 ? Memory::ReadFloat32(yoko + 0x4C) : 0.0f;
+            if (tate != 0) {
+                Memory::WriteFloat32(tate + 0x4C, 0.0f);
+            }
+            if (yoko != 0) {
+                Memory::WriteFloat32(yoko + 0x4C, 0.0f);
+            }
+            MKW_GUEST_NEXT(8060235C)(ctx);
+            if (tate != 0) {
+                Memory::WriteFloat32(tate + 0x4C, tateW);
+            }
+            if (yoko != 0) {
+                Memory::WriteFloat32(yoko + 0x4C, yokoW);
+            }
+            DrawGridDividers(ctx, pass, tate, yoko);
+            return;
+        }
         // 3x2 has no vertical line at the centre: the game's "tate_line" is drawn 0 wide.
         const uint32_t centre = page == g_dividerPage && GridColumns() == 3 && IsGuestPointer(g_dividerCtrl)
                                     ? FindChildPane(Memory::Read32(g_dividerCtrl + kCtrlRootPane), "tate_line")
