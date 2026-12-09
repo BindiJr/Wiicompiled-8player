@@ -194,6 +194,7 @@ void BuildTower(CpuContext* ctx, uint32_t page) {
 } // namespace
 
 void NoteTowerRow(uint32_t row, uint32_t racer); // with CtrlRaceResult_Fill below
+extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx); // results_music.part.h
 
 // Fills the tower from the standings: row i shows the racer in position i + 1. A row is refilled
 // only when its racer changes (Fill restarts the row's highlight animation).
@@ -220,7 +221,9 @@ void FillTower(CpuContext* ctx, const int32_t* racerAt, uint32_t count, bool sho
         ctx->gpr[3] = row;
         ctx->gpr[4] = i + 1;
         ctx->gpr[5] = static_cast<uint32_t>(racer);
-        MKW_GUEST_FUNC(807F5FEC)(ctx); // CtrlRaceResult::Fill(row, position, racer)
+        // Through the Fill hook (results_music.part.h), so a player's row gets a valid colour as the race's results
+        // rows do (called directly, a player on screen 8+ asked for row animation 7+, which don't exist).
+        CtrlRaceResult_Fill_807f5fec(ctx); // CtrlRaceResult::Fill(row, position, racer)
         ctx->gpr[3] = row;
         ctx->gpr[4] = static_cast<uint32_t>(racer);
         MKW_GUEST_FUNC(807F52F4)(ctx); // CtrlRaceResult::FillName(row, racer)
@@ -260,7 +263,9 @@ void FillCaption(CpuContext* ctx, int32_t racerA, uint32_t posA, int32_t racerB,
         ctx->gpr[3] = row;
         ctx->gpr[4] = positions[i];
         ctx->gpr[5] = static_cast<uint32_t>(racer);
-        MKW_GUEST_FUNC(807F5FEC)(ctx); // CtrlRaceResult::Fill(row, position, racer)
+        // Through the Fill hook (results_music.part.h), so a player's row gets a valid colour as the race's results
+        // rows do (called directly, a player on screen 8+ asked for row animation 7+, which don't exist).
+        CtrlRaceResult_Fill_807f5fec(ctx); // CtrlRaceResult::Fill(row, position, racer)
         ctx->gpr[3] = row;
         ctx->gpr[4] = static_cast<uint32_t>(racer);
         MKW_GUEST_FUNC(807F52F4)(ctx); // CtrlRaceResult::FillName(row, racer)

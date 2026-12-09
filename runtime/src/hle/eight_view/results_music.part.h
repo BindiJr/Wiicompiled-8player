@@ -14,10 +14,8 @@
 // until players 9-12 have colours of their own.
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
-// Inside any CtrlRaceResult::Fill or SetHighlight: a request for animation 8-11 (a racer on screens 9-12; the row
-// has animations 0-6) is mapped to its bank slot for every row, not only the spectated racers' (a 10-11 player
-// race's results crashed on such a row, Dec 9, 2026).
-bool g_inResultRow = false;
+// (g_inResultRow: race_table.part.h.)
+constexpr uint32_t kRowAnimations = 7; // a row's colour animations: players 1-4, plain, team red, team blue
 
 // The rows read RaceTableForResults(): the live race's screen table, or after the race scene's exit
 // (the end-of-VS standings and the award scene fill their rows after Deactivate) the last race's.
@@ -119,8 +117,8 @@ extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
     if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= kNativeLocals &&
         ctx->gpr[4] < kMaxScreens && !TeamsOn()) {
         ctx->gpr[4] = BankSlot(ctx->gpr[4]);
-    } else if (g_inResultRow && ctx->gpr[4] >= kBankedScreens && ctx->gpr[4] < kMaxScreens) {
-        ctx->gpr[4] = BankSlot(ctx->gpr[4]);
+    } else if (g_inResultRow && ctx->gpr[4] >= kRowAnimations && ctx->gpr[4] < kMaxScreens) {
+        ctx->gpr[4] = BankSlot(ctx->gpr[4]); // no such animation: never read past the row's
     }
     MKW_GUEST_NEXT(8063C91C)(ctx);
 }
