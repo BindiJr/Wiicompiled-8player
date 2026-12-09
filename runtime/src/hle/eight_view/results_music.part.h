@@ -14,6 +14,10 @@
 // until players 9-12 have colours of their own.
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
+// Inside any CtrlRaceResult::Fill or SetHighlight: a request for animation 8-11 (a racer on screens 9-12; the row
+// has animations 0-6) is mapped to its bank slot for every row, not only the spectated racers' (a 10-11 player
+// race's results crashed on such a row, Dec 9, 2026).
+bool g_inResultRow = false;
 
 // The rows read RaceTableForResults(): the live race's screen table, or after the race scene's exit
 // (the end-of-VS standings and the award scene fill their rows after Deactivate) the last race's.
@@ -76,6 +80,7 @@ extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     // Only for the spectated racers' rows: animation 4 is also the plain (no highlight) row.
     g_resultRowGroup =
         SpectatorHud(table) && ExtraPlayerScreen(table, racer) >= 0 && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    const mkw::ScopedValue<bool> inRow(g_inResultRow, true);
     // Local players' rows also get the moving highlight (group 2 animation 1); the spectated racers
     // are CPU-type, so their type reads local for the call, like for the name balloons.
     const uint32_t scenario = RaceScenario();
@@ -101,6 +106,7 @@ extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
     const uint32_t groups = Memory::Read32(row + 0x98);
     g_resultRowGroup =
         SpectatorHud(table) && ExtraPlayerScreen(table, racer) >= 0 && IsGuestPointer(groups) ? groups + 4 * 0x44 : 0;
+    const mkw::ScopedValue<bool> inRow(g_inResultRow, true);
     WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5D24)(ctx); });
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
@@ -112,6 +118,8 @@ extern "C" void AnimationGroup_SetAnimation_8063c91c(CpuContext* ctx) {
     // With teams, Fill asks for 5/6 (team red/blue) for every racer: that is the row's colour, keep it.
     if (g_resultRowGroup != 0 && ctx->gpr[3] == g_resultRowGroup && ctx->gpr[4] >= kNativeLocals &&
         ctx->gpr[4] < kMaxScreens && !TeamsOn()) {
+        ctx->gpr[4] = BankSlot(ctx->gpr[4]);
+    } else if (g_inResultRow && ctx->gpr[4] >= kBankedScreens && ctx->gpr[4] < kMaxScreens) {
         ctx->gpr[4] = BankSlot(ctx->gpr[4]);
     }
     MKW_GUEST_NEXT(8063C91C)(ctx);
