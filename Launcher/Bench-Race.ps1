@@ -219,7 +219,7 @@ for ($run = 1; $run -le $Runs; ++$run) {
         $levels = if ($log -and (Test-Path -LiteralPath $log)) {
             (Select-String -LiteralPath $log -Pattern '\[exp\] frame rate: ([^(:]+) \(' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }) -join ' > '
         } else { '' }
-        $where = if ($log -and (Test-Path -LiteralPath $log)) { @(Select-String -LiteralPath $log -Pattern 'core placement: where: (.*)$') } else { @() }
+        $where = @(if ($log -and (Test-Path -LiteralPath $log)) { Select-String -LiteralPath $log -Pattern 'core placement: where: (.*)$' })
         $placement = if ($where.Count) { $where[-1].Matches[0].Groups[1].Value.Trim() } else { '' }
         $split = @($where | Where-Object { $_.Line -match 'SPLIT over caches' }).Count
         $row = [ordered]@{
