@@ -3193,8 +3193,64 @@ void NotifyStrapInputAccepted() noexcept {
     }
 }
 
+// MKW_TEST_LIVE_VIDEO=<frame>:<change>,... (testing): makes the menu's live changes at those presented
+// frames: msaa1/msaa2/msaa4/msaa8, ppl0/ppl1, ws0/ws1 (4:3 / 16:9). It also turns "Skip draws while
+// shaders compile" on, as players have it, and logs the skipped-draw count at each change, so a check
+// can see that no draw was dropped after the wait.
+void RunLiveVideoTestSchedule() noexcept {
+    struct Change {
+        uint64_t frame;
+        std::string what;
+    };
+    static const std::vector<Change> s_changes = [] {
+        std::vector<Change> changes;
+        const char* text = EnvSwitches::Get("MKW_TEST_LIVE_VIDEO");
+        for (const char* p = text; p != nullptr && *p != 0;) {
+            char* end = nullptr;
+            const unsigned long long frame = std::strtoull(p, &end, 10);
+            if (end == p || *end != ':') {
+                ++p;
+                continue;
+            }
+            const char* what = end + 1;
+            const char* stop = what;
+            while (*stop != 0 && *stop != ',') {
+                ++stop;
+            }
+            changes.push_back({frame, std::string(what, stop)});
+            p = stop;
+        }
+        if (!changes.empty()) {
+            aurora_set_skip_unready_pipelines(true);
+        }
+        return changes;
+    }();
+    for (const auto& change : s_changes) {
+        if (change.frame != g_presentedFrame) {
+            continue;
+        }
+        RT_LOG(RT_TAG_RUNTIME) << "live video test: frame " << g_presentedFrame << " " << change.what
+                               << ", skipped draws so far " << aurora_get_skipped_draw_count() << std::endl;
+        if (change.what.rfind("msaa", 0) == 0) {
+            g_liveMsaaRequest.store(static_cast<uint32_t>(std::strtoul(change.what.c_str() + 4, nullptr, 10)),
+                                    std::memory_order_release);
+        } else if (change.what == "ppl0" || change.what == "ppl1") {
+            g_livePerPixelLightingRequest.store(change.what[3] == '1' ? 1 : 0, std::memory_order_release);
+        } else if (change.what == "ws0" || change.what == "ws1") {
+            SetMkwWidescreen(change.what[2] == '1');
+        }
+    }
+    static uint64_t s_lastReport = 0;
+    if (!s_changes.empty() && g_presentedFrame >= s_lastReport + 60) {
+        s_lastReport = g_presentedFrame;
+        RT_LOG(RT_TAG_RUNTIME) << "live video test: frame " << g_presentedFrame << ", skipped draws so far "
+                               << aurora_get_skipped_draw_count() << std::endl;
+    }
+}
+
 void AdvancePresentedFrame() noexcept {
     ++g_presentedFrame;
+    RunLiveVideoTestSchedule();
     ApplyLiveVideoChanges();
 }
 } // namespace settings_overlay

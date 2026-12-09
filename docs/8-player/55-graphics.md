@@ -514,3 +514,49 @@ edges and distant floors shimmer and that 4x smooths them.
 
 **Checks:** Visual-Check 7/7 identical at a non-Auto setting (2x, no MSAA, 8 screens) against the base build
 (a5a0851a + aurora 6b4f335); M8 PASS, B8 PASS (Auto, no MSAA).
+
+## Video settings that apply without a restart (Dec 9, 2026)
+
+**MSAA and per-pixel lighting now change during play.** Picking another anti-aliasing level or turning per-pixel
+lighting on or off in F10 > Graphics takes effect at once: the game pauses behind the same "Preparing shaders"
+box as at start-up until every pipeline it has used is built for the new setting, then carries on. No model drops
+out or draws with an old pipeline afterwards.
+
+How (aurora): `aurora_set_msaa(samples)` is applied at the next frame begin
+(`window::apply_pending_surface_changes` -> `webgpu::apply_pending_msaa`) once the render worker is idle: the frame
+buffer, its resolve target and the depth buffer are made again with the new sample count, GPU readback is switched
+off or on (it exists only without MSAA) and the single-sampled normal buffer is dropped (the recorder asks for it
+again). The scene's render-target layout key changes with the sample count, so `begin_pipeline_frame` queues the
+warm-up of every known pipeline for it. `aurora_set_per_pixel_lighting` re-queues the warm-up too
+(`request_pipeline_rewarm`), and the per-pixel setting is mixed into the draw path's render-target key so materials
+whose registers don't change still pick up the new pipelines. A live warm-up gets the same extra threads as the
+start-up one. The MSAA depth resolve pipeline is now made at start-up even without MSAA (it was missing when MSAA
+was turned on later: "Depth tex copies from multisampled EFB targets are not supported").
+
+How (runtime, `settings_overlay.cpp`): the menu records the change; it is applied between two presented frames
+(`AdvancePresentedFrame`), on the game thread, and the wait draws frames that carry only the progress box (game
+audio held meanwhile). `MKW_SHADER_WARMUP_WAIT=0` applies it without waiting, as at start-up.
+
+**Aspect ratio (16:9 / 4:3) applies at the next menu or race load.** The game asks `SCGetAspectRatio` when it sets
+up a scene's screens; the answer now comes from `MkwWidescreenForSceneLoad` (`dynamic_aspect.cpp`), which takes a
+change made in the menu at that moment, never in the middle of a scene. The menu says "Applies at the next menu or
+race." until then. Wii Remotes and older controllers (DirectInput) stay restart-only.
+
+Test switch: `MKW_TEST_LIVE_VIDEO=<frame>:<change>,...` (msaa1/2/4/8, ppl0/ppl1, ws0/ws1) makes those changes at
+the given presented frames, turns "Skip draws while shaders compile" on as players have it, and logs the skipped
+draw count every 60 frames.
+
+| Live change, 1 player race, Auto 2560x1369 | pipelines waited for | wait |
+|---|---|---|
+| MSAA off -> 4x | 2122 | 1.1 s |
+| per-pixel lighting on (4x) | 2383 | 13.7 s (new shaders, never built before) |
+| 4x -> 8x | 2123 | 2.6 s |
+| per-pixel lighting off (8x) | 1185 | 1.3 s |
+| 8x -> off | 0 (already built) | 0.1 s |
+
+Checks: the 1-player race above and an 8-screen race (MSAA off -> 4x before the race, per-pixel lighting on and
+4x -> 8x during it): no crash, no skipped draw at any point (skip-unready on), the frames right before and after
+each switch are complete pictures (`ppl-flicker-out/live-switch-montage.png`), and the change from one frame to the
+next across a switch is the size of normal motion (mean 10-16/255 per pixel, the same as frames without a switch).
+Aspect: 4:3 chosen before a race in the M8 menu run was taken at the race's load ("aspect ratio 4:3 from this load
+on"); M8 passed with an MSAA switch during the race intro (2115 pipelines, 0.7 s).
