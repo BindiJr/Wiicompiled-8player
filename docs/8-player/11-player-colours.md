@@ -8,12 +8,19 @@ Every place a player's colour is drawn, so a colour change can be made everywher
 |---|---|---|
 | 1 | yellow | the game's table, USA `0x8088FD18` (StaticR), 24 bytes per entry: two s16 RGBA colours (A, B) + 8 bytes |
 | 2 | blue | same |
-| 3 | pink (red to magenta) | same |
+| 3 | red (red to magenta) | same |
 | 4 | green | same |
-| 5 | purple | `eight_view_mode.cpp`: `kColours` in `ControlManipulator_GetHudSlotIdColor_805f0440` |
-| 6 | brown | same |
-| 7 | teal | same |
-| 8 | silver | same |
+| 5 | purple 150, 70, 255 | `kExtraHudColours` in `divider.part.h` (GetHudSlotIdColor slots 4-11) |
+| 6 | orange 255, 130, 0 (was brown until Dec 9, 2026) | same |
+| 7 | teal 0, 190, 160 | same |
+| 8 | pink 255, 80, 170 (was silver until Dec 9, 2026) | same |
+| 9 | brown 150, 90, 40 | same; only in a 9-12 player game or a race of more than 8 screens |
+| 10 | lime 170, 240, 30 | same |
+| 11 | white 235, 235, 240 | same |
+| 12 | black 40, 40, 48 (navy is the fallback if black doesn't read) | same |
+
+The set for 5-12 was approved by the user on Dec 9, 2026 (branch `w/twelve-menus`). Players 9-12 have no pads or
+HUD yet: their colours show on the connect screen's boxes 9-12 and, in a 12-screen race, through slots 8-11.
 
 The game's values (A / B):
 
@@ -25,7 +32,7 @@ The game's values (A / B):
 | 4 | 0, 186, 0 | 76, 255, 130 |
 | (other slots) | the table's default entry | |
 
-**Players 5–8 have their colours in one place:** `kExtraHudColours` (`divider.part.h`: GetHudSlotIdColor, two colours each). The results-row recolouring (`Retint`, `wipe.part.h`) and the menus (`EightViewSlotColours`) read it directly (the separate `kSlotRgb` copy was removed Dec 5, 2026).
+**Players 5–12 have their colours in one place:** `kExtraHudColours` (`divider.part.h`: GetHudSlotIdColor, two colours each, A then a lighter B). The results-row recolouring (`Retint`, `wipe.part.h`) and the menus (`EightViewSlotColours`, `RecolourBox`) read it directly (the separate `kSlotRgb` copy was removed Dec 5, 2026). `HudColourA(slot)` gives colour A of any slot 0–11 (players 1–4 from `kNativeHudColours`, the game's values below).
 
 ## 1. Through `ControlManipulator::GetHudSlotIdColor` (PAL `0x805F0440`, USA `0x805D596C`)
 
@@ -46,7 +53,7 @@ Changing `kColours` changes all of the race ones at once.
 
 | What | Where | 8-view handling |
 |---|---|---|
-| Results rows | `result/anim/position_12players_{1..4}p_color.brlan` (Race.szs). Note: these are *not* the HUD table: P1 is orange (255,100,0 / 255,180,0) | rows of players 5–8 run a player 1-4 animation, then every highlight colour is recoloured with `kExtraHudColours` (`RecolourField`, `Retint`) |
+| Results rows | `result/anim/position_12players_{1..4}p_color.brlan` (Race.szs). Note: these are *not* the HUD table: P1 is orange (255,100,0 / 255,180,0) | rows of players 5–8 run a player 1-4 animation, then every highlight colour is recoloured with `kExtraHudColours` (`RecolourField`, `Retint`). Since Dec 9, 2026, in 8- and 12-player races the rows of players 1–4 are recoloured in place to their HUD colours too (P1 yellow, not orange, so it doesn't look like player 6); 2–4 player races keep the game's rows. The end-of-cup award rows likewise |
 | Results rows, team colours | `position_12players_{blue,red}_team_color.brlan` | unchanged |
 | Reconnect window frame | `pad_recognize/anim/common_w055_message_connect_{yellow,blue,red,green,white}.brlan` | see 3 |
 
@@ -54,12 +61,12 @@ Changing `kColours` changes all of the race ones at once.
 
 The icon is a font character (message 9502, escape `0x14`, in the text pane `text_set_p`). The font holds `???`, a plain bar, and five colour sets (orange, blue, salmon, lime, white) of 4 Wii Remote and 4 GameCube bars. These are close to, but not the same as, the HUD colours.
 
-In 8-player races the icon is replaced by a 4×2 grid (players 1–4 on top, 5–8 below) recoloured from the player-1 icon with the GetHudSlotIdColor colours, so it follows changes to section 1 automatically.
+In 8-player races the icon is replaced by a 4×2 grid (players 1–4 on top, 5–8 below) recoloured from the player-1 icon with the GetHudSlotIdColor colours, so it follows changes to section 1 automatically. In a 9-12 player game or a 12-screen race it is a 4×3 grid (a third row for players 9–12, the three rows squeezed into the glyph's 50 rows; `MakeIndicatorGrids`, `reconnect.part.h`). The font has 8 grid glyphs, so players 9–12 have none of their own; they have no pads yet, so no reconnect screen of their own either.
 
 ## Checklist for a colour change
 
 1. Players 1–4: the game's table (USA `0x8088FD18`), or answer slots 0–3 in the GetHudSlotIdColor hook too.
-2. Players 5–8: `kExtraHudColours` in `divider.part.h` (one table since Dec 5, 2026).
-3. Results rows of players 1–4 use their own brlan colours (section 2); they'd need the same recolouring as players 5–8 to follow a change.
+2. Players 5–12: `kExtraHudColours` in `divider.part.h` (one table since Dec 5, 2026).
+3. Results rows of players 1–4: recoloured to `kNativeHudColours` in 8- and 12-player races (section 2); in 2–4 player races they keep the game's brlan colours.
 4. The reconnect grid follows GetHudSlotIdColor; no separate change.
 5. Check in game: name balloons, minimap, the HUD of each screen, the results, the reconnect screen.
