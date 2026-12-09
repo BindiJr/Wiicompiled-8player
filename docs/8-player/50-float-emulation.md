@@ -378,12 +378,12 @@ table, so they never enter a cache. **Kill switch:** `--no-indirect-call-cache` 
 **Timing: not measured yet.** The daytime pairs were stopped for the release checks after one (disturbed) run;
 they move to the night's quiet timing batch. Two clean builds are ready (PGO + thin LTO, no sampler patch, no line
 tables, portable): `TranslatorNextBase` (`7e0ec3a9`) and `TranslatorNextNew` (this branch), in
-`%LOCALAPPDATA%\Programs\WiiCompiled`. The pair script (`D:\mariokart_8_player	ranslator-next-ws\pair.ps1`: one
+`%LOCALAPPDATA%\Programs\WiiCompiled`. The pair script (`D:\mariokart_8_player\translator-next-ws\pair.ps1`: one
 shader warm-up per build, then alternating headless 8-screen 60 fps boot races, Bench-Race's environment, 110 s each,
 median game busy of the race windows, a run that overlaps a build or another game marked DISTURBED):
 
 ```powershell
-& D:\mariokart_8_player	ranslator-next-ws\pair.ps1 -Base TranslatorNextBase -New TranslatorNextNew -Pairs 4
+& D:\mariokart_8_player\translator-next-ws\pair.ps1 -Base TranslatorNextBase -New TranslatorNextNew -Pairs 4
 ```
 
 Expected effect: up to the lookup's share, about 1.9% of game busy (~0.15 ms at 8 screens) if most sites keep one
