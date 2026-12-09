@@ -60,6 +60,7 @@ constexpr uint32_t kTypeNone = 5;
 uint32_t g_menuPlayers = 0;
 } // namespace
 uint32_t EightViewMenuPlayers(); // below: the menu pick, or the test pick MKW_TEST_MENU_PLAYERS
+uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pick (0 = none)
 namespace {
 
 // An 8-player switch: its MKW_EIGHT_VIEW* environment variable when set (test runs; "0" is off),
@@ -102,11 +103,12 @@ bool EightViewMenuPicked() {
 // The main menu's player-count pick (2-8; 0 = none yet), for eight_view_picks.cpp.
 uint32_t EightViewMenuPlayers() {
     // Test switch MKW_TEST_MENU_PLAYERS=5..8: the menus behave as after that pick (for booting
-    // straight into a menu section with MKW_BOOT_SECTION).
+    // straight into a menu section with MKW_BOOT_SECTION). 9..12 is a 9-12 Players pick: 8 on the
+    // menus (EightViewMenuTwelvePlayers, main_menu.part.h, has the count).
     static const uint32_t s_test = [] {
         const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
         const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
-        return n > kNativeLocals && n <= kMaxLocals ? n : 0u;
+        return n > kMaxLocals && n <= 12u ? kMaxLocals : (n > kNativeLocals && n <= kMaxLocals ? n : 0u);
     }();
     return g_menuPlayers != 0 ? g_menuPlayers : s_test;
 }
