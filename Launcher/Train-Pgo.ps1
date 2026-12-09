@@ -1,4 +1,4 @@
-# Retrains the profile that LocalBuild.ps1 uses for profile-guided optimisation (docs/8-player/30-pgo.md).
+﻿# Retrains the profile that LocalBuild.ps1 uses for profile-guided optimisation (docs/8-player/30-pgo.md).
 #
 # LocalBuild uses runtime\pgo\<project>.profdata.gz automatically when it exists. This script refreshes it:
 #   1. instrumented build of the BuildWorkspace's sources, in its own folder (BuildWorkspace\pgo-gen-all),
@@ -30,7 +30,9 @@ param(
     [string]$SourceTree = '',
     [int]$Jobs = 8,
     [int]$TrainSeconds = 110,
-    [switch]$SkipGenerate
+    [switch]$SkipGenerate,
+    # stop after the instrumented build (train later with -SkipGenerate, when no game is running)
+    [switch]$GenerateOnly
 )
 $ErrorActionPreference = 'Stop'
 $ws = Join-Path $Root 'BuildWorkspace'
@@ -70,6 +72,7 @@ if (-not $SkipGenerate) {
     $ErrorActionPreference = 'Stop'
 }
 
+if ($GenerateOnly) { Write-Host 'PGO: instrumented build done (-GenerateOnly)'; return }
 Write-Host 'PGO: training'
 $train = Join-Path $Root 'PgoTrain'
 New-Item -ItemType Directory -Force -Path $train | Out-Null
