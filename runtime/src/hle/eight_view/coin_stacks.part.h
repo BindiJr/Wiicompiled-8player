@@ -111,7 +111,8 @@ bool CoinStackInCell(uint32_t slot, const float in[3], float out[3]) {
     const float cellW = 2.0f * halfW / static_cast<float>(GridColumns());
     const float k = CellScale();
     const float left = -halfW + static_cast<float>(GridColumn(slot)) * cellW;
-    const float bottom = GridRow(slot) == 0 ? 0.0f : -halfH;
+    const float cellH = 2.0f * halfH / static_cast<float>(GridRows()); // halfH in the 2-row grids
+    const float bottom = halfH - static_cast<float>(GridRow(slot) + 1) * cellH;
     const bool leftSide = GridColumns() == 3 || ColumnSide(slot) < 0;
     const float cellX = leftSide ? left + kPointFromSide * k : left + cellW - kPointFromSide * k;
     const float cellY = bottom + kPointFromBottom * k;

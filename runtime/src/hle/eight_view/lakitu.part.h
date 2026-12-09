@@ -205,8 +205,9 @@ extern "C" void LakituManager_ToggleVisible_8071e7ac(CpuContext* ctx) {
     const uint32_t playerId = ctx->gpr[4];
     const bool visible = (ctx->gpr[5] & 0xFF) != 0;
     const uint32_t scenario = RaceScenario();
-    for (uint32_t screen = g_state.nativeScreens; g_lakituHolder != 0 && scenario != 0 && screen < g_state.screens;
-         ++screen) {
+    // Screens 4-7 only: the holder has their Lakitus (screens 9-12 have none yet, doc 66 section 7).
+    for (uint32_t screen = g_state.nativeScreens;
+         g_lakituHolder != 0 && scenario != 0 && screen < g_state.screens && screen < kBankedScreens; ++screen) {
         if (static_cast<uint8_t>(ScreenRacer(screen, mkw::RaceScenario(scenario).Settings().HudPlayerId(screen).Get())) == playerId &&
             screen - kNativeLocals < g_spectatorLakituVisible.size()) {
             g_spectatorLakituVisible[screen - kNativeLocals] = visible;

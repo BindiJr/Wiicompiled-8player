@@ -447,7 +447,9 @@ extern "C" void ModelDirector_ScreenCheck_8055d2f4(CpuContext* ctx) {
     uint32_t distance = 0;
     std::optional<mkw::ScopedGuestWrite<uint32_t>> spectatorDistance;
     std::optional<mkw::ScopedGuestWrite<uint32_t>> clipRedirect;
-    if (g_state.active && screen >= kNativeLocals && screen < kBankedScreens && SpectatorDistance(md, screen, distanceAddr, distance)) {
+    // Screens 8-11 only with the scratch word: the old way would write further past the ClipInfo.
+    const uint32_t distanceScreens = IsGuestPointer(g_distanceScratch) ? kMaxScreens : kBankedScreens;
+    if (g_state.active && screen >= kNativeLocals && screen < distanceScreens && SpectatorDistance(md, screen, distanceAddr, distance)) {
         if (IsGuestPointer(g_distanceScratch)) {
             Memory::Write32(g_distanceScratch, distance);
             clipRedirect.emplace(mkw::ModelDirector(md).ClipPointer(), g_distanceScratch - 0x0Cu - 4u * screen);
@@ -499,10 +501,12 @@ bool CullingDisabled() {
 }
 
 uint32_t g_clipPool = 0;
-std::vector<std::array<uint8_t, mkw::ClipInfo::kScreenSlots>> g_spectatorClip; // per ClipInfo, flags for screens 4-7
-std::vector<std::array<uint32_t, mkw::ClipInfo::kScreenSlots>> g_spectatorDistance; // per ClipInfo, distances for screens 4-7
-// The spectator pass fills the ClipInfo's 4 screen slots, one per extra screen (index = screen - kNativeLocals).
-static_assert(kExtraScreens <= mkw::ClipInfo::kScreenSlots, "one ClipInfo screen slot per extra screen");
+// Screens 4-11's culling (index = screen - kNativeLocals): one spectator pass per bank of 4 screens (4-7, and
+// 8-11 with 12 screens), each filling the ClipInfo's 4 screen slots.
+constexpr uint32_t kSpectatorSlots = kMaxScreens - kNativeLocals;
+static_assert(kSpectatorSlots % mkw::ClipInfo::kScreenSlots == 0, "whole banks of ClipInfo screen slots");
+std::vector<std::array<uint8_t, kSpectatorSlots>> g_spectatorClip; // per ClipInfo, flags for screens 4-11
+std::vector<std::array<uint32_t, kSpectatorSlots>> g_spectatorDistance; // per ClipInfo, distances for screens 4-11
 bool g_spectatorClipValid = false;
 
 // The ClipInfo at index i of a pool (mkw::ClipInfoMgr::Entry), and its four per-screen flags read as
@@ -561,34 +565,41 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     mkw::ScopedGuestWrite<uint32_t> fourScreens(mkw::GlobalScreenCount(), kNativeLocals);
 
     if (spectatorPass) {
-        {
-            // Cameras 4.. for screens 4.., and only as many as there are: with 6 screens a count of 4
-            // here read cameras 6-7, past the end of the camera list (a heap block header, 0x55440002,
-            // in a 6-screen battle; docs/8-player/38-race-screen-table.md, section 5). Slots past
-            // screens - 4 keep the first pass's values, and every reader stops at the real screens.
-            const mkw::ScopedGuestWrite<uint32_t> shifted(cameraList.Array(), cameras + kNativeLocals * 4);
-            const mkw::ScopedGuestWrite<uint32_t> extraScreens(mkw::GlobalScreenCount(),
-                                                               std::min<uint32_t>(g_state.screens - kNativeLocals, mkw::ClipInfo::kScreenSlots));
-            MKW_GUEST_NEXT(80787774)(ctx);
-        }
-        const uint32_t pool = clipMgr.Pool().Get();
-        const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
-        g_clipPool = pool;
-        g_spectatorClip.resize(used);
-        g_spectatorDistance.resize(used);
-        for (uint32_t i = 0; i < used; ++i) {
-            const mkw::ClipInfo clip = ClipAt(pool, i);
-            for (uint32_t s = 0; s < mkw::ClipInfo::kScreenSlots; ++s) {
-                g_spectatorClip[i][s] = clip.ScreenFlags(s).Get();
-                g_spectatorDistance[i][s] = clip.DistanceBits(s).Get();
+        // One pass per bank: screens 4-7, then (12 screens) 8-11.
+        for (uint32_t first = kNativeLocals; first < g_state.screens && first < kMaxScreens;
+             first += mkw::ClipInfo::kScreenSlots) {
+            {
+                // Cameras `first`.. for screens `first`.., and only as many as there are: with 6 screens a count of 4
+                // here read cameras 6-7, past the end of the camera list (a heap block header, 0x55440002,
+                // in a 6-screen battle; docs/8-player/38-race-screen-table.md, section 5). Slots past
+                // screens - 4 keep the first pass's values, and every reader stops at the real screens.
+                const mkw::ScopedGuestWrite<uint32_t> shifted(cameraList.Array(), cameras + first * 4);
+                const mkw::ScopedGuestWrite<uint32_t> extraScreens(mkw::GlobalScreenCount(),
+                                                                   std::min<uint32_t>(g_state.screens - first, mkw::ClipInfo::kScreenSlots));
+                ctx->gpr[3] = manager;
+                MKW_GUEST_NEXT(80787774)(ctx);
+            }
+            const uint32_t pool = clipMgr.Pool().Get();
+            const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
+            g_clipPool = pool;
+            g_spectatorClip.resize(used);
+            g_spectatorDistance.resize(used);
+            const uint32_t base = first - kNativeLocals;
+            for (uint32_t i = 0; i < used; ++i) {
+                const mkw::ClipInfo clip = ClipAt(pool, i);
+                for (uint32_t s = 0; s < mkw::ClipInfo::kScreenSlots; ++s) {
+                    g_spectatorClip[i][base + s] = clip.ScreenFlags(s).Get();
+                    g_spectatorDistance[i][base + s] = clip.DistanceBits(s).Get();
+                }
             }
         }
+        const uint32_t used = static_cast<uint32_t>(g_spectatorClip.size());
         ctx->gpr[3] = manager;
         static bool s_logged = false;
         if (!s_logged) {
             s_logged = true;
-            RT_LOGF("eight-view", "culling screens 4-7 from cameras 4-7 (%u cameras, %u clip infos)\n", cameraCount,
-                    used);
+            RT_LOGF("eight-view", "culling screens 5-%u from cameras 5-%u (%u cameras, %u clip infos)\n", g_state.screens,
+                    g_state.screens, cameraCount, used);
         }
     } else if (!CullingDisabled()) {
         static bool s_warned = false;
@@ -614,11 +625,11 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     g_slot0Unculled.assign(g_spectatorClip.size(), 0);
     if (g_spectatorClipValid) {
         const uint32_t used = std::min(clipMgr.Used().Get(), static_cast<uint32_t>(g_spectatorClip.size()));
-        const uint32_t spectators = std::min(g_state.screens - kNativeLocals, mkw::ClipInfo::kScreenSlots);
+        const uint32_t spectators = std::min(g_state.screens - kNativeLocals, kSpectatorSlots);
         // The spectated karts' positions (ClipInfo +0 points at its object's live position; the
         // racers' karts are the first 12 ClipInfos).
         // Only the racers on screens 4-7: one on screen 3 (3 local players) is culled by the game.
-        std::array<std::array<float, 3>, kExtraScreens> karts{};
+        std::array<std::array<float, 3>, kSpectatorSlots> karts{};
         uint32_t kartCount = 0;
         for (uint32_t k = 0; k < g_state.spectatedCount && kartCount < karts.size(); ++k) {
             if (g_state.nativeScreens + k < kNativeLocals) {
@@ -719,7 +730,7 @@ int32_t SpectatorClipIndex(uint32_t modelDirector) {
 
 bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& value) {
     const int32_t index = SpectatorClipIndex(md);
-    if (index < 0 || static_cast<size_t>(index) >= g_spectatorDistance.size() || screen < kNativeLocals || screen >= kBankedScreens) {
+    if (index < 0 || static_cast<size_t>(index) >= g_spectatorDistance.size() || screen < kNativeLocals || screen >= kMaxScreens) {
         return false;
     }
     // Screen 4-7's distance goes where the game reads "slot" 4-7: past the four floats.
@@ -774,7 +785,7 @@ extern "C" void Driver_NearestCameraDistance_80787d18(CpuContext* ctx) {
         return;
     }
     double nearest = ctx->fpr[1].d;
-    for (uint32_t s = 0; s + kNativeLocals < g_state.screens && s < mkw::ClipInfo::kScreenSlots; ++s) {
+    for (uint32_t s = 0; s + kNativeLocals < g_state.screens && s < kSpectatorSlots; ++s) {
         const uint32_t bits = g_spectatorDistance[index][s];
         float distance;
         std::memcpy(&distance, &bits, sizeof(distance));
@@ -905,7 +916,7 @@ extern "C" void ModelDirector_SetAllScnOptionsFromClipInfo_8055d448(CpuContext* 
         const uint32_t holder = Memory::Read32(md + 0x48);
         if (IsGuestPointer(holder)) {
             const uint16_t mask = Memory::Read16(holder + 4);
-            const uint32_t spectatorBits = ((1u << g_state.screens) - 1u) & 0xF0u;
+            const uint32_t spectatorBits = ((1u << g_state.screens) - 1u) & ~0xFu;
             if ((mask & 0xFu) == 0xFu && (mask & spectatorBits) != spectatorBits) {
                 Memory::Write16(holder + 4, static_cast<uint16_t>(mask & ~1u));
                 MKW_GUEST_NEXT(8055D448)(ctx);
@@ -920,7 +931,7 @@ extern "C" void ModelDirector_SetAllScnOptionsFromClipInfo_8055d448(CpuContext* 
         return;
     }
     bool seenBySpectator = false;
-    for (uint32_t s = 0; s + kNativeLocals < g_state.screens && s < mkw::ClipInfo::kScreenSlots; ++s) {
+    for (uint32_t s = 0; s + kNativeLocals < g_state.screens && s < kSpectatorSlots; ++s) {
         seenBySpectator |= (g_spectatorClip[index][s] & mkw::ClipInfo::kFlagCulled) == 0;
     }
     const mkw::GuestRef<uint8_t> slot0 = ModelClip(md).ScreenFlags(0);
@@ -1091,7 +1102,7 @@ bool CoinPileVisibility(uint32_t md, uint32_t screen, bool& show);       // with
 extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
     {
         bool show = false;
-        if (g_state.active && ctx->gpr[4] < kBankedScreens &&
+        if (g_state.active && ctx->gpr[4] < kMaxScreens &&
             (PowSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show) ||
              GessoSpectatorVisibility(ctx->gpr[3], ctx->gpr[4], show) ||
              CoinPileVisibility(ctx->gpr[3], ctx->gpr[4], show))) {
@@ -1106,7 +1117,7 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
             return;
         }
     }
-    if (g_state.active && ctx->gpr[4] >= kNativeLocals && ctx->gpr[4] < kBankedScreens) {
+    if (g_state.active && ctx->gpr[4] >= kNativeLocals && ctx->gpr[4] < kMaxScreens) {
         const uint32_t md = ctx->gpr[3];
         const uint32_t screen = ctx->gpr[4];
         for (const auto& [model, owner] : g_booModels) {
@@ -1129,7 +1140,7 @@ extern "C" void ModelDirector_UpdateVisibility_8055cc0c(CpuContext* ctx) {
             // so check it as screen 0 with bit 16 set). Any other screen: hidden.
             const mkw::GuestRef<uint32_t> flags = mkw::ModelDirector(md).Flags();
             const uint32_t value = flags.Get();
-            const bool show = owner == screen && g_spectatorLakituVisible[screen - kNativeLocals];
+            const bool show = owner == screen && screen < kBankedScreens && g_spectatorLakituVisible[screen - kNativeLocals];
             const mkw::ScopedGuestWrite<uint32_t> asScreen0(flags, show ? (value | 0x10000u) : (value & ~0x10000u));
             ctx->gpr[4] = 0;
             MKW_GUEST_NEXT(8055CC0C)(ctx);
@@ -1215,8 +1226,8 @@ constexpr uint32_t kScnObjDrawOff = 0x60;    // opa 0x20 | xlu 0x40
 struct Mtx34 {
     float m[3][4];
 };
-std::array<Mtx34, kBankedScreens> g_screenCamera{};
-std::array<bool, kBankedScreens> g_screenCameraValid{};
+std::array<Mtx34, kMaxScreens> g_screenCamera{};
+std::array<bool, kMaxScreens> g_screenCameraValid{};
 
 Mtx34 ReadMtx34(uint32_t addr) {
     Mtx34 r;
@@ -1495,7 +1506,7 @@ bool InRoot(uint32_t scn, uint32_t root) {
 
 void ViewCheckAfterCalcView(CpuContext* ctx) {
     const int32_t index = ScreenBeingDrawn();
-    if (index < 0 || index >= static_cast<int32_t>(kBankedScreens) || !IsGuestPointer(g_viewRoot)) {
+    if (index < 0 || index >= static_cast<int32_t>(kMaxScreens) || !IsGuestPointer(g_viewRoot)) {
         return;
     }
     if (!g_ringsLogged) {
@@ -1586,7 +1597,7 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
                 // model may have moved since, so within a frame's travel).
                 int32_t from = -1;
                 float fromPos = 0.0f, fromRot = 0.0f;
-                for (uint32_t s = 0; s < kBankedScreens; ++s) {
+                for (uint32_t s = 0; s < kMaxScreens; ++s) {
                     if (s == static_cast<uint32_t>(index) || !g_screenCameraValid[s]) {
                         continue;
                     }
@@ -1634,7 +1645,7 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
         }
     }
     *ctx = savedCtx;
-    static std::array<bool, kBankedScreens> s_announced{};
+    static std::array<bool, kMaxScreens> s_announced{};
     if (!s_announced[static_cast<size_t>(index)] && drawn > 0) {
         s_announced[static_cast<size_t>(index)] = true;
         RT_LOGF("view-check", "screen %d: checking the views of %u drawn models (MKW_VIEW_CHECK %s)%c", index + 1,
@@ -1877,7 +1888,7 @@ void DrawShadowsWithScreenRemapped(CpuContext* ctx, void (*next)(CpuContext*)) {
     const uint32_t node = g_state.active ? Memory::Read32(registry + 0x18) : 0;
     const mkw::GameScreen screen = node != 0 ? mkw::RendererNode(node).Screen() : mkw::GameScreen();
     const int32_t index = screen.Valid() ? screen.Index().Get() : -1;
-    if (index < static_cast<int32_t>(kNativeLocals) || index >= static_cast<int32_t>(kBankedScreens)) {
+    if (index < static_cast<int32_t>(kNativeLocals) || index >= static_cast<int32_t>(kMaxScreens)) {
         float cam[3];
         if (index >= 0 && index < static_cast<int32_t>(kNativeLocals) && ShadowFadeOn() &&
             ShadowCameraPosition(ctx, cam)) {
