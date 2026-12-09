@@ -300,3 +300,57 @@ fix most of what looks wrong today, at a fraction of the work, and the map desig
 - Prototype (one screen, karts only, fixed sun per course, no item casters): about 3-5 days.
 - Full version (8 screens, items, per-course sun table, check modes, captures): about 2-3 weeks.
 - Ray tracing stays out: WebGPU (Dawn) has no ray-tracing API.
+
+## Per-pixel lighting flicker (B17, Dec 8, 2026)
+
+**Report:** Dec 8 playtest of 1fa0582, 1 player, 8x resolution, 8x MSAA, per-pixel lighting and both bloom options
+on, geometry cache on: something on the karts and drivers flickered every few seconds. It stopped when the user
+turned per-pixel lighting and MSAA off.
+
+**Cause: draws skipped while their pipeline compiles.** "Skip draws while shaders compile" (F10, on by default)
+leaves a draw out until its pipeline is built. At start aurora warms up every pipeline config the game has used
+before (the bundled `initial_pipeline_cache.db` plus the player's own cache), oldest first. Two things made the
+race hit pipelines that were not built yet:
+
+1. **Per-pixel lighting:** a saved config keeps the per-pixel lighting bit of the run that first used it. With the
+   setting on, the warm-up compiled the saved per-vertex configs, which no draw asks for, so **no lit material was
+   warmed up**: every lit kart, driver and item part compiled the first time it appeared (a new detail level of a
+   distant kart, an item) and dropped out for 1-3 frames. This went on all session, every 10-20 s.
+2. **MSAA:** every config is warmed up twice (multisampled scene and single-sample offscreen layout), about 4,200
+   pipelines at the user's settings, and the first run after switching MSAA has none of them in the shader cache.
+   A race started in the first minutes reaches its own pipelines before the warm-up does. This one ends when the
+   warm-up does, and happens only on the first run after a change.
+
+**Reproduction** (headless boot race, Luigi Circuit, 1 player, 8x + 8x MSAA, `AURORA_PER_PIXEL_LIGHTING=1`,
+`AURORA_GEOMETRY_REUSE=1`, frames saved as shown; boot races normally turn skipping off, so a test-only switch in
+the workspace kept it on; the cache was the one left by a run with the setting off, like the player's):
+
+| Build | Skipped draws in an 80 s race | Warm-up queue empty at frame |
+|---|---|---|
+| before | 149: frames 900-1560 while the warm-up runs, then 3060, 4230, 4440 with the queue empty | 2010 |
+| after | **0** | 3750 |
+
+With the same setup and the setting off, both builds skip 0. With skipping off (as in the earlier
+per-pixel-lighting captures), nothing flickers: on/off differs only by the usual small shading change. Dense
+captures (every 2nd step) of the two builds are pixel-identical except steps 2688-2692, where the old build left
+out the POW block above the player's head for 3 frames (`gfx-captures/ppl/B17-fix-vs-old-step2690.png` in the
+shared notes).
+
+**Fix (aurora `lib/gfx/pipeline_cache.cpp`, `lib/gx/gx.cpp`):**
+
+- The warm-up applies the current per-pixel lighting setting to each saved config
+  (`gx::apply_per_pixel_lighting`, the same rule `populate_pipeline_config` uses), so it compiles what draws will
+  look up.
+- With MSAA, all scene pipelines are queued before the offscreen ones (they were interleaved). With a warm cache and
+  the setting off the queue now empties at frame 1140 instead of 2820.
+- Not changed: the first run after switching MSAA (or after the first start with per-pixel lighting) still drops
+  draws for its first minutes while the new pipelines compile, as for any new pipeline with skipping on. The
+  F10 box decides between that and a hitch.
+
+**Also: centroid inputs (`lib/gx/shader.cpp`).** With MSAA a pixel on a triangle's edge is shaded once, at its
+centre, which can lie outside the triangle; per-pixel lighting then lit it from an extrapolated position and normal.
+Its inputs now use centroid interpolation. Without MSAA nothing changes (per-pixel-lighting captures at window
+size, 8 screens, steps 900/2400/4200: identical); at 8x MSAA 0.3-0.5% of pixels change, all on edges, at most 44/255.
+
+**Checks:** Visual-Check (8 screens, steps 900/2400/4200, setting off): identical to the build before. M8 PASS with
+per-pixel lighting on. No shader errors at 8x MSAA.
