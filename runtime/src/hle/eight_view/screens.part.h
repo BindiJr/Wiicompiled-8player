@@ -357,9 +357,10 @@ void Activate() {
     raceScenario.ScreenCount().Set(static_cast<uint8_t>(state.screens));
     state.active = true;
     g_state = state;
-    // The TV screens: with the six-screen switch, every screen past players 5-N's.
+    // The TV screens: with the six-screen switch, every screen past players 5-N's. Not in the 12-screen grid:
+    // its screens 9-12 follow racers with chase cameras (TV cells for 10-11 players are a later step, doc 66).
     g_tvFirst = 0xFF;
-    if (SixScreenSwitch() && PadsForSpectators()) {
+    if (SixScreenSwitch() && PadsForSpectators() && state.screens <= kBankedScreens) {
         const uint32_t first = state.nativeScreens + PadSlotCount();
         if (first < state.screens) {
             g_tvFirst = first;
@@ -676,6 +677,29 @@ extern "C" void RaceCameraMgr_ct_805a8468(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x805A8468, RaceCameraMgr_ct_805a8468, "RaceCameraMgr_ct_805a8468");
 REGISTER_NATIVE_WRAPPER_AS(0x8058FB2C, Kart_Manager_ct_8058fb2c, "Kart_Manager_ct_8058fb2c");
+
+// RouteHolder::Init (USA 0x806DC884, PAL 0x806F0AD8) sizes its route array as a KMP section's count
+// (KMP::Manager +0x24 -> +4, u16) plus 8 spare routes, and OpeningPan::Init (the course flyover camera)
+// adds one route per screen into the spares: with 12 screens routes 9-12 were written past the array, over
+// the next heap block (MKW_GUEST_HEAP_CHECK, Dec 9, 2026). While Init runs, that count reads as many
+// higher as there are screens past 8. Nothing else in Init reads it.
+extern "C" void RouteHolder_Init_806f0ad8(CpuContext* ctx) {
+    const uint32_t extra = g_state.active && g_state.screens > kBankedScreens ? g_state.screens - kBankedScreens : 0u;
+    const uint32_t kmp = extra != 0 ? Memory::Read32(MKW_GADDR(809BD728) - 0x40u) : 0u; // KMP::Manager*, beside Racedata*
+    const uint32_t section = IsGuestPointer(kmp) ? Memory::Read32(kmp + 0x24) : 0u;
+    if (!IsGuestPointer(section)) {
+        MKW_GUEST_NEXT(806F0AD8)(ctx);
+        return;
+    }
+    const mkw::GuestRef<uint16_t> count(section + 4);
+    const uint16_t before = count.Get();
+    {
+        const mkw::ScopedGuestWrite<uint16_t> more(count, static_cast<uint16_t>(before + extra));
+        MKW_GUEST_NEXT(806F0AD8)(ctx);
+    }
+    RT_LOGF("eight-view", "twelve-screen: route holder sized for %u spare routes (one per screen)%c", 8u + extra, 10);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, RouteHolder_Init_806f0ad8, "RouteHolder_Init_806f0ad8");
 
 // DriverController::Load: driver limb setup reads the global screen count too and panicked in
 // DriverLimbs::__ct at 8. Load drivers with the global count at four.
