@@ -236,12 +236,32 @@ extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
         if (centre != 0) {
             Memory::WriteFloat32(centre + 0x4C, 0.0f);
         }
+        // 4x3 (12 screens): no horizontal line at the centre but two, between rows 1-2 and 2-3. The game's own
+        // draw puts its "yoko_line" on the upper edge, the two extra draws (which add the column lines) on the
+        // lower one; together the extra draws span the width, as they do for the 4x2 centre line.
+        const uint32_t rowLine = page == g_dividerPage && GridRows() == 3 && IsGuestPointer(g_dividerCtrl)
+                                     ? FindChildPane(Memory::Read32(g_dividerCtrl + kCtrlRootPane), "yoko_line")
+                                     : 0;
+        const float rowLineY = rowLine != 0 ? Memory::ReadFloat32(rowLine + kPaneTrans + 4) : 0.0f;
+        float rowStep = 0.0f; // a third of the layer's height, in the line's units (its root's scale)
+        if (rowLine != 0) {
+            const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
+            const float rootScale = Memory::ReadFloat32(Memory::Read32(g_dividerCtrl + kCtrlRootPane) + kPaneScale + 4);
+            rowStep = (2.0f * halfH / 3.0f) / (rootScale != 0.0f ? rootScale : 1.0f);
+            Memory::WriteFloat32(rowLine + kPaneTrans + 4, rowLineY + rowStep * 0.5f);
+        }
         MKW_GUEST_NEXT(8060235C)(ctx);
         if (centre != 0) {
             Memory::WriteFloat32(centre + 0x4C, centreWidth);
         }
         if (page == g_dividerPage) {
+            if (rowLine != 0) {
+                Memory::WriteFloat32(rowLine + kPaneTrans + 4, rowLineY - rowStep * 0.5f);
+            }
             DrawExtraDividers(ctx, pass);
+        }
+        if (rowLine != 0) {
+            Memory::WriteFloat32(rowLine + kPaneTrans + 4, rowLineY);
         }
         return;
     }

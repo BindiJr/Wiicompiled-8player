@@ -18,8 +18,12 @@ namespace {
 constexpr uint32_t kItemWarnings = 0x14;
 constexpr uint32_t kItemWarningSize = 12;
 constexpr uint32_t kItemWarningMgrSize = 68; // what CreateInstance allocates: 4 warnings
-constexpr uint32_t kItemWarningMgrSize8 = kItemWarnings + kMaxScreens * kItemWarningSize;
+// One warning per screen: 8 in the 6- and 8-screen races (as before), 12 with 12 screens (screens 9-12's
+// stay unused: no player audio there yet, docs/8-player/66 section 7).
+uint32_t ItemWarningScreens() { return std::max(g_state.screens, kBankedScreens); }
+uint32_t ItemWarningMgrSize8() { return kItemWarnings + ItemWarningScreens() * kItemWarningSize; }
 bool g_growItemWarningMgr = false;
+uint32_t g_itemWarningCount = 0; // warnings the grown instance has
 uint32_t g_itemWarningMgr8 = 0; // the instance that has eight warnings
 
 // Blocks operator new grew during one CreateInstance. While a manager's CreateInstance runs, EVERY
@@ -52,7 +56,7 @@ void EightViewAudioAllocated(uint32_t block);       // eight_view_audio.cpp
 extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
     const bool warning = g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize;
     if (warning) {
-        ctx->gpr[3] = kItemWarningMgrSize8;
+        ctx->gpr[3] = ItemWarningMgrSize8();
     }
     const bool pow = GrowPowMgrAllocation(ctx);
     const bool gesso = GrowGessoMgrAllocation(ctx);
@@ -92,13 +96,14 @@ extern "C" void ItemWarningMgr_CreateInstance_806f7ee8(CpuContext* ctx) {
     if (!grown || !IsGuestPointer(mgr)) {
         return;
     }
-    for (uint32_t i = kNativeLocals; i < kMaxScreens; ++i) {
+    g_itemWarningCount = ItemWarningScreens();
+    for (uint32_t i = kNativeLocals; i < g_itemWarningCount; ++i) {
         const uint32_t warning = mgr + kItemWarnings + i * kItemWarningSize;
         Memory::Write8(warning, 0xFF);
         Memory::Write32(warning + 8, 0);
     }
     g_itemWarningMgr8 = mgr;
-    RT_LOGF("eight-view", "item warnings: room for 8 screens%c", 10);
+    RT_LOGF("eight-view", "item warnings: room for %u screens%c", g_itemWarningCount, 10);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
                            "ItemWarningMgr_CreateInstance_806f7ee8");
@@ -111,7 +116,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F7EE8, ItemWarningMgr_CreateInstance_806f7ee8,
 extern "C" void ItemWarningMgr_Init_806f8188(CpuContext* ctx) {
     if (g_state.active && g_state.assigned && ctx->gpr[3] != 0 && ctx->gpr[3] == g_itemWarningMgr8) {
         uint32_t count = 0;
-        for (uint32_t s = 0; s < g_state.screens && s < kMaxScreens; ++s) {
+        for (uint32_t s = 0; s < g_state.screens && s < kBankedScreens; ++s) {
             if (RaceTableLive().Has(s, kEvPlayerAudio)) {
                 count = s + 1;
             }
@@ -131,7 +136,7 @@ extern "C" void ItemWarningMgr_dt_806f80ac(CpuContext* ctx) {
     if (mgr != 0 && mgr == g_itemWarningMgr8) {
         g_itemWarningMgr8 = 0;
         const SavedRegs regs = SaveRegisters(ctx);
-        for (uint32_t i = kNativeLocals; i < kMaxScreens; ++i) {
+        for (uint32_t i = kNativeLocals; i < g_itemWarningCount; ++i) {
             ctx->gpr[3] = mgr + kItemWarnings + i * kItemWarningSize;
             ctx->gpr[4] = 0; // destroy only, no delete
             MKW_GUEST_FUNC(806F7F70)(ctx); // ItemWarning::~ItemWarning (detaches its sound)

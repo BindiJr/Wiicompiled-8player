@@ -46,7 +46,7 @@ bool CoinMatrixOn() {
 constexpr uint32_t kCoinPileModel = 8;     // ModelDirector*
 constexpr uint32_t kCoinMgrCoins = 7954;   // u8[12]
 constexpr uint32_t kScnRootGather = 232;   // ScnObjGather*
-constexpr uint32_t kCoinMatrixScreens = kMaxScreens;
+constexpr uint32_t kCoinMatrixScreens = kBankedScreens;
 
 struct CoinMatrix {
     uint32_t mgr = 0;
@@ -274,7 +274,7 @@ constexpr uint32_t kCoinStackPos = 260;          // vec3, view space
 constexpr uint32_t kCoinStackPosSet = 272;       // u8
 constexpr uint32_t kBattlePointValue = 408;      // u32, the count shown
 constexpr uint32_t kCtrlHudSlot = 0x190;         // u8
-constexpr uint32_t kHudStacks = kMaxScreens;
+constexpr uint32_t kHudStacks = kBankedScreens;
 
 struct CoinHud {
     std::vector<uint32_t> stacks;                 // stack objects, as built

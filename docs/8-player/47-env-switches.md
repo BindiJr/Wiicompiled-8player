@@ -174,6 +174,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_TEST_ROUND_FROM_CHARS` | test |  | `runtime/src/hle/eight_view_picks.cpp:316` |
 | `MKW_TEST_SOUNDLOG` | diagnostic |  | `runtime/src/hle/eight_view/menu_team_select.part.h:591` |
 | `MKW_TEST_STALE_VIEW` | test | yes | `runtime/src/hle/eight_view/detail_culling.part.h:852` |
+| `MKW_TWELVE_VIEW` | test |  | `runtime/src/hle/eight_view/screens.part.h:36` (12 screens in 4x3, doc 66 section 7) |
 | `MKW_TEST_TRIGGER_LOG` | diagnostic | yes | `runtime/src/hle/input/trigger_feel.cpp:205` |
 | `MKW_UNLOCK_ALL` | setting |  | `runtime/src/settings_overlay.cpp:1672` |
 | `MKW_AUDIO_STATS` | diagnostic |  | `runtime/src/hle/eight_view/results_music.part.h:325` |

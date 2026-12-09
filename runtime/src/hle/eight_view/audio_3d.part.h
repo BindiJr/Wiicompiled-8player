@@ -224,8 +224,8 @@ namespace {
 // listeners. For one engine call it can be pointed at four other listeners, then put back.
 struct ListSnapshot {
     uint32_t manager = 0;
-    std::array<uint32_t, kMaxScreens> nodes{};
-    std::array<std::pair<uint32_t, uint32_t>, kMaxScreens + 1> links{};
+    std::array<uint32_t, kBankedScreens> nodes{};
+    std::array<std::pair<uint32_t, uint32_t>, kBankedScreens + 1> links{};
     uint32_t count = 0;
 };
 
@@ -242,7 +242,7 @@ ListSnapshot RelinkListeners(uint32_t manager, uint32_t soundMgr, const uint32_t
         snap.nodes[i] = ListenerAt(soundMgr, i) + kListenerLink;
         snap.links[i] = {Memory::Read32(snap.nodes[i]), Memory::Read32(snap.nodes[i] + 4)};
     }
-    snap.links[kMaxScreens] = {Memory::Read32(sentinel), Memory::Read32(sentinel + 4)};
+    snap.links[kBankedScreens] = {Memory::Read32(sentinel), Memory::Read32(sentinel + 4)};
     uint32_t prev = sentinel;
     for (uint32_t c = 0; c < chosenCount; ++c) {
         const uint32_t index = chosen[c];
@@ -261,8 +261,8 @@ void RestoreListeners(const ListSnapshot& snap) {
         Memory::Write32(snap.nodes[i], snap.links[i].first);
         Memory::Write32(snap.nodes[i] + 4, snap.links[i].second);
     }
-    Memory::Write32(snap.manager + 0x10, snap.links[kMaxScreens].first);
-    Memory::Write32(snap.manager + 0x14, snap.links[kMaxScreens].second);
+    Memory::Write32(snap.manager + 0x10, snap.links[kBankedScreens].first);
+    Memory::Write32(snap.manager + 0x14, snap.links[kBankedScreens].second);
 }
 
 // Puts the listener list back when the scope ends, also if the engine call throws: a list left
@@ -292,7 +292,9 @@ private:
 // follow screens 0-3 whoever is on them (with 3 local players, screen 3 is a spectator's), so the
 // fold works by screen, not by who is human.
 bool FullListenerSet(uint32_t manager, uint32_t soundMgr) {
-    return g_state.active && g_state.screens > kNativeLocals && g_extraListeners == g_state.screens - kNativeLocals &&
+    // (12 screens: screens 9-12 have no listener yet, so the set is full at 4 extra.)
+    return g_state.active && g_state.screens > kNativeLocals &&
+           g_extraListeners == std::min(g_state.screens - kNativeLocals, kExtraScreens) &&
            IsGuestPointer(soundMgr) && manager == soundMgr + kSound3DManager &&
            IsGuestPointer(g_audioRaceMgr) && Memory::Read32(manager + 0xC) == kNativeLocals;
 }
@@ -387,7 +389,7 @@ extern "C" void Audio_Engine3D_UpdateAmbientParam_806f6df4(CpuContext* ctx) {
     int loudestScreen[2] = {-1, -1};
     float maxA = 0.0f;
     float maxB = 0.0f;
-    for (uint32_t screen = 0; screen < g_state.screens; ++screen) {
+    for (uint32_t screen = 0; screen < g_state.screens && screen < kBankedScreens; ++screen) {
         const auto& pass = screen < kNativeLocals ? passA : passB;
         const float volume = std::max(0.0f, asFloat(outWord(pass, screen % kNativeLocals, 0)));
         // By grid column, as the screen's own 2D sounds are panned (ColumnPan: 4x2 -1, -0.4, +0.4, +1;
@@ -462,11 +464,11 @@ extern "C" void Sound3DManager_GetAmbientPriority_8009da00(CpuContext* ctx) {
     const float y = Memory::ReadFloat32(actor + 4);
     const float z = Memory::ReadFloat32(actor + 8);
     const uint32_t listeners = kNativeLocals + g_extraListeners; // 8, or 6 in the 3x2 layout
-    std::array<uint32_t, kMaxScreens> order{};
-    for (uint32_t i = 0; i < kMaxScreens; ++i) {
+    std::array<uint32_t, kBankedScreens> order{};
+    for (uint32_t i = 0; i < kBankedScreens; ++i) {
         order[i] = i;
     }
-    std::array<float, kMaxScreens> distance{};
+    std::array<float, kBankedScreens> distance{};
     for (uint32_t i = 0; i < listeners; ++i) {
         distance[i] = ListenerDistanceSq(ListenerAt(soundMgr, i), x, y, z);
     }
