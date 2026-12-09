@@ -268,9 +268,43 @@ constexpr uint32_t kBootShaderNoticeThreshold = 100;
 constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
 
 constexpr std::array<ResolutionItem, 8> kResolutions = {{
-    {"Auto (window size)", 0.0f}, {"Native (1x)", 1.0f}, {"1.5x", 1.5f}, {"2x", 2.0f},
+    {"Auto", 0.0f}, {"1x (Wii)", 1.0f}, {"1.5x", 1.5f}, {"2x", 2.0f},
     {"3x", 3.0f}, {"4x", 4.0f}, {"6x", 6.0f}, {"8x", 8.0f},
 }};
+
+// "3x (2962x1584)": the choice with the size it renders at in this window (doc 55).
+std::string ResolutionLabelWithSize(const ResolutionItem& item) {
+    const AuroraRenderSize size = aurora_get_render_size_for_scale(item.scale);
+    if (size.width == 0 || size.height == 0) {
+        return item.label;
+    }
+    return std::string(item.label) + " (" + std::to_string(size.width) + "x" + std::to_string(size.height) + ")";
+}
+
+// One line on how the chosen render size reaches the screen: as is, shrunk, or enlarged.
+std::string ResolutionShownNote(float scale) {
+    const AuroraRenderSize size = aurora_get_render_size_for_scale(scale);
+    if (size.width == 0 || size.height == 0 || size.shown_width == 0 || size.shown_height == 0) {
+        return {};
+    }
+    const std::string shown = std::to_string(size.shown_width) + "x" + std::to_string(size.shown_height);
+    const float sx = static_cast<float>(size.width) / static_cast<float>(size.shown_width);
+    const float sy = static_cast<float>(size.height) / static_cast<float>(size.shown_height);
+    char buffer[200];
+    if (std::fabs(sx / sy - 1.f) > 0.02f) {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s, stretched %.2fx wider than drawn.", shown.c_str(),
+                      sy / sx);
+    } else if (std::fabs(sx - 1.f) < 0.01f) {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s, one drawn pixel per screen pixel.", shown.c_str());
+    } else if (sx > 1.f) {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s: drawn %.1fx larger and shrunk (sharper, more GPU work).",
+                      shown.c_str(), sx);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "Shown at %s: drawn smaller and enlarged %.1fx (softer).",
+                      shown.c_str(), 1.f / sx);
+    }
+    return buffer;
+}
 
 // The resolution the menu marks as recommended: about twice the window's width (supersampling, shrunk
 // with the area downscale), capped at the largest choice. Event PCs vary, so it is a hint, not the default.
@@ -1919,6 +1953,9 @@ void DrawGraphicsSettings() {
         if (g_msaaChoice != g_msaaAtStart) {
             ImGui::TextDisabled("Takes effect after restarting the game.");
         }
+        if (g_msaaChoice == 0) {
+            ImGui::TextDisabled("Off: edges and distant floors shimmer. 4x MSAA smooths them.");
+        }
     }
     if (ImGui::Checkbox("Sharper textures (16x anisotropic filtering)", &g_forceAnisotropy)) {
         GX_SYNC_INLINE();
@@ -2608,8 +2645,10 @@ void DrawTopBar() {
     const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
         return std::fabs(item.scale - g_resolutionScale) < 0.001f;
     });
-    const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
-    const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
+    const std::string resolutionLabel =
+        resolutionIt != kResolutions.end() ? ResolutionLabelWithSize(*resolutionIt) : std::string("Custom");
+    // "###" keeps the menu's id the same while the size in its label changes with the window.
+    const std::string resolutionMenuLabel = "Resolution: " + resolutionLabel + "###Resolution";
     if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
         const float recommendedScale = RecommendedResolutionScale();
         for (const auto& resolution : kResolutions) {
@@ -2617,12 +2656,21 @@ void DrawTopBar() {
             const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
             ImGui::BeginDisabled(disabled);
             const bool recommended = std::fabs(resolution.scale - recommendedScale) < 0.001f;
-            const bool clicked = ImGui::MenuItem(resolution.label, recommended ? "recommended" : nullptr, selected);
+            const std::string itemLabel = ResolutionLabelWithSize(resolution) + "###" + resolution.label;
+            const bool clicked = ImGui::MenuItem(itemLabel.c_str(), recommended ? "recommended" : nullptr, selected);
             ImGui::EndDisabled();
             if (clicked) {
                 SetResolutionScale(resolution.scale);
             }
         }
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        if (const std::string note = ResolutionShownNote(g_resolutionScale); !note.empty()) {
+            ImGui::TextDisabled("%s", note.c_str());
+        }
+        ImGui::TextDisabled("Auto draws at the window's size. Higher choices are sharper and cost more; "
+                            "split screen shares the size between the screens.");
+        ImGui::PopTextWrapPos();
         ImGui::EndMenu();
     }
 
