@@ -538,6 +538,10 @@ void ClearCulledFlags(uint32_t pool, uint32_t used) {
 std::vector<uint8_t> g_slot0Unculled;
 std::vector<uint8_t> g_itemClip; // per ClipInfo: 1 when it belongs to an item object
 
+// Culling with each cell's real view (B28): per ClipInfo, bit s = outside screen s's view (CaptureViewOutside).
+std::vector<uint16_t> g_viewOutside; // per ClipInfo: bit s set = outside screen s's real view
+bool g_viewOutsideValid = false;
+uint32_t g_cullViewFrames = 0;
 // MKW_EIGHT_VIEW_CAMERALOG=1 (docs/8-player/74 section 10, culling vs the cell): once, at the 600th Update, the four
 // frustum slots as the previous Update left them (manager +0x1C, 96 bytes each) and the first cameras of the camera
 // list (PAL 0x809C1868: +4 count, +8 array), as floats, to compare the culling volume with each cell's view.
@@ -635,6 +639,14 @@ void LogCullingFrustums(uint32_t manager) {
             }
             RT_LOGF("eight-view", "cameralog: screen 0 objects %u: inside the game's frustum %u, not culled (game's flag) %u, inside the view +10%% %u (fovy %.1f, aspect %.2f)%c",
                     counted, inGame, notCulled, inView, fovy * 180.0f / 3.14159265f, aspect, 10);
+            uint32_t capturedIn = 0;
+            for (uint32_t i = 0; i < used && i < g_viewOutside.size(); ++i) {
+                capturedIn += (g_viewOutside[i] & 1u) == 0;
+            }
+            RT_LOGF("eight-view", "cameralog: cull view capture, screen 0: %u of %zu inside (valid %d); frustum now eye %.0f %.0f %.0f A %.3f %.3f %.3f F %.3f %.3f %.3f; camera 0 fovy %.2f w %.1f h %.1f; vert+ %.3f%c",
+                    capturedIn, g_viewOutside.size(), g_viewOutsideValid ? 1 : 0, f[0], f[1], f[2], f[4], f[5], f[6], f[19], f[20], f[21],
+                    Memory::ReadFloat32(cam0 + 16), Memory::ReadFloat32(cam0 + 8), Memory::ReadFloat32(cam0 + 12),
+                    Memory::ReadFloat32(MKW_GADDR(80386F24)), 10);
         }
     }
     const uint32_t list = MKW_GADDR(809C1868);
@@ -669,9 +681,6 @@ bool CullViewCount() {
     static const bool on = EnvSwitches::Get("MKW_EIGHT_VIEW_CAMERALOG") != nullptr;
     return on || CullViewOn();
 }
-std::vector<uint16_t> g_viewOutside; // per ClipInfo: bit s set = outside screen s's real view
-bool g_viewOutsideValid = false;
-uint32_t g_cullViewFrames = 0;
 uint64_t g_cullViewDrawn = 0, g_cullViewRemoved = 0; // model-screen draws the game would make / that left the view
 
 // After a pass of ClipInfoMgr::Update has filled frustum slots 0..count-1 for screens first..first+count-1.
@@ -737,6 +746,16 @@ void CaptureViewOutside(uint32_t manager, uint32_t first, uint32_t count, uint32
         }
     }
     g_viewOutsideValid = true;
+    static uint32_t s_logged = 0;
+    if (CullViewCount() && first == 0 && g_cullViewFrames == 599 && s_logged++ == 0) {
+        const uint32_t cam = Memory::Read32(cameras);
+        RT_LOGF("eight-view", "cameralog: capture after the main pass: eye %.0f %.0f %.0f A %.3f %.3f %.3f F %.3f %.3f %.3f; camera 0 fovy %.2f w %.1f h %.1f%c",
+                Memory::ReadFloat32(table), Memory::ReadFloat32(table + 4), Memory::ReadFloat32(table + 8),
+                Memory::ReadFloat32(table + 16), Memory::ReadFloat32(table + 20), Memory::ReadFloat32(table + 24),
+                Memory::ReadFloat32(table + 76), Memory::ReadFloat32(table + 80), Memory::ReadFloat32(table + 84),
+                IsGuestPointer(cam) ? Memory::ReadFloat32(cam + 16) : 0.0f, IsGuestPointer(cam) ? Memory::ReadFloat32(cam + 8) : 0.0f,
+                IsGuestPointer(cam) ? Memory::ReadFloat32(cam + 12) : 0.0f, 10);
+    }
 }
 
 extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
