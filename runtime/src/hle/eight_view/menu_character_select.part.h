@@ -959,6 +959,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8083DA78, CharacterSelect_OnActivate_8083da78, "Cha
 extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(8083DDBC)(ctx);
+    KeepExtrasHiddenInRound();
     ApplyEightLayout(ctx, page);
     TestJumpFromCharacterSelect(ctx, page);
     if (PAD_HLE_TestPadsActive()) { // (test: the game's own players 1-4 on this page, once)
