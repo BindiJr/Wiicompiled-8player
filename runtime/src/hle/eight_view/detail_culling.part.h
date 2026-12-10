@@ -538,7 +538,7 @@ void ClearCulledFlags(uint32_t pool, uint32_t used) {
 std::vector<uint8_t> g_slot0Unculled;
 std::vector<uint8_t> g_itemClip; // per ClipInfo: 1 when it belongs to an item object
 
-// Culling with each cell's real view (B28): per ClipInfo, bit s = outside screen s's view (CaptureViewOutside).
+// Culling with each cell's real view (B28): per ClipInfo, bit s = outside screen s's view (ComputeViewOutside).
 std::vector<uint16_t> g_viewOutside; // per ClipInfo: bit s set = outside screen s's real view
 bool g_viewOutsideValid = false;
 uint32_t g_cullViewFrames = 0;
@@ -579,76 +579,6 @@ void LogCullingFrustums(uint32_t manager) {
             RT_LOGF("eight-view", "cameralog: +%02X frustum %u:%s%c", at, slot, floats(table + slot * 96u, 24).c_str(), 10);
         }
     }
-    // Objects inside the game's frustum (planes A, C, E, F: left, right, top, bottom, inward normals; the game's
-    // own culled flag) against inside the view itself plus 10% (built from the same axes, half-angles
-    // atan(1.1 tan(fovy / 2) x aspect) and atan(1.1 tan(fovy / 2))), for frustum slot 0 and its camera.
-    {
-        const uint32_t table = Memory::Read32(manager + 0x1C);
-        const uint32_t pool = mkw::ClipInfoMgr(manager).Pool().Get();
-        const uint32_t used = mkw::ClipInfoMgr(manager).Used().Get();
-        const uint32_t camList = MKW_GADDR(809C1868);
-        const uint32_t cam0 = Memory::Read32(Memory::Read32(camList + 8));
-        if (IsGuestPointer(table) && IsGuestPointer(pool) && IsGuestPointer(cam0) && used <= mkw::ClipInfoMgr::kAssumedMaxEntries) {
-            float f[22];
-            for (uint32_t i = 0; i < 22; ++i) {
-                f[i] = Memory::ReadFloat32(table + i * 4u);
-            }
-            const auto v = [&](uint32_t k) { return std::array<float, 3>{f[4 + k * 3], f[5 + k * 3], f[6 + k * 3]}; };
-            const auto add = [](std::array<float, 3> a, std::array<float, 3> b, float k) {
-                return std::array<float, 3>{a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k};
-            };
-            const auto norm = [](std::array<float, 3> a) {
-                const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-                return l > 0.0f ? std::array<float, 3>{a[0] / l, a[1] / l, a[2] / l} : a;
-            };
-            const auto dot = [](std::array<float, 3> a, std::array<float, 3> b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-            const std::array<float, 3> A = v(0), C = v(2), E = v(4), F = v(5);
-            const std::array<float, 3> fwdH = norm(add(A, C, 1.0f)), fwdV = norm(add(E, F, 1.0f));
-            const std::array<float, 3> right = norm(add(A, C, -1.0f));
-            const std::array<float, 3> up = norm(add(E, F, -1.0f));
-            const float fovy = Memory::ReadFloat32(cam0 + 16) * 3.14159265f / 180.0f;
-            const float aspect = Memory::ReadFloat32(cam0 + 8) / std::max(1.0f, Memory::ReadFloat32(cam0 + 12));
-            const float th = std::atan(1.1f * std::tan(fovy * 0.5f) * aspect), tv = std::atan(1.1f * std::tan(fovy * 0.5f));
-            const auto plane = [&](const std::array<float, 3>& fwd, float a, const std::array<float, 3>& axis, float sign) {
-                return norm(std::array<float, 3>{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign,
-                                                 fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
-                                                 fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
-            };
-            const std::array<std::array<float, 3>, 4> planes = {plane(fwdH, th, right, 1.0f), plane(fwdH, th, right, -1.0f),
-                                                                plane(fwdV, tv, up, 1.0f), plane(fwdV, tv, up, -1.0f)};
-            const std::array<float, 3> eye{f[0], f[1], f[2]};
-            uint32_t inGame = 0, inView = 0, notCulled = 0, counted = 0;
-            for (uint32_t i = 0; i < used; ++i) {
-                const mkw::ClipInfo clip = ClipAt(pool, i);
-                const uint32_t posPtr = clip.PositionPointer();
-                if (!IsGuestPointer(posPtr)) {
-                    continue;
-                }
-                ++counted;
-                const std::array<float, 3> d{Memory::ReadFloat32(posPtr) - eye[0], Memory::ReadFloat32(posPtr + 4) - eye[1],
-                                             Memory::ReadFloat32(posPtr + 8) - eye[2]};
-                const float r = Memory::ReadFloat32(clip.Address() + 4);
-                const bool g = dot(A, d) >= -r && dot(C, d) >= -r && dot(E, d) >= -r && dot(F, d) >= -r;
-                bool t = true;
-                for (const auto& pl : planes) {
-                    t = t && dot(pl, d) >= -r;
-                }
-                inGame += g;
-                inView += t;
-                notCulled += (clip.ScreenFlags(0).Get() & mkw::ClipInfo::kFlagCulled) == 0;
-            }
-            RT_LOGF("eight-view", "cameralog: screen 0 objects %u: inside the game's frustum %u, not culled (game's flag) %u, inside the view +10%% %u (fovy %.1f, aspect %.2f)%c",
-                    counted, inGame, notCulled, inView, fovy * 180.0f / 3.14159265f, aspect, 10);
-            uint32_t capturedIn = 0;
-            for (uint32_t i = 0; i < used && i < g_viewOutside.size(); ++i) {
-                capturedIn += (g_viewOutside[i] & 1u) == 0;
-            }
-            RT_LOGF("eight-view", "cameralog: cull view capture, screen 0: %u of %zu inside (valid %d); frustum now eye %.0f %.0f %.0f A %.3f %.3f %.3f F %.3f %.3f %.3f; camera 0 fovy %.2f w %.1f h %.1f; vert+ %.3f%c",
-                    capturedIn, g_viewOutside.size(), g_viewOutsideValid ? 1 : 0, f[0], f[1], f[2], f[4], f[5], f[6], f[19], f[20], f[21],
-                    Memory::ReadFloat32(cam0 + 16), Memory::ReadFloat32(cam0 + 8), Memory::ReadFloat32(cam0 + 12),
-                    Memory::ReadFloat32(MKW_GADDR(80386F24)), 10);
-        }
-    }
     const uint32_t list = MKW_GADDR(809C1868);
     const uint32_t count = Memory::Read32(list + 4);
     const uint32_t array = Memory::Read32(list + 8);
@@ -683,82 +613,63 @@ bool CullViewCount() {
 }
 uint64_t g_cullViewDrawn = 0, g_cullViewRemoved = 0; // model-screen draws the game would make / that left the view
 
-// After a pass of ClipInfoMgr::Update has filled frustum slots 0..count-1 for screens first..first+count-1.
-void CaptureViewOutside(uint32_t manager, uint32_t first, uint32_t count, uint32_t cameras) {
+// One extra ClipInfoMgr::Update pass per bank of 4 screens, before the game's own, with each camera's field of view
+// narrowed so the game's frustum (tan(fovy), twice the view) becomes the real view + 10%: fovy' = atan(1.1 tan(fovy / 2)
+// x vertPlus) and the canvas height scaled by vertPlus so the horizontal half-angle stays atan(1.1 tan(fovy / 2) x
+// width / height) (vertPlus: the Vert+ scale below 16:9). The culled flags it leaves are recorded per screen; the game's
+// own passes that follow overwrite every flag, distance and frustum, so nothing of this pass reaches the game.
+void ComputeViewOutside(CpuContext* ctx, uint32_t manager, uint32_t cameras, uint32_t cameraCount) {
     const mkw::ClipInfoMgr clipMgr(manager);
-    const uint32_t table = Memory::Read32(manager + 0x1C);
-    const uint32_t pool = clipMgr.Pool().Get();
-    const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
-    if (!IsGuestPointer(table) || !IsGuestPointer(pool) || !IsGuestPointer(cameras)) {
-        return;
-    }
-    if (g_viewOutside.size() != used) {
-        g_viewOutside.assign(used, 0);
-    }
-    using V = std::array<float, 3>;
-    const auto norm = [](V a) {
-        const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-        return l > 0.0f ? V{a[0] / l, a[1] / l, a[2] / l} : a;
-    };
-    const auto dot = [](const V& a, const V& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-    const float vertPlus = std::max(1.0f, Memory::ReadFloat32(MKW_GADDR(80386F24))); // Vert+ below 16:9
-    for (uint32_t s = 0; s < count && s < mkw::ClipInfo::kScreenSlots && first + s < 16; ++s) {
-        const uint32_t frustum = table + s * 96u;
-        const uint32_t camera = Memory::Read32(cameras + (first + s) * 4u);
-        if (!IsGuestPointer(camera)) {
-            continue;
+    const mkw::CameraList cameraList = mkw::CameraList::Get();
+    const float vertPlus = std::max(1.0f, Memory::ReadFloat32(MKW_GADDR(80386F24)));
+    const float deg = 3.14159265f / 180.0f;
+    for (uint32_t first = 0; first < g_state.screens && first < kMaxScreens; first += mkw::ClipInfo::kScreenSlots) {
+        const uint32_t count = std::min<uint32_t>(g_state.screens - first, mkw::ClipInfo::kScreenSlots);
+        if (first + count > cameraCount) {
+            return;
         }
-        float f[22];
-        for (uint32_t i = 0; i < 22; ++i) {
-            f[i] = Memory::ReadFloat32(frustum + i * 4u);
-        }
-        const auto vec = [&](uint32_t k) { return V{f[4 + k * 3], f[5 + k * 3], f[6 + k * 3]}; };
-        const V A = vec(0), C = vec(2), E = vec(4), F = vec(5);
-        // Each pair is symmetric about its own bisector: left / right about A + C, top / bottom about E + F.
-        const V fwdH = norm(V{A[0] + C[0], A[1] + C[1], A[2] + C[2]});
-        const V fwdV = norm(V{E[0] + F[0], E[1] + F[1], E[2] + F[2]});
-        const V right = norm(V{A[0] - C[0], A[1] - C[1], A[2] - C[2]});
-        const V up = norm(V{E[0] - F[0], E[1] - F[1], E[2] - F[2]});
-        const float fovy = Memory::ReadFloat32(camera + 16) * 3.14159265f / 180.0f;
-        const float w = Memory::ReadFloat32(camera + 8), h = Memory::ReadFloat32(camera + 12);
-        if (!(fovy > 0.1f && fovy < 3.0f && w > 0.0f && h > 0.0f)) {
-            continue; // not a camera we can read: leave the screen to the game
-        }
-        const float t = 1.1f * std::tan(fovy * 0.5f);
-        const float th = std::atan(t * w / h), tv = std::atan(t * vertPlus);
-        const auto plane = [&](const V& fwd, float a, const V& axis, float sign) {
-            return norm(V{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign, fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
-                          fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
+        struct SavedCamera {
+            uint32_t camera;
+            float fovy, height;
         };
-        const std::array<V, 4> planes = {plane(fwdH, th, right, 1.0f), plane(fwdH, th, right, -1.0f), plane(fwdV, tv, up, 1.0f),
-                                         plane(fwdV, tv, up, -1.0f)};
-        const V eye{f[0], f[1], f[2]};
-        const uint16_t bit = static_cast<uint16_t>(1u << (first + s));
+        std::array<SavedCamera, mkw::ClipInfo::kScreenSlots> saved{};
+        for (uint32_t s = 0; s < count; ++s) {
+            const uint32_t camera = Memory::Read32(cameras + (first + s) * 4u);
+            if (!IsGuestPointer(camera)) {
+                return;
+            }
+            const float fovy = Memory::ReadFloat32(camera + 16), height = Memory::ReadFloat32(camera + 12);
+            saved[s] = {camera, fovy, height};
+            const float narrowed = std::atan(1.1f * std::tan(fovy * 0.5f * deg) * vertPlus) / deg;
+            Memory::WriteFloat32(camera + 16, narrowed);
+            Memory::WriteFloat32(camera + 12, height * vertPlus);
+        }
+        {
+            const mkw::ScopedGuestWrite<uint32_t> shifted(cameraList.Array(), cameras + first * 4u);
+            const mkw::ScopedGuestWrite<uint32_t> screensNow(mkw::GlobalScreenCount(), count);
+            ctx->gpr[3] = manager;
+            MKW_GUEST_NEXT(80787774)(ctx);
+        }
+        for (uint32_t s = 0; s < count; ++s) {
+            Memory::WriteFloat32(saved[s].camera + 16, saved[s].fovy);
+            Memory::WriteFloat32(saved[s].camera + 12, saved[s].height);
+        }
+        const uint32_t pool = clipMgr.Pool().Get();
+        const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
+        if (g_viewOutside.size() != used) {
+            g_viewOutside.assign(used, 0);
+        }
         for (uint32_t i = 0; i < used; ++i) {
             const mkw::ClipInfo clip = ClipAt(pool, i);
-            const uint32_t pos = clip.PositionPointer();
-            bool outside = false;
-            if (IsGuestPointer(pos)) {
-                const V d{Memory::ReadFloat32(pos) - eye[0], Memory::ReadFloat32(pos + 4) - eye[1], Memory::ReadFloat32(pos + 8) - eye[2]};
-                const float r = Memory::ReadFloat32(clip.Address() + 4);
-                for (const V& pl : planes) {
-                    outside = outside || dot(pl, d) < -r;
-                }
+            for (uint32_t s = 0; s < count; ++s) {
+                const uint16_t bit = static_cast<uint16_t>(1u << (first + s));
+                const bool outside = (clip.ScreenFlags(s).Get() & mkw::ClipInfo::kFlagCulled) != 0;
+                g_viewOutside[i] = static_cast<uint16_t>(outside ? (g_viewOutside[i] | bit) : (g_viewOutside[i] & ~bit));
             }
-            g_viewOutside[i] = static_cast<uint16_t>(outside ? (g_viewOutside[i] | bit) : (g_viewOutside[i] & ~bit));
         }
     }
+    ctx->gpr[3] = manager;
     g_viewOutsideValid = true;
-    static uint32_t s_logged = 0;
-    if (CullViewCount() && first == 0 && g_cullViewFrames == 599 && s_logged++ == 0) {
-        const uint32_t cam = Memory::Read32(cameras);
-        RT_LOGF("eight-view", "cameralog: capture after the main pass: eye %.0f %.0f %.0f A %.3f %.3f %.3f F %.3f %.3f %.3f; camera 0 fovy %.2f w %.1f h %.1f%c",
-                Memory::ReadFloat32(table), Memory::ReadFloat32(table + 4), Memory::ReadFloat32(table + 8),
-                Memory::ReadFloat32(table + 16), Memory::ReadFloat32(table + 20), Memory::ReadFloat32(table + 24),
-                Memory::ReadFloat32(table + 76), Memory::ReadFloat32(table + 80), Memory::ReadFloat32(table + 84),
-                IsGuestPointer(cam) ? Memory::ReadFloat32(cam + 16) : 0.0f, IsGuestPointer(cam) ? Memory::ReadFloat32(cam + 8) : 0.0f,
-                IsGuestPointer(cam) ? Memory::ReadFloat32(cam + 12) : 0.0f, 10);
-    }
 }
 
 extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
@@ -794,6 +705,9 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     const bool spectatorPass = !CullingDisabled() && cameras != 0 && cameraCount >= g_state.screens;
     // Both Update calls see a count of 4; the real count is put back after the second.
     mkw::ScopedGuestWrite<uint32_t> fourScreens(mkw::GlobalScreenCount(), kNativeLocals);
+    if (CullViewCount() && spectatorPass) {
+        ComputeViewOutside(ctx, manager, cameras, cameraCount); // first: the game's passes below overwrite all it leaves
+    }
 
     if (spectatorPass) {
         // One pass per bank: screens 4-7, then (12 screens) 8-11.
@@ -809,9 +723,6 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
                                                                    std::min<uint32_t>(g_state.screens - first, mkw::ClipInfo::kScreenSlots));
                 ctx->gpr[3] = manager;
                 MKW_GUEST_NEXT(80787774)(ctx);
-            }
-            if (CullViewCount()) {
-                CaptureViewOutside(manager, first, std::min<uint32_t>(g_state.screens - first, mkw::ClipInfo::kScreenSlots), cameras);
             }
             const uint32_t pool = clipMgr.Pool().Get();
             const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
@@ -845,9 +756,6 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     }
 
     MKW_GUEST_NEXT(80787774)(ctx);
-    if (CullViewCount() && spectatorPass) {
-        CaptureViewOutside(manager, 0, kNativeLocals, cameras);
-    }
     fourScreens.Restore();
     g_spectatorClipValid = spectatorPass && g_clipPool != 0;
 
