@@ -83,6 +83,7 @@ not reused or renumbered.
 | [66](66-twelve-player-plan.md) | Twelve local players | The plan; sections 8-9 record milestones 1 and 2 | **current**, the 12-player plan |
 | [67](67-connect-menu-study.md) | Controller-connect screen | Matching the base game's look; layout B decided and built | done |
 | [72](72-controller-bridge-study.md) | Wireless controller bridge | Study for 12 wireless pads (40 C1); no code or hardware | design, not built |
+| [76](76-race-haptics.md) | Race haptics | Reuse native rumble and add a drift-charge signal through Intiface | design, not built |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
 reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), `images/` (screenshots used by 34, 66, 67).
