@@ -350,23 +350,10 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     g_mem2ModelAllocatorHeap = 0;
     // A spectator on screen 3 (3 local players) has a slot of its own in the game's manager (room for
     // four), so the game makes its Lakitu there: its kart counts as local for the call.
-    // With more than 8 screens the race heap can be short even for the game's own four Lakitus (a 12-screen battle
-    // crashed there, B24): then they are built in the scene's MEM2 heap too.
-    uint32_t mem2 = 0;
-    constexpr uint32_t kOwnLakitusBytes = 700u * 1024u; // a bank of 4 took ~590 KB
-    if (g_state.active && g_state.screens > kBankedScreens && HeapFreeBytes(ctx, manager) < kOwnLakitusBytes) {
-        uint32_t mem2Free = 0;
-        mem2 = SceneMem2Heap(ctx, &mem2Free);
-        if (mem2Free < kOwnLakitusBytes) {
-            mem2 = 0;
-        }
-        RT_LOGF("eight-view", "Lakitu: the game's own built in the MEM2 heap (race heap %u KB free)%s%c", HeapFreeBytes(ctx, manager) / 1024,
-                mem2 != 0 ? "" : ": no MEM2 heap with room", 10);
-    }
-    {
-        const Mem2ModelScope inMem2(ctx, mem2);
-        WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
-    }
+    // (A 12-screen battle, MKW_TWELVE_BATTLE=1, still crashes in the game's own Lakitu::Player::LoadGraphics with ~450 KB
+    // of the race heap free, also with them built in MEM2 (Dec 10, 2026): not memory alone; battles with a 9-12 pick
+    // stay at 8 screens, screens.part.h TwelveBattleCapped.)
+    WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
     g_lakituManager = 0;
     g_lakituHolders = {};
     g_spectatorLakituModels.clear();
