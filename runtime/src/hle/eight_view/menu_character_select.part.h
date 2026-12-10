@@ -336,9 +336,11 @@ bool EightViewMenuGrowCharacterGroup(CpuContext* ctx) {
 // Whether the menus are in a 5-8 player game's multiplayer section: the pick (or test switch), and the
 // game's own menu player count 4 (a 1-player section reached with a 5-8 pick, e.g. by the test
 // switch, gets nothing of this).
+bool EightViewPicksRoundActive(); // eight_view_picks.cpp: a round of its own (players 5-8's, or 9-12's) is up
 bool InFiveToEightMenus() {
+    // (A 9-12 player game's round for players 9-N also runs with a count of 4: the pages are theirs then.)
     const mkw::SectionParams params = mkw::SectionParams::Get();
-    return ExtraPlayers() > 0 && params.Valid() && params.MenuPlayerCount().Get() == kNativeLocals;
+    return ExtraPlayers() > 0 && params.Valid() && params.MenuPlayerCount().Get() == kNativeLocals && !EightViewPicksRoundActive();
 }
 
 extern "C" void CharacterSelect_OnInit_8083d55c(CpuContext* ctx) {
@@ -916,7 +918,8 @@ bool EightViewMenuHoldCharacterNext(CpuContext* ctx) {
         return true;
     }
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_chars.page || !IsPage(page, mkw::page::kCharacterSelect) || AllExtrasPicked()) {
+    if (ExtraPlayers() == 0 || EightViewPicksRoundActive() || page != g_chars.page || !IsPage(page, mkw::page::kCharacterSelect) ||
+        AllExtrasPicked()) {
         return false;
     }
     HoldNext(g_chars.next, ctx, HeldKind::kWithDelay);
@@ -956,6 +959,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8083DA78, CharacterSelect_OnActivate_8083da78, "Cha
 extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(8083DDBC)(ctx);
+    KeepExtrasHiddenInRound();
     ApplyEightLayout(ctx, page);
     TestJumpFromCharacterSelect(ctx, page);
     if (PAD_HLE_TestPadsActive()) { // (test: the game's own players 1-4 on this page, once)
@@ -974,7 +978,7 @@ extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
             }
         }
     }
-    if (page == g_chars.page && g_chars.page != 0 && GridCount() > 0) {
+    if (page == g_chars.page && g_chars.page != 0 && GridCount() > 0 && !EightViewPicksRoundActive()) {
         UpdateExtraCursors(ctx);
     }
     SoloPicksNoExtras(ctx, page, true);
