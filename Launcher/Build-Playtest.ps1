@@ -131,5 +131,14 @@ while (Get-Process WiiCompiled -ErrorAction SilentlyContinue | Where-Object { $_
 # The folder must exist first: copying a directory to a missing destination makes the destination
 # that directory (wii_bootstrap's files landed at the top of a new target, and the game found no bootstrap).
 New-Item -ItemType Directory -Force $M | Out-Null
+# A fast (ninja) build's output only has the exe; a new target folder then lacked the game's DLLs and Windows
+# showed "libpng16.dll was not found" popups (Dec 10). Seed a target without them from MergePlay's program files.
+if (-not (Test-Path (Join-Path $M 'libpng16.dll'))) {
+    $seed = Join-Path $P 'MergePlay'
+    if (Test-Path (Join-Path $seed 'libpng16.dll')) {
+        robocopy $seed $M /E /XD UserData Logs /XF portable.txt WiiCompiled.exe /NFL /NDL /NJH /NJS /NP | Out-Null
+        "seeded $Target's program files from MergePlay"
+    }
+}
 Get-ChildItem $Out | Copy-Item -Destination $M -Recurse -Force
 "$Target updated"
