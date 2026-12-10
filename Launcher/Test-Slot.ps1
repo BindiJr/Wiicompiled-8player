@@ -96,7 +96,8 @@ function Test-ForeignGames {
     if ($first.Count -eq 0) { return , @() }
     Start-Sleep -Seconds 3
     $ids = @($first | ForEach-Object Id)
-    return , @(Get-ForeignGames | Where-Object { $ids -contains $_.Id })
+    $now = Get-ForeignGames
+    return , @($now | Where-Object { $ids -contains $_.Id })
 }
 
 function Format-ProcessList($Processes) {
