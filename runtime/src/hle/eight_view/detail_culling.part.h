@@ -1204,6 +1204,14 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         if (vi >= 0 && static_cast<size_t>(vi) < g_viewOutside.size()) {
             const uint8_t gameFlag = screen < kNativeLocals ? ModelClip(ctx->gpr[3]).ScreenFlags(screen).Get()
                                                             : g_spectatorClip[static_cast<size_t>(vi)][screen - kNativeLocals];
+            static uint32_t s_dbg = 0;
+            if (CullViewCount() && g_cullViewFrames == 600 && s_dbg < 40) {
+                ++s_dbg;
+                const uint32_t pos = ModelClip(ctx->gpr[3]).PositionPointer();
+                RT_LOGF("eight-view", "cameralog: draw md %08X screen %u clip #%d bits %03X game flag %02X pos %.0f %.0f %.0f%c", ctx->gpr[3], screen, vi,
+                        g_viewOutside[static_cast<size_t>(vi)], gameFlag, IsGuestPointer(pos) ? Memory::ReadFloat32(pos) : 0.0f,
+                        IsGuestPointer(pos) ? Memory::ReadFloat32(pos + 4) : 0.0f, IsGuestPointer(pos) ? Memory::ReadFloat32(pos + 8) : 0.0f, 10);
+            }
             if ((gameFlag & mkw::ClipInfo::kFlagCulled) == 0) {
                 ++g_cullViewDrawn;
                 if ((g_viewOutside[static_cast<size_t>(vi)] >> screen) & 1u) {
