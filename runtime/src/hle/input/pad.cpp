@@ -400,6 +400,7 @@ extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port)
 
 void EightViewRouteRead(PADStatus* statuses); // eight_view_menu.cpp (menu_texts.part.h)
 void PAD_HLE_TriggerFeel(PADStatus* statuses); // trigger_feel.cpp
+void PAD_HLE_HealthOnRead(const PADStatus* statuses); // pad_health.cpp: connection log (MKW_PAD_HEALTH)
 
 extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 {
@@ -515,6 +516,7 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     EightViewRouteRead(statuses); // title / join / take-over presses onto their player's port (eight_view_menu.cpp)
     g_port1Status = statuses[0]; // for MKW_EXTRA_PADS_FROM_PORT1
     KeepSlotStatuses(statuses);
+    PAD_HLE_HealthOnRead(statuses);
     try {
         for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
             WritePadStatus(statusPtr + static_cast<uint32_t>(i * PadStatusContract::kGuestStatusSize),

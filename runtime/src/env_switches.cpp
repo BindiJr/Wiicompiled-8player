@@ -108,6 +108,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_GX_VTX_SHADOW_FAST", Tier::Kill},
     {"MKW_GX_VTX_SHADOW_INLINE", Tier::Kill},
     {"MKW_HUD_GROUP_NATIVE", Tier::Kill},
+    {"MKW_HUD_SIZE", Tier::Setting},
     {"MKW_HUMAN_PLAYERS", Tier::Test},
     {"MKW_LOD_KART_FAR", Tier::OptIn},
     {"MKW_LOD_SCALE", Tier::OptIn},
@@ -117,6 +118,8 @@ constexpr Entry kSwitches[] = {
     {"MKW_MENU_BOOT", Tier::Test},
     {"MKW_MENU_RULES", Tier::Test},
     {"MKW_MODS_DIR", Tier::OptIn},
+    {"MKW_PAD_HEALTH", Tier::Diagnostic},
+    {"MKW_PAD_WIRELESS_FRIENDLY", Tier::OptIn},
     {"MKW_PERF_SAMPLE", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_DELAY", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_FOCUS", Tier::Diagnostic},
@@ -172,6 +175,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_TWELVE_VIEW", Tier::Test},
     {"MKW_UNLOCK_ALL", Tier::Setting},
     {"MKW_VIEW_CHECK", Tier::Diagnostic},
+    {"MKW_VIEW_MATRIX_BATCH", Tier::OptIn},
     {"MKW_VI_DISPLAY_LOCK", Tier::Kill},
 };
 

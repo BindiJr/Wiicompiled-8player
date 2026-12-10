@@ -46,6 +46,7 @@ function Copy-Touched([string]$from, [string]$to, [string[]]$extra) {
     foreach ($l in $listed) {
         $p = $l.Trim()
         if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        if (-not $p.StartsWith($from, [StringComparison]::OrdinalIgnoreCase)) { continue }   # /MIR also lists workspace-only files it deletes
         $src = Get-Item -LiteralPath $p
         $dest = $to + $p.Substring($from.Length)
         if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { continue }
@@ -59,7 +60,7 @@ function Copy-Touched([string]$from, [string]$to, [string[]]$extra) {
     $now = Get-Date; $n = 0
     foreach ($l in $lines) {
         $p = $l.Trim()
-        if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+        if ($p -and $p.StartsWith($from, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $p -PathType Leaf)) {
             $dest = $to + $p.Substring($from.Length)
             if (Test-Path -LiteralPath $dest -PathType Leaf) { (Get-Item -LiteralPath $dest).LastWriteTime = $now; $n++ }
         }

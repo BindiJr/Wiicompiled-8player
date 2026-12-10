@@ -1615,6 +1615,67 @@ bool InRoot(uint32_t scn, uint32_t root) {
     return false;
 }
 
+// MKW_VIEW_MATRIX_BATCH (docs/8-player/70-view-matrix-batch.md): the check's model list for all screens in one
+// pass. The loop below used to walk every ScnMgr's two ModelDirector lists (linked lists, a few hundred to a few
+// thousand directors, two EGG::ScnMdlEx pointers each) once per screen, to find the couple of dozen models that
+// screen draws: 8 walks a frame, most of the check's 0.2 ms. The lists do not change between the screens of a
+// frame, so with the switch on the first screen of a frame walks them once and keeps (director, sub, ScnObj);
+// the other screens read only each ScnObj's flags. What is done per model is the same code either way.
+// 1 = on; check = walk every screen as before and compare the kept list with it (any difference is counted and
+// logged); unset or 0 = off.
+enum class ViewBatchMode { Off, On, Check };
+ViewBatchMode GetViewBatchMode() {
+    static const ViewBatchMode mode = [] {
+        const char* v = EnvSwitches::Get("MKW_VIEW_MATRIX_BATCH");
+        if (v != nullptr && std::strcmp(v, "1") == 0) {
+            RT_LOGF("view-check", "model list: one walk a frame for all screens (MKW_VIEW_MATRIX_BATCH=1)%c", 10);
+            return ViewBatchMode::On;
+        }
+        if (v != nullptr && std::strcmp(v, "check") == 0) {
+            RT_LOGF("view-check", "model list: one walk a frame, compared with a walk per screen (MKW_VIEW_MATRIX_BATCH=check)%c", 10);
+            return ViewBatchMode::Check;
+        }
+        return ViewBatchMode::Off;
+    }();
+    return mode;
+}
+struct ViewModel {
+    uint32_t md = 0;  // ModelDirector
+    uint32_t scn = 0; // nw4r::g3d::ScnObj
+    uint32_t sub = 0; // 0/1: which of the director's two models
+};
+std::vector<ViewModel> g_viewModels; // this frame's list (MKW_VIEW_MATRIX_BATCH)
+struct ViewBatchStats {
+    uint64_t screens = 0;    // screen checks compared (check mode)
+    uint64_t models = 0;     // list entries compared
+    uint64_t mismatches = 0; // screens whose walk differed from the kept list
+    uint32_t logged = 0;
+};
+ViewBatchStats g_viewBatch;
+
+// Every model of the race's ScnMgrs, in list order: f(director, sub, ScnObj).
+template <typename F>
+void ForEachViewModel(F&& f) {
+    for (size_t mgrIndex = 0; mgrIndex < g_viewScnMgrs.size() * 2; ++mgrIndex) {
+        const uint32_t scnMgr = g_viewScnMgrs[mgrIndex / 2];
+        const uint32_t list = scnMgr + (mgrIndex % 2 == 0 ? 88u : 100u);
+        const uint32_t link = Memory::Read16(list + 10);
+        uint32_t md = Memory::Read32(list);
+        for (uint32_t k = 0; IsGuestPointer(md) && k < 4096; ++k, md = Memory::Read32(md + link + 4)) {
+            uint32_t previous = 0;
+            for (uint32_t sub = 0; sub < 2; ++sub) {
+                const uint32_t egg = Memory::Read32(md + 20 + sub * 4);
+                const uint32_t scn = IsGuestPointer(egg) ? Memory::Read32(egg) : 0;
+                if (!IsGuestPointer(scn) || scn == previous) {
+                    continue;
+                }
+                previous = scn;
+                f(md, sub, scn);
+            }
+        }
+    }
+}
+
 void ViewCheckAfterCalcView(CpuContext* ctx) {
     const int32_t index = ScreenBeingDrawn();
     if (index < 0 || index >= static_cast<int32_t>(kMaxScreens) || !IsGuestPointer(g_viewRoot)) {
@@ -1640,32 +1701,26 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
     g_screenCamera[static_cast<size_t>(index)] = camera;
     g_screenCameraValid[static_cast<size_t>(index)] = true;
     ++g_viewCheck.screens;
+    const ViewBatchMode batch = GetViewBatchMode();
     if (index <= g_lastViewScreen) {
         ++g_viewFrame; // screens are drawn in order: a lower one starts the next frame
         if (g_ringUse.size() > 16384) {
             g_ringUse.clear(); // models of past races
         }
+        if (batch != ViewBatchMode::Off) {
+            g_viewModels.clear(); // the frame's one walk
+            ForEachViewModel([](uint32_t md, uint32_t sub, uint32_t scn) { g_viewModels.push_back({md, scn, sub}); });
+        }
     }
     g_lastViewScreen = index;
     uint32_t drawn = 0; // drawn models checked, for the first line below
 
-    for (size_t mgrIndex = 0; mgrIndex < g_viewScnMgrs.size() * 2; ++mgrIndex) {
-        const uint32_t scnMgr = g_viewScnMgrs[mgrIndex / 2];
-        const uint32_t list = scnMgr + (mgrIndex % 2 == 0 ? 88u : 100u);
-        const uint32_t link = Memory::Read16(list + 10);
-        uint32_t md = Memory::Read32(list);
-        for (uint32_t k = 0; IsGuestPointer(md) && k < 4096; ++k, md = Memory::Read32(md + link + 4)) {
-            uint32_t previous = 0;
-            for (uint32_t sub = 0; sub < 2; ++sub) {
-                const uint32_t egg = Memory::Read32(md + 20 + sub * 4);
-                const uint32_t scn = IsGuestPointer(egg) ? Memory::Read32(egg) : 0;
-                if (!IsGuestPointer(scn) || scn == previous) {
-                    continue;
-                }
-                previous = scn;
+    const auto checkModel = [&](const uint32_t md, const uint32_t sub, const uint32_t scn) {
+        {
+            {
                 const uint32_t flags = Memory::Read32(scn + kScnObjFlags);
                 if ((flags & kScnObjGatherOff) != 0 || (flags & kScnObjDrawOff) == kScnObjDrawOff || !InRoot(scn, root)) {
-                    continue; // not drawn on this screen
+                    return; // not drawn on this screen
                 }
                 ++drawn;
                 if (const uint32_t ring = ViewRingSize(scn); ring != 0) {
@@ -1702,7 +1757,7 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
                     reach = std::max(reach, std::fabs(expected.m[i][3]));
                 }
                 if (posErr <= 1.0f + 1e-4f * reach && rotErr <= 1e-3f) {
-                    continue;
+                    return;
                 }
                 // Whose camera the view was made with: the screen whose camera x world is nearest (the
                 // model may have moved since, so within a frame's travel).
@@ -1752,6 +1807,40 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
                             flags, posErr, rotErr, otherScreens ? "screen" : "no screen's camera, closest", from + 1,
                             fromPos, fixed ? "; given this screen's view" : "", 10);
                 }
+            }
+        }
+    };
+    if (batch == ViewBatchMode::On) {
+        for (size_t i = 0; i < g_viewModels.size(); ++i) {
+            const ViewModel m = g_viewModels[i];
+            checkModel(m.md, m.sub, m.scn);
+        }
+    } else {
+        size_t at = 0;
+        bool same = true;
+        ForEachViewModel([&](uint32_t md, uint32_t sub, uint32_t scn) {
+            if (batch == ViewBatchMode::Check) {
+                same = same && at < g_viewModels.size() && g_viewModels[at].md == md && g_viewModels[at].sub == sub &&
+                       g_viewModels[at].scn == scn;
+                ++at;
+            }
+            checkModel(md, sub, scn);
+        });
+        if (batch == ViewBatchMode::Check) {
+            ++g_viewBatch.screens;
+            g_viewBatch.models += at;
+            if (!same || at != g_viewModels.size()) {
+                ++g_viewBatch.mismatches;
+                if (g_viewBatch.logged < 20) {
+                    ++g_viewBatch.logged;
+                    RT_LOGF("view-check", "MKW_VIEW_MATRIX_BATCH check: screen %d: the walk gave %zu models, the frame's list has %zu%s%c",
+                            index + 1, at, g_viewModels.size(), same ? "" : " (different entries)", 10);
+                }
+            }
+            if (g_viewBatch.screens % 4800 == 0) {
+                RT_LOGF("view-check", "MKW_VIEW_MATRIX_BATCH check: %llu screen checks, %llu list entries compared, %llu mismatches%c",
+                        static_cast<unsigned long long>(g_viewBatch.screens), static_cast<unsigned long long>(g_viewBatch.models),
+                        static_cast<unsigned long long>(g_viewBatch.mismatches), 10);
             }
         }
     }

@@ -321,6 +321,18 @@ bool WidenGameDivider(CpuContext* ctx) {
 }
 
 extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
+    // 1-4 players: the HUD size setting (hud.part.h). Not in 8-view (g_hudPage), not at 100%.
+    if (g_hudPage == 0 && g_hud14Page != 0 && ctx->gpr[3] == g_hud14Page && g_inRaceScene) {
+        const float k = HudSizeFactor();
+        const uint32_t scenario = RaceScenario();
+        const uint32_t screens = scenario != 0 ? mkw::RaceScenario(scenario).ScreenCount().Get() : 0u;
+        if (k != 1.0f && screens >= 1 && screens <= kNativeLocals) {
+            ScaleHud14(k, screens);
+            MKW_GUEST_NEXT(8060235C)(ctx);
+            RestoreHud14();
+            return;
+        }
+    }
     if (!g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] == g_hudPage) {
         DrawPlayerLayerWithSmallAlerts(ctx);
         return;

@@ -130,6 +130,27 @@ const GridShape& RaceGrid() {
     return g != nullptr ? *g : kGrids[1];
 }
 uint32_t GridColumns() { return RaceGrid().columns; }
+
+// F10's live HUD tuning (eight_view_hud_tune.h, doc 40 T7): starts at the built-in values.
+EightViewHudTuning MakeHudTune() {
+    EightViewHudTuning t{0.066f, 6.0f, 0.02f, 0.85f, {}, {}};
+    for (uint32_t i = 0; i < EightViewHudTuning::kGrids && i < std::size(kGrids); ++i) {
+        t.gridScreens[i] = kGrids[i].screens;
+        t.element[i] = kGrids[i].element;
+    }
+    return t;
+}
+EightViewHudTuning g_hudTune = MakeHudTune();
+// This race's element size as tuned (the grid table's until F10 changes it).
+float TunedElement() {
+    const GridShape& g = RaceGrid();
+    for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+        if (g_hudTune.gridScreens[i] == g.screens && (&g == &kGrids[i])) {
+            return g_hudTune.element[i];
+        }
+    }
+    return g.element;
+}
 uint32_t GridRows() { return RaceGrid().rows; }
 bool GridUniform() { return RaceGrid().columnRows == nullptr; }
 // Where a screen's cell is: its column, its row in that column, and how many rows that column has.
@@ -612,12 +633,16 @@ void ClearResultRows();
 void EightViewHeapCheckAtExit(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK)
 bool g_inRaceScene = false; // between RaceScene::OnEnter and OnExit (any race, 8-view or not)
 void ResetDivider();         // divider.part.h
+namespace {
+void ClearHud14(); // hud.part.h
+}
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
     g_inRaceScene = false;
     EightViewHeapCheckAtExit(ctx); // before anything here drops the race's managers
     LogRaceEndSettings("race scene exit");
     ClearResultRows();
     Deactivate("race scene exit");
+    ClearHud14(); // hud.part.h: the 1-4 player HUD's controls go with the race
     // The race heap is torn down by OnExit, so pointers into it are dropped first. (State that the
     // teardown itself still needs, the spectator Lakitu holder and the 8-warning ItemWarningMgr, is
     // released by their destructor hooks.)
