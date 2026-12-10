@@ -494,6 +494,8 @@ void FrameRateAfterFrame() {
         ApplyPending(g_currentCpuContext, true);
     }
 }
+// glitch_recorder.cpp: the race check the menu rule uses (the game's Raceinfo exists).
+bool FrameRateInRace() { return InRace(); }
 
 // vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
 // SetFramerate).
