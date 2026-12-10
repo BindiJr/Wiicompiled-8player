@@ -141,9 +141,10 @@ while the sections below are moved one at a time.
   Blooper screen bits, the TV tower's standings, the trace and the test switches go through them; the save and
   restore of the HUD's local count is a `ScopedGuestWrite`. Gone: `kLocalCount`, `kHudPlayerIds`, `kClipStride`,
   `kModelScreenMask` (core), the `kInfo*`, `kSettingsLapCount`, `kRaceCameraPlayer`, `kResultRow*`, `kCtrlHidden`,
-  `kLiveSize`, `kPow*`, `kGesso*` and `kCtrlChildren` constants. Still raw: `kPlayerScreen`/`kPlayerType`/
-  `kTypeNone`/`PlayerEntry` (read by `coin_matrix.part.h`), and `kCtrlPass`/`kCtrlRootPane`/`kPaneTrans`/
-  `kPaneScale` (kept in `hud.part.h` for `divider`, `wipe` and `reconnect`); vtable slot reads stay raw (code
+  `kLiveSize`, `kPow*`, `kGesso*` and `kCtrlChildren` constants. Follow-up (Dec 10): `coin_matrix.part.h` now
+  reads player type and screen through `RaceScenario::Player()` / `ScenarioPlayer`. Still raw:
+  `kCtrlPass`/`kCtrlRootPane`/`kPaneTrans`/`kPaneScale` (kept in `hud.part.h` for `divider`, `wipe` and
+  `reconnect`); vtable slot reads stay raw (code
   addresses, not fields). Built with ninja; `Pre-Playtest-Check -Quick` (M8, B8, C8) and `-Only M6TV,M8TV` pass.
   A/B deterministic trace (Dec 6, 06:00): identical to a build without the change, default and TV mode (all 87
   per-second traces, and the TV/tower lines, in the TV run).
