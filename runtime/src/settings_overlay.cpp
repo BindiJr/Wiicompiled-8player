@@ -196,6 +196,11 @@ bool g_bloomModernBlur = [] {
     aurora_set_bloom_modern_blur(enabled);
     return enabled;
 }();
+// Racer light at night ([video] racer_light, doc 57 night readability): bit 1 soft (the light maps' highlights rolled
+// off), bit 2 crisp (light-map lookups per pixel), bit 4 bloom keeps racers out. gx_bloom.cpp applies the saved
+// value at the first light map; the menu applies a change at once.
+void GxApplyRacerLight(uint32_t style); // gx_bloom.cpp
+uint32_t g_racerLight = RuntimeConfigFile::RacerLight(0u);
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
 // Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
@@ -1928,6 +1933,20 @@ void DrawGraphicsSettings() {
             aurora_set_bloom_modern_blur(g_bloomModernBlur);
             RuntimeConfigFile::SetBloomModernBlur(g_bloomModernBlur);
         }
+        static constexpr const char* kRacerLights[] = {"Off (game's own)", "Soft", "Crisp"};
+        int racerLight = (g_racerLight & 2u) != 0 ? 2 : (g_racerLight & 1u) != 0 ? 1 : 0;
+        bool racersOutOfBloom = (g_racerLight & 4u) != 0;
+        const bool lightChanged =
+            ImGui::Combo("Racer light", &racerLight, kRacerLights, static_cast<int>(std::size(kRacerLights)));
+        const bool maskChanged = ImGui::Checkbox("Keep racers out of bloom", &racersOutOfBloom);
+        if (lightChanged || maskChanged) {
+            g_racerLight = (racerLight == 1 ? 1u : racerLight == 2 ? 2u : 0u) | (racersOutOfBloom ? 4u : 0u);
+            GX_SYNC_INLINE();
+            GxApplyRacerLight(g_racerLight);
+            RuntimeConfigFile::SetRacerLight(g_racerLight);
+        }
+        ImGui::TextDisabled("How karts and drivers are lit on night courses: Soft rolls off the brightest spots,");
+        ImGui::TextDisabled("Crisp lights them per pixel. Out of bloom: the glow doesn't wash over racers.");
     }
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
