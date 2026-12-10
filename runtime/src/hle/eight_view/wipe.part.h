@@ -391,7 +391,9 @@ void WidenBanner(uint32_t ctrl) {
         AddToField(Pane(check).TransX(), out);
     }
 }
+void EightViewResultsCaptureTick(); // results_music.part.h: MKW_TEST_RESULTS_PAGES
 extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    EightViewResultsCaptureTick();
     WidenBanner(ctx->gpr[3] - kMainLayoutInCtrl); // (B27: menu banners across a wide window)
     EightViewMenuBeforeLayoutDraw(ctx->gpr[3] - kMainLayoutInCtrl); // players 5-8's menu boxes
     if (!g_spectatorRows.empty()) {
