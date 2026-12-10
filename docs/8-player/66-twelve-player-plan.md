@@ -494,3 +494,19 @@ model loads use and give bank 2 a MEM2 heap there, or free about 200 KB of MEM1 
 The divider's column edges and the stereo pan by column read the grid table for any column count. The TV tower's
 board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
 players 9-12 pick in a round of their own on players 1-4's places.
+
+### L1 (Lakitu for screens 9-12): two tries, not solved (Dec 10, 2026, `w/lakitu`)
+
+- `Lakitu::Player::LoadGraphics` (USA 0x8071E0D4) allocates its object with plain `new` (the current heap), binds the
+  BRRES (`ModelDirector::BindBRRES`, `LoadWithOption`) and links five animations (`ModelDirector::LinkAnimation`,
+  USA 0x80559A6C). `LinkAnimation` allocates with `new(68, heap, 4)`, heap = `*(holder + 16)`, holder = a global pair
+  at PAL 0x809C1850 (USA 0x809BD090), picked by the director's +60 (0 or 1). At 12 screens holder 0 is 810E9934
+  (heap 810E985C, MEM1) and holder 1 is null.
+- Try 1: the scene's MEM2 heap (GameScene +3224) as the current heap during bank 2's `CreatePlayers`: crash in
+  `ModelTransformator::PlayAnmNoBlend` (reads 0x524D4379, the low-memory game ID: a null result dereferenced).
+- Try 2: also holder 0's heap pointer set to the MEM2 heap for the call. `LinkAnimation`'s object now comes from MEM2
+  (0x925C9F54), but the same crash follows: something else in the animation setup fails (the g3d animation objects'
+  own allocator, or a resource lookup), not that heap. Reverted.
+- Next, with local runs: trace `ModelTransformator::LinkAnimationByName` / `Bind` (0x805515FC / 0x80553838) for the
+  null, or measure which MEM1 users at 12 screens could move (the race heap has 230-400 KB left; a bank needs ~590 KB).
+- Meanwhile the B24 guard keeps a 9-12 pick in battle at 8 screens (players 9-12 sit out; logged; check case B12).
