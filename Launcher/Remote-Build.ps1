@@ -17,7 +17,7 @@ param(
     [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [switch]$Full,                                     # force a full LocalBuild (new hooks); the default lets LocalBuild decide
     [string]$Fetch = '', [string]$FetchTo = '',
-    [string]$HostAddr = 'mason@Mark'                  # by name: its DHCP address changes (.81 -> .59, Dec 10),
+    [string]$HostAddr = 'mason@Mark',                 # by name: its DHCP address changes (.81 -> .59, Dec 10)
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 60
 )
