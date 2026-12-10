@@ -35,7 +35,7 @@ uint32_t Read32Slow(uint32_t) { NotInThisTest(); }
 float ReadFloat32Slow(uint32_t) { NotInThisTest(); }
 }
 void EnsureAuroraFrameActive() { NotInThisTest(); }
-void EnsureAuroraFrameForFifo() { NotInThisTest(); }
+void EnsureAuroraFrameForFifoSlow() { NotInThisTest(); }
 void SubmitIndexedAttribute(GXAttr, uint32_t) { NotInThisTest(); }
 void GXApplyBPReg(u8, u32) { NotInThisTest(); }
 void GXBegin(GXPrimitive, GXVtxFmt, u16) { NotInThisTest(); }
