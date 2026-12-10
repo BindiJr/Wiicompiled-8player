@@ -1,0 +1,1 @@
+Read CLAUDE.md first; follow its worker and worktree rules.
