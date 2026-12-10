@@ -164,7 +164,7 @@ if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 # AURORA_LIGHTMAP_MODE diagnostics and options); bloom: game, none, new (soft threshold + modern blur). Each case
 # captures into its own subfolder of MKW_CAPTURE_DIR (MKW_CAPTURE_STEPS from the switches).
 $nrLightmap = @{ OFF = @{}; FLAT = @{ AURORA_LIGHTMAP_MODE = '1' }; HALF = @{ AURORA_LIGHTMAP_MODE = '2'; AURORA_LIGHTMAP_GAIN = '0.5' }
-                 NORIM = @{ AURORA_LIGHTMAP_MODE = '3' }; RIM = @{ AURORA_LIGHTMAP_MODE = '4' }; SOFT = @{ AURORA_LIGHTMAP_MODE = '5' }
+                 NORIM = @{ AURORA_LIGHTMAP_MODE = '3' }; RIM = @{ AURORA_LIGHTMAP_MODE = '4' }; SOFT = @{ AURORA_LIGHTMAP_MODE = '5' }; SOFTER = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_LIGHTMAP_SOFT = '0.12,0.3' }
                  PIX = @{ AURORA_LIGHTMAP_PIXEL = '1' }; PIXSOFT = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5' } }
 $nrBloom = @{ GAME = @{}; NONE = @{ MKW_BLOOM_STRENGTH = '0' }; NEW = @{ AURORA_BLOOM_SOFT = '1'; AURORA_BLOOM_MODERN = '1' } }
 foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
