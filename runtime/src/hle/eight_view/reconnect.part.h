@@ -20,16 +20,29 @@ bool EightViewPicksRoundActive(); // eight_view_picks.cpp: players 5-8's own rou
 namespace {
 constexpr uint32_t kFontCellW = 89, kFontCellH = 50, kFontCellsPerSheet = 11, kFontSheetW = 1024;
 constexpr uint32_t kFontSheetSize = 0x20000;
-constexpr uint32_t kIndicatorPlayer1 = 3; // glyphs 3-6: player 1's (orange) Wii Remote bars, light 1-4
+// The sources of every player's icon: player 1's (orange) Wii Remote bars, light 1-4 (glyphs 3-6: square lights, the
+// default; the user preferred them to the round-light mockup, Dec 10, 2026), or with MKW_LIGHT_ICONS=round its GameCube
+// bars (glyphs 7-10: round lights).
+bool RoundLightIcons() {
+    static const bool s_round = [] {
+        const char* v = EnvSwitches::Get("MKW_LIGHT_ICONS");
+        return v != nullptr && std::strcmp(v, "round") == 0;
+    }();
+    return s_round;
+}
+uint32_t IndicatorPlayer1() { return RoundLightIcons() ? 7u : 3u; }
 constexpr uint32_t kIndicatorGrid = 35;   // glyphs 35-42 (codes 0xF128-0xF12F): the grids of players 1-8
 constexpr uint16_t kIndicatorGridCode = 0xF128;
-constexpr uint32_t kBarTop = 18;          // the bar's first row in its cell; the bar is 31 rows
-// Players 9-12's grids (a 9-12 player game): in four bars our controller rules never show (player N is always on port
-// N): player 1's set's GameCube lights 2-4 and player 2's set's GameCube light 1 (codes 0xF10D-0xF10F, 0xF114). Not
-// glyphs 3-6, the grids' source bars. menu_connect.part.h kTwelveGridIcons picks them (SectionPad slot 0 or 1 for the call).
-constexpr std::array<uint32_t, 4> kTwelveGridGlyphs = {8, 9, 10, 15};
+// Players 9-12's icons: in four bars our controller rules never show (player N is always on port N), never the icons'
+// source bars: player 1's set's lights 2-4 of the other controller type (GameCube, codes 0xF10D-0xF10F; with round icons
+// Wii Remote, 0xF109-0xF10B) and player 2's set's GameCube light 1 (0xF114). menu_connect.part.h TwelveGridIcon picks
+// them the same way (SectionPad slot 0 or 1 for the call).
 uint32_t GridGlyph(uint32_t player) {
-    return player < kEightLocals ? kIndicatorGrid + player : kTwelveGridGlyphs[(player - kEightLocals) % 4];
+    if (player < kEightLocals) {
+        return kIndicatorGrid + player;
+    }
+    const uint32_t k = (player - kEightLocals) % 4;
+    return k == 3 ? 15u : (RoundLightIcons() ? 4u : 8u) + k;
 }
 
 struct Texel {
@@ -119,7 +132,7 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
         lit[l].resize(kFontCellW * kFontCellH);
         for (uint32_t y = 0; y < kFontCellH; ++y) {
             for (uint32_t x = 0; x < kFontCellW; ++x) {
-                lit[l][y * kFontCellW + x] = ReadTexel(sheets, kIndicatorPlayer1 + l, x, y);
+                lit[l][y * kFontCellW + x] = ReadTexel(sheets, IndicatorPlayer1() + l, x, y);
             }
         }
     }
@@ -132,36 +145,45 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
             }
         }
     }
-    // A 9-12 player game or a 12-screen race: 4x3 grids (rows of players 1-4, 5-8, 9-12), else 4x2.
-    const uint32_t rows = TwelveColoursWanted() ? 3u : 2u;
-    // 8 glyphs (codes 0xF128-0xF12F): players 1-8's grids; with three rows players 9-12's too, in four spare bars of
-    // player 1's set (GridGlyph). (The bars read above are all read before any is written.)
-    const uint32_t grids = rows == 3 ? kMaxLocals : kEightLocals;
-    for (uint32_t player = 0; player < grids; ++player) {
-        const uint32_t playerRow = player / kNativeLocals;
+    // Each player's icon (M14, user Dec 10, 2026): the Wii Remote light bar with their controller's light pattern lit
+    // (aurora lib/input/pad_cache.cpp kPattern, bit 0 = light 1), the frame in their colour (HudColourA; black: light
+    // grey, so it shows on the dark page) and the lit lights glowing in it, halfway to white; unlit lights stay the
+    // game's dark grey. Players 1-8 in the white set (codes 0xF128-0xF12F), 9-12 in four spare bars (GridGlyph). A
+    // pixel belongs to light k where light k's bar differs from the all-unlit one. (Every source bar is read above,
+    // before any glyph is written.)
+    constexpr std::array<uint8_t, kMaxLocals> kLightPattern = {0x1, 0x3, 0x7, 0xF, 0x9, 0x5, 0xD, 0x6, 0xA, 0xB, 0xE, 0xC};
+    for (uint32_t player = 0; player < kMaxLocals; ++player) {
+        const int16_t* colour = HudColourA(player);
+        float c[3] = {static_cast<float>(colour[0]), static_cast<float>(colour[1]), static_cast<float>(colour[2])};
+        if (std::max({c[0], c[1], c[2]}) < 80.0f) {
+            c[0] = c[1] = 175.0f; // (player 12's black: light grey)
+            c[2] = 190.0f;
+        }
+        const float glow[3] = {(c[0] + 255.0f) / 2.0f, (c[1] + 255.0f) / 2.0f, (c[2] + 255.0f) / 2.0f};
         for (uint32_t y = 0; y < kFontCellH; ++y) {
-            // Two rows: rows 0-23 are the bar's rows 1-24 (top line and cells), rows 24-49 its rows 5-30
-            // (cells, bottom line and shadow), so the halves share one middle line. Three rows: the same
-            // with a middle row of bar rows 5-24 between them (70 rows), squeezed into the cell's 50.
-            uint32_t row = 0, srcY = 0;
-            if (rows == 2) {
-                row = y < 24 ? 0 : 1;
-                srcY = kBarTop + (row == 0 ? 1 + y : 5 + (y - 24));
-            } else {
-                const uint32_t v = (y * 70u + 35u) / kFontCellH; // 0-69
-                row = v < 24 ? 0 : (v < 44 ? 1 : 2);
-                srcY = kBarTop + (row == 0 ? 1 + v : (row == 1 ? 5 + (v - 24) : 5 + (v - 44)));
-            }
-            const std::vector<Texel>& source = row == playerRow ? lit[player % kNativeLocals] : unlit;
             for (uint32_t x = 0; x < kFontCellW; ++x) {
-                Texel t = source[srcY * kFontCellW + x];
+                const size_t i = y * kFontCellW + x;
+                Texel t = unlit[i];
+                bool litPixel = false;
+                for (uint32_t k = 0; k < 4; ++k) {
+                    if (((kLightPattern[player] >> k) & 1u) != 0 && std::abs(lum(lit[k][i]) - lum(unlit[i])) > 120.0f) {
+                        t = lit[k][i];
+                        litPixel = true;
+                    }
+                }
                 float h, sat, v;
                 RgbToHsv(t.r, t.g, t.b, h, sat, v);
-                const bool light = h > 2.4f && h < 4.5f; // the cyan light keeps its colour
-                // The frame is white, like the outline of the controller art next to it (the box
-                // around it already has the player's colour).
-                if (sat >= 0.15f && !light) {
-                    t.r = t.g = t.b = std::max({t.r, t.g, t.b});
+                const float bright = std::max({t.r, t.g, t.b}) / 255.0f;
+                if (litPixel) {
+                    const float g = std::min(1.0f, bright * 1.25f);
+                    t.r = glow[0] * g;
+                    t.g = glow[1] * g;
+                    t.b = glow[2] * g;
+                } else if (sat >= 0.25f) { // the frame
+                    const float g = std::min(1.0f, bright * 1.15f);
+                    t.r = c[0] * g;
+                    t.g = c[1] * g;
+                    t.b = c[2] * g;
                 }
                 WriteTexel(sheets, GridGlyph(player), x, y, t);
             }
@@ -213,7 +235,7 @@ namespace {
 // holding slot 4 (eight_view_picks.cpp, EightViewMenuLockPad), gets their grid, as on the connect
 // screen's boxes.
 bool ReconnectGridsWanted() {
-    return g_state.active ? g_state.screens > kNativeLocals : EightViewMenuPlayers() > kNativeLocals;
+    return true; // (M14: every player's reconnect window shows their light-pattern icon, 1-4 players too)
 }
 } // namespace
 void EightViewSetTwelveGridIcon(CpuContext* ctx, uint32_t control, uint32_t player); // eight_view_menu.cpp
