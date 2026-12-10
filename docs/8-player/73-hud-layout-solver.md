@@ -336,3 +336,27 @@ grid (`MKW_CAPTURE_STEPS` / `MKW_CAPTURE_DIR`, boot section 0x23), M8 / M12 / Vi
   check). At 6-12 screens that is what the user asked for in playtests; worth one look on the TV in step 2.
 - **Map ink share** is a guess per course [U]; at worst the map and a lap meet over the map's transparent corner.
 - **Performance**: none to speak of (cached; a few dozen boxes when the window or the setting changes) [E].
+
+## 10. Steps 1-2 done (Dec 9, 2026, `w/hud-layout`)
+
+- **Step 1 (measure):** `eight_view/hud_layout.part.h` `MeasureControl` + the ink table (keyed by control and pane
+  name). Logged under `MKW_EIGHT_VIEW_HUDLOG` (`hud-measure:` lines). The live boxes equal section 2's tables times
+  the 4-player variant scale [V]: place x -46.3..43.4 (x 0.9 = -41.7..39.1), lap "LAP 1/3" -125.9..35.6 (x 0.6 =
+  -75.5..21.4), item next box +-21 (x 1.5 = +-31.5). The [U]s: today's lap position matches the file; the item's
+  `curr` box (100 units up) is drawn at rest and is left out (`item_curr_null`). The lap's panes rest at 1800
+  degrees (whole turns from the intro spin), not rotated. **But the live root scale at draw time is 1.0**, not the
+  variant's 0.9 / 0.6 / 1.5, so the drawn sizes are today's: element 0.72 (8 screens) / 0.62 (12), lap 0.85 of it,
+  on a root scale of 1. Section 5's predicted box sizes are smaller than what the game draws; the solver keeps
+  today's sizes.
+- **Step 2 (solver):** `SolveCell` behind `MKW_EIGHT_VIEW_HUD_SOLVER=1` for the compact grids (8, 9, 10, 12
+  screens). Margin max(6, 0.066 x cell height): 15 units at 4x2, 10 at 4x3, 20 in a 4:3 window's 4x2 cells. Every
+  cell fits without shrinking at 16:9 and 4:3 (8 screens) and 16:9 (12).
+- **The user's layout (Dec 9):** after comparing ROW (lap in the bottom outer corner, place beside it) with the lap
+  at the top, the user picked **the lap at the top** of the cell on its inner side, across from the item window, and
+  the place alone in the bottom outer corner ("the visual hierarchy of the place versus the lap counter feels
+  weird"; "the places are too far on the inside of the cell"). The solver's default; `MKW_EIGHT_VIEW_HUD_LAP_TOP=0`
+  gives ROW. Where the inner top corner meets the minimap (the middle cells), the lap sits beside the item window.
+  The minimap is an obstacle: its measured box where `DrawSharedHud` puts it, x 0.85 ink share.
+- Open: battle and the 6-screen grid (solver off there, step 3); a round star icon seen low in two 12-screen cells
+  on the second PC's capture is not explained yet [U] (the item window's in-use state, or a child moved by the
+  placement); switch-over (step 4) after a playtest.
