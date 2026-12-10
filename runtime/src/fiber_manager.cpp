@@ -1,5 +1,6 @@
 #include "fiber_manager.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 #include "abi_bridge.h"
 #include "hle_stubs.h"
 #include "host_context.h"
@@ -71,12 +72,12 @@ std::atomic<uint32_t> g_viRetracePendingCount{0};
 // Guest OS memory layout constants
 // =============================================================================
 namespace {
-constexpr uint32_t kOSCurrentContextAddr = 0x800000d4u;
-constexpr uint32_t kOSRunningContextAddr = 0x800000e4u;  // OSGetCurrentThread reads this
-const uint32_t kThreadQueueArrayAddr = MKW_GADDR(803477b0);
-const uint32_t kSchedulerPendingFlagAddr = MKW_GADDR(80386920);
-const uint32_t kSchedulerReschedCounterAddr = MKW_GADDR(8038691c);
-const uint32_t kSchedulerIdleFlagAddr = MKW_GADDR(80386918);
+constexpr uint32_t kOSCurrentContextAddr = mkw::addr::kOsCurrentContext;
+constexpr uint32_t kOSRunningContextAddr = mkw::addr::kOsRunningContext;  // OSGetCurrentThread reads this
+const uint32_t kThreadQueueArrayAddr = MKW_ADDR(kOsThreadQueueArray);
+const uint32_t kSchedulerPendingFlagAddr = MKW_ADDR(kOsReschedPending);
+const uint32_t kSchedulerReschedCounterAddr = MKW_ADDR(kOsReschedCounter);
+const uint32_t kSchedulerIdleFlagAddr = MKW_ADDR(kOsSchedulerDisableCount);
 
 // OSThread structure offsets
 constexpr uint32_t kThreadStateOffset = 0x2C8u;
@@ -685,12 +686,12 @@ void GuestFiberManager::FiberProc(void* param)
     PurgePendingFibers();
     
     int startDeferAttempts = 0;
-    while (entryPoint == MKW_GADDR(8024373c)) { // EGG::Thread::start
+    while (entryPoint == MKW_ADDR(kEggThreadRun)) { // EGG::Thread::start
         uint32_t vtable = 0;
         uint32_t startFn = 0;
         try {
             vtable = Memory::Read32(entryArg);
-            if (vtable >= 0x80000000u) {
+            if (vtable >= Memory::kMem1CachedBase) {
                 startFn = Memory::Read32(vtable + 0x0Cu);
             }
         } catch (const Memory::AccessViolation&) {
@@ -699,7 +700,7 @@ void GuestFiberManager::FiberProc(void* param)
         }
 
 
-        if (vtable >= 0x80000000u && startFn >= 0x80000000u) {
+        if (vtable >= Memory::kMem1CachedBase && startFn >= Memory::kMem1CachedBase) {
             break;
         }
 

@@ -6,6 +6,7 @@
 
 #include "abi_bridge.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 #include "hle_stubs.h"
 #include "ppc_runtime.h"
 #include "fiber_manager.h"
@@ -73,7 +74,7 @@ int32_t ComputeThreadEffectivePriority(uint32_t threadPtr)
 
 bool IsThpVideoDecoderEntry(uint32_t entryFunc)
 {
-    return entryFunc == MKW_GADDR(805529A8) || entryFunc == MKW_GADDR(80552A74);
+    return entryFunc == MKW_ADDR(kThpVideoDecoder) || entryFunc == MKW_ADDR(kThpVideoDecoderOnMemory);
 }
 
 void InsertThreadIntoQueueByPriority(uint32_t queuePtr, uint32_t threadPtr, int32_t priority)
@@ -210,7 +211,7 @@ void UnlockAllThreadMutexes(CpuContext* cpu, uint32_t threadPtr)
     }
     CpuContextScope scope(cpu);
     cpu->gpr[3] = threadPtr;
-    InvokeIndirectCpu(MKW_GADDR(801A8088), cpu); // __OSUnlockAllMutex
+    InvokeIndirectCpu(MKW_ADDR(kOsUnlockAllMutex), cpu);
 }
 
 // Shared tail of OSExitThread/OSCancelThread: clears context, delists if detached, marks
@@ -305,7 +306,7 @@ extern "C" void OSCreateThread_HLE_801a9e84(CpuContext* ctx)
             cpu->gpr[3] = threadPtr;
             cpu->gpr[4] = entryFunc;
             cpu->gpr[5] = alignedStack - 8;
-            InvokeIndirectCpu(MKW_GADDR(801A20BC), cpu); // OSInitContext
+            InvokeIndirectCpu(MKW_ADDR(kOsInitContext), cpu);
         }
 
         if (IsThpVideoDecoderEntry(entryFunc)) {
@@ -319,7 +320,7 @@ extern "C" void OSCreateThread_HLE_801a9e84(CpuContext* ctx)
 
         }
 
-        ::Memory::Write32(threadPtr + 0x84u, MKW_GADDR(801AA0F0)); // LR = OSExitThread
+        ::Memory::Write32(threadPtr + 0x84u, MKW_ADDR(kOsExitThread)); // LR = OSExitThread
         ::Memory::Write32(threadPtr + 0x0Cu, entryArg);    // r3 = argument
 
         // Stack info
@@ -335,8 +336,8 @@ extern "C" void OSCreateThread_HLE_801a9e84(CpuContext* ctx)
         // Match the original OSCreateThread slow-path initialization that runs
         // once scheduler globals are live. THP worker threads depend on these
         // queue/list blocks being fully zeroed.
-        const uint32_t kSchedulerInitFlagAddr = MKW_GADDR(80347130);
-        const uint32_t kThreadAttrSourceAddr = MKW_GADDR(80385AA8);
+        const uint32_t kSchedulerInitFlagAddr = MKW_ADDR(kOsSchedulerInitFlag);
+        const uint32_t kThreadAttrSourceAddr = MKW_ADDR(kOsThreadAttrSource);
         if (Memory::Contains(kSchedulerInitFlagAddr, 4) &&
             ::Memory::Read32(kSchedulerInitFlagAddr) != 0) {
             uint32_t srr1 = ::Memory::Read32(threadPtr + 0x19Cu);
