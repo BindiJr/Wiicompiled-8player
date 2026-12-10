@@ -65,7 +65,7 @@ constexpr float kPointFromSide = 88.0f;
 constexpr float kPointFromBottom = 60.0f;
 constexpr float kAddPointIn = 142.0f;
 constexpr float kAddPointUp = 45.0f;
-float ElementScale() { return RaceGrid().element; } // the grid table (screens.part.h, doc 71 option B)
+float ElementScale() { return TunedElement(); } // the grid table (screens.part.h, doc 71 option B), as F10 tunes it
 // The race HUD size setting (F10, [eight_player] hud_size; MKW_HUD_SIZE wins for a run): one factor on the item,
 // lap and place sizes the solver aims for at 6-12 screens (hud_layout.part.h); the solver still shrinks what doesn't
 // fit its cell. 100% is the sizes as before. Read each frame, so F10 changes show at once. (doc 40 H1)

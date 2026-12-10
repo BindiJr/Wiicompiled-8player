@@ -19,6 +19,7 @@
 #include "update_notice.h"
 #include "wiimote_host.h"
 #include "hle/eight_view_tv_board.h"
+#include "hle/eight_view_hud_tune.h"
 
 #include <future>
 #include <imgui.h>
@@ -1719,6 +1720,43 @@ void DrawEightPlayerSettings() {
             ImGui::TextDisabled("Set for this run by MKW_HUD_SIZE=%s (not saved).", sizeEnv);
         }
         ImGui::PopTextWrapPos();
+        // Debug: the HUD solver's margin, gap and lap size and each grid's element size, live (doc 40 T7).
+        if (ImGui::TreeNode("HUD tuning (debug, not saved)")) {
+            EightViewHudTuning* t = EightViewHudTune();
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Margin (share of cell height)", &t->marginShare, 0.0f, 0.2f, "%.3f");
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Least margin (units)", &t->marginMin, 0.0f, 30.0f, "%.1f");
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Gap (share of cell height)", &t->gapShare, 0.0f, 0.1f, "%.3f");
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Lap size (of the place)", &t->lapRel, 0.5f, 1.2f, "%.2f");
+            for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+                char label[48];
+                std::snprintf(label, sizeof(label), "Element, %u-screen grid##%u", t->gridScreens[i], i);
+                ImGui::SetNextItemWidth(220.0f);
+                ImGui::SliderFloat(label, &t->element[i], 0.3f, 1.2f, "%.2f");
+            }
+            if (ImGui::Button("Copy values")) {
+                std::string text;
+                char line[96];
+                std::snprintf(line, sizeof(line), "margin share %.3f, least margin %.1f, gap share %.3f, lap %.2f
+",
+                              t->marginShare, t->marginMin, t->gapShare, t->lapRel);
+                text += line;
+                for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+                    std::snprintf(line, sizeof(line), "element %u screens: %.2f
+", t->gridScreens[i], t->element[i]);
+                    text += line;
+                }
+                ImGui::SetClipboardText(text.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reset")) {
+                EightViewHudTuneReset();
+            }
+            ImGui::TreePop();
+        }
     }
     {
         // Solo testing and its player: the boxes show what is in effect. While MKW_SOLO_TESTING or

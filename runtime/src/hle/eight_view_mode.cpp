@@ -10,6 +10,7 @@
 #include "abi_bridge.h"
 #include "env_switches.h"
 #include "eight_view_pads.h"
+#include "eight_view_hud_tune.h"
 #include "eight_view_race_table.h"
 #include "eight_view_tv_board.h"
 #include "guest_abi/guest_region.h"
@@ -226,3 +227,7 @@ private:
 #include "eight_view/race_input.part.h"
 #include "eight_view/main_menu.part.h"
 #include "eight_view/per_race_state.part.h"
+
+// F10's live HUD tuning (eight_view_hud_tune.h).
+EightViewHudTuning* EightViewHudTune() { return &g_hudTune; }
+void EightViewHudTuneReset() { g_hudTune = MakeHudTune(); }

@@ -231,7 +231,8 @@ enum class HudElem : uint8_t { Place, Lap, Item, kCount };
 struct LayerBox {
     float x0, x1, y0, y1;
 };
-constexpr float kMarginShare = 0.066f, kMarginMin = 6.0f, kGapShare = 0.02f, kLapRel = 0.85f;
+// Margin and gap shares, least margin and the compact lap size: F10's live tuning (g_hudTune, screens.part.h;
+// built in: 0.066, 6 units, 0.02, 0.85).
 constexpr float kFloorInk[3] = {11.0f, 11.0f, 20.0f}; // place, lap, item: least ink height
 constexpr float kShrinkStep = 0.97f;
 
@@ -349,15 +350,15 @@ bool Inside(const LayerBox& a, const LayerBox& safe) {
 // Solves slot `owner`'s cell. `have` says which elements are there (their boxes measured and base scales seen).
 std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std::array<const InkBox*, 3>& box,
                                     const std::array<float, 3>& base, bool* fits, bool* stacked) {
-    const float margin = std::max(kMarginMin, kMarginShare * cell.h);
-    const float gap = kGapShare * cell.h;
+    const float margin = std::max(g_hudTune.marginMin, g_hudTune.marginShare * cell.h);
+    const float gap = g_hudTune.gapShare * cell.h;
     const bool outerLeft = GridColumns() == 3 || ColumnSide(owner) < 0;
     const float left = cell.x, right = cell.x + cell.w, top = cell.top, bottom = cell.top - cell.h;
     const LayerBox safe{left + margin, right - margin, bottom + margin, top - margin};
     const float element = ElementScale() * HudSizeFactor(); // the HUD size setting (hud.part.h)
     // The compact grids' lap is "1/3" at 0.85 of the place (user, Dec 9); the 6-screen grid keeps "LAP 1/3" at the
     // element size, as before.
-    std::array<float, 3> size{element, element * (RaceGrid().compact ? kLapRel : 1.0f), element}; // x the 4-player scale
+    std::array<float, 3> size{element, element * (RaceGrid().compact ? g_hudTune.lapRel : 1.0f), element}; // x the 4-player scale
     const auto place = [&](bool stack) {
         std::array<SolvedElem, 3> out{};
         const float outerX = outerLeft ? safe.x0 : safe.x1;
