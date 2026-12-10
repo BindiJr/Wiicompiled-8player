@@ -2,6 +2,7 @@
 #include "isa/big_endian.h"
 #include "hle_stubs.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 #include "ppc_runtime.h"
 #include "guest_function_imports.h"
 
@@ -23,8 +24,8 @@ constexpr uint32_t kSamplesPerFrame = 96;
 constexpr uint32_t kChannels = 3;
 
 // .sdata2 constants the guest function loads through r2.
-const uint32_t kOneConstantAddr = MKW_GADDR(80388588);   // 1.0f
-const uint32_t kScaleConstantAddr = MKW_GADDR(8038858C); // 0.6f send pre-scale
+const uint32_t kOneConstantAddr = MKW_ADDR(kAxfxOne);
+const uint32_t kScaleConstantAddr = MKW_ADDR(kAxfxReverbSendScale);
 
 // AXFX_REVERBSTD_EXP field offsets (byte offsets into the struct in r4).
 constexpr uint32_t kFieldPreDelayCoef = 0x18;

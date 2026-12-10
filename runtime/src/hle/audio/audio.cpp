@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 #include "env_switches.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
@@ -34,11 +35,11 @@ void PrefetchAxParamBlocks() {
     if (!enabled) {
         return;
     }
-    static const uint32_t kPbArrayPtrAddr = MKW_GADDR(80386590); // __AXPB
-    static const uint32_t kMaxVoicesAddr = MKW_GADDR(8038659C);  // __AXMaxVoices
+    static const uint32_t kPbArrayPtrAddr = MKW_ADDR(kAxPb);
+    static const uint32_t kMaxVoicesAddr = MKW_ADDR(kAxMaxVoices);
     const uint32_t pbs = MemoryInline::FlatRead32(kPbArrayPtrAddr);
     const uint32_t count = MemoryInline::FlatRead32(kMaxVoicesAddr);
-    if (pbs < 0x80000000u || count == 0 || count > 128) {
+    if (pbs < Memory::kMem1CachedBase || count == 0 || count > 128) {
         return;
     }
     const uint8_t* p = MKW_FLAT_GUEST_BASE + (pbs & ~63u);
@@ -51,10 +52,10 @@ void PrefetchAxParamBlocks() {
 constexpr uint32_t kDefaultSampleRate = 32000u;
 constexpr uint32_t kAudioChannels = 2u;
 constexpr uint32_t kBytesPerSample = 2u;
-const uint32_t kAIInitializedAddr = MKW_GADDR(80386448);
-const uint32_t kAICallbackBusyAddr = MKW_GADDR(8038644C);
-const uint32_t kAICallbackStackSwitchAddr = MKW_GADDR(8038647C);
-const uint32_t kAIDmaCallbackAddr = MKW_GADDR(80386480);
+const uint32_t kAIInitializedAddr = MKW_ADDR(kAiInitialized);
+const uint32_t kAICallbackBusyAddr = MKW_ADDR(kAiCallbackBusy);
+const uint32_t kAICallbackStackSwitchAddr = MKW_ADDR(kAiCallbackStackSwitch);
+const uint32_t kAIDmaCallbackAddr = MKW_ADDR(kAiDmaCallback);
 
 // Max completed 3 ms DMA blocks delivered per tick. Draining several at once catches up
 // backlog from a long frame without letting a large stall spiral into an unbounded loop.

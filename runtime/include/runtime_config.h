@@ -59,7 +59,7 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> bloomStrength;    // [video] bloom_strength: percent of the game's bloom, 0, 50 or 100 (doc 57)
     std::optional<bool> bloomSoftThreshold;   // [video] bloom_soft_threshold: soft-knee bloom threshold (doc 57)
     std::optional<bool> bloomModernBlur;      // [video] bloom_modern_blur: multi-step bloom blur (doc 57)
-    std::optional<uint32_t> racerLight;       // [video] racer_light: 0 game's own, 1 soft, 2 crisp, 3 both (doc 57, night readability)
+    std::optional<uint32_t> racerLight;       // [video] racer_light: bits 1 soft, 2 crisp, 4 bloom leaves racers out; 0 game's own, default 5 (doc 57)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -562,7 +562,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.bloomSoftThreshold = FindConfigValue<bool>(document, "video", "bloom_soft_threshold");
     config.bloomModernBlur = FindConfigValue<bool>(document, "video", "bloom_modern_blur");
-    if (auto value = FindConfigUint(document, "video", "racer_light"); value && *value <= 3u) {
+    if (auto value = FindConfigUint(document, "video", "racer_light"); value && *value <= 7u) {
         config.racerLight = *value;
     }
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
@@ -859,7 +859,7 @@ inline bool SetBloomModernBlur(bool value) {
 }
 
 inline bool SetRacerLight(uint32_t style) {
-    if (style > 3u) {
+    if (style > 7u) {
         return false;
     }
     Mutable().racerLight = style;
@@ -1328,7 +1328,7 @@ inline bool BloomModernBlur(bool fallback = false) {
     return Get().bloomModernBlur.value_or(fallback);
 }
 
-inline uint32_t RacerLight(uint32_t fallback = 0u) {
+inline uint32_t RacerLight(uint32_t fallback = 5u) {
     return Get().racerLight.value_or(fallback);
 }
 
