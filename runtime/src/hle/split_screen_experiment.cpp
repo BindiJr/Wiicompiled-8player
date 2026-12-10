@@ -469,6 +469,7 @@ const char* SplitScreenFrameRateLabel() {
 // replay the whole menu frame one to five times for 2D motion they don't interpolate. So between races it
 // is off; MKW_MENU_INTERPOLATION=1 keeps the old behaviour (testing, measurements).
 extern "C" uint32_t aurora_get_frame_interpolation_fps(); // aurora/gfx.h
+extern "C" void aurora_set_interpolation_size_hint(uint32_t fps); // aurora/gfx.h
 namespace {
 // A race is on while the game's Raceinfo exists (PAL 0x809BD730, as pipeline_popin_log.cpp reads it). The
 // first version used eight_view's g_inRaceScene, which went false right after a 12-screen race started
@@ -500,6 +501,16 @@ bool FrameRateInRace() { return InRace(); }
 // vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
 // SetFramerate).
 void FrameRateObserveScene() {
+    // A 30 fps race whose frame-rate setting is changed in F10 to one that can reach 30 interpolated to 60 (Auto
+    // or 60i): aurora sizes the uniform staging for the copies now, while the game is paused and F10 is open,
+    // not at the first drop afterwards in the race (the race steps that pick the change up don't run while
+    // paused). Every presented frame; the hint only acts when it changes to non-zero.
+    if (g_fr.wanted30) {
+        const FrameRateMode mode = GetFrameRateMode();
+        if (mode == FrameRateMode::Auto || mode == FrameRateMode::Interp60) {
+            aurora_set_interpolation_size_hint(60u);
+        }
+    }
     static int s_last = -1;
     const int inRace = InRace() ? 1 : 0;
     if (inRace == s_last) {
@@ -531,9 +542,14 @@ extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
             g_fr.upAllowedAt = std::max(g_fr.upAllowedAt, SteadyClock::now() + kBackoff[0]);
         }
         g_fr.levelSince = {}; // a race start is not a step up or down
+        // A race that can reach "30 interpolated to 60" has aurora's uniform staging sized for those copies now,
+        // while it loads: Auto starts at native 60, and its first drop to 30i had grown the staging mid-race
+        // (a 564 ms stall at 8 screens, B34 follow-up).
+        aurora_set_interpolation_size_hint(mode == FrameRateMode::Auto || mode == FrameRateMode::Interp60 ? 60u : 0u);
         EnterLevel(level, mode == FrameRateMode::Auto ? "race start, auto" : "race start, set by the setting");
         ctx->gpr[4] = level == FrameLevel::Native60 ? 0u : 1u;
     } else {
+        aurora_set_interpolation_size_hint(0);
         SetRaceInterpolationOverride(SixtyFpsSceneOverride());
     }
     g_retracesPerFrame = ctx->gpr[4] != 0 ? 2u : 1u;
