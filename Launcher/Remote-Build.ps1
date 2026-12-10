@@ -73,11 +73,11 @@ try {
   git -C `$C cat-file -e '$main^{commit}' 2>`$null; if (`$LASTEXITCODE) { 'RESULT: FAILED (main commit $main not on Mark)'; exit 1 }
   git -C "`$C\aurora-main" cat-file -e '$aur^{commit}' 2>`$null; if (`$LASTEXITCODE) { 'RESULT: FAILED (aurora commit $aur not on Mark)'; exit 1 }
   if (Test-Path `$X) { Remove-Item `$X -Recurse -Force }; New-Item -ItemType Directory -Force "`$X\aurora-main", `$W, `$O | Out-Null
-  git -C `$C archive --format=tar -o "`$X\main.tar" '$main' runtime projects Launcher
+  git -C `$C archive --format=tar -o "`$X\main.tar" '$main' runtime projects Launcher translator
   git -C "`$C\aurora-main" archive --format=tar -o "`$X\aurora.tar" '$aur'
   tar -xf "`$X\main.tar" -C `$X; tar -xf "`$X\aurora.tar" -C "`$X\aurora-main"; Remove-Item "`$X\*.tar"
   foreach (`$d in 'Assets','Dependencies','generated') { if (-not (Test-Path "`$W\`$d")) { cmd /c mklink /J "`$W\`$d" "C:\mkw\ws\`$d" | Out-Null } }
-  foreach (`$d in 'runtime','projects','aurora-main') {
+  foreach (`$d in 'runtime','projects','aurora-main','translator','Launcher\WiiCompiled.Setup.Common') {
     `$lines = & robocopy "`$X\`$d" "`$W\`$d" /MIR /FP /NS /NC /NDL /NJH /NJS /NP
     `$now = Get-Date; foreach (`$l in `$lines) { `$p = `$l.Trim(); if (`$p -and (Test-Path -LiteralPath `$p -PathType Leaf)) { `$dest = "`$W\`$d" + `$p.Substring("`$X\`$d".Length); if (Test-Path -LiteralPath `$dest) { (Get-Item -LiteralPath `$dest).LastWriteTime = `$now } } }
   }
