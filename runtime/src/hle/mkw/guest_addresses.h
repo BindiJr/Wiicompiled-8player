@@ -75,6 +75,8 @@ inline constexpr uint32_t kKartObjectManagerInstance = 0x809C18F8; // KartObject
 inline constexpr uint32_t kRaceCameraMgrInstance = 0x809C19B8;    // RaceCameraMgr*
 inline constexpr uint32_t kSectionMgrInstance = 0x809C1E38;       // SectionMgr*
 inline constexpr uint32_t kItemManagerInstance = 0x809C3618;      // Item::ItemManager*
+inline constexpr uint32_t kItemSoundInstance = 0x809C283C;        // the item sound (BasicSound*), pan at +168
+inline constexpr uint32_t kRaceRsarPlayerInstance = 0x809C2850;   // the race sound player; its +20 (u8) set: paused
 inline constexpr uint32_t kRacerVoiceTableInstance = 0x809C4740;  // the racers' voice table (+16364 + racer * 4)
 
 // --- Objects at a fixed address ------------------------------------------------------------------------------------------
