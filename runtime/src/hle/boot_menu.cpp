@@ -60,6 +60,7 @@ constexpr uint32_t kPageConfirmPads = 100;
 constexpr uint32_t kPageCharacterSelect = 107;
 constexpr uint32_t kPageCupSelect = 110;
 constexpr uint32_t kPageCourseSelect = 111;
+constexpr uint32_t kPageStartRace = 75;      // Pages::StartRace, after the course select: waits for A
 constexpr uint32_t kPageVsModeSelect = 114;  // Solo Race / Team Race, Rules at the top right
 constexpr uint32_t kPageVsSettings = 115;    // the VS rules
 constexpr uint32_t kPageMultiKartSelect = 129;
@@ -256,16 +257,21 @@ uint16_t Tick() {
                 p.courseWrites = 600;
                 RT_LOGF("menu-boot", "course 0x%02X written into the menu scenario%c", c.course, 10);
             }
-            if (c.target == Target::Race || c.target == Target::Results) {
-                p.done = true; // the race loads; port 1 presses nothing in it
-                RT_LOGF("menu-boot", "course picked; the race loads%c", 10);
-            }
+            RT_LOGF("menu-boot", "course picked%c", 10);
         }
         p.page = id;
         p.ticks = 0;
         p.presses = 0;
     }
     ++p.ticks;
+    // After the course, A on what comes (page 75, Pages::StartRace, waits for it) until a page of the race is up;
+    // then port 1 presses nothing more.
+    if (p.coursePicked && (c.target == Target::Race || c.target == Target::Results) && mkw::IsGuestPointer(top) &&
+        id != kPageCourseSelect && id != kPageStartRace) {
+        p.done = true;
+        RT_LOGF("menu-boot", "the race is loading (page %u); port 1 lets go%c", id, 10);
+        return 0;
+    }
     if (p.hold > 0) {
         --p.hold;
         return p.buttons;
