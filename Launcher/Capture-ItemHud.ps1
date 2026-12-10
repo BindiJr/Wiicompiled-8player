@@ -4,7 +4,7 @@
 #   MKW_EXP_GIVE=7,1,9,2   a blue shell, a red shell, a star, a banana to every racer from update 900, every 300
 #                          (the CPUs fire them, so alerts come up on the screens they head for)
 #   MKW_EXP_POW_FRAME=1500 a POW from racer 1 at PowMgr update 1500, then every 600
-# Frames: MKW_CAPTURE_STEPS from 1050 every 150 to 2700, into <OutDir>\<layout>\step-NNNNNN.bmp.
+# Frames: MKW_CAPTURE_STEPS from 1050 every 75 to 2700, into <OutDir>\<layout>\step-NNNNNN.bmp.
 #
 #   .\Launcher\Capture-ItemHud.ps1 -ExeDir C:\mkw\test\w-item-hud-12 -OutDir C:\mkw\test\itemhud-caps
 #   .\Launcher\Capture-ItemHud.ps1 -ExeDir ... -Only 12,12w           # some layouts
@@ -14,7 +14,7 @@ param(
     [string[]]$Only = @(),
     [int]$Width = 1280,
     [int]$RunTimeout = 240,
-    [string]$Steps = ((0..11 | ForEach-Object { 1050 + 150 * $_ }) -join ',')
+    [string]$Steps = ((0..22 | ForEach-Object { 1050 + 75 * $_ }) -join ',')
 )
 $ErrorActionPreference = 'Stop'
 if (-not $OutDir) { $OutDir = Join-Path (Split-Path $ExeDir -Parent) 'itemhud-caps' }
