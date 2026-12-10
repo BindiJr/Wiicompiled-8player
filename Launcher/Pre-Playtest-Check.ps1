@@ -1,22 +1,33 @@
-# Pre-playtest check: headless 8-player cases on one build folder, PASS/FAIL per case.
+# Pre-playtest check: headless 8-player cases on one build, PASS/FAIL per case.
 #
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MergePlay"
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Only M8,B8     # some cases only
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Quick          # M8, B8, C8: about 3 minutes, for
 #                                                               # day-to-day work; the full set before a playtest
+#   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Parallel 2     # two cases at once: about half the time
+#   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Switch MKW_X=1 # a playtest switch for every case
 #
+# Each case runs in its own fresh copy of -ExeDir under %LOCALAPPDATA%\Programs\WiiCompiled\TestRuns (Test-Slot.ps1
+# New-TestCopy): the build's files, clean settings (only the disc folder from -ExeDir's Config.toml; -KeepSettings
+# for the whole file), its NAND, and a warm shader cache from -ShaderCacheFrom (default MergePlay, only read). The
+# game gets a clean environment: every MKW_* / AURORA_* variable of the shell is dropped, then the case's own and
+# -Switch's are set. After the case the copy keeps only UserData\Logs (4 days).
+# MKW_CHECK_SWITCHES in the shell (NAME=VALUE,...) is the one variable read here: its switches go to every case like
+# -Switch's (which win). Runners that can only set the environment (the second PC's run-check.ps1, through
+# Remote-Check's job) hand switches over that way.
 # Each case boots the game headless with test switches, waits for "test: ending the race" (or a timeout),
 # stops the game and reads that run's console.log:
 #   - "race screens 4 -> N" with the case's N
 #   - "test: ending the race"
 #   - none of "unmapped guest touch", "Runtime error", any "ERROR" line (the guest heap check's included) or
 #     an audio guard overrun, and no crash* file in the run's log folder
-# Before each case it waits while any WiiCompiled, ninja or cmake process runs (a build, or someone playing).
-# Problem reports that a crash put on the desktop are removed when their report.txt names this folder's exe
+# Each case takes a pass/fail test slot (Test-Slot.ps1): at most 2 pass/fail games machine-wide, none while a timing
+# run holds or waits for the PC or a WiiCompiled.exe runs that was not started through the slots (someone playing).
+# Problem reports that a crash put on the desktop are removed when their report.txt names the case copy's exe
 # (only those); the run's log folder keeps the crash files.
 # Cases come from docs/8-player/38-race-screen-table.md section 4. Never forces a boot section that does not
 # match the racer count (team VS 0x27 with 1 racer crashes for test reasons only).
-# Exit code: 0 when every case passes, 1 otherwise. About 1.5 minutes per case.
+# Exit code: 0 when every case passes, 1 otherwise. About 1 minute per case (half that with -Parallel 2).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
@@ -26,16 +37,28 @@ param(
     # seconds after GO before MKW_TEST_END_RACE ends the race
     [int]$EndRaceAfter = 30,
     # per-case limit, boot to end of race
-    [int]$CaseTimeout = 180
+    [int]$CaseTimeout = 180,
+    # cases at once (1 or 2; each takes a pass/fail test slot)
+    [ValidateRange(1, 2)][int]$Parallel = 1,
+    # playtest switches for every case, NAME=VALUE (override the case's own)
+    [string[]]$Switch = @(),
+    # copy the whole Config.toml of -ExeDir (the user's resolution, MSAA, lighting) instead of clean settings
+    [switch]$KeepSettings,
+    # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
+    [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'),
+    # writes each case's result (name, ok, seconds, log, why) here as JSON
+    [string]$ResultFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
+. (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 
 $exe = Join-Path $ExeDir 'WiiCompiled.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "No WiiCompiled.exe in $ExeDir" }
 $exe = (Resolve-Path -LiteralPath $exe).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
+$switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
 
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
@@ -120,38 +143,10 @@ if ($Only.Count -gt 0) {
     if ($cases.Count -eq 0) { throw "No case named $($Only -join ', ')" }
 }
 
-$logRoots = @((Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'), (Join-Path $ExeDir 'UserData\Logs'))
 $desktop = [Environment]::GetFolderPath('Desktop')
 
-function Wait-Quiet {
-    $said = $false
-    while ($true) {
-        $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('WiiCompiled', 'ninja', 'cmake') })
-        if ($busy.Count -eq 0) { return }
-        if (-not $said) {
-            Write-Host ("  waiting: {0} running" -f (($busy | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '))
-            $said = $true
-        }
-        Start-Sleep -Seconds 10
-    }
-}
-
-# The run's log folder: <product>_<unix seconds at start>_pid<Id>. Process ids get reused and folders stay 4 days,
-# so only a folder whose start time is this case's (not an older run that had the same pid) counts.
-function Find-RunFolder([int]$ProcessId, [datetime]$Since) {
-    $sinceSecs = ([DateTimeOffset]$Since).ToUnixTimeSeconds() - 5
-    foreach ($root in $logRoots) {
-        if (-not (Test-Path -LiteralPath $root)) { continue }
-        $hit = Get-ChildItem -LiteralPath $root -Directory -Filter "*_pid$ProcessId" -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match "_(\d+)_pid$ProcessId$" -and [long]$Matches[1] -ge $sinceSecs } |
-            Select-Object -First 1
-        if ($hit) { return $hit.FullName }
-    }
-    return $null
-}
-
-# Desktop problem reports made since $since whose report.txt exe line is this build; returns their names.
-function Remove-OwnReports([datetime]$since) {
+# Desktop problem reports made since $since whose report.txt exe line is $caseExe; returns their names.
+function Remove-OwnReports([datetime]$since, [string]$caseExe) {
     $removed = @()
     $reports = @(Get-ChildItem -LiteralPath $desktop -Filter 'WiiCompiled-report-*' -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -ge $since.AddSeconds(-5) })
@@ -159,7 +154,7 @@ function Remove-OwnReports([datetime]$since) {
         $txt = if ($r.PSIsContainer) { Join-Path $r.FullName 'report.txt' } else { $null }
         if (-not $txt -or -not (Test-Path -LiteralPath $txt)) { continue }
         $line = Select-String -LiteralPath $txt -Pattern '^exe: (.*)$' | Select-Object -First 1
-        if (-not $line -or $line.Matches[0].Groups[1].Value.Trim() -ne $exe) { continue }
+        if (-not $line -or $line.Matches[0].Groups[1].Value.Trim() -ne $caseExe) { continue }
         $zip = "$($r.FullName).zip"
         Remove-Item -LiteralPath $r.FullName -Recurse -Force
         if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
@@ -168,36 +163,50 @@ function Remove-OwnReports([datetime]$since) {
     return $removed
 }
 
-$results = @()
-$started = Get-Date
-Write-Host "Pre-playtest check: $exe ($($cases.Count) cases)"
-foreach ($case in $cases) {
-    Wait-Quiet
+# Starts a case in its own copy; returns its state.
+function Start-Case($case, $slot) {
+    $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    $caseEnv = @{}
+    foreach ($k in $case.Env.Keys) { $caseEnv[$k] = [string]$case.Env[$k] }
+    foreach ($k in $switches.Keys) { $caseEnv[$k] = $switches[$k] }
     $t0 = Get-Date
-    $saved = @{}
-    foreach ($k in $case.Env.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, [string]$case.Env[$k], 'Process')
+    $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
+    $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }
+    return [pscustomobject]@{
+        Case = $case; Slot = $slot; Dir = $dir; Exe = (Join-Path $dir 'WiiCompiled.exe'); Proc = $proc; T0 = $t0
+        Deadline = $t0.AddSeconds($limit); RunDir = $null; Log = $null; EndedAt = $null; ExitedEarly = $false; SettleAt = $null
     }
-    try {
-        $proc = Start-Process -FilePath $exe -ArgumentList $case.Args -PassThru -WorkingDirectory $ExeDir -WindowStyle Hidden
-    } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
-    }
-    $runDir = $null; $log = $null; $endedAt = $null; $exitedEarly = $false
-    $deadline = $t0.AddSeconds($(if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }))
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        if (-not $runDir) { $runDir = Find-RunFolder $proc.Id $t0; if ($runDir) { $log = Join-Path $runDir 'console.log' } }
-        if ($proc.HasExited) { $exitedEarly = $true; break }
-        if (-not $endedAt -and $log -and (Test-Path -LiteralPath $log) -and
-            (Select-String -LiteralPath $log -SimpleMatch 'test: ending the race' -Quiet)) { $endedAt = Get-Date }
-        # a few seconds past the race end, so a crash in the results scene shows too
-        if ($endedAt -and ((Get-Date) - $endedAt).TotalSeconds -ge 8) { break }
-    }
-    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(15000) | Out-Null }
-    Start-Sleep -Seconds 2 # console.log and crash files land
+}
 
+# Advances a running case; $true once it is ready to be judged (game stopped, files landed).
+function Step-Case($s) {
+    if ($s.SettleAt) { return (Get-Date) -ge $s.SettleAt }
+    if (-not $s.RunDir) {
+        $s.RunDir = Find-TestRunFolder @(Join-Path $s.Dir 'UserData\Logs') $s.Proc.Id $s.T0
+        if ($s.RunDir) { $s.Log = Join-Path $s.RunDir 'console.log' }
+    }
+    $done = $false
+    if ($s.Proc.HasExited) { $s.ExitedEarly = $true; $done = $true }
+    elseif ((Get-Date) -ge $s.Deadline) { $done = $true }
+    else {
+        if (-not $s.EndedAt -and $s.Log -and (Test-Path -LiteralPath $s.Log) -and
+            (Select-String -LiteralPath $s.Log -SimpleMatch 'test: ending the race' -Quiet)) { $s.EndedAt = Get-Date }
+        # a few seconds past the race end, so a crash in the results scene shows too
+        if ($s.EndedAt -and ((Get-Date) - $s.EndedAt).TotalSeconds -ge 8) { $done = $true }
+    }
+    if ($done) {
+        Stop-TestGame $s.Proc
+        $s.SettleAt = (Get-Date).AddSeconds(2) # console.log and crash files land
+    }
+    return $false
+}
+
+function Complete-Case($s) {
+    $case = $s.Case; $log = $s.Log; $runDir = $s.RunDir
+    if (-not $runDir) {
+        $runDir = Find-TestRunFolder @(Join-Path $s.Dir 'UserData\Logs') $s.Proc.Id $s.T0
+        if ($runDir) { $log = Join-Path $runDir 'console.log' }
+    }
     $why = @()
     $text = if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Raw } else { '' }
     if (-not $text) { $why += 'no console.log' }
@@ -221,17 +230,80 @@ foreach ($case in $cases) {
         if ($LASTEXITCODE -ne 0) { $why += 'coin matrix: ' + ((@($matrix) | Where-Object { $_ -match '^\s+screen \d+ |^FAIL' }) -join '; ') }
     }
     if ($runDir -and @(Get-ChildItem -LiteralPath $runDir -Filter 'crash*' -ErrorAction SilentlyContinue).Count -gt 0) { $why += 'crash files' }
-    if ($exitedEarly -and -not $endedAt) { $why += "game exited (code $($proc.ExitCode))" }
-    $reports = @(Remove-OwnReports $t0)
+    if ($s.ExitedEarly -and -not $s.EndedAt) { $why += "game exited (code $($s.Proc.ExitCode))" }
+    $reports = @(Remove-OwnReports $s.T0 $s.Exe)
     if ($reports.Count -gt 0) { $why += "problem report removed from desktop ($($reports -join ', '))" }
+    Remove-TestCopyFiles $s.Dir
 
-    $secs = [int]((Get-Date) - $t0).TotalSeconds
+    $secs = [int]((Get-Date) - $s.T0).TotalSeconds
     $ok = $why.Count -eq 0
-    $results += [pscustomobject]@{ Case = $case.Name; Ok = $ok }
-    if ($ok) { Write-Host ("PASS {0,-5} ({1} s)" -f $case.Name, $secs) -ForegroundColor Green }
-    else { Write-Host ("FAIL {0,-5} ({1} s): {2}`n     log: {3}" -f $case.Name, $secs, ($why -join '; '), $log) -ForegroundColor Red }
+    $tag = if ($Parallel -gt 1) { " [slot $($s.Slot.Index)]" } else { '' }
+    if ($ok) { Write-Host ("PASS {0,-6} ({1} s){2}" -f $case.Name, $secs, $tag) -ForegroundColor Green }
+    else { Write-Host ("FAIL {0,-6} ({1} s){2}: {3}`n     log: {4}" -f $case.Name, $secs, $tag, ($why -join '; '), $log) -ForegroundColor Red }
+    return [pscustomobject]@{ Case = $case.Name; Ok = $ok; Seconds = $secs; Log = $log; Why = @($why) }
 }
 
+$results = @()
+$started = Get-Date
+$mode = if ($Parallel -gt 1) { ", $Parallel at once" } else { '' }
+Write-Host "Pre-playtest check: $exe ($($cases.Count) cases$mode)"
+Write-Host "  copies and logs: $(Get-TestRunRoot)"
+$queue = New-Object System.Collections.Queue
+foreach ($c in $cases) { $queue.Enqueue($c) }
+$running = New-Object System.Collections.ArrayList
+$waited = 0.0 # seconds with no case running, waiting for a slot (other games, a timing run)
+# The slots are kept from the first case to the last (a timing run started meanwhile waits for the whole check);
+# before each case in a kept slot, foreign games are waited out again.
+$slots = New-Object System.Collections.ArrayList
+$idle = New-Object System.Collections.Queue
+try {
+    while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+        if ($queue.Count -gt 0 -and $running.Count -lt $Parallel) {
+            # With nothing running, wait; with a case running, only try (its game must be watched).
+            $block = $running.Count -eq 0
+            $w0 = Get-Date
+            $slot = $null
+            if ($idle.Count -gt 0) {
+                $ok = if ($block) { Wait-NoForeignGames } else { Wait-NoForeignGames -TimeoutSeconds 0 -Quiet }
+                if ($ok) { $slot = $idle.Dequeue() }
+            } elseif ($slots.Count -lt $Parallel) {
+                $slot = if ($block) { Enter-TestSlot -Kind PassFail } else { Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet }
+                if ($slot) { [void]$slots.Add($slot) }
+                # Take the other slots now, before this case's copy is made: a timing run that starts meanwhile
+                # would keep them from the check until it ends.
+                while ($slot -and $slots.Count -lt $Parallel -and $queue.Count -gt $slots.Count) {
+                    $more = Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet
+                    if (-not $more) { break }
+                    [void]$slots.Add($more); $idle.Enqueue($more)
+                }
+            }
+            if ($block) { $waited += ((Get-Date) - $w0).TotalSeconds }
+            if ($slot) {
+                $case = $queue.Dequeue()
+                try { [void]$running.Add((Start-Case $case $slot)) }
+                catch { $idle.Enqueue($slot); throw }
+                continue
+            }
+        }
+        Start-Sleep -Seconds 2
+        foreach ($s in @($running)) {
+            if (-not (Step-Case $s)) { continue }
+            $running.Remove($s)
+            try { $results += Complete-Case $s } finally { $idle.Enqueue($s.Slot) }
+        }
+    }
+} finally {
+    foreach ($s in @($running)) { Stop-TestGame $s.Proc }
+    foreach ($slot in @($slots)) { Exit-TestSlot $slot }
+}
+
+# In table order (with -Parallel the lines above come in finishing order).
+$order = @($cases | ForEach-Object { $_.Name })
+$results = @($results | Sort-Object { [array]::IndexOf($order, $_.Case) })
 $failed = @($results | Where-Object { -not $_.Ok })
-Write-Host ("{0} of {1} passed in {2:N1} min" -f ($results.Count - $failed.Count), $results.Count, ((Get-Date) - $started).TotalMinutes)
+if ($Parallel -gt 1) { Write-Host ("  " + (($results | ForEach-Object { "$($_.Case) $(if ($_.Ok) { 'pass' } else { 'FAIL' })" }) -join ', ')) }
+if ($ResultFile) { ConvertTo-Json -InputObject @($results) -Depth 4 | Set-Content -LiteralPath $ResultFile -Encoding UTF8 }
+$total = ((Get-Date) - $started).TotalMinutes
+Write-Host ("{0} of {1} passed in {2:N1} min{3}" -f ($results.Count - $failed.Count), $results.Count, $total,
+    $(if ($waited -ge 5) { " ({0:N1} min of it waiting for a test slot, {1:N1} min running)" -f ($waited / 60), ($total - $waited / 60) } else { '' }))
 exit $(if ($failed.Count -eq 0) { 0 } else { 1 })

@@ -46,8 +46,12 @@ if ($LASTEXITCODE -ne 0) { Remove-Item $zip -Force; "RESULT: FAILED (copy to Mar
 Remove-Item $zip -Force
 
 # 2. unpack, write the job, wait for Mark's slot, start the task, wait for the result
-$envJson = ($Env | ConvertTo-Json -Compress); if (-not $envJson) { $envJson = '{}' }
-$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $Env; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
+# Pre-Playtest-Check gives its games a clean environment (Test-Slot.ps1): run-check.ps1's environment reaches them
+# only as MKW_CHECK_SWITCHES, so -Env and this shell's MKW_CHECK_SWITCHES go over as that one variable.
+$pairs = @(@($env:MKW_CHECK_SWITCHES) | Where-Object { $_ }) + @($Env.Keys | ForEach-Object { "$_=$($Env[$_])" })
+$jobEnv = @{} + $Env
+if ($pairs.Count -gt 0) { $jobEnv['MKW_CHECK_SWITCHES'] = $pairs -join ',' }
+$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
 $remote = @"
 `$job = '$($job -replace "'", "''")' | ConvertFrom-Json
 `$lock = New-Object System.Threading.Mutex(`$false, 'Global\MkwRemoteCheck')

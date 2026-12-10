@@ -14,7 +14,8 @@
 # 8-view only adds screens, cameras, HUD and sound, so on and off must race identically: the first tick
 # where they differ is an 8-view hook leaking into the simulation (docs/8-player/44-technical-audit.md
 # section 3, item 11a). Exit code 0 when on = on2 = off, 1 otherwise.
-# Waits while any WiiCompiled, ninja or cmake process runs (one game at a time). About 1 minute per run.
+# Each run takes a pass/fail test slot and runs in a fresh copy of -ExeDir with a clean environment (Test-Slot.ps1):
+# only this script's switches and -ExtraEnv reach the game. About 1 minute per run.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
@@ -30,26 +31,18 @@ param(
     [hashtable]$ExtraEnv = @{},
     # names an environment variable that each run gets set to "<OutDir>\<run>.probe" (for a probe build
     # that writes its own per-run file, e.g. MKW_SIMDIFF_PROBE)
-    [string]$ProbeEnv = ''
+    [string]$ProbeEnv = '',
+    # copy the whole Config.toml of -ExeDir instead of clean settings (Test-Slot.ps1 New-TestCopy)
+    [switch]$KeepSettings,
+    # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
+    [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay')
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 $exe = (Resolve-Path -LiteralPath (Join-Path $ExeDir 'WiiCompiled.exe')).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 if (-not $OutDir) { $OutDir = Join-Path $env:TEMP ("simdiff-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-
-function Wait-Quiet {
-    $said = $false
-    while ($true) {
-        $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('WiiCompiled', 'ninja', 'cmake') })
-        if ($busy.Count -eq 0) { return }
-        if (-not $said) {
-            Write-Host ("  waiting: {0} running" -f (($busy | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '))
-            $said = $true
-        }
-        Start-Sleep -Seconds 10
-    }
-}
 
 function Invoke-Race([string]$Name, [string]$EightView) {
     $trace = Join-Path $OutDir "$Name.trace"
@@ -60,30 +53,27 @@ function Invoke-Race([string]$Name, [string]$EightView) {
     }
     foreach ($k in $ExtraEnv.Keys) { $vars[$k] = [string]$ExtraEnv[$k] }
     if ($ProbeEnv) { $vars[$ProbeEnv] = Join-Path $OutDir "$Name.probe" }
-    Wait-Quiet
-    $saved = @{}
-    foreach ($k in $vars.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, $vars[$k], 'Process')
-    }
+    $slot = Enter-TestSlot -Kind PassFail
+    $proc = $null; $dir = $null
     try {
-        $proc = Start-Process -FilePath $exe -ArgumentList $GameArgs -PassThru `
-            -WorkingDirectory $ExeDir -WindowStyle Hidden
-    } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
-    }
-    $deadline = (Get-Date).AddSeconds($RunTimeout)
-    $finishedAt = $null
-    while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
-        Start-Sleep -Seconds 2
-        if (-not $finishedAt -and (Test-Path -LiteralPath $trace)) {
-            # stage 4 (finished): MKW_TEST_END_RACE has ended the race
-            $last = Get-Content -LiteralPath $trace -Tail 1
-            if ($last -match '^\S+ \S+ 4 ') { $finishedAt = Get-Date }
+        $dir = New-TestCopy -ExeDir $ExeDir -Name "simdiff-$Name" -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+        $proc = Start-TestGame -Dir $dir -Arguments $GameArgs -Env $vars
+        $deadline = (Get-Date).AddSeconds($RunTimeout)
+        $finishedAt = $null
+        while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+            Start-Sleep -Seconds 2
+            if (-not $finishedAt -and (Test-Path -LiteralPath $trace)) {
+                # stage 4 (finished): MKW_TEST_END_RACE has ended the race
+                $last = Get-Content -LiteralPath $trace -Tail 1
+                if ($last -match '^\S+ \S+ 4 ') { $finishedAt = Get-Date }
+            }
+            if ($finishedAt -and ((Get-Date) - $finishedAt).TotalSeconds -ge 3) { break }
         }
-        if ($finishedAt -and ((Get-Date) - $finishedAt).TotalSeconds -ge 3) { break }
+    } finally {
+        Stop-TestGame $proc
+        Exit-TestSlot $slot
+        Remove-TestCopyFiles $dir
     }
-    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(15000) | Out-Null }
     $lines = if (Test-Path -LiteralPath $trace) { @(Get-Content -LiteralPath $trace) } else { @() }
     # The game is stopped from outside, so its last line may be cut off mid-write: not compared.
     if ($lines.Count -gt 0) { $lines = @($lines | Select-Object -First ($lines.Count - 1)) }
