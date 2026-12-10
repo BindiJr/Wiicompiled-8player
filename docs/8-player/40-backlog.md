@@ -3,6 +3,34 @@
 Collected from the user's playtests. Not scheduled yet; the conductor (rendering session) assigns items when the
 current work settles. Newest first.
 
+## Next up (the order work starts in; the user reorders, the conductor keeps it current)
+
+When a worker finishes, the conductor starts the top item whose "needs" is met, within the 2-3 code-worker limit
+(studies and docs-only work don't count against it). Rows refer to the detail rows below.
+
+**Running now (Dec 9, 2026, evening):** H2 HUD layout rule (12-player worker, `w/hud-layout`) · B20 + B23 no-CPU split
+and last-place auto-finish (`w/no-cpu-vs`) · T2 test slots (`w/test-slots`) · aspect-ratio and camera study (doc 74,
+`w/aspect-study`) · tonight 01:00-05:00: translator, stage 3, view-matrix and effects timing pairs.
+
+| # | Task | Why now | Needs |
+|---|---|---|---|
+| 1 | **T4** dev builds without LTO | every later task builds faster | free slot (small) |
+| 2 | **T5** boot straight into any menu page | menu work tests in seconds; B20's lost hours | free slot (small) |
+| 3 | **12-player leftovers**: the 9-12 round's cursors in players 9-12's colours, the course page showing 9-12's karts, team VS with a 9-12 round, results/standings and per-player settings for 9-12 | 12 real players end to end | H2 merged (same files) |
+| 4 | **U1** upstream merge (WiiCompiled #455-#459, aurora #15), then **P14** switch retirement right after | stay current; fewer code paths | runs alone, between rounds |
+| 5 | **G6** night-track readability without the glow (modern rim/exposure approach, options as captures) | event visuals | free slot |
+| 6 | **Camera readability per grid** from doc 74 (minimum horizontal view in tall cells, camera height/pitch per grid) and its grid table per window shape | players can see where the track goes | doc 74 done; after H2 |
+| 7 | **T6** headless fast-forward for pass/fail tests | 3-5x faster checks | T2 merged |
+| 8 | **L1** Lakitu for screens 9-12 (MEM1 heap) | last missing 9-12 race piece | free slot |
+| 9 | **C1** steps 1-2: per-controller connection log/health view, wireless-friendly traffic | 12 wireless pads at events | free slot (input files) |
+| 10 | **Q4** split settings_overlay.cpp and the eight_view fragments | two workers in those areas at once | runs alone, after H2 and item 3 |
+| 11 | **H1-A** HUD size setting, then **T7** live tuning panel | user-facing HUD size; fast visual tuning | H2 merged |
+| 12 | **Q3** switch table, **Q2** GitHub checks on our branch, **Q7** TODO triage | auditability | after P14 |
+
+**Performance lane** (its own track, runs alongside, mostly at night): merge tonight's timing winners under the 0.05 ms
+rule · **P13** PGO retrain in the nightly · translator next steps (doc from `w/translator-next`) · P10 sound loops and
+Perf-Guard rerun · **Q5** named addresses, file by file between other work.
+
 ## Dec 6, 2026
 
 | # | Item | Area | Notes |
