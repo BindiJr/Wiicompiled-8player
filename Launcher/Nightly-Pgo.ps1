@@ -14,6 +14,7 @@
 #      (the playtest switches are Train-Pgo's own: geometry reuse, display-list digest, draw replay);
 #   4. NEW: the same release build with the new profile (Build-Playtest -Override), copied to
 #      Programs\WiiCompiled\NightlyPgoNew;
+#   4b. M8 and B8 on the new build (Pre-Playtest-Check); a failure stops the run before the timing;
 #   5. timing: Bench-Race.ps1 alternating OLD and NEW (-Pairs runs each), each in a fresh copy (Test-Slot.ps1
 #      New-TestCopy), holding the Timing test slot (alone: no other game, no build);
 #   6. the verdict: one line appended to <OutRoot>\RESULT.txt and printed.
@@ -127,6 +128,11 @@ try {
     $t = Get-Date
     & $buildPlaytest @common -Target 'NightlyPgoNew' -Override $override
     if (-not (Test-Built 'NightlyPgoNew' $t)) { throw 'release build with the new profile failed' }
+
+    # 4b. The new build still races: M8 and B8 (pass/fail, before the timing).
+    $step = 'M8 + B8'
+    & (Join-Path $SourceDir 'Launcher\Pre-Playtest-Check.ps1') -ExeDir (Join-Path $programs 'NightlyPgoNew') -Only M8,B8
+    if ($LASTEXITCODE -ne 0) { throw 'M8 or B8 failed on the new build' }
 
     # 5. Timing pairs, alone on the PC.
     $step = 'timing'
