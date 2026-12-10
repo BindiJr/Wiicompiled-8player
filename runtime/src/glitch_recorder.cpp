@@ -8,8 +8,10 @@
 //
 // Cost: one row of plain values per frame (no allocation, no file access until F7).
 //
-// Not recorded yet (they live inside aurora): per-screen bloom inputs, swapchain events, render target
-// re-creates other than an MSAA change, and a RenderDoc trigger.
+// From aurora (Dec 10): its graphics events (swapchain configured / render targets made again, surface refresh,
+// surface textures not acquired, present failed, device lost, uniform staging resizes and a full uniform range)
+// and the last frame's bloom per screen. presented_fps / generated_fps now come from aurora every second.
+// Not recorded yet: a RenderDoc trigger.
 
 #include "env_switches.h"
 #include "perf_stats.h"
@@ -33,7 +35,8 @@
 
 const char* SplitScreenFrameRateLabel(); // split_screen_experiment.cpp (nullptr outside a 30 fps race)
 uint32_t GameRetracesPerFrame();         // split_screen_experiment.cpp
-extern bool g_inRaceScene;               // eight_view/screens.part.h
+extern bool g_inRaceScene;               // eight_view/screens.part.h (went false right after a 12-screen race started)
+bool FrameRateInRace();                  // split_screen_experiment.cpp: the game's Raceinfo exists
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -47,7 +50,8 @@ struct FrameRow {
     uint8_t retracesElapsed = 0;
     uint8_t retracesPerFrame = 0;
     uint8_t missed = 0;
-    uint8_t inRace = 0;
+    uint8_t inRace = 0;         // the game's Raceinfo exists (what the menu interpolation rule uses)
+    uint8_t eightViewInRace = 0; // eight_view's g_inRaceScene (a disagreement with in_race is worth seeing)
     uint8_t level = 0;          // 0 not a split-screen race, 60, 61 (30 interpolated to 60), 30
     uint8_t levelAuto = 0;
     uint8_t msaa = 0;
@@ -150,14 +154,14 @@ void Dump(Recorder& r) {
                  dumpAt);
     std::fprintf(f, "# level: 0 = not a split-screen race, 60 = native 60, 61 = 30 interpolated to 60, 30 = plain 30\n");
     std::fprintf(f, "section,ms_before_press,interval_ms,work_ms,end_frame_ms,slack_ms,retraces_elapsed,retraces_per_frame,"
-                    "missed,in_race,level,auto,interpolation_fps,msaa,presented_fps,generated_fps,draw_calls,uniform_bytes,"
+                    "missed,in_race,eight_view_in_race,level,auto,interpolation_fps,msaa,presented_fps,generated_fps,draw_calls,uniform_bytes,"
                     "queued_pipelines,skipped_draws_total,skipped_slots_total,late_seal_drops_total,slot_reductions_total\n");
     const size_t frames = r.frameCount < kFrames ? r.frameCount : kFrames;
     for (size_t i = r.frameCount - frames; i < r.frameCount; ++i) {
         const FrameRow& x = r.frames[i % kFrames];
-        std::fprintf(f, "frame,%.1f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu\n",
+        std::fprintf(f, "frame,%.1f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu\n",
                      dumpAt - x.atMs, x.intervalMs, x.workMs, x.endFrameMs, x.slackMs, x.retracesElapsed,
-                     x.retracesPerFrame, x.missed, x.inRace, x.level, x.levelAuto, x.interpolationFps, x.msaa,
+                     x.retracesPerFrame, x.missed, x.inRace, x.eightViewInRace, x.level, x.levelAuto, x.interpolationFps, x.msaa,
                      x.presented, x.generated, x.drawCalls, x.uniformBytes, x.queuedPipelines, x.skippedDraws,
                      static_cast<unsigned long long>(x.skippedSlots), static_cast<unsigned long long>(x.lateSealDrops),
                      static_cast<unsigned long long>(x.slotReductions));
@@ -180,10 +184,29 @@ void Dump(Recorder& r) {
                      (static_cast<double>(pressNanos) - static_cast<double>(p.presentedAtNanos)) / 1e6, p.intervalMs,
                      p.waitMs, p.lateMs, p.slackMs, p.wakeLateMs, p.interpolated, p.duplicated);
     }
+    // aurora's graphics events (swapchain/surface, render targets made again, uniform resizes, device lost).
+    static std::array<AuroraGfxEvent, 64> s_gfxEvents;
+    const uint32_t gfxEvents = aurora_get_gfx_events(s_gfxEvents.data(), static_cast<uint32_t>(s_gfxEvents.size()));
+    std::fprintf(f, "section,ms_before_press,text\n");
+    for (uint32_t i = 0; i < gfxEvents; ++i) {
+        const AuroraGfxEvent& e = s_gfxEvents[i];
+        std::fprintf(f, "gfx_event,%.1f,\"%s\"\n",
+                     (static_cast<double>(pressNanos) - static_cast<double>(e.atNanos)) / 1e6, e.text);
+    }
+    // The last finished frame's bloom, one row a screen (pass 0): rect in render-target pixels, the game's
+    // threshold, and aurora's bloom options and racer light parts for it.
+    static std::array<AuroraBloomCell, 16> s_cells;
+    const uint32_t cells = aurora_get_bloom_cells(s_cells.data(), static_cast<uint32_t>(s_cells.size()));
+    std::fprintf(f, "section,index,x,y,width,height,threshold,soft_threshold,modern_blur,racer_mask,lightmap_mode,crisp\n");
+    for (uint32_t i = 0; i < cells; ++i) {
+        const AuroraBloomCell& c = s_cells[i];
+        std::fprintf(f, "bloom_cell,%u,%d,%d,%d,%d,%.3f,%u,%u,%u,%u,%u\n", i, c.x, c.y, c.width, c.height, c.threshold,
+                     c.softThreshold, c.modernBlur, c.racerMask, c.lightmapMode, c.crispLightmaps);
+    }
     std::fclose(f);
     ++r.dumps;
-    RT_LOGF("glitch", "F7: wrote %s (%zu frames, %zu events, %u presents)%c", path.string().c_str(), frames, events,
-            presents, 10);
+    RT_LOGF("glitch", "F7: wrote %s (%zu frames, %zu events, %u presents, %u gfx events, %u bloom cells)%c", path.string().c_str(), frames, events,
+            presents, gfxEvents, cells, 10);
     char note[96];
     std::snprintf(note, sizeof(note), "F7 pressed (dump %u)", r.dumps);
     AddEvent(r, note);
@@ -224,7 +247,8 @@ void GlitchRecorderFrame(float workMs, float slackMs, uint32_t retracesElapsed, 
     x.retracesElapsed = static_cast<uint8_t>(retracesElapsed > 255 ? 255 : retracesElapsed);
     x.retracesPerFrame = static_cast<uint8_t>(GameRetracesPerFrame());
     x.missed = missed ? 1 : 0;
-    x.inRace = g_inRaceScene ? 1 : 0;
+    x.inRace = FrameRateInRace() ? 1 : 0;
+    x.eightViewInRace = g_inRaceScene ? 1 : 0;
     x.level = LevelCode(SplitScreenFrameRateLabel(), x.levelAuto);
     x.interpolationFps = static_cast<uint16_t>(aurora_get_frame_interpolation_fps());
     x.msaa = static_cast<uint8_t>(aurora_get_msaa());
