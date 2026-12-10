@@ -193,3 +193,44 @@ target or stencil bit and a lookup in the soft-threshold pass. Not built tonight
 
 Not checked: MSAA, other night courses (Rainbow Road, Bowser's Castle), cost (soft: two passes on two 47x32
 textures per screen; crisp: one normalize and matrix per pixel on driver draws).
+### Racer mask: bloom leaves the racers out (Dec 10, 2026)
+
+`racer_light` bit 2 (value 4), `AURORA_BLOOM_RACER_MASK=1`:
+
+- **What it writes.** An R8 scene attachment (MSAA plus resolve), written 1 by light-mapped racer draws
+  (`ShaderConfig::racerMask`) and 0 by every other draw that writes depth.
+- **How the bloom uses it.** The bloom threshold (soft or the game's own) multiplies by (1 - mask).
+- **Off by default.** With it off, render-target layouts and shader keys are unchanged.
+- **Interpolated frames.** It is replayed in them too (B30).
+
+Captures:
+
+- Moonview, step 500, 4x, MSAA 4, at 1, 4 and 8 screens. Shared notes:
+  `night-readability/racer-mask-comparison-moonview.png`.
+- Columns: game bloom, new bloom, new bloom + mask, then + soft, + crisp, + crisp + soft (all with the mask).
+
+| 1 screen, luma | Cap | Ring around the driver | Open road |
+|---|---|---|---|
+| Game bloom | 96.3 | 97.3 | 123.8 |
+| New bloom | 93.7 | 96.1 | 118.7 |
+| New bloom + mask | 90.0 | 92.8 | 118.3 |
+| + soft | 89.1 | 92.7 | 118.3 |
+| + crisp | 99.6 | 87.4 (silhouette differs) | 118.3 |
+
+What it does:
+
+- The mask takes 3.3 off the ring and leaves the road unchanged. The new bloom's extra glow around a racer, beyond
+  what it adds to the road, was ~3.9 at 4x, so most of the halo is gone.
+- In the captures the cap edge loses its haze and stays crisp.
+- Crisp makes the cap highlight brighter, which goes against the user's dislike of the brightening.
+
+Checks:
+
+- 4P Visual-Check with everything off: identical to main c4cb1159 at steps 300/900/1500.
+- M8 passes.
+- No GPU validation errors in the mask runs at 1, 4 and 8 screens with MSAA 4.
+
+**Recommendation:** new bloom + `racer_light = 5` (mask + soft): no halo, calmer orange, the racers' look otherwise
+the game's own. Crisp is optional for a sharper look.
+
+Not done: no menu entry yet (`GxApplyRacerLight`), mask cost not measured.
