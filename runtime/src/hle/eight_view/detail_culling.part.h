@@ -603,19 +603,19 @@ void LogCullingFrustums(uint32_t manager) {
             };
             const auto dot = [](std::array<float, 3> a, std::array<float, 3> b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
             const std::array<float, 3> A = v(0), C = v(2), E = v(4), F = v(5);
-            const std::array<float, 3> fwd = norm(add(add(A, C, 1.0f), add(E, F, 1.0f), 1.0f));
+            const std::array<float, 3> fwdH = norm(add(A, C, 1.0f)), fwdV = norm(add(E, F, 1.0f));
             const std::array<float, 3> right = norm(add(A, C, -1.0f));
             const std::array<float, 3> up = norm(add(E, F, -1.0f));
             const float fovy = Memory::ReadFloat32(cam0 + 16) * 3.14159265f / 180.0f;
             const float aspect = Memory::ReadFloat32(cam0 + 8) / std::max(1.0f, Memory::ReadFloat32(cam0 + 12));
             const float th = std::atan(1.1f * std::tan(fovy * 0.5f) * aspect), tv = std::atan(1.1f * std::tan(fovy * 0.5f));
-            const auto plane = [&](float a, const std::array<float, 3>& axis, float sign) {
+            const auto plane = [&](const std::array<float, 3>& fwd, float a, const std::array<float, 3>& axis, float sign) {
                 return norm(std::array<float, 3>{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign,
                                                  fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
                                                  fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
             };
-            const std::array<std::array<float, 3>, 4> planes = {plane(th, right, 1.0f), plane(th, right, -1.0f),
-                                                                plane(tv, up, 1.0f), plane(tv, up, -1.0f)};
+            const std::array<std::array<float, 3>, 4> planes = {plane(fwdH, th, right, 1.0f), plane(fwdH, th, right, -1.0f),
+                                                                plane(fwdV, tv, up, 1.0f), plane(fwdV, tv, up, -1.0f)};
             const std::array<float, 3> eye{f[0], f[1], f[2]};
             uint32_t inGame = 0, inView = 0, notCulled = 0, counted = 0;
             for (uint32_t i = 0; i < used; ++i) {
@@ -714,7 +714,9 @@ void CaptureViewOutside(uint32_t manager, uint32_t first, uint32_t count, uint32
         }
         const auto vec = [&](uint32_t k) { return V{f[4 + k * 3], f[5 + k * 3], f[6 + k * 3]}; };
         const V A = vec(0), C = vec(2), E = vec(4), F = vec(5);
-        const V fwd = norm(V{A[0] + C[0] + E[0] + F[0], A[1] + C[1] + E[1] + F[1], A[2] + C[2] + E[2] + F[2]});
+        // Each pair is symmetric about its own bisector: left / right about A + C, top / bottom about E + F.
+        const V fwdH = norm(V{A[0] + C[0], A[1] + C[1], A[2] + C[2]});
+        const V fwdV = norm(V{E[0] + F[0], E[1] + F[1], E[2] + F[2]});
         const V right = norm(V{A[0] - C[0], A[1] - C[1], A[2] - C[2]});
         const V up = norm(V{E[0] - F[0], E[1] - F[1], E[2] - F[2]});
         const float fovy = Memory::ReadFloat32(camera + 16) * 3.14159265f / 180.0f;
@@ -724,11 +726,12 @@ void CaptureViewOutside(uint32_t manager, uint32_t first, uint32_t count, uint32
         }
         const float t = 1.1f * std::tan(fovy * 0.5f);
         const float th = std::atan(t * w / h), tv = std::atan(t * vertPlus);
-        const auto plane = [&](float a, const V& axis, float sign) {
+        const auto plane = [&](const V& fwd, float a, const V& axis, float sign) {
             return norm(V{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign, fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
                           fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
         };
-        const std::array<V, 4> planes = {plane(th, right, 1.0f), plane(th, right, -1.0f), plane(tv, up, 1.0f), plane(tv, up, -1.0f)};
+        const std::array<V, 4> planes = {plane(fwdH, th, right, 1.0f), plane(fwdH, th, right, -1.0f), plane(fwdV, tv, up, 1.0f),
+                                         plane(fwdV, tv, up, -1.0f)};
         const V eye{f[0], f[1], f[2]};
         const uint16_t bit = static_cast<uint16_t>(1u << (first + s));
         for (uint32_t i = 0; i < used; ++i) {
