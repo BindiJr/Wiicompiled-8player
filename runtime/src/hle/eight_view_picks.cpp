@@ -43,6 +43,7 @@ uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Pla
 uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pick (0 = none)
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
+void EightViewMenuHideExtrasForRound(bool hide);                  // eight_view_menu.cpp: players 5-8's, in a 9-12 round
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
 void EightViewCpuPicksAtRaceSetup(CpuContext* ctx, uint32_t racedata); // the same, at each race setup
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
@@ -354,6 +355,9 @@ void StartRound(CpuContext* ctx, bool twelve) {
         }
     }
     g_round.active = true;
+    if (twelve) {
+        EightViewMenuHideExtrasForRound(true); // players 5-8's boxes and tags from the shared pages
+    }
     const uint32_t from = kNativeLocals + g_round.first + 1, to = kNativeLocals + g_round.first + g_round.count;
     RT_LOGF("eight-view", "picks: players %u-%u pick now (bank 1: count %u, SectionPad slots 0-%u = pads %u-%u)%c", from, to,
             g_round.count, g_round.count - 1, from, to, 10);
@@ -363,6 +367,9 @@ void StartRound(CpuContext* ctx, bool twelve) {
 // holders, CharacterSelect's previous page).
 void RestoreBank0(CpuContext* ctx) {
     Round& r = g_round;
+    if (r.first > 0) {
+        EightViewMenuHideExtrasForRound(false);
+    }
     for (uint32_t k = 0; k < r.sectionParamsBank0.size(); ++k) {
         Memory::Write8(r.sectionParams + kSpBankFirst + k, r.sectionParamsBank0[k]);
     }

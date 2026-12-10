@@ -46,6 +46,8 @@ extern "C" bool PAD_HLE_SoloTesting();     // input/pad.cpp: F10's solo testing 
 extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
 bool EightViewPicksRoundSlots(uint32_t* first, uint32_t* count); // eight_view_picks.cpp: a round's players
 bool EightViewPicksRoundFromHeld(CpuContext* ctx);                // eight_view_picks.cpp: a 9-12 game's round
+void KeepExtrasHiddenInRound();                                   // menu_drift_select.part.h: players 5-8's, then
+void HideExtrasControls(bool hide);                               // menu_drift_select.part.h
 // The controller index on port 0-3: with MKW_TEST_PADS, virtual pad 1-4 is port 1-4's.
 extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port);            // input/pad.cpp
 extern "C" void PAD_HLE_TradePorts(uint32_t from, uint32_t to);     // input/pad.cpp
