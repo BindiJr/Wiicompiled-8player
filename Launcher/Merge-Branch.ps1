@@ -27,6 +27,10 @@ function GitOk { & git @args 2>&1; if ($LASTEXITCODE -ne 0) { Fail "git $($args 
 function HasCommit([string]$repo, [string]$sha) { git -C $repo cat-file -e "$sha^{commit}" 2>$null; return ($LASTEXITCODE -eq 0) }
 function WriteMsg([string]$text) { $f = Join-Path $env:TEMP "merge-branch-$PID.txt"; [IO.File]::WriteAllText($f, $text + $trailer, (New-Object Text.UTF8Encoding $false)); $f }
 
+# One merge at a time machine-wide (the conductor and workers merging docs/test-only changes share the checkout).
+$lock = New-Object System.Threading.Mutex($false, 'Global\MkwMergeBranch')
+try { if (-not $lock.WaitOne([TimeSpan]::FromMinutes(30))) { Fail 'another merge has held the lock for 30 minutes' } }
+catch [System.Threading.AbandonedMutexException] { }  # the last holder died; the lock is ours now
 Push-Location $R
 try {
     if ((git branch --show-current) -ne 'eight-player-split-screen') { Fail 'main checkout is not on eight-player-split-screen' }
@@ -90,4 +94,4 @@ try {
     }
     $mpNote = if ($NoMergePlay) { 'MergePlay unchanged' } else { 'MergePlay updated' }
     "RESULT: merged $Branch as $head, checks $($Checks -join ',') pass, $mpNote, in $([int]((Get-Date) - $start).TotalMinutes) min"
-} finally { Pop-Location }
+} finally { Pop-Location; $lock.ReleaseMutex() }
