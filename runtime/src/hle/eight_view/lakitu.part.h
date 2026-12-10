@@ -378,7 +378,29 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     if (g_state.active) {
         LogLakituHeaps(ctx, manager, "the game's own");
     }
-    WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
+    // The game's own four in the scene's MEM2 heap too when a race of more than 8 screens leaves the race heap (MEM1)
+    // short (B33 sweep, Dec 10, 2026: 516 KB left on course 0x0E, four Lakitus take ~590 KB, and the load crashed; 0x0A had
+    // 679 KB, built them, then 91 KB was too little for the rest of the scene). Under 1.2 MB: MEM2.
+    constexpr uint32_t kGameLakitusInMem1From = 1200u * 1024u;
+    uint32_t gameMem2 = 0, gameMem2Free = 0;
+    if (g_state.active && g_state.screens > kBankedScreens && gameFreeBefore < kGameLakitusInMem1From) {
+        gameMem2 = SceneMem2Heap(ctx, &gameMem2Free);
+        if (gameMem2 != 0 && (gameMem2Free < 4u * 1024u * 1024u || ModelHeapHolder(0) == 0)) {
+            gameMem2 = 0; // (MEM2 short too, or no model heap holder: as the game does)
+        }
+    }
+    {
+        const Mem2ModelScope inMem2(ctx, gameMem2);
+        WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
+    }
+    uint32_t gameMem2Bytes = 0; // (what the game's own took from MEM2: the measure for the banks after)
+    if (gameMem2 != 0) {
+        uint32_t after = 0;
+        SceneMem2Heap(ctx, &after);
+        gameMem2Bytes = gameMem2Free > after ? gameMem2Free - after : 0u;
+        RT_LOGF("eight-view", "Lakitu: the game's own built in the MEM2 heap: MEM1 %u KB -> %u KB, MEM2 %u KB -> %u KB%c",
+                gameFreeBefore / 1024, HeapFreeBytes(ctx, manager) / 1024, gameMem2Free / 1024, after / 1024, 10);
+    }
     const uint32_t gameFreeAfter = g_state.active ? HeapFreeBytes(ctx, manager) : 0u;
     g_lakituManager = 0;
     g_lakituHolders = {};
@@ -387,7 +409,7 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     if (!g_state.active) {
         return;
     }
-    CreateSpectatorLakitus(ctx, manager, gameFreeBefore > gameFreeAfter ? gameFreeBefore - gameFreeAfter : 0u);
+    CreateSpectatorLakitus(ctx, manager, (gameFreeBefore > gameFreeAfter ? gameFreeBefore - gameFreeAfter : 0u) + gameMem2Bytes);
     if (!AnyLakituHolder()) {
         return;
     }
