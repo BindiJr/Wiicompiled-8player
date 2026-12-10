@@ -218,7 +218,8 @@ if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 $nrLightmap = @{ OFF = @{}; FLAT = @{ AURORA_LIGHTMAP_MODE = '1' }; HALF = @{ AURORA_LIGHTMAP_MODE = '2'; AURORA_LIGHTMAP_GAIN = '0.5' }
                  NORIM = @{ AURORA_LIGHTMAP_MODE = '3' }; RIM = @{ AURORA_LIGHTMAP_MODE = '4' }; SOFT = @{ AURORA_LIGHTMAP_MODE = '5' }; SOFTER = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_LIGHTMAP_SOFT = '0.12,0.3' }
                  PIX = @{ AURORA_LIGHTMAP_PIXEL = '1' }; PIXSOFT = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5' }
-                 MASK = @{ AURORA_BLOOM_RACER_MASK = '1' }; PIXMASK = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_BLOOM_RACER_MASK = '1' } }
+                 MASK = @{ AURORA_BLOOM_RACER_MASK = '1' }; PIXMASK = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_BLOOM_RACER_MASK = '1' }
+                 SOFTMASK = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_BLOOM_RACER_MASK = '1' }; PIXSOFTMASK = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5'; AURORA_BLOOM_RACER_MASK = '1' } }
 $nrBloom = @{ GAME = @{}; NONE = @{ MKW_BLOOM_STRENGTH = '0' }; NEW = @{ AURORA_BLOOM_SOFT = '1'; AURORA_BLOOM_MODERN = '1' } }
 foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
     if ($name -notmatch '^NR(1|4|8)-([A-Z]+)-([A-Z]+)$' -or -not $nrLightmap.ContainsKey($Matches[2]) -or -not $nrBloom.ContainsKey($Matches[3])) { continue }
