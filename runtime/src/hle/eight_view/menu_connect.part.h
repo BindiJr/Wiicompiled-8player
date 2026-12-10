@@ -22,13 +22,17 @@ bool g_slot4Saved = false;
 uint32_t g_slot4SavedId = 0;
 bool g_settingGridIcon = false;
 
-// The controller id whose bar in the white set is player <player>'s grid.
-// Players 9-12 have no bar of their own in that set: they show player 8's (the 4x3 icon of a 9-12 game is drawn
-// from the same glyph, menu_texts.part.h).
+// The controller id whose bar in the white set is player <player>'s grid (players 1-8).
 uint32_t GridIconId(uint32_t player) {
     player = std::min(player, kEightLocals - 1);
     return player < 4 ? (((player + 1u) << 8) | 0x11u) : (((player - 3u) << 8) | 0x24u);
 }
+// Players 9-12's grids are in bars of players 1 and 2's sets (reconnect.part.h kTwelveGridGlyphs): the SectionPad slot
+// whose set it is and the GameCube controller id whose bar it is (player 1's lights 2-4, player 2's light 1).
+struct GridIcon {
+    uint32_t slot, id;
+};
+constexpr std::array<GridIcon, 4> kTwelveGridIcons = {{{0, 0x224}, {0, 0x324}, {0, 0x424}, {1, 0x124}}};
 
 int32_t ConnectBoxPlayer(uint32_t control) {
     if (g_connect.extras == 0 || !IsGuestPointer(g_connect.page)) {
@@ -61,6 +65,7 @@ void PointSlot4AtGrid(uint32_t player) {
 } // namespace
 
 // After LayoutUIControl::SetMessage(box, 9502, info) (eight_view_mode.cpp): set again with slot 4.
+void SetGridIcon(CpuContext* ctx, uint32_t control, uint32_t player);
 void EightViewMenuAfterPadIcon(CpuContext* ctx, uint32_t control) {
     if (g_settingGridIcon) {
         return;
@@ -69,22 +74,44 @@ void EightViewMenuAfterPadIcon(CpuContext* ctx, uint32_t control) {
     if (player < 0 || EightViewIndicatorGrids(ctx, control) == 0) {
         return;
     }
+    SetGridIcon(ctx, control, static_cast<uint32_t>(player));
+}
+
+// Players 9-12 (a pad 9-12's reconnect window, eight_view_mode.cpp): their grid icon, set as on the connect boxes.
+void EightViewSetTwelveGridIcon(CpuContext* ctx, uint32_t control, uint32_t player) {
+    if (!g_settingGridIcon && player >= kEightLocals && player < kMaxLocals && EightViewIndicatorGrids(ctx, control) != 0) {
+        SetGridIcon(ctx, control, player);
+    }
+}
+
+// Message 9502 set again on a box with player's grid: players 1-8 through slot 4 (the white set), players 9-12
+// through slot 0 or 1 (kTwelveGridIcons), whose id is theirs just for the call.
+void SetGridIcon(CpuContext* ctx, uint32_t control, uint32_t player) {
     const CpuContext saved = *ctx;
     const uint32_t info = ((ctx->gpr[1] - 0x400u) & ~0xFu);
     ctx->gpr[1] = info - 0x100u;
     ctx->gpr[3] = info;
     MKW_GUEST_FUNC(805CD94C)(ctx); // Text::Info::__ct
-    Memory::Write32(info + kTextInfoSlot, EightViewPads::kBorrowedSlot);
+    const bool twelve = player >= kEightLocals;
+    const GridIcon icon = twelve ? kTwelveGridIcons[(player - kEightLocals) % 4] : GridIcon{EightViewPads::kBorrowedSlot, 0};
+    Memory::Write32(info + kTextInfoSlot, icon.slot);
     Memory::Write8(info + kTextInfoFlag, Memory::Read8(control + kPadControlFlag));
     // The escape 0x14 picks its bar from SectionPad slot <info slot>'s id while the message is set
-    // (Text::PaneHandler::SetMessage, USA 0x805C1B10), so slot 4 holds this player's id just now.
-    PointSlot4AtGrid(static_cast<uint32_t>(player));
+    // (Text::PaneHandler::SetMessage, USA 0x805C1B10), so that slot holds this player's id just now.
+    const mkw::SectionMgr mgr = mkw::SectionMgr::Get();
+    std::optional<mkw::ScopedGuestWrite<uint32_t>> lent; // (players 9-12: slot 0 or 1's id, for the call only)
+    if (twelve && mgr.Valid()) {
+        lent.emplace(mgr.PadSlotId(icon.slot), icon.id);
+    } else if (!twelve) {
+        PointSlot4AtGrid(player);
+    }
     ctx->gpr[3] = control;
     ctx->gpr[4] = 9502;
     ctx->gpr[5] = info;
     g_settingGridIcon = true;
     MKW_GUEST_NEXT(8063DDB4)(ctx); // LayoutUIControl::SetMessage
     g_settingGridIcon = false;
+    lent.reset();
     *ctx = saved;
 }
 
