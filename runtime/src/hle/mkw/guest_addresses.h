@@ -193,6 +193,11 @@ inline constexpr uint32_t kAxOutDspInitialized = 0x80386528;  // __AXDSPInitFlag
 inline constexpr uint32_t kAxfxOne = 0x80388588;             // f32 1.0
 inline constexpr uint32_t kAxfxReverbSendScale = 0x8038858C; // f32 0.6 send pre-scale
 
+// --- SC (system config) data (sc.cpp) --------------------------------------------------------------------------------------
+inline constexpr uint32_t kScProductAreaTable = 0x8029CEB0;       // SCGetProductArea's area names
+inline constexpr uint32_t kScProductGameRegionTable = 0x8029CEF8; // SCGetProductGameRegion's region names
+inline constexpr uint32_t kScProductCode = 0x803869E0;            // the six-byte CODE value SC stores
+
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
 inline constexpr uint32_t kMiiHeadsModelInit = 0x807DC048;  // MiiHeadsModel::Init
