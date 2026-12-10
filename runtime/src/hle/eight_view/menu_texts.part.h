@@ -615,8 +615,11 @@ void ConnectPageCaptures() {
         return boot != nullptr && std::strcmp(boot, "connect") == 0 && dir != nullptr && *dir != 0;
     }();
     static uint32_t s_step = 0, s_frames = 0;
-    if (!s_on || s_step >= 3 || g_connect.extras < 2) {
+    if (!s_on || s_step >= 3) {
         return;
+    }
+    if (s_step == 0 && g_connect.extras < 2) {
+        s_step = 1; // (2-4 players: the confirm page only)
     }
     uint32_t joined = 0;
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
