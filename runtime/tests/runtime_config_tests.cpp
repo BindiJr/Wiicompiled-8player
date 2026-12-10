@@ -175,19 +175,21 @@ int main() {
     }
     {
         std::istringstream input("[controller]\na_1 = \"south\"\nright_4 = \"east\"\nl_2 = \"west\"\n"
-                                 "a_0 = \"north\"\na_5 = \"north\"\na_9 = \"north\"\nnotabutton_1 = \"south\"\n"
-                                 "a_x = \"south\"\na_3 = 1\n");
+                                 "a_0 = \"north\"\na_5 = \"north\"\na_9 = \"north\"\na_13 = \"north\"\n"
+                                 "notabutton_1 = \"south\"\na_x = \"south\"\na_3 = 1\n");
         const RuntimeUserConfig config = RuntimeConfigFile::ParseConfig(input, "ports.toml");
         if (!Require(config.controllerPortButtons[0][0] == std::optional<std::string>{"south"} &&
                          config.controllerPortButtons[3][11] == std::optional<std::string>{"east"} &&
                          config.controllerPortButtons[1][6] == std::optional<std::string>{"west"} &&
-                         config.controllerPortButtons[4][0] == std::optional<std::string>{"north"}, // player 5
+                         config.controllerPortButtons[4][0] == std::optional<std::string>{"north"} && // player 5
+                         config.controllerPortButtons[8][0] == std::optional<std::string>{"north"},   // player 9 (ports 1-12, Dec 9)
                      "valid per-port button overrides were not loaded")) return 1;
         size_t setCount = 0;
         for (const auto& portButtons : config.controllerPortButtons)
             for (const auto& button : portButtons)
                 if (button) ++setCount;
-        if (!Require(setCount == 4, "out-of-range, non-string, or unknown per-port keys were accepted")) return 1;
+        // a_0 and a_13 are out of range (ports 1-12), notabutton_1 / a_x are unknown, a_3 = 1 is not a string.
+        if (!Require(setCount == 5, "out-of-range, non-string, or unknown per-port keys were accepted")) return 1;
     }
     {
         std::istringstream input("[controller]\na = \"west\"\na_1 = \"south\"\nb_2 = \"east\"\n");
@@ -201,7 +203,9 @@ int main() {
                      RuntimeConfigFile::PortControllerButtonKey(3, 11) == "right_4" &&
                      RuntimeConfigFile::PortControllerButtonKey(4, 0) == "a_5" &&
                      RuntimeConfigFile::PortControllerButtonKey(7, 11) == "right_8" &&
-                     RuntimeConfigFile::PortControllerButtonKey(8, 0).empty() &&
+                     RuntimeConfigFile::PortControllerButtonKey(8, 0) == "a_9" &&     // ports 1-12 since Dec 9
+                     RuntimeConfigFile::PortControllerButtonKey(11, 11) == "right_12" &&
+                     RuntimeConfigFile::PortControllerButtonKey(12, 0).empty() &&
                      RuntimeConfigFile::PortControllerButtonKey(0, 12).empty(),
                  "per-port button key layout is wrong")) return 1;
     return 0;
