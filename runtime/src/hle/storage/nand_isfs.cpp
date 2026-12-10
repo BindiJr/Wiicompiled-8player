@@ -7,6 +7,7 @@
 
 #include "discord_presence.h"
 #include "runtime_log.h"
+#include "hle/mkw/guest_addresses.h"
 
 extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx);
 
@@ -192,7 +193,7 @@ static int32_t HandleDolphinIoctlv(uint32_t cmd, uint32_t numIn, uint32_t numOut
                 return ISFS_EINVAL;
             }
             char productCode[8] = {};
-            uint32_t discId = Memory::Contains(0x80000000u, 4u) ? Memory::Read32(0x80000000u) : NandTitleIdLo();
+            uint32_t discId = Memory::Contains(mkw::addr::kOsDiscGameCode, 4u) ? Memory::Read32(mkw::addr::kOsDiscGameCode) : NandTitleIdLo();
             productCode[0] = static_cast<char>((discId >> 24) & 0xffu);
             productCode[1] = static_cast<char>((discId >> 16) & 0xffu);
             productCode[2] = static_cast<char>((discId >> 8) & 0xffu);
@@ -901,15 +902,15 @@ static bool g_isfsInitialized = false;
 // sources; only the naming changed here, never a value.
 namespace {
 // The ISFS client's small-data globals.
-const uint32_t kIsfsFdGlobal = MKW_GADDR(80385920);            // __ISFS_fd
-const uint32_t kIsfsPathGlobal = MKW_GADDR(80385928);          // __ISFS_path ("/dev/fs")
-const uint32_t kIpcBufferLoGlobal = MKW_GADDR(803867EC);       // IPC buffer window, low
-const uint32_t kIpcBufferHiGlobal = MKW_GADDR(803867F0);       // IPC buffer window, high
-const uint32_t kIpcArenaLoGlobal = MKW_GADDR(8038677C);        // __IPCArenaLo
-const uint32_t kIpcArenaHiGlobal = MKW_GADDR(80386780);        // __IPCArenaHi
-const uint32_t kIsfsHeapHandleGlobal = MKW_GADDR(80386784);    // ISFS heap handle
-const uint32_t kIsfsHeapBaseGlobal = MKW_GADDR(80386774);      // ISFS heap base address
-const uint32_t kIsfsHeapInitializedGlobal = MKW_GADDR(80386770);  // ISFS heap created flag
+const uint32_t kIsfsFdGlobal = MKW_ADDR(kIsfsFd);            // __ISFS_fd
+const uint32_t kIsfsPathGlobal = MKW_ADDR(kIsfsPath);          // __ISFS_path ("/dev/fs")
+const uint32_t kIpcBufferLoGlobal = MKW_ADDR(kIpcBufferLo);       // IPC buffer window, low
+const uint32_t kIpcBufferHiGlobal = MKW_ADDR(kIpcBufferHi);       // IPC buffer window, high
+const uint32_t kIpcArenaLoGlobal = MKW_ADDR(kIpcArenaLo);        // __IPCArenaLo
+const uint32_t kIpcArenaHiGlobal = MKW_ADDR(kIpcArenaHi);        // __IPCArenaHi
+const uint32_t kIsfsHeapHandleGlobal = MKW_ADDR(kIsfsHeapHandle);    // ISFS heap handle
+const uint32_t kIsfsHeapBaseGlobal = MKW_ADDR(kIsfsHeapBase);      // ISFS heap base address
+const uint32_t kIsfsHeapInitializedGlobal = MKW_ADDR(kIsfsHeapInitialized);  // ISFS heap created flag
 } // namespace
 
 static void WriteGuestString(uint32_t address, const char* value) {
@@ -977,13 +978,13 @@ int32_t ISFS_OpenLib_Initialize(CpuContext* ctx) {
 
             ctx->gpr[3] = heapBase;
             ctx->gpr[4] = heapSize;
-            ctx->lr = MKW_GADDR(80169BCC);
-            InvokeIndirectCpu(MKW_GADDR(801949B8), ctx);
+            ctx->lr = MKW_ADDR(kIsfsOpenLib);
+            InvokeIndirectCpu(MKW_ADDR(kIosCreateHeap), ctx);
             const uint32_t heapHandle = ctx->gpr[3];
 
             ctx->gpr[3] = heapBase + heapSize;
-            ctx->lr = MKW_GADDR(80169BCC);
-            InvokeIndirectCpu(MKW_GADDR(80193040), ctx);
+            ctx->lr = MKW_ADDR(kIsfsOpenLib);
+            InvokeIndirectCpu(MKW_ADDR(kIpcSetBufferLo), ctx);
 
             ctx->gpr[3] = savedR3;
             ctx->gpr[4] = savedR4;

@@ -103,6 +103,10 @@ inline constexpr uint32_t kThpPlayerStop = 0x80551658;           // THP::PlayerS
 inline constexpr uint32_t kThpPlayerGetVideoInfo = 0x80551D38;   // THP::PlayerGetVideoInfo
 inline constexpr uint32_t kOsSendMessage = 0x801A735C;           // OS::SendMessage
 inline constexpr uint32_t kOsReceiveMessage = 0x801A7424;        // OS::ReceiveMessage
+inline constexpr uint32_t kDvdFsInit = 0x8015DF1C;               // __DVDFSInit
+inline constexpr uint32_t kIsfsOpenLib = 0x80169BCC;             // ISFS::OpenLib (nand_isfs.cpp's return address)
+inline constexpr uint32_t kIpcSetBufferLo = 0x80193040;          // IPCSetBufferLo
+inline constexpr uint32_t kIosCreateHeap = 0x801949B8;           // iosCreateHeap
 
 // --- OS / SDK globals in the game's data (os_internal.h) -------------------------------------------------------------------
 inline constexpr uint32_t kOsDefaultThreadContext = 0x80347498;     // the default thread's OSThread
@@ -114,6 +118,31 @@ inline constexpr uint32_t kOsInterruptHandlerTablePtr = 0x803868F8; // __OSInter
 inline constexpr uint32_t kOsSchedulerDisableCount = 0x80386918;    // OSDisableScheduler nesting count
 inline constexpr uint32_t kOsReschedCounter = 0x8038691C;           // Reschedule counter
 inline constexpr uint32_t kOsReschedPending = 0x80386920;           // RunQueueHint / reschedule pending
+
+// --- DVD SDK globals (dvd.cpp: set as DVDInit and the finished cancel/reset would leave them) ------------------------------
+inline constexpr uint32_t kDvdCommandQueue = 0x80343230;        // __DVDCommandQueue (WaitingQueue)
+inline constexpr uint32_t kDvdContexts = 0x803434E0;            // the DVD command contexts
+inline constexpr uint32_t kDvdCanceling = 0x80386664;           // Canceling
+inline constexpr uint32_t kDvdResumeFromHere = 0x80386668;      // ResumeFromHere
+inline constexpr uint32_t kDvdPausingFlag = 0x80386670;         // PausingFlag
+inline constexpr uint32_t kDvdCancelAllSyncDone = 0x8038667C;   // DVDCancelAllSync complete
+inline constexpr uint32_t kDvdInitCalled = 0x803866A0;          // u8 DVDInit called
+inline constexpr uint32_t kDvdPrepareResetDone = 0x803866A8;    // __DVDPrepareReset complete
+inline constexpr uint32_t kDvdExecutingBlock = 0x803866F0;      // executing command block
+inline constexpr uint32_t kDvdCurrentContextIndex = 0x80386720; // current context index
+inline constexpr uint32_t kDvdContextsInitialized = 0x80386724; // u8 contexts initialized
+inline constexpr uint32_t kDvdLowInitCalled = 0x80386725;       // u8 DVDLowInit called
+
+// --- ISFS / IPC globals (nand_isfs.cpp) ------------------------------------------------------------------------------------
+inline constexpr uint32_t kIsfsFd = 0x80385920;              // __ISFS_fd
+inline constexpr uint32_t kIsfsPath = 0x80385928;            // __ISFS_path ("/dev/fs")
+inline constexpr uint32_t kIsfsHeapInitialized = 0x80386770; // ISFS heap created flag
+inline constexpr uint32_t kIsfsHeapBase = 0x80386774;        // ISFS heap base
+inline constexpr uint32_t kIpcArenaLo = 0x8038677C;          // __IPCArenaLo
+inline constexpr uint32_t kIpcArenaHi = 0x80386780;          // __IPCArenaHi
+inline constexpr uint32_t kIsfsHeapHandle = 0x80386784;      // ISFS heap handle
+inline constexpr uint32_t kIpcBufferLo = 0x803867EC;         // IPC buffer window, low
+inline constexpr uint32_t kIpcBufferHi = 0x803867F0;         // IPC buffer window, high
 
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
