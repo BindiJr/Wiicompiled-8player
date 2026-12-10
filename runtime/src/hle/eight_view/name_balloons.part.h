@@ -199,6 +199,13 @@ bool EightViewSpectatorsFinished() {
         if (e.racer < 0 || (e.flags & kEvRaceWaits) == 0) {
             continue; // a TV screen's racer is a CPU: the race doesn't wait for it
         }
+        // Players 5-12 on pads are local players for the race (MakeSpectatorsLocalAtBuild), so the game's own
+        // check already waits for them, with its rule that a last-place player still racing when everyone
+        // else is done is finished (GMDataVS::CanRaceEnd). Waiting here too kept that rule from players 5-12
+        // (user, Dec 9, 2026, B23). Only spectated CPUs (no pads) are waited for here.
+        if (IsLocalRacer(static_cast<uint32_t>(e.racer))) {
+            continue;
+        }
         const mkw::RaceinfoPlayer info = raceinfo.Player(static_cast<uint32_t>(e.racer));
         if (info.Valid() && !info.Finished()) {
             return false;
