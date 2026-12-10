@@ -182,10 +182,10 @@ public sealed class InlineArithmeticTableCodeGenTests
         });
         var signature = new FunctionAbiClassification("inline_table_probe", ValueRepresentation.Void);
 
-        return ShadowSinglesTestScope.WithDoubleForms(() => new CxxLinearCodeGenerator().Emit(
+        return new CxxLinearCodeGenerator().Emit(
             0x80040000,
             new SsaTransformer().Convert(function),
             signature,
-            types));
+            types);
     }
 }

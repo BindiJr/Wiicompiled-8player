@@ -15,11 +15,11 @@ namespace Translator.Tests;
 public class EmittedOutputShapeTests
 {
     private static string Emit(IrFunction function, RepresentationEnvironment types, uint entryPoint = 0x80001000u) =>
-        ShadowSinglesTestScope.WithDoubleForms(() => new CxxLinearCodeGenerator().Emit(
+        new CxxLinearCodeGenerator().Emit(
             entryPoint,
             new SsaTransformer().Convert(function),
             new FunctionAbiClassification(function.Name, ValueRepresentation.Void),
-            types));
+            types);
 
     private static RepresentationEnvironment UInt32Registers(params string[] names)
     {

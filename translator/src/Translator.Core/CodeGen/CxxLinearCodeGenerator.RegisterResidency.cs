@@ -401,13 +401,6 @@ public sealed partial class CxxLinearCodeGenerator
                 sb.Append("    uint32_t ").Append(GprLocal(gpr)).Append(" = ctx->gpr[").Append(gpr).AppendLine("];");
             foreach (var fpr in _fprs)
                 sb.Append("    PPC_FPR ").Append(FprLocal(fpr)).Append(" = ctx->fpr[").Append(fpr).AppendLine("];");
-            if (ShadowSinglesConfigured)
-            {
-                // Shadow singles (KnownSingleFpr.cs): the float beside each FPR local, written by
-                // every known-single definition and read only where the facts prove it current.
-                foreach (var fpr in _fprs)
-                    sb.Append("    [[maybe_unused]] float ").Append(FprShadowSingleName(fpr)).AppendLine(" = 0.0f;");
-            }
             if (_cr) sb.AppendLine($"    uint32_t {CrLocal} = ctx->cr;");
             if (_ctr) sb.AppendLine($"    uint32_t {CtrLocal} = ctx->ctr;");
             if (_xer) sb.AppendLine($"    uint32_t {XerLocal} = ctx->xer;");

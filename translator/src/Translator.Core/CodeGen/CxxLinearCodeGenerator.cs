@@ -372,6 +372,8 @@ public sealed partial class CxxLinearCodeGenerator
         var knownSingleFacts = resumableBody || needsInstructionContinuationLabels
             ? KnownSingleFprFacts.None
             : ComputeKnownSingleFprFacts(func, cfg);
+        // FPR float shadows (KnownSingleFpr.cs) exist only where the facts that read them do.
+        var fprShadowMask = knownSingleFacts.Enabled ? CollectFprShadowMask(func) : 0u;
         var nextBlockLabels = BuildNextBlockLabelMap(func);
         var knownConstants = BuildKnownUIntConstants(func);
         // Burst coalescing is planned once against the final IR so every
@@ -413,6 +415,8 @@ public sealed partial class CxxLinearCodeGenerator
             var previousFifoBurstSlot = _activeGpuFifoBurstSlot;
             var previousHoistedGqrIndices = _hoistedGqrIndices;
             var previousExitRestoredGprMask = _exitRestoredGprMask;
+            var previousFprShadowMask = _fprShadowMask;
+            _fprShadowMask = fprShadowMask;
             _exitRestoredGprMask = exitRestoredGprMask;
             var previousFlatReadStoreProofs = _flatReadStoreProofs;
             _activeResidency = residency;
@@ -442,6 +446,14 @@ public sealed partial class CxxLinearCodeGenerator
                 foreach (var resolve in guestRangeResolves)
                 {
                     body.AppendLine($"    uint8_t* {resolve.Destination} = nullptr;");
+                }
+                for (var fpr = 0; fpr < 32; fpr++)
+                {
+                    if ((fprShadowMask & (1u << fpr)) != 0)
+                    {
+                        // Starts unknown, so a shadow read before any write takes the exact path.
+                        body.AppendLine($"    float {FprShadowName(fpr)} = kPpcUnknownSingleShadow;");
+                    }
                 }
                 foreach (var guard in gqrEntryGuards)
                 {
@@ -704,6 +716,7 @@ public sealed partial class CxxLinearCodeGenerator
                 _activeGpuFifoBurstSlot = previousFifoBurstSlot;
                 _hoistedGqrIndices = previousHoistedGqrIndices;
                 _exitRestoredGprMask = previousExitRestoredGprMask;
+                _fprShadowMask = previousFprShadowMask;
                 _flatReadStoreProofs = previousFlatReadStoreProofs;
             }
         }
@@ -736,29 +749,7 @@ public sealed partial class CxxLinearCodeGenerator
         }
 
         sb.AppendLine(FunctionDefinitionSignature(implementationName));
-        if (residencyOwnsPrimaryBody)
-        {
-            sb.AppendLine(EmitFunctionBody(residency, bodyBufferBaseLength));
-        }
-        else
-        {
-            // The leaf register cache rewrites this body's ctx->fpr[N] into cached_fN and declares a
-            // shadow single beside each (KnownSingleFpr.cs), so the shadows are emitted for those FPRs.
-            // (Only when residency found registers: otherwise the un-cached text of this body is the
-            // state-free fallback, which has no shadow declarations.)
-            var previousMask = _ctxShadowFprMask;
-            _ctxShadowFprMask = residency is null
-                ? 0u
-                : cachedRegisters.Fprs.Aggregate(0u, static (mask, fpr) => mask | (1u << fpr));
-            try
-            {
-                sb.AppendLine(EmitFunctionBody(null, bodyBufferBaseLength));
-            }
-            finally
-            {
-                _ctxShadowFprMask = previousMask;
-            }
-        }
+        sb.AppendLine(EmitFunctionBody(residencyOwnsPrimaryBody ? residency : null, bodyBufferBaseLength));
 
         var aliasName = $"func_{entryPoint:X8}";
         if (!emitModRegistration && !cxxName.Equals(aliasName, StringComparison.OrdinalIgnoreCase))
