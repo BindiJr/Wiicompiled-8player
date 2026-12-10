@@ -113,3 +113,83 @@ How it works:
   may want it stronger.
 - Not checked with MSAA, and not checked on courses with different bloom files (e.g. night courses).
 
+
+## Night courses: why racers glow, and the racer light options (Dec 10, 2026, G6)
+
+The user found the bloom makes Moonview Highway look "bizarre" and guessed that the game brightens the
+racers artificially so they read on screen. Branch `w/night-readability` (aurora `w/night-readability`).
+
+### The mechanism
+
+- **What boosts the racers: EGG light maps.** Each frame and screen, `EGG::LightTexture::Draw` renders
+  the course's light set onto a disc of normals. `LightTexture::CopyFromEFB` (PAL `8022E410`) copies it out.
+  - Moonview has two light maps: **32x32 RGBA8** in Wii texels (47x32 in aurora at 1x). They are copied
+    from the scratch strip under the screen (`src 0,456` and `32,456`).
+- **How drivers use them.** Drivers sample the light maps through a texgen built from the normal:
+  - `GX_TG_MTX3x4` from `GX_TG_NRM`, normalize on, texture matrix 30 (33 and 36 for the two-map materials),
+    post matrix 64 (67 and 70);
+  - on top of a lit colour channel with a warm ambient (0.82, 0.75, 0.71).
+  - Trace: `AURORA_LIGHTMAP_TRACE=N`.
+- **Proof.** Replacing the light maps with flat grey (`AURORA_LIGHTMAP_MODE=1`) washes the drivers out and
+  leaves karts and course unchanged. Showing only the light map's facing value (mode 3) turns Mario's cap a
+  flat dark red. So the orange highlight band and the pale edge on caps, heads and shoulders are this light
+  map.
+- **Why it looks crude at high resolution.**
+  - The map is 32 texels across.
+  - It is looked up once per vertex and then interpolated, so on low-poly heads it shows as streaky bands
+    that follow the triangles, not the surface.
+- **How it reaches the bloom.**
+  - On a dark course the lit drivers are among the brightest things on screen, so the bloom threshold keeps them.
+  - The game's own bloom spreads its veil evenly. Around the driver it adds as much as on the open road:
+    +7.8 vs +7.9 luma at 4x, step 500.
+  - With soft threshold + modern blur, the road veil drops to +2.8 but the ring around the driver keeps +6.7.
+    So the glow is now concentrated around the racers, which reads as a halo.
+
+### Options built (all off by default; with them off, 4 and 8 screens are pixel-identical to the branch start, Moonview steps 500/1000/1600)
+
+| Option | Switch | What it does |
+|---|---|---|
+| Soft racer light | `[video] racer_light` bit 0, `AURORA_LIGHTMAP_MODE=5` (`AURORA_LIGHTMAP_SOFT=knee,limit`, default 0.2 / 0.4 linear) | each light-map copy is redrawn with its highlights rolled off in linear light, so the lift stays but the hot orange top end goes |
+| Crisp racer light | `[video] racer_light` bit 1, `AURORA_LIGHTMAP_PIXEL=1` | normalized normal-based texgens run per pixel: the light-map lookup follows the surface at full resolution instead of the vertices (ShaderConfig::pixelNrmTexgen, only set while on) |
+| Both | `racer_light = 3` | crisp shape, softer intensity |
+
+Diagnostics only: `AURORA_LIGHTMAP_MODE` 1 flat, 2 gain (`AURORA_LIGHTMAP_GAIN`), 3 facing value only,
+4 facing value plus a fresnel rim (`AURORA_LIGHTMAP_RIM=power,strength`).
+
+- **Plumbing.** The runtime marks light-map copies with bloom phase 0x10 (the CopyFromEFB wrapper in
+  `draw_replay_study.cpp`).
+- **Applying the setting.** `[video] racer_light` is applied at the first light map.
+- **No menu entry yet.** `GxApplyRacerLight(style)` (`gx_bloom.cpp`) is the call for one.
+
+**Test switches:**
+
+- `MKW_BLOOM_STRENGTH=<percent>` and `MKW_TEST_RESOLUTION=<multiplier>`.
+- Pre-Playtest-Check cases `NR<1|4|8>-<lightmap>-<bloom>` (opt-in, Moonview, deterministic). They capture
+  into per-case folders. They report FAIL because they never end the race; only the captures matter.
+
+### Results (4x internal resolution, 1 screen, new bloom on; captures in the shared notes, `night-readability/`)
+
+| Variant | Driver cap luma vs no bloom | Ring around driver | Open road |
+|---|---|---|---|
+| Game's light, game's bloom | +9.5 | +7.8 | +7.9 |
+| Game's light, new bloom | +7.1 | +6.7 | +2.8 |
+| Soft (0.2 / 0.4) | +5.6 | +6.4 | +2.7 |
+| Softer (0.12 / 0.3) | +3.6 | +6.1 | +2.6 |
+| Crisp | +17.6 | (silhouette changes; not comparable) | +3.2 |
+| Crisp + soft | +12.7 | (as above) | +2.8 |
+
+What the captures show:
+
+- **Crisp** replaces the banded highlight with a smooth one and a clean bright edge. It reads better, but it
+  is brighter overall.
+- **Soft** calms the orange. Softer goes towards flat.
+
+**Honest limit:** neither option removes the halo. The bloom spreads the whole lit driver, not only the light
+map's peak, so the ring drops only ~10%.
+
+The direct fix is a bloom mask: leave racer pixels out of the bloom source. The racer draws are now
+identifiable from their pipeline config (normalized `GX_TG_NRM` texgen), so it is buildable. It needs a mask
+target or stencil bit and a lookup in the soft-threshold pass. Not built tonight.
+
+Not checked: MSAA, other night courses (Rainbow Road, Bowser's Castle), cost (soft: two passes on two 47x32
+textures per screen; crisp: one normalize and matrix per pixel on driver draws).
