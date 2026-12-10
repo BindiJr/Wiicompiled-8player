@@ -640,8 +640,8 @@ void DrawSharedHud(CpuContext* ctx) {
                     Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * kLapDigitsGrow);
                 }
             }
-            // MKW_EIGHT_VIEW_HUD_SOLVER=1 (hud_layout.part.h, doc 73 step 2): the place, lap and item window of a compact
-            // grid placed by their measured boxes instead.
+            // The place, lap and item window of a compact grid (8-12 screens) are placed by their measured boxes instead
+            // (hud_layout.part.h, doc 73; MKW_EIGHT_VIEW_HUD_SOLVER=0 keeps the placement above).
             ApplyHudSolver(pane, c, owner, cl, s.v[2]);
             // The rank, lap and item window slide in and out by animating their "race_null"
             // child (parked 360 units up before the countdown, and for an empty item window).
