@@ -810,6 +810,9 @@ inline void InvokeIndirectCpu(uint32_t target, CpuContext* ctx) {
 // once in Finalize and never changes after it, and records are immutable, so a cached record is
 // exactly what the table lookup would return for its address; only records that passed the
 // unguarded checks are stored, and a hit runs the same steps as TryDispatchUnguardedRawCpuTarget.
+// A hit calls the record the way InvokeRawDispatchRecord does (the body where it is a distinct symbol). Since
+// upstream #460 a miss falls through to the direct-mapped table (TryDispatchUnguardedRawCpuTarget); the site cache
+// saves that table's load for a site that keeps one target.
 struct IndirectCallSiteCache {
     std::atomic<const RawDispatchRecord*> record{nullptr};
 };
@@ -833,7 +836,7 @@ MKW_PPC_FORCE_INLINE void InvokeIndirectCpuCached(uint32_t target, CpuContext* c
         const uint32_t currentExecution = RecompMod::g_currentTranslatedExecutionAddress;
         if (TryGetCpuContext() == ctx) [[likely]] {
             RecompMod::ScopedTranslatedExecutionAddress translatedExecution(record->address, currentExecution);
-            record->entry(ctx);
+            InvokeRawDispatchRecord(record, ctx);
             return;
         }
     }
@@ -859,7 +862,7 @@ MKW_PPC_FORCE_INLINE void InvokeIndirectJumpCached(uint32_t target, CpuContext* 
         const uint32_t currentExecution = RecompMod::g_currentTranslatedExecutionAddress;
         if (TryGetCpuContext() == ctx) [[likely]] {
             RecompMod::ScopedTranslatedExecutionAddress translatedExecution(record->address, currentExecution);
-            record->entry(ctx);
+            InvokeRawDispatchRecord(record, ctx);
             return;
         }
     }
