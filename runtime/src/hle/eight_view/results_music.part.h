@@ -52,6 +52,63 @@ void NoteResultRow(uint32_t row, uint32_t racer) {
 }
 void NoteTowerRow(uint32_t row, uint32_t racer) { NoteResultRow(row, racer); }
 
+// Test switch MKW_TEST_RESULTS_PAGES=N (M15's pictures): the results pages after a race, N of them, each captured once
+// its rows have settled (3 s after the last row was filled or highlighted; MKW_CAPTURE_DIR, results-1.bmp ...), then A
+// pressed for the next (port 2: solo testing's stand-in, the menu boot's). "results: pages captured" after the last.
+void FrameCaptureNamed(const char* name); // frame_capture.cpp
+extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
+namespace {
+struct ResultsCapture {
+    int taken = 0;
+    bool pending = false, pressDue = false;
+    std::chrono::steady_clock::time_point last{}, pressAt{};
+};
+ResultsCapture g_resultsCapture;
+int ResultsPagesWanted() {
+    static const int s_pages = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_RESULTS_PAGES");
+        return v != nullptr ? std::atoi(v) : 0;
+    }();
+    return s_pages;
+}
+void ResultsCaptureNoteRow() {
+    ResultsCapture& rc = g_resultsCapture;
+    if (ResultsPagesWanted() > rc.taken && !rc.pressDue) {
+        rc.pending = true;
+        rc.last = std::chrono::steady_clock::now();
+    }
+}
+} // namespace
+void EightViewResultsCaptureTick() {
+    ResultsCapture& rc = g_resultsCapture;
+    const int wanted = ResultsPagesWanted();
+    if (wanted <= 0 || rc.taken >= wanted) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (rc.pressDue && now >= rc.pressAt) {
+        PAD_HLE_SoloPress(1, 0x0100, 6); // A
+        rc.pressDue = false;
+        rc.pending = true; // (the next page is captured 5 s on, rows or not)
+        rc.last = now + std::chrono::seconds(2);
+        RT_LOGF("eight-view", "results: A for the next page%c", 10);
+    }
+    if (rc.pending && now > rc.last + std::chrono::seconds(3)) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "results-%d", rc.taken + 1);
+        FrameCaptureNamed(name);
+        rc.pending = false;
+        ++rc.taken;
+        RT_LOGF("eight-view", "results: page %d captured%c", rc.taken, 10);
+        if (rc.taken >= wanted) {
+            RT_LOGF("eight-view", "results: pages captured%c", 10);
+        } else {
+            rc.pressDue = true;
+            rc.pressAt = now + std::chrono::seconds(1);
+        }
+    }
+}
+
 // A TV screen's racer is a CPU: its row must be a plain one, but the game colours a row by the racer's
 // screen (+0x5). Runs fn with that racer's screen hidden (-1), as the screenless CPU it is.
 template <typename Fn>
@@ -91,6 +148,7 @@ extern "C" void CtrlRaceResult_Fill_807f5fec(CpuContext* ctx) {
     }
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
+    ResultsCaptureNoteRow();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F5FEC, CtrlRaceResult_Fill_807f5fec, "CtrlRaceResult_Fill_807f5fec");
 
@@ -108,6 +166,7 @@ extern "C" void CtrlRaceResult_SetHighlight_807f5d24(CpuContext* ctx) {
     WithTvRacerScreenless(racer, [&] { MKW_GUEST_NEXT(807F5D24)(ctx); });
     g_resultRowGroup = 0;
     NoteResultRow(row, racer);
+    ResultsCaptureNoteRow();
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807F5D24, CtrlRaceResult_SetHighlight_807f5d24, "CtrlRaceResult_SetHighlight_807f5d24");
 

@@ -313,7 +313,9 @@ void RecolourResultRow(uint32_t row, uint32_t slot) {
             humanB = h;
         }
     }
-    RecolourRowFrom(row, slot, humanA, humanB, g_plainRow);
+    // With no CPU in the race (every racer a player: M15, user Dec 10, 2026: the rows kept the game's four colours,
+    // repeated) there is no plain row: human B stands in for it, as RecolourRowFrom allows.
+    RecolourRowFrom(row, slot, humanA, humanB, IsGuestPointer(g_plainRow) ? g_plainRow : humanB);
 }
 } // namespace
 
@@ -391,7 +393,9 @@ void WidenBanner(uint32_t ctrl) {
         AddToField(Pane(check).TransX(), out);
     }
 }
+void EightViewResultsCaptureTick(); // results_music.part.h: MKW_TEST_RESULTS_PAGES
 extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    EightViewResultsCaptureTick();
     WidenBanner(ctx->gpr[3] - kMainLayoutInCtrl); // (B27: menu banners across a wide window)
     EightViewMenuBeforeLayoutDraw(ctx->gpr[3] - kMainLayoutInCtrl); // players 5-8's menu boxes
     if (!g_spectatorRows.empty()) {
@@ -405,7 +409,8 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
     // Players 1-4's rows in an 8- or 12-player race: their own animation's colours (P1 orange, P3
     // pink-red) become their HUD colours, as player 6 is orange now (docs/8-player/11-player-colours.md).
     // g_humanRows is only filled in those races (NoteResultRow); 2-4 player races keep the game's rows.
-    if (IsGuestPointer(g_plainRow)) {
+    // (No plain row when every racer is a player: the other player row stands in for it.)
+    if (IsGuestPointer(g_plainRow) || !g_spectatorRows.empty()) {
         const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
         for (uint32_t s = 0; s < kNativeLocals; ++s) {
             if (g_humanRows[s] != ctrl) {
@@ -413,7 +418,7 @@ extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
             }
             for (const uint32_t other : g_humanRows) {
                 if (IsGuestPointer(other) && other != ctrl) {
-                    RecolourRowFrom(ctrl, s, ctrl, other, g_plainRow);
+                    RecolourRowFrom(ctrl, s, ctrl, other, IsGuestPointer(g_plainRow) ? g_plainRow : other);
                     break;
                 }
             }

@@ -69,6 +69,12 @@ $exe = (Resolve-Path -LiteralPath $exe).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 $switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
 # MKW_CHECK_COURSE=<id> as a switch is the same as -Course (it reaches the second PC through MKW_CHECK_SWITCHES)
+# MKW_CHECK_WINDOW=WxH as a switch: the copies' window size (it reaches the second PC through MKW_CHECK_SWITCHES)
+$checkWindow = $null
+if ($switches.ContainsKey('MKW_CHECK_WINDOW')) {
+    $checkWindow = $switches['MKW_CHECK_WINDOW'] -split 'x'
+    $switches.Remove('MKW_CHECK_WINDOW')
+}
 if ($switches.ContainsKey('MKW_CHECK_COURSE')) {
     if (-not $Course) { $Course = $switches['MKW_CHECK_COURSE'] }
     $switches.Remove('MKW_CHECK_COURSE')
@@ -236,6 +242,22 @@ foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { 
     $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu')
                  Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
 }
+# M15: the results pages after a VS race (race results, then the standings), each captured (MKW_CAPTURE_DIR, a folder
+# per case) and A pressed for the next (only when named in -Only): RESULTS8 / RESULTS12, and at 21:9 (1680x720) RESULTS8W /
+# RESULTS12W.
+$resultsNamed = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() -match '^RESULTS' }).Count -gt 0
+foreach ($n in @(8, 12) | Where-Object { $resultsNamed }) {
+    foreach ($w in @(@('', $null), @('W', '1680x720'))) {
+        $c = @{ Name = "RESULTS$n$($w[0])"; CapSub = "results$n$($w[0])"
+                Env = @{ MKW_EIGHT_VIEW = '1'; MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = "$n"; MKW_TEST_END_RACE = '5'
+                         MKW_TEST_RESULTS_PAGES = '3' }
+                Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
+                Until = 'results: pages captured'; Expect = @('test: ending the race', 'results: page 2 captured') }
+        if ($w[1]) { $c['Window'] = $w[1] }
+        $cases += $c
+    }
+}
+
 if ($Only.Count -gt 0) {
     $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })
     $cases = @($cases | Where-Object { $want -contains $_.Name.ToUpperInvariant() })
@@ -265,6 +287,11 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
     $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    $caseWindow = if ($case.ContainsKey('Window')) { $case.Window -split 'x' } else { $checkWindow }
+    if ($caseWindow -and -not $KeepSettings) {
+        Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = $($caseWindow[0])`n" +
+            "window_height = $($caseWindow[1])`n")
+    }
     if ($SmallRender -and -not $KeepSettings) {
         Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = 1280`n" +
             "window_height = 720`nresolution_multiplier = 1`nmsaa = 1`nper_pixel_lighting = false`n")
