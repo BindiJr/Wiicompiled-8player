@@ -576,6 +576,7 @@ void FrameCaptureBeforeEndFrame();          // frame_capture.cpp
 void DrawReplayStudyEndFrame();             // draw_replay_study.cpp
 void GlitchRecorderFrame(float workMs, float slackMs, uint32_t retracesElapsed, bool missed); // glitch_recorder.cpp
 void GlitchRecorderEndFrame(float endFrameMs);
+void FrameRateAfterFrame(); // split_screen_experiment.cpp: a waiting 60 <-> 30 switch
 
 namespace {
 
@@ -815,6 +816,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     EndAuroraFrame();
     timing.endFrameMs = std::chrono::duration<float, std::milli>(Clock::now() - endFrameStart).count();
     GlitchRecorderEndFrame(timing.endFrameMs);
+    if (paceToRetrace) {
+        FrameRateAfterFrame();
+    }
     timing.paced = paceThisFrame;
     if (paceThisFrame) {
         PaceToRetraceBoundary(paceDeadline);
