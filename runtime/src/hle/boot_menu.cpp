@@ -1,0 +1,363 @@
+// Menu boot (test switch MKW_MENU_BOOT, docs/8-player/40-backlog.md T5): boot into the multiplayer menus
+// (section 0x54, like MKW_BOOT_SECTION=54) and let port 1 walk them by itself to a page, with no timed
+// presses. Port 1 presses a button only once the page it is meant for is on top and active, so a slow boot or
+// a slow PC only makes it wait. Players 2-N join and pick by themselves (solo testing's stand-ins, turned on
+// by MKW_MENU_BOOT unless MKW_SOLO_TESTING says otherwise), MKW_TEST_MENU_PLAYERS=N gives the player count.
+//
+//   MKW_MENU_BOOT=connect     the connect page, player 1 joined (the stand-ins join after)
+//   MKW_MENU_BOOT=characters  the character select
+//   MKW_MENU_BOOT=karts       the vehicle select
+//   MKW_MENU_BOOT=rules       the VS rules page (Solo / Team Race page > Rules), showing MKW_MENU_RULES
+//   MKW_MENU_BOOT=cups        the cup select
+//   MKW_MENU_BOOT=race        on through the course select into the race
+//   MKW_MENU_BOOT=results     the race (end it with MKW_TEST_END_RACE), then stops on the results
+//   MKW_MENU_RULES=cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D
+//
+// The VS rules are the license's (the save file's), as the rules page writes them: RKSYS::LicenseMgr's
+// GetCC / GetCPUDifficulty / GetVehicleType / GetCourseChoice / GetItemsType (USA 0x805425D0-0x805426C0) read
+// license + 0x9128 + row * 16 + mode * 4, rows CC, CPU, vehicles, courses, items, modes 0 VS / 1 battle / 2 VS
+// with 2-4 players / 3 battle with 2-4 players (Pages::VSSettings::OnRadioClick, USA 0x808331CC). The value is
+// the rules page's button index. They are written once at boot, before the Solo / Team Race page reads them,
+// so the menus go on exactly as after picking them on the rules page. course= is written into the menu
+// scenario after the course select's A (the course select's cursor stays where it is).
+// Needs a boot argument for the runtime to boot at all: `--race-players=4 --race=<course>` as the SOLO check.
+#include "abi_bridge.h"
+#include "env_switches.h"
+#include "guest_abi/guest_region.h"
+#include "guest_function_imports.h"
+#include "memory.h"
+#include "mkw/guest_types.h"
+#include "runtime_log.h"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <string_view>
+
+namespace {
+
+enum class Target { None, Connect, Characters, Karts, Rules, Cups, Race, Results };
+
+struct TargetName {
+    const char* name;
+    Target target;
+};
+constexpr std::array<TargetName, 7> kTargets{{
+    {"connect", Target::Connect},
+    {"characters", Target::Characters},
+    {"karts", Target::Karts},
+    {"rules", Target::Rules},
+    {"cups", Target::Cups},
+    {"race", Target::Race},
+    {"results", Target::Results},
+}};
+
+// Page ids (Page +4). Checked in the menu boot's logs ("menu boot: page N up").
+constexpr uint32_t kPageRegisterPad = 98;
+constexpr uint32_t kPageConfirmPads = 100;
+constexpr uint32_t kPageCharacterSelect = 107;
+constexpr uint32_t kPageCupSelect = 110;
+constexpr uint32_t kPageCourseSelect = 111;
+constexpr uint32_t kPageVsModeSelect = 114;  // Solo Race / Team Race, Rules at the top right
+constexpr uint32_t kPageVsSettings = 115;    // the VS rules
+constexpr uint32_t kPageMultiKartSelect = 129;
+constexpr uint32_t kPageState = 8;           // Page::state, 4 = active
+constexpr uint32_t kPageStateActive = 4;
+
+// GameCube button bits (PADStatus +0).
+constexpr uint16_t kButtonA = 0x0100;
+constexpr uint16_t kButtonUp = 0x0008;
+
+// Save: RKSYS::SaveManager* at PAL 0x809BD748 (USA 0x809B8F88); s16 current license at +0x36, licenses
+// from +0x38, 0x93F0 bytes each; VS rules at license + 0x9128.
+constexpr uint32_t kSaveCurrentLicense = 0x36;
+constexpr uint32_t kSaveLicenses = 0x38;
+constexpr uint32_t kLicenseSize = 0x93F0;
+constexpr uint32_t kLicenseRules = 0x9128;
+constexpr uint32_t kRuleRows = 5; // CC, CPU, vehicles, courses, items
+constexpr std::array<const char*, kRuleRows> kRuleNames{{"cc", "cpu", "vehicles", "courses", "items"}};
+
+struct Config {
+    Target target = Target::None;
+    std::array<int, kRuleRows> rules{{-1, -1, -1, -1, -1}}; // -1: leave the license's
+    int course = -1;
+};
+
+int RuleValue(uint32_t row, std::string_view v) {
+    static constexpr std::array<std::array<const char*, 4>, kRuleRows> kValues{{
+        {{"50", "100", "150", "mirror"}},
+        {{"easy", "normal", "hard", "none"}},
+        {{"all", "karts", "bikes", nullptr}},
+        {{"choose", "random", "order", nullptr}},
+        {{"balanced", "frantic", "strategic", "none"}},
+    }};
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (kValues[row][i] != nullptr && v == kValues[row][i]) {
+            return static_cast<int>(i);
+        }
+    }
+    if (v.size() == 1 && v[0] >= '0' && v[0] <= '3') { // the button index itself
+        return v[0] - '0';
+    }
+    RT_LOGF("menu-boot", "MKW_MENU_RULES: %s=%.*s is not known; left as the save has it%c", kRuleNames[row],
+            static_cast<int>(v.size()), v.data(), 10);
+    return -1;
+}
+
+const Config& Get() {
+    static const Config config = [] {
+        Config c;
+        if (const char* t = EnvSwitches::Get("MKW_MENU_BOOT"); t != nullptr && *t != 0) {
+            for (const TargetName& n : kTargets) {
+                if (std::strcmp(t, n.name) == 0) {
+                    c.target = n.target;
+                }
+            }
+            if (c.target == Target::None) {
+                RT_LOGF("menu-boot", "MKW_MENU_BOOT=%s is not a page (connect, characters, karts, rules, cups, race, "
+                        "results); off%c", t, 10);
+            }
+        }
+        const char* r = EnvSwitches::Get("MKW_MENU_RULES");
+        for (std::string_view rest = r != nullptr ? r : ""; !rest.empty();) {
+            const size_t comma = rest.find(',');
+            const std::string_view item = rest.substr(0, comma);
+            rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+            const size_t eq = item.find('=');
+            if (eq == std::string_view::npos) {
+                continue;
+            }
+            const std::string_view key = item.substr(0, eq);
+            const std::string_view value = item.substr(eq + 1);
+            if (key == "course") {
+                c.course = static_cast<int>(std::strtoul(std::string(value).c_str(), nullptr, 0));
+                continue;
+            }
+            bool known = false;
+            for (uint32_t row = 0; row < kRuleRows; ++row) {
+                if (key == kRuleNames[row]) {
+                    c.rules[row] = RuleValue(row, value);
+                    known = true;
+                }
+            }
+            if (!known) {
+                RT_LOGF("menu-boot", "MKW_MENU_RULES: %.*s is not a rule (cc, cpu, vehicles, courses, items, course)%c",
+                        static_cast<int>(key.size()), key.data(), 10);
+            }
+        }
+        return c;
+    }();
+    return config;
+}
+
+const char* TargetText(Target t) {
+    for (const TargetName& n : kTargets) {
+        if (n.target == t) {
+            return n.name;
+        }
+    }
+    return "none";
+}
+
+// The page the target is reached on (0: the race or later).
+uint32_t TargetPage(Target t) {
+    switch (t) {
+    case Target::Connect: return kPageRegisterPad;
+    case Target::Characters: return kPageCharacterSelect;
+    case Target::Karts: return kPageMultiKartSelect;
+    case Target::Rules: return kPageVsSettings;
+    case Target::Cups: return kPageCupSelect;
+    default: return 0;
+    }
+}
+
+// Writes MKW_MENU_RULES into the current license's VS rules (modes 0 and 2: VS with 1 and with 2-4 players),
+// once a license is loaded. True once done (or nothing to write).
+bool WriteRules() {
+    const Config& c = Get();
+    bool any = false;
+    for (int v : c.rules) {
+        any |= v >= 0;
+    }
+    if (!any) {
+        return true;
+    }
+    const uint32_t save = Memory::Read32(MKW_GADDR(809BD748));
+    if (!mkw::IsGuestPointer(save)) {
+        return false;
+    }
+    const int16_t license = static_cast<int16_t>(Memory::Read16(save + kSaveCurrentLicense));
+    if (license < 0 || license > 3) {
+        return false;
+    }
+    const uint32_t rules = save + kSaveLicenses + static_cast<uint32_t>(license) * kLicenseSize + kLicenseRules;
+    for (uint32_t row = 0; row < kRuleRows; ++row) {
+        const uint32_t vs1 = Memory::Read32(rules + row * 16);
+        const uint32_t vsMulti = Memory::Read32(rules + row * 16 + 8);
+        if (c.rules[row] >= 0) {
+            Memory::Write32(rules + row * 16, static_cast<uint32_t>(c.rules[row]));
+            Memory::Write32(rules + row * 16 + 8, static_cast<uint32_t>(c.rules[row]));
+        }
+        RT_LOGF("menu-boot", "rules: %s %u (1 player) / %u (2-4 players) in license %d -> %d%c", kRuleNames[row], vs1,
+                vsMulti, license + 1, c.rules[row] >= 0 ? c.rules[row] : static_cast<int>(vsMulti), 10);
+    }
+    return true;
+}
+
+struct Pilot {
+    bool rulesWritten = false;
+    bool done = false;          // reached the target or picked the course: no more presses
+    bool coursePicked = false;
+    uint32_t courseWrites = 0;  // ticks left to write MKW_MENU_RULES course= into the menu scenario
+    uint32_t page = 0xFFFFFFFFu;
+    uint32_t ticks = 0;         // since the page came up
+    uint32_t presses = 0;       // on this page
+    uint32_t hold = 0;          // ticks left of the current press
+    uint16_t buttons = 0;
+    uint32_t sinceRelease = 0;
+};
+Pilot g_pilot;
+
+void Press(uint16_t buttons, const char* what) {
+    g_pilot.buttons = buttons;
+    g_pilot.hold = 6;
+    ++g_pilot.presses;
+    g_pilot.sinceRelease = 0;
+    RT_LOGF("menu-boot", "page %u: %s%c", g_pilot.page, what, 10);
+}
+
+void Reached(const char* why) {
+    g_pilot.done = true;
+    RT_LOGF("menu-boot", "reached %s (page %u)%s%c", TargetText(Get().target), g_pilot.page, why, 10);
+}
+
+// One pad read: which buttons port 1 holds now.
+uint16_t Tick() {
+    Pilot& p = g_pilot;
+    const Config& c = Get();
+    if (!p.rulesWritten) {
+        p.rulesWritten = WriteRules();
+    }
+    if (p.courseWrites > 0) {
+        --p.courseWrites;
+        const mkw::Racedata racedata = mkw::Racedata::Get();
+        if (racedata.Valid()) {
+            racedata.Menu().Settings().CourseId().Set(static_cast<uint32_t>(c.course));
+        }
+    }
+    const uint32_t top = mkw::SectionMgr::Get().Section().TopPage();
+    const uint32_t id = mkw::IsGuestPointer(top) ? Memory::Read32(top + 4) : 0xFFFFFFFFu;
+    if (id != p.page) {
+        RT_LOGF("menu-boot", "page %u up (vtable %08X)%c", id, mkw::IsGuestPointer(top) ? Memory::Read32(top) : 0u, 10);
+        if (p.page == kPageCourseSelect && p.coursePicked && c.course >= 0) {
+            p.courseWrites = 600;
+            RT_LOGF("menu-boot", "course 0x%02X written into the menu scenario%c", c.course, 10);
+        }
+        p.page = id;
+        p.ticks = 0;
+        p.presses = 0;
+    }
+    ++p.ticks;
+    if (p.hold > 0) {
+        --p.hold;
+        return p.buttons;
+    }
+    ++p.sinceRelease;
+    if (p.done || !mkw::IsGuestPointer(top) || Memory::Read32(top + kPageState) != kPageStateActive) {
+        return 0;
+    }
+    if (id == TargetPage(c.target) && c.target != Target::Connect) {
+        Reached("");
+        return 0;
+    }
+    // A page is pressed once it has been up and active for half a second, and again every 3 s while it stays
+    // (a press a page ignored: still loading, or waiting for the stand-ins).
+    if (p.ticks < 30 || p.sinceRelease < 30 || (p.presses > 0 && p.sinceRelease < 180)) {
+        return 0;
+    }
+    switch (id) {
+    case kPageRegisterPad:
+        if (c.target == Target::Connect) {
+            if (p.presses == 0) {
+                Press(kButtonA, "A (player 1 joins)");
+                return 0;
+            }
+            Reached(", player 1 joined");
+            return 0;
+        }
+        Press(kButtonA, "A (player 1 joins)");
+        return 0;
+    case kPageVsModeSelect:
+        if (c.target == Target::Rules && p.presses % 2 == 0) {
+            Press(kButtonUp, "UP (to Rules)");
+            return 0;
+        }
+        Press(kButtonA, c.target == Target::Rules ? "A (Rules)" : "A (Solo Race)");
+        return 0;
+    case kPageCourseSelect:
+        Press(kButtonA, "A (course)");
+        p.coursePicked = true;
+        if (c.target == Target::Race || c.target == Target::Results) {
+            p.done = true; // the race loads; port 1 presses nothing in it
+            RT_LOGF("menu-boot", "course picked; the race loads%c", 10);
+        }
+        return 0;
+    default:
+        Press(kButtonA, "A");
+        return 0;
+    }
+}
+
+} // namespace
+
+namespace BootMenu {
+bool Requested() { return Get().target != Target::None; }
+} // namespace BootMenu
+
+// After the course select, port 1 is left alone; the results target logs the pages that come up.
+void BootMenuLogPages() {
+    if (!BootMenu::Requested() || !g_pilot.done) {
+        return;
+    }
+    const uint32_t top = mkw::SectionMgr::Get().Section().TopPage();
+    const uint32_t id = mkw::IsGuestPointer(top) ? Memory::Read32(top + 4) : 0xFFFFFFFFu;
+    static bool s_raceOver = false;
+    static bool s_results = false;
+    const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+    if (raceinfo.Valid() && raceinfo.RaceStage().Get() == mkw::Raceinfo::kStageFinished) {
+        s_raceOver = true;
+    }
+    if (id != g_pilot.page) {
+        g_pilot.page = id;
+        RT_LOGF("menu-boot", "page %u up (vtable %08X)%c", id, mkw::IsGuestPointer(top) ? Memory::Read32(top) : 0u, 10);
+        // The results: the first page that comes up after the race is over.
+        if (Get().target == Target::Results && s_raceOver && !s_results && mkw::IsGuestPointer(top)) {
+            s_results = true;
+            RT_LOGF("menu-boot", "reached results (page %u)%c", id, 10);
+        }
+    }
+}
+
+// PAD::Clamp(statuses, mode) (PAL 0x801AE7DC, USA 0x801AE73C): Input::Manager::Update (USA 0x8051F47C) runs it
+// on its 4 PADStatus (+0x4120, 12 bytes each; +0 buttons, +10 error) right after PADRead. Port 1's status gets
+// the menu boot's press here, and reads as connected (as MKW_EXP_PAD1_SCRIPT makes it), before any controller
+// copies it.
+extern "C" void PAD_Clamp_801ae7dc(CpuContext* ctx) {
+    if (BootMenu::Requested()) {
+        const uint32_t inputMgr = Memory::Read32(MKW_GADDR(809BD70C));
+        if (mkw::IsGuestPointer(inputMgr) && ctx->gpr[3] == inputMgr + 0x4120) {
+            const uint32_t status = ctx->gpr[3];
+            if (!g_pilot.done) {
+                const uint16_t press = Tick();
+                Memory::Write16(status, static_cast<uint16_t>(Memory::Read16(status) | press));
+            } else {
+                BootMenuLogPages();
+            }
+            Memory::Write8(status + 10, 0); // PAD_ERR_NONE
+        }
+    }
+    MKW_GUEST_NEXT(801AE7DC)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x801AE7DC, PAD_Clamp_801ae7dc, "PAD_Clamp_801ae7dc");
