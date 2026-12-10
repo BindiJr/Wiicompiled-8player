@@ -47,7 +47,14 @@ param(
     # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
     [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'),
     # writes each case's result (name, ok, seconds, log, why) here as JSON
-    [string]$ResultFile = ''
+    [string]$ResultFile = '',
+    # MKW_TEST_FAST: the game's retraces this many times as often (pass/fail only; 1 = real time, the default).
+    # Off by default: 8- and 12-screen races already run below 60 fps headless, so it saved little (M8 62 -> 45 s,
+    # M12 43 -> 46 s on Mark, Dec 10, 2026) and B8 took 183 s instead of 45 s (doc 40, T6).
+    [ValidateRange(1, 16)][int]$Fast = 1,
+    # Copies render small and plain: a 1280x720 window, resolution x1, MSAA off, per-pixel lighting off. Off by default:
+    # it saved no time on Mark (doc 40, T6), and the default settings keep MSAA and lighting covered.
+    [switch]$SmallRender
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +88,16 @@ $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
 $t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
 $soloScript = $ev -join ','
+# The same as SOLO in team VS (TEAM12): on the Solo / Team Race page DOWN to Team Race and A; the rest as in SOLO
+# 200 reads later, then A's for the team page (players 1-4 confirm; the others are solo testing's stand-ins).
+$ev = @(); $t = 1500; $ev += "${t}:A"
+foreach ($k in 0..1) { $t += 250; $ev += "${t}:A" }
+$t += 700; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A" # (as NOCPU: the page needs ~700 reads; earlier, DOWN picked Battle)
+$t += 250; $ev += "${t}:A"
+$t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
+foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
+$t += 900; foreach ($k in 0..13) { $ev += "${t}:A"; $t += 250 }
+$teamScript = $ev -join ','
 
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
@@ -110,6 +127,9 @@ $cases = @(
     @{ Name = 'M3';   Env = $short + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
     @{ Name = 'B6';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
+    # A 9-12 player pick in battle: 8 screens, players 9-12 sit out (B24: the race heap ran out at 12 screens).
+    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 8
+       Expect = @('twelve: a battle with 12 players has 8 screens') }
     @{ Name = 'B8';   Env = $short + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
     # Coin Runners, 8 screens (the coin manager capped to 4 screens; build #13 ran out of heap while the race
@@ -132,6 +152,11 @@ $cases = @(
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
     # picks on pads 9-12 (docs/8-player/66 section 10).
+    # SOLO12 in team VS: players 9-12's pick round runs before the team page (docs/8-player/66 section 10).
+    @{ Name = 'TEAM12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+                                         MKW_EXP_PAD1_SCRIPT = $teamScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
+       Expect = @('menu: solo testing: player 12 joins', 'picks: players 9-12 pick now', 'picks: racers 5-12 get players 5-12''s picks') }
     @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
@@ -175,6 +200,24 @@ $cases = @(
        Until = '\[menu-boot\] reached results'; Expect = @('test: ending the race') }
 )
 if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
+# Night readability captures (doc 57; only when named in -Only): NR<screens>-<lightmap>-<bloom>, Moonview Highway
+# (0x0A), deterministic, screens 1 / 4 (the game's own split) / 8. lightmap: off, flat, half, norim, rim (the
+# AURORA_LIGHTMAP_MODE diagnostics and options); bloom: game, none, new (soft threshold + modern blur). Each case
+# captures into its own subfolder of MKW_CAPTURE_DIR (MKW_CAPTURE_STEPS from the switches).
+$nrLightmap = @{ OFF = @{}; FLAT = @{ AURORA_LIGHTMAP_MODE = '1' }; HALF = @{ AURORA_LIGHTMAP_MODE = '2'; AURORA_LIGHTMAP_GAIN = '0.5' }
+                 NORIM = @{ AURORA_LIGHTMAP_MODE = '3' }; RIM = @{ AURORA_LIGHTMAP_MODE = '4' }; SOFT = @{ AURORA_LIGHTMAP_MODE = '5' }; SOFTER = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_LIGHTMAP_SOFT = '0.12,0.3' }
+                 PIX = @{ AURORA_LIGHTMAP_PIXEL = '1' }; PIXSOFT = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5' } }
+$nrBloom = @{ GAME = @{}; NONE = @{ MKW_BLOOM_STRENGTH = '0' }; NEW = @{ AURORA_BLOOM_SOFT = '1'; AURORA_BLOOM_MODERN = '1' } }
+foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
+    if ($name -notmatch '^NR(1|4|8)-([A-Z]+)-([A-Z]+)$' -or -not $nrLightmap.ContainsKey($Matches[2]) -or -not $nrBloom.ContainsKey($Matches[3])) { continue }
+    $n = [int]$Matches[1]
+    $e = @{ MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_RACE_DETERMINISTIC = '1'; MKW_FRAMERATE = '60'; MKW_BOOT_SECTION = $(if ($n -eq 1) { '20' } else { '27' }) }
+    if ($n -eq 8) { $e += @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' } }
+    foreach ($k in $nrLightmap[$Matches[2]].Keys) { $e[$k] = $nrLightmap[$Matches[2]][$k] }
+    foreach ($k in $nrBloom[$Matches[3]].Keys) { $e[$k] = $nrBloom[$Matches[3]][$k] }
+    $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', '--race=0x0A')
+                 Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
+}
 if ($Only.Count -gt 0) {
     $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })
     $cases = @($cases | Where-Object { $want -contains $_.Name.ToUpperInvariant() })
@@ -204,9 +247,18 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
     $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    if ($SmallRender -and -not $KeepSettings) {
+        Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = 1280`n" +
+            "window_height = 720`nresolution_multiplier = 1`nmsaa = 1`nper_pixel_lighting = false`n")
+    }
     $caseEnv = @{}
     foreach ($k in $case.Env.Keys) { $caseEnv[$k] = [string]$case.Env[$k] }
     foreach ($k in $switches.Keys) { $caseEnv[$k] = $switches[$k] }
+    if ($Fast -gt 1 -and -not $caseEnv.ContainsKey('MKW_TEST_FAST')) { $caseEnv['MKW_TEST_FAST'] = "$Fast" }
+    if ($case.ContainsKey('CapSub') -and $caseEnv['MKW_CAPTURE_DIR']) {
+        $caseEnv['MKW_CAPTURE_DIR'] = Join-Path $caseEnv['MKW_CAPTURE_DIR'] $case.CapSub
+        New-Item -ItemType Directory -Force $caseEnv['MKW_CAPTURE_DIR'] | Out-Null
+    }
     $t0 = Get-Date
     $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
     $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }

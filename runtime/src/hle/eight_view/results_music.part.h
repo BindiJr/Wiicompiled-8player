@@ -10,8 +10,8 @@
 // racers' screens 4-7 asked for animations 4-7 (plain, team red, team blue, none), and 8-11 for ones
 // that don't exist (a crash at the 12-screen results, Dec 9, 2026). While Fill runs for a spectated
 // racer's row, a request of 4-11 for that group becomes the colour of the same slot in bank 0
-// (screen % 4); rows 5-8 are retinted to their own colours afterwards (wipe.part.h). Rows 9-12 keep it
-// until players 9-12 have colours of their own.
+// (screen % 4); rows 5-12 are retinted to their own colours afterwards (wipe.part.h, RecolourResultRow: every
+// colour slot up to kColouredPlayers, players 9-12's brown, lime, white and black included).
 namespace {
 uint32_t g_resultRowGroup = 0; // the row's animation group 4 while CtrlRaceResult::Fill runs
 // (g_inResultRow: race_table.part.h.)
