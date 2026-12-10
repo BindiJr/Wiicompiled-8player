@@ -41,6 +41,23 @@ inline constexpr uint32_t kRacerVoiceTableInstance = 0x809C4740;  // the racers'
 inline constexpr uint32_t kCameraList = 0x809C1868;      // the race camera list (count at +4)
 inline constexpr uint32_t kGameScreenVtable = 0x808B4C20; // GameScreen vtable; the race screen count is 0x30 below it
 
+// --- Movie (THP) player state (task_thread.cpp) ---------------------------------------------------------------------------
+inline constexpr uint32_t kThpInitialized = 0x809BECF0;      // u32 non-zero once the THP library is set up
+inline constexpr uint32_t kThpPlayer = 0x809BEBA0;           // THP player: u32 open at +0, u8 flags at +4..+7
+inline constexpr uint32_t kMovieAudioSystemTable = 0x8088FDB8; // u32 per MovieManager mode (+0xA8): THPPlayerPrepare's audio
+
+// --- Game functions called through InvokeIndirectCpu (MKW_GUEST_FUNC keeps literal hex, see above) ----------------------
+inline constexpr uint32_t kMovieManagerPrepareAsync = 0x80529D68; // MovieManager::PrepareAsync (also a task callback)
+inline constexpr uint32_t kThpPlayerOpen = 0x80550CC0;           // THP::PlayerOpen
+inline constexpr uint32_t kThpPlayerClose = 0x80550F48;          // THP::PlayerClose
+inline constexpr uint32_t kThpPlayerCalcNeedMemory = 0x80550F9C; // THP::PlayerCalcNeedMemory
+inline constexpr uint32_t kThpPlayerSetBuffer = 0x80551054;      // THP::PlayerSetBuffer
+inline constexpr uint32_t kThpPlayerPrepare = 0x80551378;        // THP::PlayerPrepare
+inline constexpr uint32_t kThpPlayerStop = 0x80551658;           // THP::PlayerStop
+inline constexpr uint32_t kThpPlayerGetVideoInfo = 0x80551D38;   // THP::PlayerGetVideoInfo
+inline constexpr uint32_t kOsSendMessage = 0x801A735C;           // OS::SendMessage
+inline constexpr uint32_t kOsReceiveMessage = 0x801A7424;        // OS::ReceiveMessage
+
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
 inline constexpr uint32_t kMiiHeadsModelInit = 0x807DC048;  // MiiHeadsModel::Init
