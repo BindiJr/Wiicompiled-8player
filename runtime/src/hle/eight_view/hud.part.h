@@ -552,8 +552,18 @@ void DrawSharedHud(CpuContext* ctx) {
             const uint32_t owner = static_cast<uint32_t>(c.owner);
             const Rect q = quadrant(QuadrantOf(owner));
             const Rect cl = cell(owner);
+            const float fromX = Pane(pane).TransX().Get(), fromY = Pane(pane).TransY().Get();
             PlaceInCell(pane, q, cl, CellScale());
             PlaceOuterEdge(pane, c.name, cl, owner);
+            // (MKW_EIGHT_VIEW_HUDLOG: the countdown / FINISH control's placement, once per slot.)
+            static uint32_t s_countLogged = 0;
+            if (c.name.rfind("count", 0) == 0 && owner < 32 && (s_countLogged & (1u << owner)) == 0 &&
+                EnvSwitches::Get("MKW_EIGHT_VIEW_HUDLOG") != nullptr) {
+                s_countLogged |= 1u << owner;
+                RT_LOGF("eight-view", "hud: %s slot %u: quadrant x %.1f top %.1f w %.1f h %.1f, from %.1f %.1f -> %.1f %.1f "
+                        "(cell x %.1f top %.1f w %.1f h %.1f)%c", c.name.c_str(), owner, q.x, q.top, q.w, q.h, fromX, fromY,
+                        Pane(pane).TransX().Get(), Pane(pane).TransY().Get(), cl.x, cl.top, cl.w, cl.h, 10);
+            }
             // Compact grids (8 and 12 screens, doc 71 option C): the lap counter shows "1/3" without the word
             // LAP (race_null's "lap_text", the widest thing in the cell), the digits a little smaller so the place
             // stays the biggest thing in the cell (user, Dec 9, 2026: 1.3x felt too large next to the place), and
