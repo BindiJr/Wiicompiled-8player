@@ -318,7 +318,12 @@ bool WantsRound(uint32_t page) {
     const uint32_t gameMode = menu.Settings().GameMode().Get();
     const uint32_t flags = menu.Settings().ModeFlags().Get();
     const uint32_t count = params.MenuPlayerCount().Get();
-    if (gameMode != mkw::Settings::kGameModeVs || (flags & mkw::Settings::kModeFlagTeams) != 0 || count != kNativeLocals ||
+    // Team VS: a 9-12 player game's round for players 9-N runs as in plain VS (character, vehicle, drift; then the
+    // drift page's own way on, the team page, where the game's team assignment places them as before). The older
+    // players 5-8 round stays plain VS only.
+    const bool twelveRound = EightViewMenuDriftShared(page) && TwelveRoundPlayers() > 0;
+    const bool teams = (flags & mkw::Settings::kModeFlagTeams) != 0;
+    if (gameMode != mkw::Settings::kGameModeVs || (teams && !twelveRound) || count != kNativeLocals ||
         !IsGuestPointer(SectionPage(mkw::page::kCharacterSelect)) || !IsGuestPointer(SectionPage(mkw::page::kMultiKartSelect))) {
         RT_LOGF("eight-view", "picks: no round for players %u-%u (mode %u, flags %X, count %u); they race the CPUs' picks%c",
                 EightViewMenuDriftShared(page) ? kEightLocals + 1 : kNativeLocals + 1,

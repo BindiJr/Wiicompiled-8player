@@ -92,6 +92,15 @@ $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
 $t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
 $noCpuScript = $ev -join ','
+# The same as SOLO in team VS (TEAM12): on the Solo / Team Race page DOWN to Team Race and A; the rest as in SOLO
+# 200 reads later, then A's for the team page (players 1-4 confirm; the others are solo testing's stand-ins).
+$ev = @(); $t = 1500; $ev += "${t}:A"
+foreach ($k in 0..1) { $t += 250; $ev += "${t}:A" }
+$t += 250; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A"
+$t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
+foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
+$t += 900; foreach ($k in 0..13) { $ev += "${t}:A"; $t += 250 }
+$teamScript = $ev -join ','
 
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
@@ -143,6 +152,11 @@ $cases = @(
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
     # picks on pads 9-12 (docs/8-player/66 section 10).
+    # SOLO12 in team VS: players 9-12's pick round runs before the team page (docs/8-player/66 section 10).
+    @{ Name = 'TEAM12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+                                         MKW_EXP_PAD1_SCRIPT = $teamScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
+       Expect = @('menu: solo testing: player 12 joins', 'picks: players 9-12 pick now', 'picks: racers 5-12 get players 5-12''s picks') }
     @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
