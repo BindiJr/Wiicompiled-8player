@@ -129,6 +129,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_SND_NATIVE_VOICE", Tier::OptIn},
     {"MKW_SOLO_PLAYER", Tier::Setting},
     {"MKW_SOLO_TESTING", Tier::Setting},
+    {"MKW_TEST_CPU_CLASH", Tier::Test},
     {"MKW_TEST_END_RACE", Tier::Test},
     {"MKW_TEST_HEAP_OVERRUN", Tier::Test},
     {"MKW_TEST_HOLD", Tier::Test},

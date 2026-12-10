@@ -58,6 +58,11 @@ $soloScript = $ev -join ','
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
     @{ Name = 'M8';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23' }; Args = $raceArgs; Screens = 8 }
+    # No CPU with a player's character (eight_view_cpu_picks.cpp): M8 with a clash planted at race setup (the first CPU
+    # given player 5's character); the race-setup check has to pick again. Not in -Quick.
+    @{ Name = 'CPUPICK'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_CPU_CLASH = '1' }; Args = $raceArgs; Screens = 8
+       Expect = @('cpu picks: test: racer 9 given player 5', 'cpu picks: CPU has a player''s character',
+                  'cpu picks: race setup: no CPU has a character of players 1-8') }
     # 12 screens in a 4x3 grid (MKW_TWELVE_VIEW, docs/8-player/66 section 7): players 5-8 on CPU-driven pads as in M8,
     # screens 9-12 follow the next four CPUs. First 12-player milestone; not in -Quick.
     # 9-11 players (a 9-12 pick, MKW_TEST_MENU_PLAYERS=N): players 5-N on CPU-driven pads, 3x3 for 9, 4x3 with 2 / 1
@@ -95,7 +100,8 @@ $cases = @(
                                        MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
-                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers') }
+                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers',
+                  'cpu picks: race setup: no CPU has a character of players 1-8') }
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins) and drive racers 9-12 on pads 9-12; the pick pages have players 5-8 (docs/8-player/66 section 10).
     @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
