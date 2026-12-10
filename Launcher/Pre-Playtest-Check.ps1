@@ -73,10 +73,24 @@ $noCpuScript = $ev -join ','
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
     @{ Name = 'M8';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23' }; Args = $raceArgs; Screens = 8 }
+    # No CPU with a player's character (eight_view_cpu_picks.cpp): M8 with a clash planted at race setup (the first CPU
+    # given player 5's character); the race-setup check has to pick again. Not in -Quick.
+    @{ Name = 'CPUPICK'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_CPU_CLASH = '1' }; Args = $raceArgs; Screens = 8
+       Expect = @('cpu picks: test: racer 9 given player 5', 'cpu picks: CPU has a player''s character',
+                  'cpu picks: race setup: no CPU has a character of players 1-8') }
     # 12 screens in a 4x3 grid (MKW_TWELVE_VIEW, docs/8-player/66 section 7): players 5-8 on CPU-driven pads as in M8,
     # screens 9-12 follow the next four CPUs. First 12-player milestone; not in -Quick.
+    # 9-11 players (a 9-12 pick, MKW_TEST_MENU_PLAYERS=N): players 5-N on CPU-driven pads, 3x3 for 9, 4x3 with 2 / 1
+    # TV screens for 10 / 11 (docs/8-player/66 section 10).
+    @{ Name = 'M9';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs; Screens = 9
+       Expect = @('pads: racer 9 \(screen 9\) driven by extra pad 5') }
+    @{ Name = 'M10';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '10' }; Args = $raceArgs; Screens = 12
+       Expect = @('screens 11-12 are TV screens', 'pads: racer 10 \(screen 10\) driven by extra pad 6') }
+    @{ Name = 'M11';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '11' }; Args = $raceArgs; Screens = 12
+       Expect = @('screens 12-12 are TV screens', 'pads: racer 11 \(screen 11\) driven by extra pad 7') }
     @{ Name = 'M12';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
-       Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12') }
+       Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12',
+                  'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     @{ Name = 'M6TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
        Expect = @('six-screen: .*TV screens') }
     @{ Name = 'M8TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
@@ -101,7 +115,18 @@ $cases = @(
                                        MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
-                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers') }
+                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers',
+                  'cpu picks: race setup: no CPU has a character of players 1-8') }
+    # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
+    # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
+    # picks on pads 9-12 (docs/8-player/66 section 10).
+    @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+                                         MKW_EXP_PAD1_SCRIPT = $soloScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
+       Expect = @('menu: connect screen with 12 boxes', 'menu: solo testing: player 12 joins',
+                  'picks: players 9-12 pick now', 'picks: player 12: character', 'picks: racers 5-12 get players 5-12''s picks',
+                  'cpu picks: race setup: no CPU has a character of players 1-12',
+                  'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     # SOLO with the VS rules' CPU: None (user, Dec 9, 2026: no CPUs gave the 4-player split). Players 5-8's racers
     # were left empty, so they got no screens. Only the 8 players race.
     @{ Name = 'NOCPU'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'

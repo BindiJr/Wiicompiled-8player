@@ -281,8 +281,8 @@ bool EightViewMenuGrowDriftGroup(CpuContext* ctx) {
 // 5-8 are still picking (released by UpdateDriftPlayers).
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind) {
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_drift.page || !IsPage(page, mkw::page::kMultiDriftSelect)) {
-        return false;
+    if (ExtraPlayers() == 0 || EightViewPicksRoundActive() || page != g_drift.page || !IsPage(page, mkw::page::kMultiDriftSelect)) {
+        return false; // (in a 9-12 player game's round, the page is players 9-N's)
     }
     if (AllDriftsPicked()) {
         RecordSharedPicks(); // players 5-8 were done first: on at once (no round: EightViewMenuDriftShared)
@@ -296,7 +296,7 @@ bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind) {
 // Whether `page` is the drift select with players 5-8 on it (shared pages): then they have no round of
 // their own after it (eight_view_picks.cpp WantsRound).
 bool EightViewMenuDriftShared(uint32_t page) {
-    return ExtraPlayers() > 0 && page != 0 && page == g_drift.page;
+    return ExtraPlayers() > 0 && page != 0 && page == g_drift.page && !EightViewPicksRoundActive();
 }
 
 // "Simple" controls (docs/8-player/42 section 0): the first button (the game's Automatic) picks the Simple
@@ -481,6 +481,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8084B280, MultiDriftSelect_OnActivate_8084b280, "Mu
 extern "C" void MultiDriftSelect_AfterControlUpdate_8084b388(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(8084B388)(ctx);
+    KeepExtrasHiddenInRound();
     if (page == g_drift.page && page != 0) {
         CaptureDriftPage(false);
     }
@@ -492,3 +493,44 @@ extern "C" void MultiDriftSelect_AfterControlUpdate_8084b388(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8084B388, MultiDriftSelect_AfterControlUpdate_8084b388,
                            "MultiDriftSelect_AfterControlUpdate_8084b388");
+
+// A 9-12 player game's round for players 9-N (eight_view_picks.cpp) runs on the same character, vehicle and drift
+// pages as players 1-8's shared pass: players 5-8's name tags, figures and boxes from that pass are hidden while it
+// runs (their updates stop then, so they would stand still with their own picks), and their marks on the character
+// grid forgotten; shown again when the round ends.
+void EightViewMenuHideExtrasForRound(bool hide) {
+    HideExtrasControls(hide);
+    if (hide) {
+        EightViewMenuForgetCharacterMarks();
+    }
+}
+
+// Each update of the character, vehicle and drift pages in such a round: a page shows its controls as it opens,
+// players 5-8's with them, so they are hidden again.
+void KeepExtrasHiddenInRound() {
+    uint32_t first = 0;
+    if (EightViewPicksRoundSlots(&first, nullptr) && first > 0) {
+        HideExtrasControls(true);
+    }
+}
+
+void HideExtrasControls(bool hide) {
+    const uint8_t hidden = hide ? 1u : 0u;
+    const auto set = [hidden](uint32_t control) {
+        if (IsGuestPointer(control)) {
+            mkw::ui::UIControl(control).Hidden().Set(hidden);
+        }
+    };
+    for (uint32_t i = 0; i < kExtraLocals; ++i) {
+        set(g_names.tag[i]);
+        set(g_names.model[i]);
+        set(g_kart.player[i].box);
+        set(g_kart.player[i].updown);
+        set(g_kart.player[i].text);
+        set(g_kart.player[i].model);
+        set(g_drift.player[i].box);
+        set(g_drift.player[i].model);
+        set(g_drift.player[i].button[0]);
+        set(g_drift.player[i].button[1]);
+    }
+}

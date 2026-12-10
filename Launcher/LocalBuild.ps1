@@ -35,7 +35,12 @@ param(
     # Build without the profile-guided optimisation profile in runtime\pgo (see the configure step).
     [switch]$NoPgo,
     # Build without thin LTO (on by default since Dec 3, 2026; see the configure step).
-    [switch]$NoLto
+    [switch]$NoLto,
+    # Compiler cache (ccache) between builds; see the compiler-cache step. Used when ccache.exe is
+    # found (this path, $env:MKW_COMPILER_CACHE, <Toolkit>\ccache, %LOCALAPPDATA%\Programs\WiiCompiled\ccache);
+    # -NoCompilerCache turns it off.
+    [string]$CompilerCache = '',
+    [switch]$NoCompilerCache
 )
 
 $ErrorActionPreference = 'Stop'
@@ -179,9 +184,65 @@ if ($Parallel -gt 0) {
     $globalJobs = [math]::Max($translatedJobs, [Environment]::ProcessorCount)
 }
 
+# Compiler cache. A development LocalBuild passes no toolchain fingerprint, so it clears native-build
+# and recompiles every object, even after a one-line change; ccache returns the unchanged objects
+# from its store instead. Keys are ccache's own (preprocessed source or direct-mode include hashes,
+# the full command line, the compiler named below), so a hit is only an identical compile:
+# - the command line carries this workspace's absolute paths (no base_dir), so workspaces never
+#   share entries and a precompiled header from one workspace can never reach another;
+# - the PGO profile is hashed by content (ccache knows -fprofile-instr-use), and it is named by
+#   its own hash besides, so a new profile misses everywhere, exactly as a plain rebuild would;
+# - compiler_check names clang-22.exe by its SHA-256: the llvm-mingw driver wrappers stay
+#   byte-identical across toolchain releases, so their size and mtime would not tell clangs apart.
+# Shipped builds keep PGO + LTO: the cache only skips compiles whose output would be the same bytes.
+$compilerCacheExe = ''
+$compilerCacheEnv = [ordered]@{}
+$oldCompilerCacheEnv = @{}
+if ($NoCompilerCache) {
+    Write-Host 'MKWCBUILD: Compiler cache off (-NoCompilerCache)'
+} else {
+    $candidates = @($CompilerCache, $env:MKW_COMPILER_CACHE, (Join-Path $Toolkit 'ccache\ccache.exe'))
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $candidates += Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\ccache\ccache.exe'
+    }
+    foreach ($candidate in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            $compilerCacheExe = [IO.Path]::GetFullPath($candidate)
+            break
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($CompilerCache) -and -not $compilerCacheExe) {
+        throw "The compiler cache named by -CompilerCache is missing: $CompilerCache"
+    }
+    if ($compilerCacheExe) {
+        $compilerCacheDir = if ([string]::IsNullOrWhiteSpace($env:CCACHE_DIR)) {
+            Join-Path (Split-Path -Parent $compilerCacheExe) 'cache'
+        } else { $env:CCACHE_DIR }
+        $compilerCacheEnv['CCACHE_DIR'] = $compilerCacheDir
+        $compilerCacheClangSha = Get-MkwFileSha256 (Join-Path $toolchainBin 'clang-22.exe')
+        $compilerCacheEnv['CCACHE_COMPILERCHECK'] = "string:clang-22 sha256:$compilerCacheClangSha"
+        # Needed for precompiled headers (ccache manual, "Precompiled headers"), which are built with
+        # -fno-pch-timestamp. The mtime/ctime entries keep direct mode on for
+        # headers written moments before the compile, which the translator does for every shard.
+        # (CMake 4.3 does not add -fno-pch-timestamp itself; the configure step below does.)
+        $compilerCacheEnv['CCACHE_SLOPPINESS'] = 'pch_defines,time_macros,include_file_mtime,include_file_ctime'
+        # One base+retro build is ~3 GB of LTO bitcode; room for a few workspaces before eviction.
+        $compilerCacheEnv['CCACHE_MAXSIZE'] = '40G'
+        $compilerCacheEnv['CCACHE_NOHASHDIR'] = $null
+        $compilerCacheEnv['CCACHE_BASEDIR'] = $null
+        Write-Host "MKWCBUILD: Compiler cache on ($compilerCacheExe, store $compilerCacheDir; -NoCompilerCache turns it off)"
+    } else {
+        Write-Host 'MKWCBUILD: No compiler cache (ccache) installed; compiling every object'
+    }
+}
+
 $oldPath = $env:PATH
 $oldDotnet = $env:DOTNET_ROOT
 try {
+    foreach ($name in $compilerCacheEnv.Keys) {
+        $oldCompilerCacheEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $compilerCacheEnv[$name], 'Process')
+    }
     $env:PATH = Get-MkwToolchainPath $toolchain
     Remove-Item Env:DOTNET_ROOT -ErrorAction SilentlyContinue
     Push-Location $Workspace
@@ -466,9 +527,21 @@ try {
             $ltoLink = "-flto=thin -Wl,--thinlto-cache-dir=$ltoCache -Wl,--thinlto-cache-policy=cache_size_bytes=8g:prune_after=168h"
             Write-Host 'MKWCBUILD: Thin LTO on (-NoLto turns it off)'
         }
+        # Precompiled headers without the input headers' mtimes. Otherwise a header touched with the same
+        # content (a workspace refresh does that) makes clang reject a PCH the compiler cache returned,
+        # and every PCH's bytes change with mtimes alone, so no TU using one could ever hit. Passed with the
+        # cache on or off, so both compile the same command lines; it changes no generated code.
+        $pgoFlags = ("-Xclang -fno-pch-timestamp $pgoFlags").Trim()
         # Always passed, empty when off, so switching back clears the cached flags.
-        $pgoArguments = @("-DMKW_TRANSLATED_PGO_USE=$pgoUse", "-DCMAKE_C_FLAGS=$pgoFlags", "-DCMAKE_CXX_FLAGS=$pgoFlags",
+        # The profile reaches the translated code through CMAKE_CXX_FLAGS like every other TU, so
+        # MKW_TRANSLATED_PGO_USE (Build-Pgo's per-target switch) stays empty here. Passing both gave each
+        # translated TU -fprofile-instr-use twice: the same optimisation, but ccache refuses a command
+        # line with two profiling options, so none of the translated shards was ever cached.
+        $pgoArguments = @('-DMKW_TRANSLATED_PGO_USE=', "-DCMAKE_C_FLAGS=$pgoFlags", "-DCMAKE_CXX_FLAGS=$pgoFlags",
             "-DCMAKE_EXE_LINKER_FLAGS=$ltoLink", "-DCMAKE_SHARED_LINKER_FLAGS=$ltoLink")
+        # Always passed, empty when off, so -NoCompilerCache also clears a launcher a cached configure kept.
+        $launcher = if ($compilerCacheExe) { ConvertTo-MkwCMakePath $compilerCacheExe } else { '' }
+        $pgoArguments += @("-DCMAKE_C_COMPILER_LAUNCHER=$launcher", "-DCMAKE_CXX_COMPILER_LAUNCHER=$launcher")
         $configure = Get-MkwNativeConfigureArguments `
             -SourceDirectory (Join-Path $Workspace 'runtime') -BuildDirectory $build `
             -Ninja $ninja -CCompiler $cc -CxxCompiler $cxx -ResourceCompiler $windres `
@@ -496,6 +569,13 @@ try {
             ([IO.File]::ReadAllText($configureFlagsFile) -ceq ((Get-MkwNativeFixedConfigureFlags) -join "`n"))
         if (-not $shippedFlagsCurrent -and -not [string]::IsNullOrWhiteSpace($NativeToolchainFingerprint)) {
             Write-Host 'MKWCBUILD: The shipped configure flags do not match the build script; the native build cache cannot be trusted'
+        }
+
+        $configureIdentityFile = Join-Path $build 'configure-identity.txt'
+        $configureIdentity = ''
+        if ($compilerCacheExe) {
+            $configureIdentity = (@('SchemaVersion 1', "clang-22 $compilerCacheClangSha",
+                "cmake $(Get-MkwFileSha256 $cmake)") + @($configure | ForEach-Object { "$_" })) -join "`n"
         }
 
         # The build directory is kept whenever the exact toolchain that filled it is the one
@@ -530,11 +610,32 @@ try {
                 # Everything but the PGO profile unpacked above: a first build (a fresh install) gets here
                 # with nothing else in the folder, and deleting the profile left the compiler pointed at a
                 # missing file. The profile is named by its own hash, so it is never stale.
-                Get-ChildItem -LiteralPath $build -Force | Where-Object { $_.Name -ne 'pgo' } |
+                # With the compiler cache on, the ThinLTO cache stays too: LLVM keys each entry on the
+                # module's bitcode hash, the LLVM version and every code-generation option, so a stale
+                # entry can never match, and keeping it saves the minute-long uncached link.
+                $keep = @('pgo')
+                if ($compilerCacheExe) {
+                    $keep += 'thinlto-cache'
+                    # CMake's own results (compiler and feature checks, ~90 s of SDL/absl try-compiles)
+                    # are kept as well when the configure that produced them was this exact one: the
+                    # same clang and CMake binaries and the same complete argument list (every path,
+                    # flag and option, so also this workspace's location). Only CMakeCache.txt stays;
+                    # every object is compiled again, through the compiler cache's content hashes.
+                    if ((Test-Path -LiteralPath $configureIdentityFile -PathType Leaf) -and
+                        [IO.File]::ReadAllText($configureIdentityFile) -ceq $configureIdentity) {
+                        $keep += @('CMakeCache.txt', (Split-Path -Leaf $configureIdentityFile))
+                        Write-Host 'MKWCBUILD: Keeping the CMake configure results (same toolchain and arguments)'
+                    }
+                }
+                Get-ChildItem -LiteralPath $build -Force | Where-Object { $keep -notcontains $_.Name } |
                     Remove-Item -Recurse -Force
             }
         }
+        if (Test-Path -LiteralPath $configureIdentityFile) { Remove-Item -LiteralPath $configureIdentityFile -Force }
         Invoke-Checked $cmake $configure 'Configuring the bundled native toolchain' -StepId 'configure-native'
+        if ($compilerCacheExe) {
+            [IO.File]::WriteAllText($configureIdentityFile, $configureIdentity)
+        }
         if ($shippedFlagsCurrent -and -not [string]::IsNullOrWhiteSpace($NativeToolchainFingerprint)) {
             [ordered]@{
                 SchemaVersion = 2
@@ -607,4 +708,7 @@ try {
 } finally {
     $env:PATH = $oldPath
     if ($null -ne $oldDotnet) { $env:DOTNET_ROOT = $oldDotnet }
+    foreach ($name in $oldCompilerCacheEnv.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $oldCompilerCacheEnv[$name], 'Process')
+    }
 }

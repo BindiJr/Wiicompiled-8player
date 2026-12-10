@@ -44,6 +44,10 @@ extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);              // inp
 extern "C" bool PAD_HLE_TestPadsActive(); // input/pad.cpp: MKW_TEST_PADS virtual controllers
 extern "C" bool PAD_HLE_SoloTesting();     // input/pad.cpp: F10's solo testing (CPUs play players 2-8)
 extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
+bool EightViewPicksRoundSlots(uint32_t* first, uint32_t* count); // eight_view_picks.cpp: a round's players
+bool EightViewPicksRoundFromHeld(CpuContext* ctx);                // eight_view_picks.cpp: a 9-12 game's round
+void KeepExtrasHiddenInRound();                                   // menu_drift_select.part.h: players 5-8's, then
+void HideExtrasControls(bool hide);                               // menu_drift_select.part.h
 // The controller index on port 0-3: with MKW_TEST_PADS, virtual pad 1-4 is port 1-4's.
 extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port);            // input/pad.cpp
 extern "C" void PAD_HLE_TradePorts(uint32_t from, uint32_t to);     // input/pad.cpp
@@ -94,10 +98,6 @@ struct ConnectScreen {
     uint32_t extras = 0; // boxes for players 5-N
     uint32_t portPlayers = 0; // players 1-4 who join on ports 1-4 here (2-4; 0 = no press-order join)
     std::array<uint32_t, kExtraLocals> box{};
-    // Boxes of players 9-N in a 9-12 player game: shown, not joinable (no pads 9-12 yet,
-    // docs/8-player/66-twelve-player-plan.md); the screen moves on once players 1-8 are in.
-    uint32_t spares = 0;
-    std::array<uint32_t, 4> spare{};
     std::array<bool, kExtraLocals> joined{};
     std::array<bool, kExtraLocals> aHeld{};
     std::array<bool, kExtraLocals> there{};
@@ -122,10 +122,11 @@ uint32_t ExtraPlayers() {
     const uint32_t players = EightViewMenuPlayers();
     return players > kNativeLocals && players <= kMaxLocals ? players - kNativeLocals : 0;
 }
-// Players 9-N's boxes in a 9-12 player game (0-4).
-uint32_t SparePlayers() {
+// Players 5-N on the connect page: all of a 9-12 player game's (they join with pads 5-N), where the pick pages
+// that follow have players 5-8 only (ExtraPlayers, kMenuExtraLocals; docs/8-player/66 section 10).
+uint32_t ConnectExtras() {
     const uint32_t twelve = EightViewMenuTwelvePlayers();
-    return ExtraPlayers() == kExtraLocals && twelve > kMaxLocals ? std::min<uint32_t>(twelve - kMaxLocals, 4u) : 0u;
+    return twelve > kEightLocals ? std::min<uint32_t>(twelve - kNativeLocals, kExtraLocals) : ExtraPlayers();
 }
 
 // The notes of the join sound (connect screen) and the pick sound (select pages) in a 5-8 player game,
@@ -206,21 +207,18 @@ GridLook ConnectGridLook(bool threeRows) {
 }
 
 void PlaceGrid(uint32_t page) {
-    std::array<uint32_t, kMaxLocals + 4> boxes{};
+    std::array<uint32_t, kMaxLocals> boxes{};
     for (uint32_t i = 0; i < kNativeLocals; ++i) {
         boxes[i] = page + kRegisteredBoxes + i * kPadControlSize;
     }
     for (uint32_t i = 0; i < g_connect.extras; ++i) {
         boxes[kNativeLocals + i] = g_connect.box[i];
     }
-    for (uint32_t i = 0; i < g_connect.spares; ++i) {
-        boxes[kMaxLocals + i] = g_connect.spare[i];
-    }
     RT_LOGF("eight-view", "menu: connect boxes 2x2 at x %.1f/%.1f y %.1f/%.1f%c", Memory::ReadFloat32(boxes[0] + kControlPos),
             Memory::ReadFloat32(boxes[1] + kControlPos), Memory::ReadFloat32(boxes[0] + kControlPos + 4),
             Memory::ReadFloat32(boxes[2] + kControlPos + 4), 10);
-    const GridLook look = ConnectGridLook(g_connect.spares > 0);
-    const uint32_t count = g_connect.spares > 0 ? kMaxLocals + g_connect.spares : kNativeLocals + g_connect.extras;
+    const uint32_t count = kNativeLocals + g_connect.extras;
+    const GridLook look = ConnectGridLook(count > kEightLocals);
     for (uint32_t k = 0; k < count; ++k) {
         if (!IsGuestPointer(boxes[k])) {
             continue;

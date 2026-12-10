@@ -11,7 +11,7 @@ edit. Project memory (`MEMORY.md`) has the detailed build and test rules; this f
 |---|---|---|---|
 | **User** | the director | priorities, playtest verdicts, "ship it" | sort out sessions, files or merges |
 | **Conductor** | one long-lived session (the rendering session today) | the backlog (doc 40), assigning tasks, merging, committing, pushing, combined playtest builds, **all reporting to the user** | big feature work itself |
-| **Worker** | at most 2-3 at a time | one task, on its own branch in its own worktree | commit to `eight-player-split-screen`, push, message the user (except when blocked) |
+| **Worker** | at most 2-3 at a time | one task, on its own branch in its own worktree | commit to `eight-player-split-screen` (except the small merges below), push, message the user (except when blocked) |
 | **Reviewer** | the audit session, when asked | reading a worker's branch before merge | edit the code it reviews |
 
 If you are not sure which you are: a session started in `.claude/worktrees/...` is a worker; the conductor
@@ -28,6 +28,16 @@ says so in its brief. Anyone else in the main checkout should ask the conductor 
   (full LocalBuild after a new dispatch hook, never run `native-build\WiiCompiled.exe`, one test game at a time).
 - Stay inside the files your brief gives you. Need one outside it? Ask the conductor first.
 - Done = the check in your brief passes. Run that check, not the full set.
+- **Fail fast.** One relevant check plus M8, then hand off. Time-box building a new test or reproduction to about
+  20 minutes; past that, hand the fix off marked "not verified, please playtest". Reach a state with a test switch
+  at boot, not by scripting menus. The user's playtest is the real test.
+- **Small merges you do yourself** (Dec 9, 2026): a change that only touches `docs/**` or test scripts and test
+  cases (no game code, no aurora, no build scripts) you merge into `eight-player-split-screen` yourself with
+  `Launcher\Merge-Branch.ps1 -Branch w/<task> -NoBuild`, after its one quick check. The script holds a
+  machine-wide merge lock, so it waits if the conductor is merging. Then tell the conductor in one line. Anything
+  else goes through the conductor.
+- **Ask each other directly.** A small question for another worker (who owns a function, which order two calls
+  go in) goes straight to that worker's session. Decisions about files or scope still go through the conductor.
 
 ## The brief (conductor to worker)
 
@@ -50,8 +60,9 @@ Every task starts with these five lines and nothing vaguer:
 
 1. A worker reports done; its branch is committed.
 2. Optional: the reviewer reads the branch diff.
-3. Merge into `eight-player-split-screen` (aurora first, then the main repo), then run the quick check.
-4. Build the **playtest build** and hand it to the user straight away.
+3. + 4. `Launcher\Merge-Branch.ps1 -Branch w/<task>` does both in one step: merges aurora first, then the main
+   repo, builds a test copy, runs the quick check (`-Checks`, default M8,B8,M12) and updates the **playtest build**
+   (MergePlay) only if it passes, then prints one result line. Hand the build to the user straight away.
 5. After the user's OK: the full check (`Launcher/Pre-Playtest-Check.ps1`), push both repos to `mine`
    (aurora first), archive the worker session, delete its build folder and worktree.
 

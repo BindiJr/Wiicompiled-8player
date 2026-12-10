@@ -157,16 +157,6 @@ void EightViewMenuBeforeLayoutDraw(uint32_t control) {
                 return;
             }
         }
-        for (uint32_t i = 0; i < g_connect.spares; ++i) {
-            if (g_connect.spare[i] == control) { // players 9-12: colour slots 8-11
-                if (g_colourMap.empty()) {
-                    const uint32_t one = g_connect.page + kRegisteredBoxes;
-                    LearnColourMap(one, one + kPadControlSize);
-                }
-                RecolourBox(control, static_cast<int>(kExtraLocals + i), true);
-                return;
-            }
-        }
     }
     // The reconnect window of SectionPad slot 4 (a PadControl with player index 4): only a pad 5-8
     // borrowing the slot brings it up. It keeps that player's colour until it is gone: the slot goes
