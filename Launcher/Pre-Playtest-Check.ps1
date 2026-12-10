@@ -166,7 +166,7 @@ $cases = @(
     @{ Name = 'MBCUPS'; Env = @{ MKW_MENU_BOOT = 'cups'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 200
        Until = 'menu-boot: reached cups'; Expect = @('players 5-8 have picked their drift') }
-    @{ Name = 'MBRESULTS'; Env = $race + @{ MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5' }
+    @{ Name = 'MBRESULTS'; Env = @{ MKW_EIGHT_VIEW = '1'; MKW_GUEST_HEAP_CHECK = '300'; MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
        Until = 'menu-boot: reached results'; Expect = @('test: ending the race') }
 )
