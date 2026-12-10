@@ -3,7 +3,9 @@
 # race in its own test copy (Test-Slot.ps1) at a forced window size; items come from test switches, not menus:
 #   MKW_EXP_GIVE=7,1,9,2   a blue shell, a red shell, a star, a banana to every racer from update 900, every 300
 #                          (the CPUs fire them, so alerts come up on the screens they head for)
-#   MKW_EXP_POW_FRAME=1500 a POW from racer 1 at PowMgr update 1500, then every 600
+#   MKW_TEST_POW=1450,1    one POW from racer 1 at POW update 1450; the 120 race steps after it are captured every
+#                          4th as pow-step-NNNNNN.bmp
+#   MKW_TEST_ALERT_MEASURE=1  one line per alert per screen in console.log: size and place against the cell, PASS/FAIL
 # Frames: MKW_CAPTURE_STEPS from 1050 every 75 to 2700, into <OutDir>\<layout>\step-NNNNNN.bmp.
 #
 #   .\Launcher\Capture-ItemHud.ps1 -ExeDir C:\mkw\test\w-item-hud-12 -OutDir C:\mkw\test\itemhud-caps
@@ -22,7 +24,8 @@ if (-not $OutDir) { $OutDir = Join-Path (Split-Path $ExeDir -Parent) 'itemhud-ca
 . (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 
 $base = @{ MKW_BOOT_SECTION = '23'; MKW_RACE_DETERMINISTIC = '1'; MKW_TEST_END_RACE = '90'
-           MKW_EXP_GIVE = '7,1,9,2'; MKW_EXP_POW_FRAME = '1500'; MKW_CAPTURE_STEPS = $Steps }
+           MKW_EXP_GIVE = '7,1,9,2'; MKW_TEST_POW = '1450,1'; MKW_TEST_ALERT_MEASURE = '1'
+           MKW_CAPTURE_STEPS = $Steps }
 $race = $base + @{ MKW_EIGHT_VIEW = '1' }
 $pads = @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' }
 $layouts = [ordered]@{
