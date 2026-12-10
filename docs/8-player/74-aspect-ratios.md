@@ -504,6 +504,9 @@ most at 12 screens) needs a timing run with the machine alone. Follow-up in doc 
 
 ### Checks
 
-SIMDIFF-LINE
+**Test-SimDiff PASS** on Mark (`Remote-Build.ps1 -Script Test-SimDiff.ps1`, build 311fe214): 8-view with the camera
+on (default `full`: 68.8° vertical, height × 1.35) races identically to the game's own 4-player race, "on = off over
+2811 ticks". The camera table reaches only the camera. (Doc 74's variant C, which did not finish on Mark, was a slow
+run, not the simulation.)
 M8, M12, B8 PASS on Mark with the camera on (and M8, M12 again for the captures and counts).
 
