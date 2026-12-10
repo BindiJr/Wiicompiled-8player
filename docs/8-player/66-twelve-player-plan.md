@@ -510,3 +510,13 @@ players 9-12 pick in a round of their own on players 1-4's places.
 - Next, with local runs: trace `ModelTransformator::LinkAnimationByName` / `Bind` (0x805515FC / 0x80553838) for the
   null, or measure which MEM1 users at 12 screens could move (the race heap has 230-400 KB left; a bank needs ~590 KB).
 - Meanwhile the B24 guard keeps a 9-12 pick in battle at 8 screens (players 9-12 sit out; logged; check case B12).
+- **Try 3 works (Dec 10, 03:10):** the model heap holder also carries the g3d allocator at +24 (an EGG::Allocator over
+  its heap), which `LinkAnimationByName` passes to `AnmObjChrRes::Construct` / `AnmObjChrBlend::Construct`; try 2 had
+  moved only +16. With both (+16 the scene's MEM2 heap, +24 an EGG::Allocator made over it, PAL 0x8020F62C) and the
+  MEM2 heap current for bank 2's `CreatePlayers` (`Mem2ModelScope`, `lakitu.part.h`), screens 9-12 have Lakitu:
+  "screens 9-12's bank built in the MEM2 heap: MEM1 234 KB -> 234 KB, MEM2 154351 KB -> 153763 KB" (M12 on the
+  second PC, Lakitu in all 12 cells at the countdown). The race heap is untouched.
+- **12-screen battle still crashes** (test switch `MKW_TWELVE_BATTLE=1`): in the game's own `LoadGraphics` for players
+  1-4, with ~450 KB of the race heap free, and also when those four were built in MEM2 the same way. So it is not
+  memory alone (an object the crash reads is still in MEM1: another heap holder or a missing resource in battle).
+  The B24 guard stays: a 9-12 pick in battle has 8 screens.
