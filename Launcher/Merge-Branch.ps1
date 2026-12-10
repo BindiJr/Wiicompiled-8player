@@ -14,7 +14,8 @@ param(
     [string[]]$Checks = @('M8', 'B8', 'M12'),
     [switch]$Full,                                     # force a full LocalBuild
     [switch]$NoBuild,                                  # merge only (docs, scripts)
-    [switch]$NoMergePlay                               # build and check, but leave MergePlay alone
+    [switch]$NoMergePlay,                              # build and check, but leave MergePlay alone
+    [switch]$Local                                     # run the checks on this PC, not on the second PC (Mark)
 )
 $ErrorActionPreference = 'Continue'  # native git writes progress to stderr; failures are caught by exit codes
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -83,8 +84,17 @@ try {
     if ($LASTEXITCODE -ne 0) { Fail 'build' }
     $env:AURORA_GEOMETRY_REUSE = '1'; $env:MKW_GX_DL_DIGEST = 'generation'; $env:MKW_DRAW_REPLAY = '1'
     $exeDir = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\PlaytestCheck'
-    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Pre-Playtest-Check.ps1') -ExeDir $exeDir -Only $Checks 2>&1
-    $code = $LASTEXITCODE
+    $where = 'here'
+    if (-not $Local) {
+        # The second PC first (Remote-Check.ps1); this PC only if Mark can't be reached or never started the job.
+        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Remote-Check.ps1') -ExeDir $exeDir -Name MergeCheck -Only ($Checks -join ',') 2>&1
+        $code = $LASTEXITCODE
+        if ($out | Select-String '^(PASS|FAIL) ') { $where = 'on Mark' } else { "Mark unavailable, checking here"; $out = $null }
+    }
+    if (-not $out) {
+        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Pre-Playtest-Check.ps1') -ExeDir $exeDir -Only $Checks 2>&1
+        $code = $LASTEXITCODE
+    }
     $out | Select-String 'PASS|FAIL|passed' | ForEach-Object { $_.Line }
     if ($code -ne 0) { Fail "checks ($($Checks -join ','))" }
     if (-not $NoMergePlay) {
@@ -93,5 +103,5 @@ try {
         Copy-Item 'D:\mariokart_8_player\mkw-playtest-out\*' $mp -Recurse -Force
     }
     $mpNote = if ($NoMergePlay) { 'MergePlay unchanged' } else { 'MergePlay updated' }
-    "RESULT: merged $Branch as $head, checks $($Checks -join ',') pass, $mpNote, in $([int]((Get-Date) - $start).TotalMinutes) min"
+    "RESULT: merged $Branch as $head, checks $($Checks -join ',') pass $where, $mpNote, in $([int]((Get-Date) - $start).TotalMinutes) min"
 } finally { Pop-Location; $lock.ReleaseMutex() }
