@@ -633,6 +633,9 @@ void ClearResultRows();
 void EightViewHeapCheckAtExit(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK)
 bool g_inRaceScene = false; // between RaceScene::OnEnter and OnExit (any race, 8-view or not)
 void ResetDivider();         // divider.part.h
+namespace {
+void ClearHud14(); // hud.part.h
+}
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
     g_inRaceScene = false;
     EightViewHeapCheckAtExit(ctx); // before anything here drops the race's managers
