@@ -1047,6 +1047,47 @@ extern "C" void RouteHolder_Init_806f0ad8(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, RouteHolder_Init_806f0ad8, "RouteHolder_Init_806f0ad8");
 
+// B35 (doc 40): Moonview Highway with 8-12 screens broke the race heap (heap check at 8 and 9 screens: the next
+// block's header overwritten with u32 1s) and then crashed in ScnGroup::G3dProc at 10-12. A course object class
+// (vtable PAL 0x808CD128, unnamed) keeps one u32 per screen at +0x74, room for 4 screens in its 0x84 bytes, and
+// is written for every race screen. Its factory (PAL 0x807851A4) allocates it with operator new(0x84) (PAL
+// 0x80229A48, called at 0x807851F0): while the factory runs in a race of more than 4 screens, that allocation is
+// made 0x74 + 4 * 12 bytes and the 8 extra slots are zeroed, as the constructor zeroes the first 4.
+namespace {
+constexpr uint32_t kPerScreenObjSize = 0x84;
+constexpr uint32_t kPerScreenObjSlots = 0x74;
+constexpr uint32_t kPerScreenObjGrown = kPerScreenObjSlots + 4u * kMaxScreens; // 0xA4
+bool g_perScreenObjArmed = false; // inside the factory: its first operator new(0x84) is grown
+uint32_t g_perScreenObjGrown = 0;
+}
+extern "C" void PerScreenObj_Create_807851a4(CpuContext* ctx) {
+    const mkw::ScopedValue<bool> armed(g_perScreenObjArmed, g_state.active && g_state.screens > kNativeLocals);
+    MKW_GUEST_NEXT(807851A4)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x807851A4, PerScreenObj_Create_807851a4, "PerScreenObj_Create_807851a4");
+
+// operator new(size) (PAL 0x80229A48): unchanged except for the object above.
+extern "C" void OperatorNew_80229a48(CpuContext* ctx) {
+    if (!g_perScreenObjArmed || ctx->gpr[3] != kPerScreenObjSize) {
+        MKW_GUEST_NEXT(80229A48)(ctx);
+        return;
+    }
+    g_perScreenObjArmed = false;
+    ctx->gpr[3] = kPerScreenObjGrown;
+    MKW_GUEST_NEXT(80229A48)(ctx);
+    const uint32_t obj = ctx->gpr[3];
+    if (obj != 0 && Memory::Contains(obj, kPerScreenObjGrown)) {
+        for (uint32_t off = kPerScreenObjSize; off < kPerScreenObjGrown; off += 4) {
+            Memory::Write32(obj + off, 0);
+        }
+        if (g_perScreenObjGrown++ == 0) {
+            RT_LOGF("eight-view", "per-screen course object (B35): grown to %u bytes for %u screens (first at %08X)%c",
+                    kPerScreenObjGrown, g_state.screens, obj, 10);
+        }
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80229A48, OperatorNew_80229a48, "OperatorNew_80229a48");
+
 // operator new[] (USA 0x80229A6C, PAL 0x80229DF0): unchanged except for the route array above.
 extern "C" void OperatorNewArray_80229df0(CpuContext* ctx) {
     if (g_routeArraysLeft != 0) {
