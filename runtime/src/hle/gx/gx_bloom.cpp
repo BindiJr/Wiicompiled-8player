@@ -83,7 +83,23 @@ void LogObjects(uint32_t self) {
                            << HexDump(obj, 0xC0) << std::endl;
     }
 }
+// Bloom strength: [video] bloom_strength, or MKW_BLOOM_STRENGTH=<percent> (testing, captures).
+uint32_t Strength() {
+    static const int env = [] {
+        const char* v = EnvSwitches::Get("MKW_BLOOM_STRENGTH");
+        return v != nullptr ? std::atoi(v) : -1;
+    }();
+    return env >= 0 ? static_cast<uint32_t>(env) : RuntimeConfigFile::BloomStrength(100u);
+}
 } // namespace
+
+// Light maps (night readability, doc 57): EGG::LightTexture::CopyFromEFB is marked for aurora with bloom
+// phase 0x10, so aurora knows which copies are light maps (the textures karts and drivers are lit with).
+// Called by the CopyFromEFB wrapper (draw_replay_study.cpp holds the hook).
+void GxBloomMarkLightmapCopy(bool inside) {
+    constexpr uint32_t kPhaseLightmapCopy = 0x10u;
+    SendPhase(inside ? kPhaseLightmapCopy : kPhaseNone);
+}
 
 extern "C" void EGG_DrawPathBloom_DrawImpl_8021ccc0(CpuContext* ctx) {
     const uint32_t self = ctx->gpr[3];
@@ -109,7 +125,7 @@ extern "C" void EGG_DrawPathBloom_DrawImpl_8021ccc0(CpuContext* ctx) {
         phase |= kPhaseTraceBit;
     }
     SendPhase(phase);
-    const uint32_t strength = RuntimeConfigFile::BloomStrength(100u);
+    const uint32_t strength = Strength();
     const uint32_t composite = pass == 2 && strength < 100u ? Memory::Read32(self + 48u) : 0u;
     if (composite >= 0x80000000u && composite < 0x94000000u) {
         const uint32_t intensityAddr = composite + 0x2Cu;
