@@ -44,23 +44,25 @@ void CollectPanes(uint32_t pane, int depth, std::vector<uint32_t>& out) {
 // WipeControl::OnUpdate reads the racer's out-of-bounds wipe from its Kart::Link (KartObject ->
 // +0 -> +4): +0x90 state (0 = wiping, -1 = none) and +0x98 progress (0-1, AnimationGroup::PlayAnimationAtPercent).
 // Test switch MKW_EXP_WIPE_FRAME=<0-1> shows every screen's wipe (or MKW_EXP_WIPE_SCREEN's) at that progress, for checking where it is drawn without falling off.
+int32_t g_wipeUpdateScreen = -1; // the screen a borrowed update is for (screens 9-12 update as a screen 5-8)
 void RunWipeUpdate(CpuContext* ctx) {
     static const float s_frame = [] {
         const char* v = EnvSwitches::Get("MKW_EXP_WIPE_FRAME");
         return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : -1.0f;
     }();
-    // MKW_EXP_WIPE_SCREEN=<1-8> limits it to that screen's racer, like a real fall.
+    // MKW_EXP_WIPE_SCREEN=<1-12> limits it to that screen's racer, like a real fall.
     static const long s_only = [] {
         const char* v = EnvSwitches::Get("MKW_EXP_WIPE_SCREEN");
         return v != nullptr ? std::strtol(v, nullptr, 10) : 0L;
     }();
     uint32_t link = 0;
-    const uint32_t forScreen = Memory::Read32(ctx->gpr[3] + kWipeScreen) & 0xFFu;
+    const uint32_t forScreen =
+        g_wipeUpdateScreen >= 0 ? static_cast<uint32_t>(g_wipeUpdateScreen) : Memory::Read32(ctx->gpr[3] + kWipeScreen) & 0xFFu;
     if (s_frame >= 0.0f && (s_only <= 0 || forScreen + 1 == static_cast<uint32_t>(s_only))) {
         const uint32_t screen = forScreen;
         const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
         const uint32_t mgr = Memory::Read32(kKartObjectManager);
-        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < kBankedScreens) {
+        if (IsGuestPointer(racedata) && IsGuestPointer(mgr) && screen < kMaxScreens) {
             const int8_t racer =
                 static_cast<int8_t>(ScreenRacerAt(screen));
             const uint32_t list = Memory::Read32(mgr + 0x20);
@@ -545,9 +547,30 @@ extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
         if (QuadrantOf(j) != static_cast<uint32_t>(own) || IsTvScreen(j)) {
             continue;
         }
-        Memory::Write32(ctrl + kWipeScreen, j);
+        // WipeControl::OnUpdate finds the screen's racer in the race's HUD player ids, which end at screen 8: screens
+        // 9-12 read past them and showed some other racer's fall in their cell (a black sweep across a 12-screen race,
+        // user playtest Dec 10, 2026). They update as a screen 5-8 whose id is theirs for the call, as the Lakitus do.
+        uint32_t asScreen = j;
+        std::optional<mkw::ScopedGuestWrite<int8_t>> lentRacer;
+        // (Kill switch MKW_WIPE_TWELVE_FIX=0: the old way, for before/after pictures.)
+        static const bool s_fixOff = [] {
+            const char* v = EnvSwitches::Get("MKW_WIPE_TWELVE_FIX");
+            return v != nullptr && std::strcmp(v, "0") == 0;
+        }();
+        if (j >= kBankedScreens && !s_fixOff) {
+            const uint32_t scenario = RaceScenario();
+            if (scenario == 0) {
+                continue;
+            }
+            asScreen = kNativeLocals + (j - kBankedScreens) % kBankSize;
+            lentRacer.emplace(mkw::RaceScenario(scenario).Settings().HudPlayerId(asScreen), static_cast<int8_t>(ScreenRacerAt(j)));
+        }
+        Memory::Write32(ctrl + kWipeScreen, asScreen);
         RestoreRegisters(ctx, regs);
+        g_wipeUpdateScreen = static_cast<int32_t>(j);
         RunWipeUpdate(ctx); // WipeControl::OnUpdate for the spectated racer
+        g_wipeUpdateScreen = -1;
+        lentRacer.reset();
         g_wipeTarget = static_cast<int32_t>(j);
         RestoreRegisters(ctx, regs);
         MKW_GUEST_NEXT(8063DB84)(ctx);
