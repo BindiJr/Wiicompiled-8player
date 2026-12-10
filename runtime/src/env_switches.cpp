@@ -109,6 +109,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_GX_VTX_SHADOW_FAST", Tier::Kill},
     {"MKW_GX_VTX_SHADOW_INLINE", Tier::Kill},
     {"MKW_HUD_GROUP_NATIVE", Tier::Kill},
+    {"MKW_HUD_SIZE", Tier::Setting},
     {"MKW_HUMAN_PLAYERS", Tier::Test},
     {"MKW_LOD_KART_FAR", Tier::OptIn},
     {"MKW_LOD_SCALE", Tier::OptIn},

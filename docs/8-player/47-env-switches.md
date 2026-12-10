@@ -99,6 +99,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_PADS` | test | yes | `runtime/src/hle/eight_view/pads.part.h:61` |
 | `MKW_EIGHT_VIEW_SIX` | setting |  | `runtime/src/settings_overlay.cpp:1597` |
 | `MKW_FRAMERATE` | setting | yes | `runtime/src/hle/split_screen_experiment.cpp:103` |
+| `MKW_HUD_SIZE` | setting |  | `runtime/src/hle/eight_view/hud.part.h` |
 | `MKW_PROCESS_PRIORITY` | setting |  | `runtime/src/main.cpp:166` |
 | `MKW_SOLO_PLAYER` | setting |  | `runtime/src/settings_overlay.cpp:1634` |
 | `MKW_SOLO_TESTING` | setting | yes | `runtime/src/settings_overlay.cpp:1607` |

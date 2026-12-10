@@ -66,6 +66,7 @@ bool EightPlayerSettingSixScreen() { return RuntimeConfigFile::EightPlayerSixScr
 bool EightPlayerSettingBattle() { return RuntimeConfigFile::EightPlayerBattle(); }
 bool EightPlayerSettingSoloTesting() { return RuntimeConfigFile::EightPlayerSoloTesting(); }
 uint32_t EightPlayerSettingSoloPlayer() { return RuntimeConfigFile::EightPlayerSoloPlayer(); }
+uint32_t EightPlayerSettingHudSize() { return RuntimeConfigFile::EightPlayerHudSize(); }
 // For hle/unlock_all.cpp, which doesn't include runtime_config.h either.
 bool GameSettingUnlockAll() { return RuntimeConfigFile::UnlockAll(); }
 void SetRaceInterpolationOverride(int mode); // settings_overlay.cpp: -1 the user's choice, 0 off, 60 at least 60
