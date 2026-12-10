@@ -235,15 +235,23 @@ constexpr float kMarginShare = 0.066f, kMarginMin = 6.0f, kGapShare = 0.02f, kLa
 constexpr float kFloorInk[3] = {11.0f, 11.0f, 20.0f}; // place, lap, item: least ink height
 constexpr float kShrinkStep = 0.97f;
 
-// The lap at the top of the cell on its inner side, across from the item window, and the place alone in the bottom
-// outer corner (user, Dec 9, 2026: the place and the "1/3" side by side on the bottom line made an odd hierarchy and
-// put the place too far into the cell; the user picked this from the comparison). Where the inner top corner meets
-// the minimap (the middle cells), the lap sits beside the item window instead. MKW_EIGHT_VIEW_HUD_LAP_TOP=0: the
-// lap in the bottom outer corner with the place beside it (ROW), the first arrangement compared.
+// Where the place and lap go. The default is the base game's: both in the bottom outer corner, the place stacked on
+// top of the lap (STACK), so the place reads first (user, Dec 10, 2026, after seeing the lap at the top in the
+// game: "maybe we should keep the layout like the base game ... making sure the hierarchy in that bottom corner looks
+// right is what's important"; before that, Dec 9: the place beside the lap made an odd hierarchy and sat too far
+// into the cell). MKW_EIGHT_VIEW_HUD_LAP_TOP=1: the lap at the top inner side and the place alone in the corner
+// (layout c, tried Dec 9-10); MKW_EIGHT_VIEW_HUD_ROW=1: the place beside the lap on the bottom line first.
 bool HudLapTop() {
     static const bool on = [] {
         const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUD_LAP_TOP");
-        return v == nullptr || std::strcmp(v, "0") != 0;
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+bool HudRowFirst() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUD_ROW");
+        return v != nullptr && std::strcmp(v, "0") != 0;
     }();
     return on;
 }
@@ -257,6 +265,29 @@ struct MapObstacle {
     LayerBox box{};
 };
 MapObstacle g_mapObstacle;
+// This frame's obstacles for the solver: the minimap, and the battle timer / team score while they show (shared
+// controls at the top centre, drawn where the game puts them; their measured box at their root's place).
+std::array<LayerBox, 4> g_obstacles{};
+uint32_t g_obstacleCount = 0;
+void GatherObstacles() {
+    g_obstacleCount = 0;
+    if (g_mapObstacle.valid) {
+        g_obstacles[g_obstacleCount++] = g_mapObstacle.box;
+    }
+    for (const HudControl& c : g_hudControls) {
+        if (g_obstacleCount >= g_obstacles.size() || c.owner >= 0 || !IsTopCentreShared(c.name) || UIControl(c.ctrl).Hidden().Get() != 0) {
+            continue;
+        }
+        const MeasuredControl* m = MeasuredOf(c.ctrl);
+        const uint32_t root = UIControl(c.ctrl).RootPanePointer().Get();
+        if (m == nullptr || m->box.Empty() || !IsGuestPointer(root)) {
+            continue;
+        }
+        const float x = Pane(root).TransX().Get(), y = Pane(root).TransY().Get();
+        const float sx = Pane(root).ScaleX().Get(), sy = Pane(root).ScaleY().Get();
+        g_obstacles[g_obstacleCount++] = {x + m->box.x0 * sx, x + m->box.x1 * sx, y + m->box.y0 * sy, y + m->box.y1 * sy};
+    }
+}
 
 // Its first frames are the intro's, parked map included; it is noted every frame, so the solver sees the race's.
 void NoteMapForSolver(uint32_t ctrl, float x, float y, float scale, float mapScale, float mapY) {
@@ -277,12 +308,14 @@ bool HudSolverOn() {
         const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUD_SOLVER");
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
-    return on && RaceGrid().compact;
+    return on && g_state.active && g_state.screens > kNativeLocals; // every grid past the game's 4 screens
 }
 
+// Battle has no place or lap: its point count (balloons / coins) takes the place's anchor and its "+1 / -1"
+// pop-up the lap's (doc 73 section 3).
 int ElemOf(const std::string& name) {
-    if (name.rfind("CtrlRaceRankNum", 0) == 0) return static_cast<int>(HudElem::Place);
-    if (name.rfind("CtrlRaceLap", 0) == 0) return static_cast<int>(HudElem::Lap);
+    if (name.rfind("CtrlRaceRankNum", 0) == 0 || name.rfind("CtrlRacePoint", 0) == 0) return static_cast<int>(HudElem::Place);
+    if (name.rfind("CtrlRaceLap", 0) == 0 || name.rfind("BattleAddPoint", 0) == 0) return static_cast<int>(HudElem::Lap);
     if (name.rfind("CtrlRaceItemWindow", 0) == 0) return static_cast<int>(HudElem::Item);
     return -1;
 }
@@ -322,22 +355,38 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
     const float left = cell.x, right = cell.x + cell.w, top = cell.top, bottom = cell.top - cell.h;
     const LayerBox safe{left + margin, right - margin, bottom + margin, top - margin};
     const float element = ElementScale();
-    std::array<float, 3> size{element, element * kLapRel, element}; // x the 4-player scale
+    // The compact grids' lap is "1/3" at 0.85 of the place (user, Dec 9); the 6-screen grid keeps "LAP 1/3" at the
+    // element size, as before.
+    std::array<float, 3> size{element, element * (RaceGrid().compact ? kLapRel : 1.0f), element}; // x the 4-player scale
     const auto place = [&](bool stack) {
         std::array<SolvedElem, 3> out{};
         const float outerX = outerLeft ? safe.x0 : safe.x1;
         const auto P = [&](HudElem e) { return static_cast<size_t>(e); };
         const bool lapTop = HudLapTop();
+        const auto hitsObstacle = [&](const LayerBox& b) {
+            for (uint32_t k = 0; k < g_obstacleCount; ++k) {
+                if (Overlaps(b, g_obstacles[k], gap)) {
+                    return static_cast<int>(k);
+                }
+            }
+            return -1;
+        };
         if (box[P(HudElem::Item)] != nullptr) {
-            out[P(HudElem::Item)] = Pin(*box[P(HudElem::Item)], base[P(HudElem::Item)] * size[P(HudElem::Item)], outerLeft, outerX,
-                                        false, safe.y1);
+            const float itemScale = base[P(HudElem::Item)] * size[P(HudElem::Item)];
+            out[P(HudElem::Item)] = Pin(*box[P(HudElem::Item)], itemScale, outerLeft, outerX, false, safe.y1);
+            // Under a shared box at the top (the 3x2 middle cell's battle timer): just below it (replaces
+            // kItemBelowTopCentre).
+            for (int k = hitsObstacle(out[P(HudElem::Item)].ink), n = 0; k >= 0 && n < 4; k = hitsObstacle(out[P(HudElem::Item)].ink), ++n) {
+                out[P(HudElem::Item)] = Pin(*box[P(HudElem::Item)], itemScale, outerLeft, outerX, false,
+                                            g_obstacles[static_cast<uint32_t>(k)].y0 - gap);
+            }
         }
         if (box[P(HudElem::Lap)] != nullptr) {
             const float lapScale = base[P(HudElem::Lap)] * size[P(HudElem::Lap)];
             if (lapTop) {
                 const float innerX = outerLeft ? safe.x1 : safe.x0;
                 out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], lapScale, !outerLeft, innerX, false, safe.y1);
-                if (g_mapObstacle.valid && Overlaps(out[P(HudElem::Lap)].ink, g_mapObstacle.box, gap)) {
+                if (hitsObstacle(out[P(HudElem::Lap)].ink) >= 0) {
                     // The inner top corner is the map's: beside the item window, on the same top line.
                     const float itemEdge = box[P(HudElem::Item)] != nullptr
                                                ? (outerLeft ? out[P(HudElem::Item)].ink.x1 + gap : out[P(HudElem::Item)].ink.x0 - gap)
@@ -368,8 +417,11 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         static constexpr HudElem kByPriority[3] = {HudElem::Lap, HudElem::Item, HudElem::Place}; // lowest first
         for (HudElem e : kByPriority) {
             const size_t i = static_cast<size_t>(e);
-            if (box[i] != nullptr && (!Inside(out[i].ink, safe) ||
-                                      (g_mapObstacle.valid && Overlaps(out[i].ink, g_mapObstacle.box, gap)))) {
+            bool blocked = false;
+            for (uint32_t k = 0; box[i] != nullptr && k < g_obstacleCount; ++k) {
+                blocked |= Overlaps(out[i].ink, g_obstacles[k], gap);
+            }
+            if (box[i] != nullptr && (!Inside(out[i].ink, safe) || blocked)) {
                 return static_cast<int>(i);
             }
         }
@@ -388,7 +440,8 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         return -1;
     };
     *stacked = false;
-    for (const bool stack : {false, true}) {
+    const bool first = !HudRowFirst(); // STACK first, the base game's
+    for (const bool stack : {first, !first}) {
         const auto out = place(stack);
         if (problem(out) < 0) {
             *fits = true;
@@ -397,7 +450,7 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         }
     }
     // Shrink: lowest priority above its floor first, 3% a round.
-    std::array<SolvedElem, 3> out = place(false);
+    std::array<SolvedElem, 3> out = place(first);
     for (int round = 0; round < 60; ++round) {
         const int bad = problem(out);
         if (bad < 0) {
@@ -416,7 +469,7 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         if (!shrunk) {
             break;
         }
-        out = place(false);
+        out = place(first);
     }
     *fits = problem(out) < 0;
     return out;
@@ -437,7 +490,7 @@ bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Re
         const int e = o.owner == static_cast<int32_t>(owner) ? ElemOf(o.name) : -1;
         const MeasuredControl* m = e >= 0 ? MeasuredOf(o.ctrl) : nullptr;
         if (m != nullptr && g_baseScale[owner][static_cast<size_t>(e)] > 0.0f) {
-            const InkBox& b = e == static_cast<int>(HudElem::Lap) ? m->compact : m->box;
+            const InkBox& b = e == static_cast<int>(HudElem::Lap) && RaceGrid().compact ? m->compact : m->box;
             if (!b.Empty()) {
                 box[static_cast<size_t>(e)] = &b;
                 base[static_cast<size_t>(e)] = g_baseScale[owner][static_cast<size_t>(e)];
@@ -448,6 +501,7 @@ bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Re
         return false;
     }
     bool fits = false, stacked = false;
+    GatherObstacles();
     const auto solved = SolveCell(owner, cell, box, base, &fits, &stacked);
     const SolvedElem& s = solved[static_cast<size_t>(elem)];
     Pane(pane).TransX().Set(s.x);
