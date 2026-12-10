@@ -564,3 +564,9 @@ The change:
 5. Course page: `BuildCourseModels` adds 4 more `NoteModelControl`s for players 9-12 (bank 2, slots 0-3);
    `LayOutCoursePage` lays out 12 (6 rows a side; the row pitch already scales with the count).
 Checks: SOLO12 reaches the course page (capture its frame), M8 / SOLO unchanged (bank 2 only with a 9-12 pick).
+- **Built (Dec 10, 2026, `w/course-bank`):** the bank code runs on a current bank (`Bank()` over `g_banks`,
+  `BankScope`); bank 2 = players 9-12 (kart holders 8-11, models and textures 8-11, refilled from their picks once
+  their round has given them picks). The course page shows all 12 with their karts. One step the design missed: the
+  pictures need a chosen kart (`MenuKartModelMgr::SetKartModel`), which the vehicle select gives players 5-8; bank 2
+  (and bank 1 after "Next race") now asks for its pick's vehicle once its kart models are built. Checks: SOLO12
+  (capture of the course page), M8, SOLO pass.

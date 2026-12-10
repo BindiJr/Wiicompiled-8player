@@ -1,8 +1,26 @@
 # 72 — Modular wireless controller bridge (study, Dec 9, 2026)
 
-Backlog row C1, step 5 ("Bluepad32 hubs"), worked out as a design. **No code, no hardware ordered, nothing
-built or tested.** Every outside claim below has its source. Things nobody has checked are marked
-*unverified* and are what the stage 1 prototype has to measure.
+Backlog row C1, step 5 ("Bluepad32 hubs"), worked out as a design. At the time of this study, **no code,
+hardware, or tests existed**. The isolated `codex/controller-bridge-stage1` branch now has a frame encoder,
+wire-format draft, and serial monitor; there is still no Bluepad32 firmware or hardware result. Every
+outside claim below has its source. Things nobody has checked are marked *unverified* and remain stage 1
+measurements.
+
+## Current planning status (Dec 10, 2026)
+
+- The recommended architecture is still **Route B**: independent Pico radios, USB CDC streams, and one
+  WiiCompiled-side bridge source. The host sees serial ports, not multiple Bluetooth radios.
+- The long-term hardware target is **four modules with a provisional four controllers each (16 total)**.
+  The game's supported player count is a separate cap: a 12-player game build would use up to three full
+  modules, with the fourth as spare or later capacity.
+- The in-progress protocol and monitor live under `controller-bridge/`; the current wire-format text there
+  supersedes the first-draft table below. The button/axis definitions still need review against Bluepad32
+  and the SDL mapping before firmware is written.
+- Important correction: do not plan to use Pico BOOTSEL as an ordinary pairing button. BOOTSEL is wired to
+  the flash chip select, not a normal RP2350 GPIO; Raspberry Pi's example reads it only by temporarily
+  suspending flash access. Start pairing from the PC UI. If the finished box needs a physical button, wire a
+  dedicated GPIO and add a module-to-host pairing-request event. See
+  [Raspberry Pi's BOOTSEL explanation](https://www.raspberrypi.com/news/how-to-add-a-reset-button-to-your-raspberry-pi-pico/).
 
 Note on names: the backlog row C1 calls the serial-packet idea "route A" and standard USB gamepads "route B".
 This doc follows the conductor's brief instead: **route A = standard USB HID gamepads, route B = our own
@@ -93,7 +111,8 @@ ships. Projects that do Bluetooth host plus USB *gamepad* on a Pico W: PicoSwitc
 | USB-A to micro-USB data cable, 1-2 m (gets the board away from the PC case) | 1 | $5 |
 | Small case or 3D print (optional) | 1 | $0-5 |
 
-No soldering. The BOOTSEL button doubles as the pairing button (the Pico SDK can read it while running).
+For the first prototype, start pairing from the PC monitor/UI, so no button wiring is needed. For a physical
+box button later, use a separate GPIO input on a designated module and add a `PAIR_REQUEST` frame.
 
 **Bridge, 3 modules = 12 players (~$60-80):**
 
@@ -123,7 +142,7 @@ off USB 3 ports and away from USB 3 cables.
 
 **In practice:** every Bluepad32-based adapter says "up to 4". There is an old issue titled "More than three
 Xboxone handles will cause problems" (bluepad32 #91). No reliable report of more than 4 per board was found.
-**Plan on 4 per module, 3 modules for 12.** Stage 1 tries 5 and 6 to see if a module can cover for a lost one.
+**Working assumption: 4 per module.** A 12-player setup needs 3 modules; 16-radio capacity needs 4. Test 5-6 only as exploratory headroom after 4 is stable, not as a product promise.
 
 **Airtime:** the busiest pads are PlayStation pads, which report every 1-4 ms; a Switch Pro reports about every
 15 ms. Four DualSense pads on one radio are the worst case. That is also why several modules beat one radio
@@ -242,7 +261,11 @@ choice): SInput with "module + port" serials, for other games and for the stage 
 and route A's SInput interfaces can even be on the same USB device, with the game telling the module which to
 use; *unverified* whether that is worth it.
 
-### The wire protocol (route B), first draft
+### Wire protocol history (route B)
+
+The table below is the original first draft. The current working wire format and canonical state definitions
+are in [`controller-bridge/README.md`](../../controller-bridge/README.md); treat that as the current protocol
+source, while pairing-state acknowledgements and module-requested pairing remain open.
 
 Framed, little-endian, each frame `[0xB5][len][type][payload][crc8]`, module → PC unless marked.
 
@@ -267,9 +290,12 @@ The timestamps let stage 1 measure radio-to-game latency and gaps per pad.
 - **Player numbers stay the game's job** (doc 39): bridge pads join the same pool as every other pad. The
   bridge never decides who is player 3; the title and join screens do. "Your number is your seat" then works
   across modules, because the identity is the controller's address.
-- **Pairing** (a new pad): F10 → Controllers → "Pair a controller" (or the module's BOOTSEL button). The game
-  opens pairing on **the module with the fewest pads** (only one module listens at a time, so a pad never
-  bonds to two). Hold the pad's sync button; it bonds to that module. Bonds live in the module's flash.
+- **Pairing** (a new pad): start with a PC UI action (later: F10 -> Controllers -> "Pair a controller"). The
+  coordinator selects one module with free capacity (initial policy: fewest connected/bonded pads; only one
+  module scans at a time, so radios cannot race to claim the same pad). Put the controller into its own
+  pairing mode; it bonds to that module. Bonds should survive module reboot, but this must be verified on the
+  Pico Bluepad32 platform. For a future physical button on the finished box, use a dedicated GPIO on a
+  designated Pico and add a module-to-host `PAIR_REQUEST` event. Do not rely on BOOTSEL as a normal input.
 - **Reconnecting:** Classic pads (DS4, Switch Pro) page the host they last bonded with, so a pad goes back to
   *its* module on its own. It keeps its player number anyway (identity = address), so "which module" never
   shows in the game.
@@ -310,34 +336,57 @@ port list, and virtual pads are ordinary entries there. Route A needs no game ch
 | Route A on Windows | composite device with several SInput interfaces not tested; a pad turning off can't be reported | route A stays the fallback; stage 0/1 checks that SDL lists each interface |
 | Licence | BTstack non-commercial outside Raspberry Pi boards | Pico 2 W; firmware stays open source (Apache-2.0, as Bluepad32) |
 | Firmware bugs per pad model | many pad quirks (8BitDo, third-party Switch pads) | Bluepad32 already carries them; test the event's own pad mix |
+| Bluepad32 callback thread | raw API callbacks run on BTstack's thread; blocking USB/log output can delay Bluetooth processing | queue a copied state record and let a separate USB task serialize it ([raw API guide](https://bluepad32.readthedocs.io/en/stable/programmers_guide_raw/)) |
+| Bond persistence | each controller is bonded to one module; behavior after power loss has not been observed on this custom Pico platform | reboot each module and controller; confirm bond and address survive before promising automatic reconnect |
+| Pair button | BOOTSEL uses the flash chip-select line, not an ordinary GPIO | PC UI first; dedicated GPIO plus `PAIR_REQUEST` event in the packaged unit |
+| Pair command result | current `PAIRING` command has no explicit module status reply | add pairing-state / command-result frame if the UI needs to distinguish scan-start failure from a pairing timeout |
 
 ## 8. Staged plan
 
-**Stage 0 — no code, ~$15 (optional, an afternoon).** Flash Joypad OS `bt2usb` (released build, SInput
-output) on one Pico 2 W, pair one DualSense or Switch Pro, start the game. Checks: SDL sees an SInput pad, what
-serial it reports (Joypad OS may or may not put the pad's address there — *unverified*), rumble, lights,
-latency feel. Also shows whether "one Pico per player" is already good enough for a first event.
+The Pico arrives soon, so start with a measured bring-up rather than building the enclosure or trying six pads
+immediately. Keep the game integration behind a later gate.
 
-**Stage 1 — one module, our firmware (prototype).** Bluepad32 Pico W example + TinyUSB CDC + the protocol
-above; a small PC test tool (not the game) that prints frames, gaps and latency. Done when: 4 Classic pads
-(mixed DualSense / Switch Pro / 8BitDo) run for 30 min with no gaps over 50 ms; try 5 and 6; latency measured
-against the same pad on Windows Bluetooth; rumble and player LEDs work per pad; turn a pad off and on, it comes
-back as the same address.
+**Stage 0 - optional reference check.** Flash a released Joypad OS `bt2usb` build to see whether SInput gives a
+useful one-controller-per-board fallback on this PC. Skip it if setup delays the custom firmware path; it is
+not a prerequisite for Route B.
 
-**Stage 2 — three modules, merged by the game (PC-aggregated).** The bridge input source in the game (files
-above), behind a setting, off by default. Done when: 12 pads on 3 modules + 1 wired pad play a 12-player race;
-a pad switched off gets its reconnect window and comes back to its number; one module unplugged drops only its
-4 players; a pad re-paired to another module keeps its number; F10 pairing goes to the least-loaded module.
-Needs doc 66's pads 9-12 for the 12-player part; 8 players can test it before that.
+**Stage 1A - board and library smoke test.** Install the supported Pico SDK, build Bluepad32's Pico 2 W
+example, flash it, and verify USB enumeration plus one controller from the user's actual collection. Record
+exact model/firmware/mode and the button used to enter pairing mode. Confirm whether the Pico Bluepad32 port
+connects, reports input, disconnects cleanly, and reconnects after a board reboot. Do not change the project
+protocol until this stock example proves the library and board work together.
 
-**Stage 3 — one box, one cable.** Put the USB 2.0 hub chip and the 3-4 modules in one case (antennas spaced,
-status LED per module). To the PC it is still a hub with 4 serial ports, and the game already merges them, so
-**no coordinator chip and no firmware change**. A coordinator (a Pico 2 talking to the modules over UART/SPI and
-showing one USB device) only earns its place if we want route A as *one* 12-pad USB device for other games, or
-the PC must see a single device; it adds a second firmware and a single point of failure, so it stays optional.
+**Stage 1B - one-controller wire path.** Add the project firmware callback, canonical state mapping, CDC
+framing, and PC monitor. Prove PAD_UP / PAD_STATE / PAD_DOWN, CRC recovery, host receipt gaps, and one rumble
+command. Keep Bluetooth callbacks short: Bluepad32/BTstack are not thread-safe, and raw-API callbacks run on
+the BTstack thread. Copy callback data to a queue; do not log or block on USB there.
 
+**Stage 1C - radio capacity and reliability.** First run one pad for 30 minutes including disconnect/reconnect
+and Pico reboot. Then test 2 and 4 pads, including the highest-report-rate models available. Record per-pad
+report rate, gap distribution, disconnects, and whether bonds/identities survive reboot. Compare the same pad
+on native PC Bluetooth. Treat 5-6 pads as exploratory only, not as a launch requirement. Do not claim four per
+module until this passes on the actual board and controller mix.
+
+**Stage 2 - host pairing coordinator and game integration.** Build a PC-side coordinator that opens pairing on
+one eligible module at a time, selects a module with free capacity, remembers Bluetooth-address-to-module
+ownership, and keeps player-slot assignment in the game. Resolve command acknowledgement / pairing-state
+reporting before adding the UI. Use a fake module for software work; then make one real Pico appear as one
+in-process SDL virtual gamepad and route rumble back. Add the Aurora identity hook so reconnects across modules
+match the existing player identity rules. Keep the integration setting off by default until playtested.
+
+**Stage 3 - three modules and the 12-player game path.** Run 12 controllers on three modules plus one wired
+controller through a 12-player race. Verify pairing picks only one radio, unplugging a module drops only its
+controllers, and a re-paired controller gets its saved player identity. If the active game branch has a
+smaller player cap, first prove the bridge inventory separately and don't imply the hardware changed the game
+limit.
+
+**Stage 4 - 16-radio load and packaging.** Add the fourth module and test all 16 provisional radio slots at
+once, even if the game build consumes only 12. Repeat the run with the final USB hub, cable spacing, antenna
+orientation, and enclosure. Add a physical pairing button only after the UI path works; wire it to a dedicated
+GPIO on one Pico and add `PAIR_REQUEST`, then make the host coordinator select the actual scanning module.
+Measure sustained disconnect/gap rates before calling the unit reliable.
 ## 9. Open questions for the user
 
 - Which pads will the event use (mix of PlayStation, Switch Pro, 8BitDo, Xbox)? It decides how many
   PlayStation pads share a radio.
-- Stage 0 first (cheap, no code), or straight to stage 1?
+- Stage 0 (SInput fallback) is optional; priority is the custom Route B stage 1.

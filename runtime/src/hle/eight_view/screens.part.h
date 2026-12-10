@@ -130,6 +130,27 @@ const GridShape& RaceGrid() {
     return g != nullptr ? *g : kGrids[1];
 }
 uint32_t GridColumns() { return RaceGrid().columns; }
+
+// F10's live HUD tuning (eight_view_hud_tune.h, doc 40 T7): starts at the built-in values.
+EightViewHudTuning MakeHudTune() {
+    EightViewHudTuning t{0.066f, 6.0f, 0.02f, 0.85f, {}, {}};
+    for (uint32_t i = 0; i < EightViewHudTuning::kGrids && i < std::size(kGrids); ++i) {
+        t.gridScreens[i] = kGrids[i].screens;
+        t.element[i] = kGrids[i].element;
+    }
+    return t;
+}
+EightViewHudTuning g_hudTune = MakeHudTune();
+// This race's element size as tuned (the grid table's until F10 changes it).
+float TunedElement() {
+    const GridShape& g = RaceGrid();
+    for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+        if (g_hudTune.gridScreens[i] == g.screens && (&g == &kGrids[i])) {
+            return g_hudTune.element[i];
+        }
+    }
+    return g.element;
+}
 uint32_t GridRows() { return RaceGrid().rows; }
 bool GridUniform() { return RaceGrid().columnRows == nullptr; }
 // Where a screen's cell is: its column, its row in that column, and how many rows that column has.
@@ -612,12 +633,16 @@ void ClearResultRows();
 void EightViewHeapCheckAtExit(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK)
 bool g_inRaceScene = false; // between RaceScene::OnEnter and OnExit (any race, 8-view or not)
 void ResetDivider();         // divider.part.h
+namespace {
+void ClearHud14(); // hud.part.h
+}
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
     g_inRaceScene = false;
     EightViewHeapCheckAtExit(ctx); // before anything here drops the race's managers
     LogRaceEndSettings("race scene exit");
     ClearResultRows();
     Deactivate("race scene exit");
+    ClearHud14(); // hud.part.h: the 1-4 player HUD's controls go with the race
     // The race heap is torn down by OnExit, so pointers into it are dropped first. (State that the
     // teardown itself still needs, the spectator Lakitu holder and the 8-warning ItemWarningMgr, is
     // released by their destructor hooks.)
@@ -1021,6 +1046,47 @@ extern "C" void RouteHolder_Init_806f0ad8(CpuContext* ctx) {
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, RouteHolder_Init_806f0ad8, "RouteHolder_Init_806f0ad8");
+
+// B35 (doc 40): Moonview Highway with 8-12 screens broke the race heap (heap check at 8 and 9 screens: the next
+// block's header overwritten with u32 1s) and then crashed in ScnGroup::G3dProc at 10-12. A course object class
+// (vtable USA 0x808CD128, unnamed) keeps one u32 per screen at +0x74, room for 4 screens in its 0x84 bytes, and is
+// written for every race screen. Its factory (USA 0x807851A4, PAL 0x8078E1B0) allocates it with operator new(0x84)
+// (USA 0x80229A48, PAL 0x80229DCC): while the factory runs in a race of more than 4 screens, that allocation is made
+// 0x74 + 4 * 12 bytes and the 8 extra slots are zeroed, as the constructor (USA 0x80784DF8) zeroes the first 4.
+namespace {
+constexpr uint32_t kPerScreenObjSize = 0x84;
+constexpr uint32_t kPerScreenObjSlots = 0x74;
+constexpr uint32_t kPerScreenObjGrown = kPerScreenObjSlots + 4u * kMaxScreens; // 0xA4
+bool g_perScreenObjArmed = false; // inside the factory: its first operator new(0x84) is grown
+uint32_t g_perScreenObjGrown = 0;
+}
+extern "C" void PerScreenObj_Create_8078e1b0(CpuContext* ctx) {
+    const mkw::ScopedValue<bool> armed(g_perScreenObjArmed, g_state.active && g_state.screens > kNativeLocals);
+    MKW_GUEST_NEXT(8078E1B0)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8078E1B0, PerScreenObj_Create_8078e1b0, "PerScreenObj_Create_8078e1b0");
+
+// operator new (USA 0x80229A48, PAL 0x80229DCC; the wrapper is in audio_2d.part.h): grows the object above.
+bool GrowPerScreenObjAllocation(CpuContext* ctx) {
+    if (!g_perScreenObjArmed || ctx->gpr[3] != kPerScreenObjSize) {
+        return false;
+    }
+    g_perScreenObjArmed = false;
+    ctx->gpr[3] = kPerScreenObjGrown;
+    return true;
+}
+void PerScreenObjAllocated(uint32_t obj) {
+    if (obj == 0 || !Memory::Contains(obj, kPerScreenObjGrown)) {
+        return;
+    }
+    for (uint32_t off = kPerScreenObjSize; off < kPerScreenObjGrown; off += 4) {
+        Memory::Write32(obj + off, 0);
+    }
+    if (g_perScreenObjGrown++ == 0) {
+        RT_LOGF("eight-view", "per-screen course object (B35): grown to %u bytes for %u screens (first at %08X)%c",
+                kPerScreenObjGrown, g_state.screens, obj, 10);
+    }
+}
 
 // operator new[] (USA 0x80229A6C, PAL 0x80229DF0): unchanged except for the route array above.
 extern "C" void OperatorNewArray_80229df0(CpuContext* ctx) {

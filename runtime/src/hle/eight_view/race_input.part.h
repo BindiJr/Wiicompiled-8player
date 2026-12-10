@@ -395,13 +395,22 @@ extern "C" void InputManager_CopyStatus_80524628(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80524628, InputManager_CopyStatus_80524628, "InputManager_CopyStatus_80524628");
 
-// Test switch MKW_TEST_PAD_DROP=N: pad 5 reads as plugged in until N seconds into the race (logic
+// Test switch MKW_TEST_PAD_DROP=N[,P]: pad P (5-12, default 5) reads as plugged in until N seconds into the race (logic
 // steps after GO), then as unplugged for 8 s (real time), to check the reconnect screen without
 // unplugging a pad (and without one: a headless run may have none).
 bool TestPadDropped(uint32_t pad);
+uint32_t TestDropPad() { // the extra pad index (0 = pad 5)
+    static const uint32_t s_pad = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_PAD_DROP");
+        const char* comma = v != nullptr ? std::strchr(v, ',') : nullptr;
+        const uint32_t p = comma != nullptr ? static_cast<uint32_t>(std::strtoul(comma + 1, nullptr, 10)) : 5u;
+        return p >= 5 && p < 5 + kExtraLocals ? p - 5 : 0u;
+    }();
+    return s_pad;
+}
 bool TestPadThere(uint32_t pad, bool there) {
     static const bool s_on = EnvSwitches::Get("MKW_TEST_PAD_DROP") != nullptr;
-    return s_on && pad == 0 ? !TestPadDropped(pad) : there;
+    return s_on && pad == TestDropPad() ? !TestPadDropped(pad) : there;
 }
 
 // Test switch MKW_TEST_PAD_START=N: pad 5 presses Start N seconds into the race (the pause menu as
@@ -427,7 +436,7 @@ bool TestPadDropped(uint32_t pad) {
     }();
     static std::chrono::steady_clock::time_point s_since{};
     static bool s_started = false;
-    if (s_after == 0 || pad != 0) {
+    if (s_after == 0 || pad != TestDropPad()) {
         return false;
     }
     if (!s_started) {
@@ -436,7 +445,7 @@ bool TestPadDropped(uint32_t pad) {
         }
         s_started = true;
         s_since = std::chrono::steady_clock::now();
-        RT_LOGF("eight-view", "test: pad 5 unplugged for 8 s (MKW_TEST_PAD_DROP)%c", 10);
+        RT_LOGF("eight-view", "test: pad %u unplugged for 8 s (MKW_TEST_PAD_DROP)%c", pad + 5, 10);
     }
     return std::chrono::steady_clock::now() - s_since < std::chrono::seconds(8);
 }

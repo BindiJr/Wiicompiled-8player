@@ -318,6 +318,86 @@ rounding ties custom data could contain), and quantized loads and stores (`psq_l
 scales) are untouched by this pass. The first pass's assumptions are the same: bit-exact for all 2^32 singles and
 the sampled doubles, no data assumptions.
 
+## Translator: the next win (Dec 9, 2026, branch `w/translator-next`)
+
+With 12 screens at 12.6 ms of game busy, the conductor asked for the next translator-level speedup, bit-exact,
+choosing among (a) host stack spills / register pressure, (b) guest registers kept in host locals across calls
+(the `ctx` traffic), and (c) fewer byte swaps on guest memory.
+
+**Measurement.** A build of main `7e0ec3a9` with line tables and the ripfile sampler patch (as in step 1), one
+headless boot race each at 8 screens and at 12 screens (`MKW_TWELVE_VIEW=1`), 3 x 30 s windows, game thread.
+Each sample is matched to the instruction before it (a sample lands just after the slow instruction, doc 25)
+and classified (`classify.py` in the conductor's session notes, folder `translator-next`): a host stack
+operand (`[rsp+..]`) is a spill; a generated source line with `ctx->` is context traffic; `movbe`/`bswap` is
+byte-swapped memory; the inlined header decides float, quantized and memory helpers. Shares of busy game-thread
+samples, **translated code only** (outermost frame a `func_*`; the runtime is the other ~36%):
+
+| Item | 8 screens | 12 screens | Notes |
+|---|---|---|---|
+| (a) host stack spills | 3.9% | 3.8% | spread thin: the top translated function has 0.33% |
+| (b) `ctx` loads and stores | 5.7% | 6.1% | already dirty-tracked (`RegisterResidency`): what is left is the flush before and the reload after a real call |
+| (c) byte-swapped guest memory (`movbe`/`bswap`) | 6.5% | 6.9% | the samples are the loads' latency; the swap itself is a cycle |
+| float emulation (passes 1 and 2) | 10.6% | 9.7% | |
+| quantized loads and stores | 5.7% | 5.7% | |
+| **indirect call dispatch (`dispatch.h`)** | **5.1%** (7.0% with the runtime's own) | 5.0% | `FindRawByAddressPtr` 1.9%, `TryDispatchUnguardedRawCpuTarget` 1.0% |
+| condition-register fields (`SetCRResident`, `SetCRFloatResident`) | 4.1% | 4.3% | the compare's operands' latency lands here too |
+
+None of (a)-(c) has a concentrated, removable part: spills have no hot spot to attack, the remaining context
+traffic is what calls need, and a byte swap cannot be dropped from a load whose value is used (only copies and
+compares with constants could skip it, a small subset). The clearest removable cost is the **indirect call
+lookup**: every `bctrl`/`bctr` (13,078 sites) hashes the target and loads a slot of a table sized for the whole
+program (a cache miss), then the record.
+
+**The change: indirect call site inline caches.** Each generated `bctrl`/`bctr` site declares a block-scoped
+`static IndirectCallSiteCache indirect_site;` (constant-initialized, no guard) and calls
+`InvokeIndirectCpuCached` / `InvokeIndirectJumpCached` (`runtime/include/guest_abi/dispatch.h`). The site keeps a
+pointer to the last record it dispatched through the unguarded fast path; when the target matches, it calls the
+record's entry with the same steps as `TryDispatchUnguardedRawCpuTarget` (same execution-address scope, same
+context check), skipping the hash table. A miss runs the old path and refills the site. Why this is exact: the raw
+dispatch table is built once in `TranslatedFunctionRegistry::Finalize` and never changes afterwards, records are
+immutable, and only records that passed the unguarded checks (entry set, no GPR/FPR guard) are cached, so a hit
+calls exactly the function the table lookup would have called. Targets with runtime call options are not in the
+table, so they never enter a cache. **Kill switch:** `--no-indirect-call-cache` on `translate-recursive` /
+`translate-mod` (a translator option, like `--no-shadow-singles`; the build provenance records it).
+
+**Checks.**
+- Translator tests: 1129 pass (3 new in `IndirectCallCacheCodeGenTests.cs`: one cache per site, the plain
+  invokers with the option off, both forms otherwise the same; 4 existing tests now look for the cached call).
+- `Test-SimDiff` on base (`7e0ec3a9`) and new: both PASS. Base against new: `off` byte-identical (6,430
+  ticks); `on2` identical except the last, cut-off line; `on` has every racer's state identical on every tick, but
+  the draws of generator `80864D50` (not a race generator; it is the one that differs between 8-view on and off)
+  move between ticks. The base build does the same against itself (its `on` and `on2` differ on 44 lines, at the
+  same ticks), so this is run-to-run variation already on main, not this change.
+- Visual-Check: not identical, and not because of this change: in these runs **the base build did not repeat its
+  own pictures** (base against base: all 7 frames differ, 3 to 2,870 pixels; new against new: 3 to 908; base
+  against new: 292 to 2,961, the same range). These runs overlapped other sessions' builds and test games, and the
+  `w/twelve-m1` merge reported 7/7 on a quiet machine, so the variation may depend on load (it also shows in the
+  `80864D50` draws above). Not investigated here; to settle it, Visual-Check base against base on a quiet machine.
+- `Pre-Playtest-Check -Only M8,B8` on the new build: PASS.
+
+**Timing (night of Dec 10, 01:00-01:22, quiet machine, all 8 runs clean).** One warm-up per build, then 4
+alternating pairs (headless 8-screen 60 fps boot races, Bench-Race's environment, 110 s, 25 race windows each), game
+busy per frame, median / mean of the windows:
+
+| Pair | base `7e0ec3a9` | indirect call caches | difference (median / mean) |
+|---|---|---|---|
+| 1 | 8.79 / 8.81 | 8.60 / 8.60 | -0.19 / -0.21 |
+| 2 | 8.77 / 8.76 | 8.68 / 8.65 | -0.09 / -0.11 |
+| 3 | 8.61 / 8.67 | 8.61 / 8.62 | 0.00 / -0.05 |
+| 4 | 8.68 / 8.70 | 8.65 / 8.59 | -0.03 / -0.11 |
+| **all** | 8.71 / 8.74 | 8.64 / 8.62 | **-0.08 / -0.12** |
+
+Faster or equal in every pair (by the mean, faster in all four), about 0.1 ms of game busy at 8 screens, inside
+the ~0.15 ms the lookup's share allowed. That passes the 0.05 ms small-win rule. The builds and the pair script
+(`D:\mariokart_8_player\translator-next-ws\pair.ps1`: one shader warm-up per build, then alternating races,
+a run that overlaps a build or another game marked DISTURBED) for a repeat:
+
+```powershell
+& D:\mariokart_8_player\translator-next-ws\pair.ps1 -Base TranslatorNextBase -New TranslatorNextNew -Pairs 4
+```
+
+Upper bound for comparison: the lookup's share, about 1.9% of game busy (~0.15 ms at 8 screens).
+
 ## Files
 
 - `runtime/include/isa/ppc_isa_float.h`: the two fast paths, `MKW_FLOAT_FAST_PATHS`.

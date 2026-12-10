@@ -166,9 +166,10 @@ void BuildTeamControls(CpuContext* ctx, uint32_t page) {
                 MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
                 ctx->gpr[3] = control;
                 ctx->gpr[4] = s + kTsModel;
-                ctx->gpr[5] = i; // placed as player 1+i's (its layout variant), moved by the layout below
+                ctx->gpr[5] = i % kNativeLocals; // placed as player 1+i%4's (its layout variant), moved by the layout below
                 MKW_GUEST_FUNC(805F32DC)(ctx); // DriverModelControl::Load
-                Memory::Write8(control + kDriverModelSlot, static_cast<uint8_t>(i)); // slot i of players 5-8's bank
+                // slot i % 4 of its bank (players 5-8: bank 1, 9-12: bank 2)
+                Memory::Write8(control + kDriverModelSlot, static_cast<uint8_t>(i % kNativeLocals));
                 tp.model = control;
             }
         }
@@ -399,7 +400,8 @@ void SetTeamModel(CpuContext* ctx, uint32_t i, uint32_t character) {
         return;
     }
     tp.modelCharacter = static_cast<int32_t>(character);
-    if (GetBE32(g_bank.driver.data() + i * 12) == character) {
+    const BankScope bank(i / kNativeLocals); // (players 9-12: bank 2, slot i % 4)
+    if (GetBE32(Bank().driver.data() + (i % kNativeLocals) * 12) == character) {
         // Bank 1's slot i already holds this driver (the character select loaded it): asking again
         // (ModelRenderer::RequestCharacterModel) reloaded it, so players 5-8's drivers vanished and popped
         // back on every visit (user, Dec 3). Only the rest of DriverModelControl::RequestModel (USA
@@ -428,17 +430,19 @@ void SetTeamModel(CpuContext* ctx, uint32_t i, uint32_t character) {
 // OnBackPress back to 0). Players 5-8's drivers kept their character-select "picked" pose on this page
 // (user, Dec 3). With bank 1 in: the driver is its slot i, and the kart records it toggles are 5-8's.
 void SetExtraDriverState(CpuContext* ctx, uint32_t i, uint32_t state) {
-    const uint32_t driver = GetBE32(g_bank.driver.data() + i * 12 + 8); // (bank 1's slot i, swapped out)
+    const BankScope bank(i / kNativeLocals); // (players 9-12: bank 2, slot i % 4)
+    const uint32_t slot = i % kNativeLocals;
+    const uint32_t driver = GetBE32(Bank().driver.data() + slot * 12 + 8); // (the bank's slot, swapped out)
     if (!IsGuestPointer(driver)) {
         return;
     }
     EightViewMenuModelsB(true);
-    if (!g_bank.in) {
+    if (!Bank().in) {
         return;
     }
     const CpuContext saved = *ctx;
     ctx->gpr[3] = driver;
-    ctx->gpr[4] = i;
+    ctx->gpr[4] = slot;
     ctx->gpr[5] = state;
     MKW_GUEST_FUNC(8082FB78)(ctx); // MenuDriverModel::SwitchState
     *ctx = saved;
@@ -603,6 +607,14 @@ void EightViewMenuSoundPlayed(CpuContext* ctx, uint32_t soundId, int32_t player)
     }
 }
 
+uint32_t TeamExtraModelBank(uint32_t control) {
+    for (uint32_t i = 0; i < g_team.player.size(); ++i) {
+        if (g_team.player[i].model != 0 && g_team.player[i].model == control) {
+            return i / kNativeLocals;
+        }
+    }
+    return 0;
+}
 bool IsTeamExtraModel(uint32_t control) {
     for (const TeamPlayer& tp : g_team.player) {
         if (tp.model != 0 && tp.model == control) {

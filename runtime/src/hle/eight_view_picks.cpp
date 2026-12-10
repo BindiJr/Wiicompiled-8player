@@ -41,6 +41,7 @@
 
 uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Players pick (0 = none)
 uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pick (0 = none)
+bool EightViewMenuTwelveShared();      // eight_view_menu.cpp: players 9-N pick on the shared pages (no round)
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
 void EightViewMenuHideExtrasForRound(bool hide);                  // eight_view_menu.cpp: players 5-8's, in a 9-12 round
@@ -188,7 +189,8 @@ Picks g_picks = FreshPicks(0);
 
 // The store for the current player pick: forgotten when the main menu's pick changes.
 Picks& Store() {
-    const uint32_t players = EightViewMenuPlayers();
+    // (a 9-12 player game picking on the shared pages: all its players' picks; with the round: players 5-8's here)
+    const uint32_t players = EightViewMenuTwelveShared() ? EightViewMenuTwelvePlayers() : EightViewMenuPlayers();
     if (g_picks.forPlayers != players) {
         if (g_picks.forPlayers != 0 && players != 0) {
             RT_LOGF("eight-view", "picks: %u players now (were %u); players 5-8's picks forgotten%c", players,
@@ -294,7 +296,7 @@ bool MakeMenuController(CpuContext* ctx, uint32_t i, uint32_t extra) {
 // A 9-12 player game's players 9-N, after players 1-8 picked on the shared pages (0 otherwise).
 uint32_t TwelveRoundPlayers() {
     const uint32_t twelve = EightViewMenuTwelvePlayers();
-    if (twelve <= kEightLocals || twelve > kMaxLocals || EnvSwitches::Get("MKW_TWELVE_NO_PICKS") != nullptr) {
+    if (EightViewMenuTwelveShared() || twelve <= kEightLocals || twelve > kMaxLocals || EnvSwitches::Get("MKW_TWELVE_NO_PICKS") != nullptr) {
         return 0;
     }
     return twelve - kEightLocals;

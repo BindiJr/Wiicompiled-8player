@@ -332,7 +332,67 @@ uint32_t EightViewVtxColourOffset(uint32_t pane) {
 
 void EightViewMenuBeforeLayoutDraw(uint32_t control); // eight_view_menu.cpp
 // MainLayout::Draw(mainLayout), called by LayoutUIControl::Draw with the control's MainLayout.
+// The menus' top and bottom banners (MenuMulti bg/obi_top, obi_bottom; B27, doc 74 section 5): a menu layout's projection
+// is 304 units either side of the centre at 16:9 (the layout's own 608) and wider on a wider window (608 at 32:9), but
+// the banners only reach about 325 units each way (cut-off bars at 32:9). On a layer wider than 16:9 each banner's end
+// pieces grow out to the window's edges by (half width - 304): the left piece (obi_base_l, white under the title and the
+// Back button) moves left and widens by that much, its children (the curve obi_base_c, the right piece obi_base_r) stay
+// where they were, the right piece widens by that much, and the checkered end moves right with it. So the curve stays
+// right of the Back button as at 16:9 (user, Dec 10, 2026: stretching the whole bar about the centre slid the curve under
+// the button at 32:9). The layout works out its pane matrices before it draws, so the values stay on the panes: each
+// pane's own value is kept and own + change written every draw (a value the game's animation wrote since becomes the own
+// one; a 16:9 or narrower layer gets the own values back).
+struct WidenedValue {
+    float own = 0.0f, written = 0.0f;
+    bool seen = false;
+};
+std::unordered_map<uint32_t, WidenedValue> g_widenedValues; // by the field's guest address
+void AddToField(const mkw::GuestRef<float>& field, float change) {
+    const uint32_t address = field.Address();
+    const float now = field.Get();
+    WidenedValue& w = g_widenedValues[address];
+    if (!w.seen || now != w.written) {
+        w.own = now; // first time, or the game set it since
+        w.seen = true;
+    }
+    w.written = w.own + change;
+    field.Set(w.written);
+}
+void WidenBanner(uint32_t ctrl) {
+    if (!IsGuestPointer(ctrl) || g_projectionVector[0] != 1.0f || g_projectionVector[1] <= 0.0f) {
+        return; // (only under an orthographic projection: a layout's)
+    }
+    const uint32_t root = Memory::Read32(ctrl + kCtrlRootPane);
+    if (!IsGuestPointer(root)) {
+        return;
+    }
+    uint32_t holder = 0; // the pane the left piece and the checkered end hang from
+    if (const uint32_t top = FindChildPane(root, "obi_top"); top != 0) {
+        holder = FindChildPane(top, "title_null");
+    } else if (const uint32_t all = FindChildPane(root, "bottom_all_null"); all != 0) {
+        holder = FindChildPane(all, "obi_bottom");
+    }
+    const uint32_t left = holder != 0 ? FindChildPane(holder, "obi_base_l") : 0;
+    const uint32_t right = left != 0 ? FindChildPane(left, "obi_base_r") : 0;
+    const uint32_t curve = left != 0 ? FindChildPane(left, "obi_base_c") : 0;
+    if (left == 0 || right == 0 || curve == 0) {
+        return;
+    }
+    const float out = std::max(0.0f, (1.0f / g_projectionVector[1]) - 304.0f); // layout units each side
+    const float scale = Pane(left).ScaleX().Get();
+    const float inLeft = scale > 0.0f ? out / scale : 0.0f; // the same in the left piece's own units
+    const Pane l(left), r(right), c(curve);
+    AddToField(l.TransX(), -out);   // (its origin is its left edge: it moves out ...)
+    AddToField(l.Width(), inLeft);  // (... and widens back to where it ended)
+    AddToField(c.TransX(), inLeft); // its children stay put
+    AddToField(r.TransX(), inLeft);
+    AddToField(r.Width(), inLeft); // the right piece reaches out as far on its side
+    if (const uint32_t check = FindChildPane(holder, "check"); check != 0) {
+        AddToField(Pane(check).TransX(), out);
+    }
+}
 extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    WidenBanner(ctx->gpr[3] - kMainLayoutInCtrl); // (B27: menu banners across a wide window)
     EightViewMenuBeforeLayoutDraw(ctx->gpr[3] - kMainLayoutInCtrl); // players 5-8's menu boxes
     if (!g_spectatorRows.empty()) {
         const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;

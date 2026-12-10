@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          submodules: recursive
 
       # Downloads only (the pinned llvm-mingw, CMake and Ninja); Prepare-PortableTools still checks the pins.
       - uses: actions/cache@v5

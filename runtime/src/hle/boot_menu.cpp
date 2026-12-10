@@ -27,6 +27,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_addresses.h"
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
@@ -73,7 +74,7 @@ constexpr uint16_t kButtonA = 0x0100;
 constexpr uint16_t kButtonUp = 0x0008;
 constexpr uint16_t kButtonDown = 0x0004;
 
-// Save: RKSYS::SaveManager* at PAL 0x809BD748 (USA 0x809B8F88); s16 current license at +0x36, licenses
+// Save: RKSYS::SaveManager* (kSaveManagerInstance, USA 0x809B8F88); s16 current license at +0x36, licenses
 // from +0x38, 0x93F0 bytes each; VS rules at license + 0x9128.
 constexpr uint32_t kSaveCurrentLicense = 0x36;
 constexpr uint32_t kSaveLicenses = 0x38;
@@ -192,7 +193,7 @@ bool WriteRules() {
     if (!any) {
         return true;
     }
-    const uint32_t save = Memory::Read32(MKW_GADDR(809BD748));
+    const uint32_t save = Memory::Read32(MKW_ADDR(kSaveManagerInstance));
     if (!mkw::IsGuestPointer(save)) {
         return false;
     }
@@ -367,7 +368,7 @@ void BootMenuLogPages() {
 // copies it.
 extern "C" void PAD_Clamp_801ae7dc(CpuContext* ctx) {
     if (BootMenu::Requested()) {
-        const uint32_t inputMgr = Memory::Read32(MKW_GADDR(809BD70C));
+        const uint32_t inputMgr = Memory::Read32(MKW_ADDR(kInputManagerInstance));
         if (mkw::IsGuestPointer(inputMgr) && ctx->gpr[3] == inputMgr + 0x4120) {
             const uint32_t status = ctx->gpr[3];
             if (!g_pilot.done) {

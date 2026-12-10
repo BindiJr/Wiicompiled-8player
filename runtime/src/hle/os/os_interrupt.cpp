@@ -400,9 +400,9 @@ extern "C" uint32_t OSSetPowerCallback_801ab75c(CpuContext* ctx)
 
     // The SDK's default power callback, the registered callback pointer and the
     // "event handler registered" flag.
-    const uint32_t kDefaultCallbackAddr = MKW_GADDR(801ABC0C);
-    const uint32_t kCallbackPtrAddr = MKW_GADDR(80386948);
-    const uint32_t kHandlerActiveAddr = MKW_GADDR(80386940);
+    const uint32_t kDefaultCallbackAddr = MKW_ADDR(kOsDefaultPowerCallback);
+    const uint32_t kCallbackPtrAddr = MKW_ADDR(kOsPowerCallbackPtr);
+    const uint32_t kHandlerActiveAddr = MKW_ADDR(kOsPowerHandlerActive);
 
     RT_LOG(RT_TAG_OS) << "OSSetPowerCallback_801ab75c called: newCB=0x"
               << std::hex << newCallback << std::dec << std::endl;
@@ -493,10 +493,10 @@ extern "C" int32_t IPCCltInit_80193478(CpuContext* ctx)
     RT_LOG(RT_TAG_OS) << "IPCCltInit_80193478 called: calling IPCInit for buffer setup" << std::endl;
     
     // Sets 0x803867EC/F0/E8 (IPC buffer lo/hi + init flag) from __OSGetIPCBufferLo/Hi.
-    InvokeIndirectCpu(MKW_GADDR(80192F7C), ctx);
+    InvokeIndirectCpu(MKW_ADDR(kIpcInit), ctx);
 
     // Advance the buffer lo pointer by 0x1000 (iosHeap size), matching real IPCCltInit.
-    const uint32_t kIpcBufferLoGlobal = MKW_GADDR(803867EC);
+    const uint32_t kIpcBufferLoGlobal = MKW_ADDR(kIpcBufferLo);
     uint32_t bufferLo = Memory::Read32(kIpcBufferLoGlobal);
     uint32_t newBufLo = bufferLo + 0x1000; // Advance by 4KB for iosHeap
     Memory::Write32(kIpcBufferLoGlobal, newBufLo);

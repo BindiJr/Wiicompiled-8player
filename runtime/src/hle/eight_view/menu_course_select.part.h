@@ -25,8 +25,18 @@ struct CoursePage {
 // (BattleCupSelect / BattleStageSelect, built alike: they showed players 1-4 only, user Dec 5 2026).
 std::array<CoursePage, 4> g_course;
 
+// Pictures past players 1-4's: players 5-8 (bank 1), and players 9-12 (bank 2) in a 9-12 player game.
+uint32_t CourseExtras() {
+    uint32_t n = 0;
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        const BankScope bank(b);
+        n += b == 0 || n == kNativeLocals ? BankPlayers() : 0u;
+    }
+    return std::min<uint32_t>(n, kExtraLocals);
+}
+
 void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
-    const uint32_t extras = std::min<uint32_t>(ExtraPlayers(), kExtraLocals);
+    const uint32_t extras = CourseExtras();
     const CpuContext saved = *ctx;
     ctx->gpr[3] = 16;
     MKW_GUEST_FUNC(80229DCC)(ctx); // operator new (while the page is built)
@@ -46,10 +56,11 @@ void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
         ctx->gpr[5] = model;
         ctx->gpr[6] = 0;
         MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+        const BankScope bank(i / kNativeLocals); // (player 5+i: bank 1 for 5-8, bank 2 for 9-12; slot i % 4)
         EightViewMenuModelsB(true);
         ctx->gpr[3] = model;
         ctx->gpr[4] = name;
-        ctx->gpr[5] = i;
+        ctx->gpr[5] = i % kNativeLocals;
         MKW_GUEST_FUNC(805F4348)(ctx); // NoteModelControl::Load
         EightViewMenuModelsB(false);
         cp.model[i] = model;
@@ -63,7 +74,7 @@ void BuildCourseModels(CpuContext* ctx, CoursePage& cp) {
 // place + control scale * model_null's place, so the control goes to (wanted - k * pane place) at scale k.
 void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    const uint32_t players = kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals);
+    const uint32_t players = kNativeLocals + CourseExtras();
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f; // the game's two rows (pictures at 95 and -60)
@@ -132,7 +143,7 @@ bool EightViewMenuGrowCourseGroup(CpuContext* ctx) {
         }
         cp.grown = true;
         cp.groupCount = ctx->gpr[4];
-        ctx->gpr[4] += std::min<uint32_t>(ExtraPlayers(), kExtraLocals);
+        ctx->gpr[4] += CourseExtras();
         return true;
     }
     return false;
@@ -192,6 +203,23 @@ EIGHT_VIEW_COURSE_LAYOUT(8083CEC8, BattleStageSelect_AfterControlUpdate_8083cec8
 REGISTER_NATIVE_WRAPPER_AS(0x8083CEC8, BattleStageSelect_AfterControlUpdate_8083cec8,
                            "BattleStageSelect_AfterControlUpdate_8083cec8");
 
+// The model bank of an extra picture: the course pages' players 9-12 are bank 2 (index 1); everything else bank 1.
+uint32_t NoteControlBank(uint32_t control) {
+    for (uint32_t i = 0; i < g_drift.player.size(); ++i) { // (the drift select's pictures: players 9-12's in bank 2)
+        if (g_drift.player[i].model != 0 && g_drift.player[i].model == control) {
+            return i / kNativeLocals;
+        }
+    }
+    for (const CoursePage& cp : g_course) {
+        for (uint32_t i = 0; i < cp.model.size(); ++i) {
+            if (cp.model[i] != 0 && cp.model[i] == control) {
+                return i / kNativeLocals;
+            }
+        }
+    }
+    return 0;
+}
+
 bool IsExtraNoteControl(uint32_t control) {
     for (const DriftPlayer& dp : g_drift.player) {
         if (dp.model != 0 && dp.model == control) {
@@ -213,6 +241,7 @@ bool IsExtraNoteControl(uint32_t control) {
 #define EIGHT_VIEW_NOTE_BANKED(pal, name)                                                       \
     extern "C" void name(CpuContext* ctx) {                                                     \
         const bool extra = IsExtraNoteControl(ctx->gpr[3]);                                     \
+        const BankScope bank(NoteControlBank(ctx->gpr[3]));                                     \
         if (extra) {                                                                            \
             EightViewMenuModelsB(true);                                                         \
         }                                                                                       \
@@ -230,6 +259,8 @@ extern "C" void NoteModelControl_OnUpdate_805f45f8(CpuContext* ctx) {
         return;
     }
     const uint32_t slot = Memory::Read8(control + 372) & 3u;
+    const BankScope bank(NoteControlBank(control)); // (players 9-12's pictures: bank 2, their picks 4-7)
+    const uint32_t pick = BankFirst() + slot;
     const mkw::SectionParams params = mkw::SectionParams::Get();
     std::array<uint32_t, kExtraLocals> characters{}, vehicles{};
     if (!params.Valid() || !EightViewPicksForRace(&characters, &vehicles)) {
@@ -238,8 +269,8 @@ extern "C" void NoteModelControl_OnUpdate_805f45f8(CpuContext* ctx) {
         EightViewMenuModelsB(false);
         return;
     }
-    const mkw::ScopedGuestWrite<uint32_t> character(params.Character(slot), characters[slot]);
-    const mkw::ScopedGuestWrite<uint32_t> vehicle(params.Vehicle(slot), vehicles[slot]);
+    const mkw::ScopedGuestWrite<uint32_t> character(params.Character(slot), characters[pick]);
+    const mkw::ScopedGuestWrite<uint32_t> vehicle(params.Vehicle(slot), vehicles[pick]);
     EightViewMenuModelsB(true);
     MKW_GUEST_NEXT(805F45F8)(ctx);
     EightViewMenuModelsB(false);
@@ -251,12 +282,15 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F45F8, NoteModelControl_OnUpdate_805f45f8, "Note
 extern "C" void NoteModelControl_SetModelPositionOnAnim_805f4e4c(CpuContext* ctx) {
     const uint32_t control = ctx->gpr[3];
     const bool extra = IsExtraNoteControl(control);
-    if (extra) {
-        EightViewMenuModelsB(true);
-    }
-    MKW_GUEST_NEXT(805F4E4C)(ctx);
-    if (extra) {
-        EightViewMenuModelsB(false);
+    {
+        const BankScope bank(NoteControlBank(control));
+        if (extra) {
+            EightViewMenuModelsB(true);
+        }
+        MKW_GUEST_NEXT(805F4E4C)(ctx);
+        if (extra) {
+            EightViewMenuModelsB(false);
+        }
     }
     const CpuContext saved = *ctx;
     if (PAD_HLE_TestPadsActive()) { // (test: which pictures animate, and whose page they are)
