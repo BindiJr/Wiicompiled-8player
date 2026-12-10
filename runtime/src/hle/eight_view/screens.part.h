@@ -1061,9 +1061,25 @@ bool g_perScreenObjArmed = false; // inside the factory: its first operator new(
 uint32_t g_perScreenObjGrown = 0;
 }
 extern "C" void PerScreenObj_Create_807851a4(CpuContext* ctx) {
+    static uint32_t s_calls = 0;
+    if (s_calls++ < 4) {
+        RT_LOGF("eight-view", "per-screen course object (B35): factory call %u, lr %08X, screens %u%c", s_calls, ctx->lr, g_state.screens, 10);
+    }
     const mkw::ScopedValue<bool> armed(g_perScreenObjArmed, g_state.active && g_state.screens > kNativeLocals);
     MKW_GUEST_NEXT(807851A4)(ctx);
 }
+// Its constructor (PAL 0x80784DF8, this r3): logged, to see which path builds the instances.
+extern "C" void PerScreenObj_Ct_80784df8(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3];
+    const uint32_t lr = ctx->lr;
+    MKW_GUEST_NEXT(80784DF8)(ctx);
+    static uint32_t s_calls = 0;
+    if (s_calls++ < 8) {
+        RT_LOGF("eight-view", "per-screen course object (B35): constructed at %08X from lr %08X (heap block size %08X, vtable %08X)%c", self, lr,
+                Memory::Contains(self - 0x10, 0x10) ? Memory::Read32(self - 0x10 + 4) : 0u, Memory::Read32(self), 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80784DF8, PerScreenObj_Ct_80784df8, "PerScreenObj_Ct_80784df8");
 REGISTER_NATIVE_WRAPPER_AS(0x807851A4, PerScreenObj_Create_807851a4, "PerScreenObj_Create_807851a4");
 
 // operator new(size) (PAL 0x80229A48): unchanged except for the object above.
