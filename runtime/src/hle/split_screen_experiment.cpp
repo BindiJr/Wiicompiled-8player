@@ -332,8 +332,21 @@ void JudgeWindow() {
     }
 }
 
-void ApplyPending(CpuContext* ctx) {
-    if (!g_fr.pending) {
+// A level switch is made after the frame is drawn and handed over (FrameRateAfterFrame), never in the middle
+// of the game's frame (B36). Made right after a race step, as before, the game's 30 fps flag changed between
+// that step and its draw, and that one frame drew the course from the last screen's camera on every screen
+// with broken karts (seen at every 60 -> 30 switch at 8 and 12 screens; auto mode makes that switch whenever
+// the PC falls behind). MKW_FRAMERATE_SWITCH_AT_FRAME_END=0 switches right after the step again.
+bool SwitchAtFrameEnd() {
+    static const bool s_on = [] {
+        const char* v = EnvSwitches::Get("MKW_FRAMERATE_SWITCH_AT_FRAME_END");
+        return v == nullptr || v[0] != '0';
+    }();
+    return s_on;
+}
+
+void ApplyPending(CpuContext* ctx, bool afterFrame = false) {
+    if (!g_fr.pending || (SwitchAtFrameEnd() && !afterFrame)) {
         return;
     }
     g_fr.pending = false;
@@ -473,6 +486,14 @@ int SixtyFpsSceneOverride() {
     return InRace() || MenuInterpolationKept() ? -1 : 0;
 }
 } // namespace
+
+// vi.cpp, right after a drawn frame is handed to aurora: a waiting level switch is made here, so the next
+// frame runs at the new rate from its first step.
+void FrameRateAfterFrame() {
+    if (SwitchAtFrameEnd() && g_fr.pending && g_fr.wanted30 && g_currentCpuContext != nullptr) {
+        ApplyPending(g_currentCpuContext, true);
+    }
+}
 
 // vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
 // SetFramerate).
