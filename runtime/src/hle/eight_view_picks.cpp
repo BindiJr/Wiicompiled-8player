@@ -39,6 +39,7 @@ uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Pla
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
+void EightViewCpuPicksAtRaceSetup(CpuContext* ctx, uint32_t racedata); // the same, at each race setup
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
 // eight_view_mode.cpp: updates an extra GCNController and its holder for pad 5-8 (padIndex 0-3), as
 // the race does each input update; returns the PAD error of the status read (-1: no pad).
@@ -690,6 +691,7 @@ void MenuLockAfterSectionPadUpdate(uint32_t sectionPad) {
 void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata) {
     AbortRound(ctx, "race set up");
     WritePicksToMenuScenario(racedata, "race setup");
+    EightViewCpuPicksAtRaceSetup(ctx, racedata); // and no CPU with their characters, at every race
 }
 
 // RaceinfoPlayer_ct (eight_view_mode.cpp): the drift type player 5+slot picked, for their race holder.
