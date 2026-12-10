@@ -214,12 +214,46 @@ constexpr std::chrono::microseconds kFinalSpinWindow{500};
 // frame's work time for the split-screen frame rate controller (split_screen_experiment.cpp).
 thread_local Clock::duration t_idleTime{};
 
+// MKW_PACE_TRACE=N (diagnostic, P17): for N drawn frames of a 30 fps race, one line with where in the frame
+// the game thread slept (start and length in ms since the previous hand-over, sleeps of 0.5 ms and more) and
+// when it handed the frame over.
+struct PaceTrace {
+    Clock::time_point frameStart{};
+    char sleeps[512] = {};
+    size_t used = 0;
+    uint32_t left = 0;
+    uint32_t skip = 150; // drawn frames of 30 fps race to let pass first
+};
+thread_local PaceTrace t_paceTrace;
+bool PaceTraceOn() {
+    static const uint32_t s_frames = [] {
+        const char* v = EnvSwitches::Get("MKW_PACE_TRACE");
+        return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+    }();
+    static thread_local bool s_armed = false;
+    if (s_frames != 0 && !s_armed) {
+        s_armed = true;
+        t_paceTrace.left = s_frames;
+    }
+    return s_frames != 0;
+}
+
 void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false,
                          std::chrono::microseconds spinWindow = 750us) {
     PerfStats::WaitScope wait{PerfStats::WaitSite::VI};
     struct IdleScope {
         Clock::time_point start = Clock::now();
-        ~IdleScope() { t_idleTime += Clock::now() - start; }
+        ~IdleScope() {
+            const auto end = Clock::now();
+            t_idleTime += end - start;
+            PaceTrace& t = t_paceTrace;
+            if (t.left != 0 && t.frameStart != Clock::time_point{} && end - start >= 500us && t.used + 24 < sizeof(t.sleeps)) {
+                t.used += static_cast<size_t>(std::snprintf(
+                    t.sleeps + t.used, sizeof(t.sleeps) - t.used, " %.1f+%.1f",
+                    std::chrono::duration<double, std::milli>(start - t.frameStart).count(),
+                    std::chrono::duration<double, std::milli>(end - start).count()));
+            }
+        }
     } idleScope;
     const auto now = Clock::now();
     if (now >= deadline) {
@@ -575,6 +609,7 @@ void FrameRateObserveFrame(double workMs); // split_screen_experiment.cpp
 void FrameCaptureBeforeEndFrame();          // frame_capture.cpp
 void DrawReplayStudyEndFrame();             // draw_replay_study.cpp
 void GlitchRecorderFrame(float workMs, float slackMs, uint32_t retracesElapsed, bool missed); // glitch_recorder.cpp
+void GlitchRecorderEvent(const char* format, ...);
 void GlitchRecorderEndFrame(float endFrameMs);
 
 namespace {
@@ -588,6 +623,86 @@ uint32_t s_lastPacedRetraceCount = ~0u;
 // grid. Guarantees consecutive sealed frames never share an anchor (see the
 // comment at the stamping site). Producer-thread only, like the memo above.
 uint64_t s_lastPresentAnchorNanos = 0;
+
+// Present lead for 30 fps races (P17, MKW_FRAME_PACE_EARLY). At 30 fps the game waits for its second retrace
+// and only then runs the frame's steps and draws, so it hands the frame over 2-6 ms before the next retrace
+// (measured at 12 screens: steps + draw 12-14 ms from the boundary, 13 ms idle before it). The renderer needs
+// about 10 ms after the hand-over at 8-12 screens, so with the present due at that retrace every frame was a
+// few ms late, by a different amount each time, and one slow frame slipped a whole retrace (user dump Dec 10:
+// 333 of 1024 presents late). The VI grid is the runtime's own clock, not the display's, so the present time
+// may sit anywhere on it as long as it is even: here it moves later by a lead that follows what the renderer
+// needs (how late the recent presents were, from aurora's present history), up to 12 ms. Frames then reach
+// the display evenly spaced, at the time the late ones did before.
+// MKW_FRAME_PACE_EARLY=1 on, adaptive; =<ms> (2 and up) a fixed lead (testing); unset or 0: off.
+// Off by default: headless runs (also at 4x, MSAA 4x, 12 screens) never present late, so the lead stays 0 there
+// and the gain could not be measured; a fixed 8 ms lead raised the renderer's spare time by only about 2.5 ms.
+// It needs a windowed race on a real display (the user's F7 dump shows "present lead" events when it acts).
+uint64_t PresentLeadNanos(uint32_t retracesPerFrame) {
+    static const double s_fixedMs = [] {
+        const char* v = EnvSwitches::Get("MKW_FRAME_PACE_EARLY");
+        const double value = v != nullptr ? std::strtod(v, nullptr) : 0.0;
+        return value == 1.0 ? -1.0 : value; // -1: adaptive, 0: off
+    }();
+    static double s_leadMs = 0.0;
+    static uint32_t s_frames = 0;
+    static uint64_t s_since = 0;
+    if (retracesPerFrame != 2 || (s_fixedMs == 0.0 && !PaceTraceOn())) {
+        s_leadMs = 0.0;
+        s_frames = 0;
+        return 0;
+    }
+    const bool adaptive = s_fixedMs < 0.0;
+    if (!adaptive) {
+        s_leadMs = std::min(s_fixedMs, 14.0);
+    }
+    constexpr double kMaxLeadMs = 12.0;
+    constexpr uint32_t kWindow = 30; // drawn frames between adjustments (1 s)
+    if (++s_frames >= kWindow) {
+        s_frames = 0;
+        static std::array<AuroraPresentSample, 128> samples;
+        const uint32_t count = aurora_get_present_history(samples.data(), static_cast<uint32_t>(samples.size()));
+        std::array<float, 128> late{};
+        uint32_t used = 0;
+        float spare = 1e9f; // smallest time the renderer was done ahead of a present
+        for (uint32_t i = 0; i < count; ++i) {
+            const AuroraPresentSample& p = samples[i];
+            if (p.presentedAtNanos <= s_since || p.duplicated != 0) {
+                continue;
+            }
+            late[used++] = p.lateMs;
+            spare = std::min(spare, p.slackMs);
+        }
+        if (count != 0) {
+            s_since = samples[count - 1].presentedAtNanos;
+        }
+        if (used >= 16) {
+            std::sort(late.begin(), late.begin() + used);
+            const float p90 = late[(used * 9) / 10];
+            const double before = s_leadMs;
+            if (PaceTraceOn()) { // MKW_PACE_TRACE: every window, for before/after numbers
+                const auto lateCount = std::count_if(late.begin(), late.begin() + used, [](float ms) { return ms > 1.0f; });
+                RT_LOGF("pace", "presents in the last window: %u, %d over 1 ms late, 90%% up to %.1f ms late, worst %.1f, least spare %.1f ms, lead %.1f ms%c",
+                        used, static_cast<int>(lateCount), p90, late[used - 1], spare, s_leadMs, 10);
+            }
+            if (!adaptive) {
+            } else if (p90 > 0.5f) {
+                // The late ones plus a little, at most 4 ms a window: a loading hitch makes a third of a window
+                // very late once and must not cost 12 ms of lead for the next 12 seconds.
+                s_leadMs = std::min(kMaxLeadMs, s_leadMs + std::min(p90 + 0.5, 4.0));
+            } else if (spare > 3.0f && s_leadMs > 0.0) {
+                s_leadMs = std::max(0.0, s_leadMs - 1.0); // more room than needed: give 1 ms back
+            }
+            static uint32_t s_logged = 0;
+            if (s_leadMs != before && s_logged < 40) {
+                ++s_logged;
+                RT_LOGF("vi", "present lead %.1f -> %.1f ms (30 fps race: 90%% of presents up to %.1f ms late, least spare %.1f ms)%c",
+                        before, s_leadMs, p90, spare, 10);
+                GlitchRecorderEvent("present lead %.1f -> %.1f ms", before, s_leadMs);
+            }
+        }
+    }
+    return static_cast<uint64_t>(s_leadMs * 1e6);
+}
 
 // Sleeps to the same VI retrace boundary VIWaitForRetrace targets, servicing alarms every 1 ms so audio
 // DMA and timers keep running, then delivers that retrace so guest logic starts exactly on the grid.
@@ -762,6 +877,22 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         timing.retracesElapsed = retracesElapsed;
         timing.slackMs = std::chrono::duration<float, std::milli>(paceDeadline - sequenceStart).count();
         aurora_report_producer_paced(!timing.missedRetrace);
+        if (PaceTraceOn() && retracesPerFrame == 2) {
+            PaceTrace& t = t_paceTrace;
+            if (t.skip != 0) {
+                --t.skip;
+            } else if (t.left != 0) {
+                if (t.frameStart != Clock::time_point{}) {
+                    --t.left;
+                    RT_LOGF("pace", "hand-over at %.1f ms, slack %.1f, work %.1f, retraces %u; sleeps (start+length):%s%c",
+                            std::chrono::duration<double, std::milli>(Clock::now() - t.frameStart).count(),
+                            timing.slackMs, frameWorkMs, retracesElapsed, t.sleeps, 10);
+                }
+                t.frameStart = Clock::now();
+                t.used = 0;
+                t.sleeps[0] = 0;
+            }
+        }
         GlitchRecorderFrame(frameWorkMs, timing.slackMs, retracesElapsed, timing.missedRetrace); // F7 dumps it
         // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
         // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
@@ -777,7 +908,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         // (at 60 fps that is the rule above: the next grid point). The guest itself waits for its two
         // retraces, so the anchors can't run ahead of the VI timeline.
         const uint64_t frameIntervalNanos = intervalNanos * retracesPerFrame;
-        uint64_t anchorNanos = baseNanos + intervalNanos;
+        uint64_t anchorNanos = baseNanos + intervalNanos + PresentLeadNanos(retracesPerFrame);
         if (s_lastPresentAnchorNanos != 0 && anchorNanos < s_lastPresentAnchorNanos + frameIntervalNanos) {
             anchorNanos = s_lastPresentAnchorNanos + frameIntervalNanos;
         }
