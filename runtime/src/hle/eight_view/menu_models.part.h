@@ -53,15 +53,37 @@ struct ModelBank {
     bool loadingKarts = false; // bank 1's MenuKartModelMgr::Update: kart holder p is 4+p
     bool picksPut = false;     // players 5-8's earlier picks put in this bank (PutEarlierPicks)
 };
-static_assert(kMenuExtraLocals <= kNativeLocals, "players 5-8's bank copies the game's 4 model slots; more extra players need a redesign");
-ModelBank g_bank;
+static_assert(kMenuExtraLocals <= kNativeLocals, "a bank copies the game's 4 model slots");
+// Bank 1: players 5-8; bank 2: players 9-12 in a 9-12 player game (their pictures on the cup and course selects,
+// after their pick round; doc 66 section 10 "(b)"). Code runs on the current bank (Bank()); BankScope picks one for
+// a call. Every caller outside the course page is bank 1's (the default). Bank b's karts load in ArchiveMgr kart
+// holders 4+4b .. 7+4b and draw as models 4+4b .. 7+4b with textures of their own.
+std::array<ModelBank, kExtraBanks> g_banks;
+uint32_t g_curBank = 0;
+ModelBank& Bank() { return g_banks[g_curBank]; }
+struct BankScope {
+    uint32_t previous;
+    explicit BankScope(uint32_t bank) : previous(g_curBank) { g_curBank = bank < kExtraBanks ? bank : 0u; }
+    ~BankScope() { g_curBank = previous; }
+    BankScope(const BankScope&) = delete;
+    BankScope& operator=(const BankScope&) = delete;
+};
+// The first extra player of the current bank (0 or 4: player 5 or 9) and how many it has.
+uint32_t BankFirst() { return g_curBank * kNativeLocals; }
+uint32_t BankPlayers() {
+    if (g_curBank == 0) {
+        return std::min<uint32_t>(ExtraPlayers(), kNativeLocals);
+    }
+    const uint32_t twelve = EightViewMenuTwelvePlayers();
+    return twelve > kEightLocals ? std::min<uint32_t>(twelve - kEightLocals, kNativeLocals) : 0u;
+}
 bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character); // Part 3: player 5+i's kart archive
 
 uint32_t ModelRendererPage() {
     const uint32_t page = mkw::SectionMgr::Get().Section().Page(kModelRendererPage);
     return IsPage(page, kModelRendererPage) ? page : 0;
 }
-uint32_t DriverModels() { return g_bank.mgr != 0 ? Memory::Read32(g_bank.mgr + 20) : 0; }
+uint32_t DriverModels() { return Bank().mgr != 0 ? Memory::Read32(Bank().mgr + 20) : 0; }
 
 template <std::size_t N>
 void SwapBytes(uint32_t guest, std::array<uint8_t, N>& native) {
@@ -74,20 +96,20 @@ void SwapBytes(uint32_t guest, std::array<uint8_t, N>& native) {
 void SwapDriverSlots() {
     const uint32_t drivers = DriverModels();
     if (IsGuestPointer(drivers)) {
-        SwapBytes(drivers + kDriverSlots, g_bank.driver);
+        SwapBytes(drivers + kDriverSlots, Bank().driver);
     }
 }
 bool BankReady() {
-    return g_bank.mgr != 0 && IsGuestPointer(g_bank.textures) && Memory::Read32(kMenuModelMgrPtr) == g_bank.mgr &&
+    return Bank().mgr != 0 && IsGuestPointer(Bank().textures) && Memory::Read32(kMenuModelMgrPtr) == Bank().mgr &&
            IsGuestPointer(DriverModels());
 }
 
 // Bank 1's kart records where players 1-4's are (and back): with the driver slots (EightViewMenuModelsB)
 // and around each use while the bank is out (Draw, a reload, the end).
 void SwapKartRecords() {
-    const uint32_t karts = g_bank.karts && g_bank.mgr != 0 ? Memory::Read32(g_bank.mgr + 24) : 0;
+    const uint32_t karts = Bank().karts && Bank().mgr != 0 ? Memory::Read32(Bank().mgr + 24) : 0;
     if (IsGuestPointer(karts)) {
-        SwapBytes(karts + kKartRecords, g_bank.kart);
+        SwapBytes(karts + kKartRecords, Bank().kart);
     }
 }
 // Bank 1's archive loaders where players 1-4's are: only around bank 1's MenuKartModelMgr::Update (the
@@ -95,8 +117,8 @@ void SwapKartRecords() {
 // that call).
 void SwapKartLoaders() {
     const uint32_t archives = Memory::Read32(kArchiveMgrPtr);
-    if (g_bank.karts && IsGuestPointer(archives)) {
-        SwapBytes(archives + kKartLoaders, g_bank.loader);
+    if (Bank().karts && IsGuestPointer(archives)) {
+        SwapBytes(archives + kKartLoaders, Bank().loader);
     }
 }
 void PutBE32(uint8_t* at, uint32_t v) {
@@ -161,41 +183,41 @@ void InitExtraKarts(CpuContext* ctx, uint32_t mgr, uint32_t extras) {
         *ctx = saved;
         return IsGuestPointer(heap) ? heap : 0u;
     };
-    g_bank.kartBuffer = create(kKartBufferHeapSize);
-    bool ok = g_bank.kartBuffer != 0;
+    Bank().kartBuffer = create(kKartBufferHeapSize);
+    bool ok = Bank().kartBuffer != 0;
     for (uint32_t i = 0; ok && i < extras && i < kExtraLocals; ++i) {
-        g_bank.kartHeap[i] = create(kKartHeapSize);
-        ok = g_bank.kartHeap[i] != 0;
+        Bank().kartHeap[i] = create(kKartHeapSize);
+        ok = Bank().kartHeap[i] != 0;
     }
     if (!ok) {
         RT_LOGF("eight-view", "menu: players 5-8's kart heaps not made%c", 10);
-        for (uint32_t heap : g_bank.kartHeap) {
+        for (uint32_t heap : Bank().kartHeap) {
             if (heap != 0) {
                 CallHeapVirtual(ctx, heap, 28, 0); // destroy
             }
         }
-        if (g_bank.kartBuffer != 0) {
-            CallHeapVirtual(ctx, g_bank.kartBuffer, 28, 0);
+        if (Bank().kartBuffer != 0) {
+            CallHeapVirtual(ctx, Bank().kartBuffer, 28, 0);
         }
-        g_bank.kartHeap = {};
-        g_bank.kartBuffer = 0;
+        Bank().kartHeap = {};
+        Bank().kartBuffer = 0;
         return;
     }
     for (uint32_t k = 0; k < kKartRecordBytes; ++k) {
-        g_bank.kart[k] = Memory::Read8(karts + kKartRecords + k);
+        Bank().kart[k] = Memory::Read8(karts + kKartRecords + k);
     }
     for (uint32_t k = 0; k < kKartLoaderBytes; ++k) {
-        g_bank.loader[k] = Memory::Read8(archives + kKartLoaders + k); // (+0, the vtable, kept)
+        Bank().loader[k] = Memory::Read8(archives + kKartLoaders + k); // (+0, the vtable, kept)
     }
     for (uint32_t i = 0; i < kNativeLocals; ++i) {
-        uint8_t* l = g_bank.loader.data() + i * 24;
-        PutBE32(l + 4, g_bank.kartHeap[i]);
-        PutBE32(l + 8, g_bank.kartHeap[i] != 0 ? g_bank.kartBuffer : 0);
+        uint8_t* l = Bank().loader.data() + i * 24;
+        PutBE32(l + 4, Bank().kartHeap[i]);
+        PutBE32(l + 8, Bank().kartHeap[i] != 0 ? Bank().kartBuffer : 0);
         PutBE32(l + 12, 0); // nothing loaded
         PutBE32(l + 16, 0xFFFFFFFFu);
         PutBE32(l + 20, 0);
     }
-    g_bank.karts = true;
+    Bank().karts = true;
     RT_LOGF("eight-view", "menu: kart heaps for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
@@ -203,24 +225,30 @@ void InitExtraKarts(CpuContext* ctx, uint32_t mgr, uint32_t extras) {
 // karts once its loader says loaded (holder 4+p through the GetKartArchiveFile hook), then each loaded
 // record's karts update and its selected one shows. Its turntable counter (+80) moves once a frame.
 void UpdateExtraKarts(CpuContext* ctx) {
-    const uint32_t karts = g_bank.karts ? Memory::Read32(g_bank.mgr + 24) : 0;
-    if (!IsGuestPointer(karts) || g_bank.in) {
+    const uint32_t karts = Bank().karts ? Memory::Read32(Bank().mgr + 24) : 0;
+    if (!IsGuestPointer(karts) || Bank().in) {
         return;
     }
     const uint16_t turn = Memory::Read16(karts + 80);
     EightViewMenuModelsB(true);
-    if (!g_bank.in || g_bank.inRenderer == 0) {
+    if (!Bank().in || Bank().inRenderer == 0) {
         // (without the renderer page in, ModelRenderer::PrepareParams would mark players 1-4's blocks)
+        static std::array<bool, kExtraBanks> s_logged{};
+        if (!s_logged[g_curBank]) {
+            s_logged[g_curBank] = true;
+            RT_LOGF("eight-view", "menu: bank %u's karts wait for the model renderer page (in %d, page %08X)%c", g_curBank + 1,
+                    Bank().in ? 1 : 0, ModelRendererPage(), 10);
+        }
         EightViewMenuModelsB(false);
         return;
     }
     SwapKartLoaders();
-    g_bank.loadingKarts = true;
+    Bank().loadingKarts = true;
     const CpuContext saved = *ctx;
     ctx->gpr[3] = karts;
     MKW_GUEST_FUNC(8083300C)(ctx); // MenuKartModelMgr::Update
     *ctx = saved;
-    g_bank.loadingKarts = false;
+    Bank().loadingKarts = false;
     SwapKartLoaders();
     EightViewMenuModelsB(false);
     Memory::Write16(karts + 80, turn);
@@ -233,13 +261,13 @@ void FreeExtraKarts(CpuContext* ctx) {
     // Only kart holders 4-7 are let go of (the race loads racers 5-8's karts there). The kart models and
     // their heaps are the scene's (children of its MEM2 heap) and go with it; resetting the records
     // here (MenuKartModelMgr::Reset) touched models the menu's own teardown still walks.
-    if (!g_bank.karts) {
+    if (!Bank().karts) {
         return;
     }
     const uint32_t archives = Memory::Read32(kArchiveMgrPtr);
     const CpuContext saved = *ctx;
-    for (uint32_t i = 0; i < kExtraLocals && IsGuestPointer(archives); ++i) {
-        const uint32_t holder = archives + kKartHolders + kKartHolderSize * (kNativeLocals + i);
+    for (uint32_t i = 0; i < kNativeLocals && IsGuestPointer(archives); ++i) {
+        const uint32_t holder = archives + kKartHolders + kKartHolderSize * (kNativeLocals + BankFirst() + i);
         ctx->gpr[3] = holder;
         MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives
         const bool has = (ctx->gpr[3] & 0xFF) != 0;
@@ -250,8 +278,8 @@ void FreeExtraKarts(CpuContext* ctx) {
             *ctx = saved;
         }
     }
-    g_bank.karts = false;
-    RT_LOGF("eight-view", "menu: players 5-8's kart holders let go of%c", 10);
+    Bank().karts = false;
+    RT_LOGF("eight-view", "menu: players %u-%u's kart holders let go of%c", 5 + BankFirst(), 8 + BankFirst(), 10);
 }
 
 // Every menu scene makes a new MenuModelMgr, so a new bank 1 with empty driver slots and nothing in kart
@@ -261,18 +289,22 @@ void FreeExtraKarts(CpuContext* ctx) {
 // from earlier go into the new bank the same way, once it has started: the driver slot (the game's
 // MenuDriverModel::SetPlayerCharacter, what RequestDriverModel ends in) and the kart archive.
 void PutEarlierPicks(CpuContext* ctx) {
-    g_bank.picksPut = true;
+    // Bank 2 (players 9-12) fills once their pick round has given them picks (it runs after players 1-8's pages).
+    if (g_curBank > 0 && EightViewPicksPlayers() <= kEightLocals) {
+        return;
+    }
+    Bank().picksPut = true;
     std::array<uint32_t, kExtraLocals> characters{};
     if (!EightViewPicksForRace(&characters, nullptr)) {
         return; // (none picked yet: the character select fills the slots)
     }
     const uint32_t drivers = DriverModels();
-    for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
-        const uint32_t character = characters[i];
+    for (uint32_t i = 0; i < BankPlayers(); ++i) {
+        const uint32_t character = characters[BankFirst() + i];
         if (character >= kFirstMiiCharacter || !IsGuestPointer(drivers)) {
             continue;
         }
-        if (GetBE32(g_bank.driver.data() + i * 12) != character) {
+        if (GetBE32(Bank().driver.data() + i * 12) != character) {
             const CpuContext saved = *ctx;
             SwapDriverSlots(); // bank 1's slots in
             ctx->gpr[3] = drivers;
@@ -283,48 +315,49 @@ void PutEarlierPicks(CpuContext* ctx) {
             SwapDriverSlots();
         }
         LoadExtraKart(ctx, i, character); // (nothing when this character's are already in)
-        RT_LOGF("eight-view", "menu: player %u's earlier pick (character %u) in the new model bank%c", 5 + i, character, 10);
+        RT_LOGF("eight-view", "menu: player %u's earlier pick (character %u) in model bank %u%c", 5 + BankFirst() + i, character,
+                g_curBank + 1, 10);
     }
 }
 } // namespace
 
 // Players 5-8's bank in (their slots, renderer blocks and textures where players 1-4's are) or out.
 void EightViewMenuModelsB(bool on) {
-    if (on == g_bank.in || (on && !BankReady())) {
+    if (on == Bank().in || (on && !BankReady())) {
         return;
     }
     if (on) {
         const uint32_t renderer = ModelRendererPage();
-        if (renderer != 0 && !g_bank.rendererCopied) {
+        if (renderer != 0 && !Bank().rendererCopied) {
             for (uint32_t k = 0; k < kBankBytes; ++k) {
-                g_bank.renderer[k] = Memory::Read8(renderer + kRendererBlocks + k);
+                Bank().renderer[k] = Memory::Read8(renderer + kRendererBlocks + k);
             }
-            g_bank.rendererCopied = true;
+            Bank().rendererCopied = true;
         }
-        g_bank.inRenderer = g_bank.rendererCopied ? renderer : 0;
-        Memory::Write32(g_bank.mgr + 36, g_bank.textures + 16); // texture [slot] = players 5-8's
+        Bank().inRenderer = Bank().rendererCopied ? renderer : 0;
+        Memory::Write32(Bank().mgr + 36, Bank().textures + 16 * (g_curBank + 1)); // texture [slot] = this bank's players'
     } else {
-        Memory::Write32(g_bank.mgr + 36, g_bank.gameTextures);
+        Memory::Write32(Bank().mgr + 36, Bank().gameTextures);
     }
     SwapDriverSlots();
     SwapKartRecords();
-    if (g_bank.inRenderer != 0) {
-        SwapBytes(g_bank.inRenderer + kRendererBlocks, g_bank.renderer);
+    if (Bank().inRenderer != 0) {
+        SwapBytes(Bank().inRenderer + kRendererBlocks, Bank().renderer);
         if (on) {
             // Players 5-8's characters in their renderer blocks (+0 of each), whenever the blocks were
             // first copied (from players 1-4's, if the renderer page came later than their picks): later
             // pages' pictures (NoteModelControl) ask the block which character to show.
-            for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
+            for (uint32_t i = 0; g_curBank == 0 && i < ExtraPlayers() && i < kExtraLocals; ++i) {
                 if (g_names.modelCharacter[i] >= 0) {
-                    Memory::Write32(g_bank.inRenderer + kRendererBlocks + i * 12, static_cast<uint32_t>(g_names.modelCharacter[i]));
+                    Memory::Write32(Bank().inRenderer + kRendererBlocks + i * 12, static_cast<uint32_t>(g_names.modelCharacter[i]));
                 }
             }
         }
     }
     if (!on) {
-        g_bank.inRenderer = 0;
+        Bank().inRenderer = 0;
     }
-    g_bank.in = on;
+    Bank().in = on;
 }
 
 bool IsTeamExtraModel(uint32_t control); // Part 4b: players 5-8's models on the team select
@@ -345,7 +378,7 @@ bool IsExtraModelControl(uint32_t control) {
 extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
     MKW_GUEST_NEXT(8059E250)(ctx);
-    g_bank = {};
+    g_banks = {};
     const uint32_t extras = ExtraPlayers();
     if (extras == 0 || !InFiveToEightMenus() || mgr != Memory::Read32(kMenuModelMgrPtr) ||
         Memory::Read8(mgr + 33) != kNativeLocals) {
@@ -356,14 +389,21 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     if (!IsGuestPointer(drivers) || !IsGuestPointer(game)) {
         return;
     }
+    // Bank 2 (players 9-12) too in a 9-12 player game: 4 more textures, models 8-11.
+    const uint32_t banks = [] {
+        const BankScope second(1);
+        return BankPlayers() > 0 ? 2u : 1u;
+    }();
     const CpuContext saved = *ctx;
     ctx->gpr[1] = ((ctx->gpr[1] - 0x100u) & ~0xFu) - 0x100u;
     ctx->gpr[3] = kMaxLocals * 4;
     MKW_GUEST_FUNC(80229DF0)(ctx); // new[]
     const uint32_t textures = ctx->gpr[3];
     bool ok = IsGuestPointer(textures);
-    for (uint32_t i = 0; ok && i < 4; ++i) {
+    for (uint32_t i = 0; ok && i < kNativeLocals; ++i) {
         Memory::Write32(textures + i * 4, Memory::Read32(game + i * 4));
+    }
+    for (uint32_t i = 0; ok && i < kNativeLocals * banks; ++i) {
         ctx->gpr[3] = 40;
         MKW_GUEST_FUNC(80229DCC)(ctx); // new
         const uint32_t holder = ctx->gpr[3];
@@ -380,36 +420,50 @@ extern "C" void MenuModelMgr_Init_8059e250(CpuContext* ctx) {
     }
     *ctx = saved;
     if (!ok) {
-        RT_LOGF("eight-view", "menu: no textures for players 5-8's models%c", 10);
+        RT_LOGF("eight-view", "menu: no textures for players 5-%u's models%c", kNativeLocals * (banks + 1), 10);
         return;
     }
-    g_bank.mgr = mgr;
-    g_bank.textures = textures;
-    g_bank.gameTextures = game;
-    for (uint32_t k = 0; k < kBankBytes; ++k) {
-        g_bank.driver[k] = Memory::Read8(drivers + kDriverSlots + k);
+    for (uint32_t b = 0; b < banks; ++b) {
+        const BankScope bank(b);
+        Bank().mgr = mgr;
+        Bank().textures = textures;
+        Bank().gameTextures = game;
+        for (uint32_t k = 0; k < kBankBytes; ++k) {
+            Bank().driver[k] = Memory::Read8(drivers + kDriverSlots + k);
+        }
+        RT_LOGF("eight-view", "menu: models for players %u-%u in model bank %u%c", 5 + BankFirst(), 4 + BankFirst() + BankPlayers(),
+                b + 1, 10);
+        InitExtraKarts(ctx, mgr, BankPlayers());
     }
-    RT_LOGF("eight-view", "menu: models for players 5-%u in a second bank of model slots%c", kNativeLocals + extras, 10);
-    InitExtraKarts(ctx, mgr, extras);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8059E250, MenuModelMgr_Init_8059e250, "MenuModelMgr_Init_8059e250");
 
 // MenuModelMgr::Update(mgr) (USA 0x805B3490): MenuDriverModel::Update turns every character model's
 // animation off and then each slot's model on (vtable +20); players 5-8's models are turned on too
 // (and Toadette's hair, as the game does for her), then bank 1's kart records update (UpdateExtraKarts).
+void UpdateBankModels(CpuContext* ctx, uint32_t mgr);
 extern "C" void MenuModelMgr_Update_8059e4a8(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
     MKW_GUEST_NEXT(8059E4A8)(ctx);
-    if (mgr != g_bank.mgr || g_bank.in || !BankReady() || Memory::Read8(mgr + 32) == 0) {
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        const BankScope bank(b);
+        UpdateBankModels(ctx, mgr);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8059E4A8, MenuModelMgr_Update_8059e4a8, "MenuModelMgr_Update_8059e4a8");
+
+// The current bank's part of MenuModelMgr::Update.
+void UpdateBankModels(CpuContext* ctx, uint32_t mgr) {
+    if (mgr != Bank().mgr || Bank().in || !BankReady() || Memory::Read8(mgr + 32) == 0) {
         return;
     }
-    if (!g_bank.picksPut) {
+    if (!Bank().picksPut) {
         PutEarlierPicks(ctx);
     }
     const uint32_t drivers = DriverModels();
     const CpuContext saved = *ctx;
     SwapDriverSlots();
-    for (uint32_t s = 0; s < ExtraPlayers() && s < kExtraLocals; ++s) {
+    for (uint32_t s = 0; s < BankPlayers(); ++s) {
         const uint32_t slot = drivers + kDriverSlots + s * 12;
         const uint32_t character = Memory::Read32(slot);
         const uint32_t model = Memory::Read32(slot + 8);
@@ -439,8 +493,25 @@ extern "C" void MenuModelMgr_Update_8059e4a8(CpuContext* ctx) {
     SwapDriverSlots();
     *ctx = saved;
     UpdateExtraKarts(ctx);
+    // A slot whose kart models are built but none is chosen (players 9-12: they picked their vehicles on their round's
+    // pages, never this bank's; players 5-8 after "Next race") gets its pick's vehicle, as the vehicle select would
+    // ask: MenuModelMgr::RequestKartModel(mgr, slot, vehicle) -> MenuKartModelMgr::SetKartModel, with this bank in.
+    std::array<uint32_t, kExtraLocals> vehicles{};
+    if (Bank().karts && EightViewPicksForRace(nullptr, &vehicles)) {
+        for (uint32_t s = 0; s < BankPlayers(); ++s) {
+            const uint8_t* record = Bank().kart.data() + s * 16;
+            if (record[4] == 0xFF && record[9] != 0) {
+                EightViewMenuModelsB(true);
+                ctx->gpr[3] = mgr;
+                ctx->gpr[4] = s;
+                ctx->gpr[5] = vehicles[BankFirst() + s];
+                MKW_GUEST_FUNC(8059E580)(ctx); // MenuModelMgr::RequestKartModel
+                *ctx = saved;
+                EightViewMenuModelsB(false);
+            }
+        }
+    }
 }
-REGISTER_NATIVE_WRAPPER_AS(0x8059E4A8, MenuModelMgr_Update_8059e4a8, "MenuModelMgr_Update_8059e4a8");
 
 // MenuModelMgr::Draw(mgr, i) (USA 0x805B34E4): for i 4-7, players 5-8's slot i-4 with their kart
 // (bank 1's record i-4; players 1-4's karts hidden). MenuKartModelMgr::Draw only shows or hides its own
@@ -448,7 +519,15 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059E4A8, MenuModelMgr_Update_8059e4a8, "MenuModelM
 extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
     const uint32_t index = ctx->gpr[4];
-    if (index >= kMaxLocals || mgr != g_bank.mgr || g_bank.in || !BankReady() || Memory::Read8(mgr + 32) == 0) {
+    // Index 4-7: bank 1's slot index-4 (players 5-8); 8-11: bank 2's (players 9-12).
+    const uint32_t bankOfIndex = index >= kNativeLocals ? (index - kNativeLocals) / kNativeLocals : 0u;
+    bool any = false;
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        const BankScope bank(b);
+        any = any || (mgr == Bank().mgr && !Bank().in && BankReady());
+    }
+    if (index >= kMaxLocals || !any || Memory::Read8(mgr + 32) == 0 ||
+        (index >= kNativeLocals && [&] { const BankScope bank(bankOfIndex); return mgr != Bank().mgr || Bank().in || !BankReady(); }())) {
         MKW_GUEST_NEXT(8059E4FC)(ctx);
         return;
     }
@@ -459,19 +538,32 @@ extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
         MKW_GUEST_FUNC(808331C4)(ctx); // MenuKartModelMgr::Draw (0xFF: none)
     };
     const CpuContext saved = *ctx;
-    if (index < kNativeLocals) {
-        if (g_bank.karts && IsGuestPointer(karts)) {
+    // Every bank's karts but the one drawn now hidden first (the last kart shown stays visible).
+    const auto hideBank = [&](uint32_t b) {
+        const BankScope bank(b);
+        if (Bank().karts && Bank().mgr == mgr && IsGuestPointer(karts)) {
             SwapKartRecords();
             drawKarts(0xFF);
             SwapKartRecords();
             *ctx = saved;
         }
+    };
+    if (index < kNativeLocals) {
+        for (uint32_t b = 0; b < kExtraBanks; ++b) {
+            hideBank(b);
+        }
         MKW_GUEST_NEXT(8059E4FC)(ctx);
         return;
     }
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        if (b != bankOfIndex) {
+            hideBank(b);
+        }
+    }
+    const BankScope bank(bankOfIndex);
     const uint32_t drivers = DriverModels();
     SwapDriverSlots();
-    const uint32_t s = index - kNativeLocals;
+    const uint32_t s = (index - kNativeLocals) % kNativeLocals;
     if (IsGuestPointer(Memory::Read32(drivers + kDriverSlots + s * 12 + 8))) {
         ctx->gpr[3] = drivers;
         ctx->gpr[4] = s;
@@ -480,9 +572,9 @@ extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
     SwapDriverSlots();
     if (IsGuestPointer(karts)) {
         drawKarts(0xFF); // players 1-4's
-        if (g_bank.karts) {
+        if (Bank().karts) {
             SwapKartRecords();
-            drawKarts(s); // player 5+s's
+            drawKarts(s); // this bank's player s
             SwapKartRecords();
         }
     }
@@ -492,17 +584,19 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059E4FC, MenuModelMgr_Draw_8059e4fc, "MenuModelMgr
 
 // RendererMenu::DrawModels(renderer) (USA 0x80595044): 4 more models into the 4 more textures.
 extern "C" void RendererMenu_DrawModels_8059ed68(CpuContext* ctx) {
-    if (g_bank.in || !BankReady()) {
+    if (Bank().in || !BankReady()) {
         MKW_GUEST_NEXT(8059ED68)(ctx);
         return;
     }
-    const uint32_t mgr = g_bank.mgr;
+    const uint32_t mgr = Bank().mgr;
     const uint8_t count = Memory::Read8(mgr + 33);
-    Memory::Write32(mgr + 36, g_bank.textures);
-    Memory::Write8(mgr + 33, static_cast<uint8_t>(kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals)));
+    // Models 4-7 (bank 1), and 8-11 when bank 2 is there (a 9-12 player game).
+    const bool second = [&] { const BankScope bank(1); return Bank().mgr == mgr && !Bank().in && BankReady(); }();
+    Memory::Write32(mgr + 36, Bank().textures);
+    Memory::Write8(mgr + 33, static_cast<uint8_t>(second ? kMaxLocals : kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals)));
     MKW_GUEST_NEXT(8059ED68)(ctx);
     Memory::Write8(mgr + 33, count);
-    Memory::Write32(mgr + 36, g_bank.gameTextures);
+    Memory::Write32(mgr + 36, Bank().gameTextures);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8059ED68, RendererMenu_DrawModels_8059ed68, "RendererMenu_DrawModels_8059ed68");
 
@@ -510,9 +604,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059ED68, RendererMenu_DrawModels_8059ed68, "Render
 // memory is the scene's). The game's texture array goes back first, for its destructor; players 5-8's
 // karts go out of the scene and out of kart holders 4-7 (FreeExtraKarts).
 extern "C" void MenuModelMgr_DestroyInstance_8059e04c(CpuContext* ctx) {
-    EightViewMenuModelsB(false);
-    FreeExtraKarts(ctx);
-    g_bank = {};
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        const BankScope bank(b);
+        EightViewMenuModelsB(false);
+        FreeExtraKarts(ctx);
+    }
+    g_banks = {};
     MKW_GUEST_NEXT(8059E04C)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8059E04C, MenuModelMgr_DestroyInstance_8059e04c, "MenuModelMgr_DestroyInstance_8059e04c");

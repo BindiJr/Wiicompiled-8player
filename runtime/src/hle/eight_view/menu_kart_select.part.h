@@ -280,7 +280,7 @@ void ShowExtraKart(CpuContext* ctx, uint32_t i) {
 // again right here instead allocates a transformator from a heap closed by then: OS::Panic in
 // ExpHeap::Alloc.)
 void DetachExtraDriverAnims(CpuContext* ctx, uint32_t i) {
-    const uint32_t driver = GetBE32(g_bank.driver.data() + i * 12 + 8); // (bank 1's slot i, swapped out)
+    const uint32_t driver = GetBE32(Bank().driver.data() + i * 12 + 8); // (bank 1's slot i, swapped out)
     if (!IsGuestPointer(driver) || Memory::Read32(driver + 16) == 0) {
         return; // never prepared: nothing points into the archive
     }
@@ -295,7 +295,7 @@ void DetachExtraDriverAnims(CpuContext* ctx, uint32_t i) {
         *ctx = saved;
     }
     Memory::Write32(driver + 16, 0);
-    RT_LOGF("eight-view", "menu: player %u's driver off the old karts' animations%c", 5 + i, 10);
+    RT_LOGF("eight-view", "menu: player %u's driver off the old karts' animations%c", 5 + BankFirst() + i, 10);
 }
 
 // Player 5+i's kart archive (Scene/Model/Kart/<prefix>-allkart, -allkart_BT in battle: all 12 of the
@@ -307,23 +307,23 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     static const char* const kPrefix[24] = {"mr", "bpc", "wl", "kp", "bds", "ka", "bmr", "lg",
                                             "ko", "dk",  "ys", "wr", "blg", "kk", "nk",  "ds",
                                             "pc", "ca",  "dd", "kt", "jr",  "bk", "fk",  "rs"};
-    if (!g_bank.karts || g_bank.in || i >= kExtraLocals || character >= 24) {
+    if (!Bank().karts || Bank().in || i >= kExtraLocals || character >= 24) {
         return false;
     }
     const uint32_t archives = Memory::Read32(kArchiveMgrPtr);
-    const uint32_t karts = Memory::Read32(g_bank.mgr + 24);
-    const uint32_t heap = g_bank.kartHeap[i];
-    if (!IsGuestPointer(archives) || !IsGuestPointer(karts) || heap == 0 || g_bank.kartBuffer == 0) {
+    const uint32_t karts = Memory::Read32(Bank().mgr + 24);
+    const uint32_t heap = Bank().kartHeap[i];
+    if (!IsGuestPointer(archives) || !IsGuestPointer(karts) || heap == 0 || Bank().kartBuffer == 0) {
         return false;
     }
     // Bank 1's driver slot i must be this character: MenuKartModelMgr::Load lists the 12 vehicles from it.
-    if (GetBE32(g_bank.driver.data() + i * 12) != character) {
-        RT_LOGF("eight-view", "menu: player %u's driver slot isn't character %u; no kart models%c", 5 + i, character, 10);
+    if (GetBE32(Bank().driver.data() + i * 12) != character) {
+        RT_LOGF("eight-view", "menu: player %u's driver slot isn't character %u; no kart models%c", 5 + BankFirst() + i, character, 10);
         return false;
     }
     const bool battle = CallInt(ctx, MKW_GADDR(80860A8C), 0) != 0; // IsBattle
     const uint32_t type = battle ? 0u : 2u;
-    if (g_bank.kartCharacter[i] == static_cast<int32_t>(character) && g_bank.kartType[i] == type) {
+    if (Bank().kartCharacter[i] == static_cast<int32_t>(character) && Bank().kartType[i] == type) {
         return true;
     }
     const double startMs = MenuNowMs();
@@ -336,12 +336,14 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     MKW_GUEST_FUNC(808332E8)(ctx); // MenuKartModelMgr::Reset
     *ctx = saved;
     SwapKartRecords();
-    PutBE32(g_bank.kart.data() + i * 16, 0); // (its models' array is in the heap below)
-    uint8_t* loader = g_bank.loader.data() + i * 24;
+    PutBE32(Bank().kart.data() + i * 16, 0); // (its models' array is in the heap below)
+    uint8_t* loader = Bank().loader.data() + i * 24;
     PutBE32(loader + 12, 3); // loading
-    g_bank.kartCharacter[i] = -1;
-    static_assert(kMenuExtraLocals <= 4, "kart holder 4+i: check the ArchiveMgr has the holders before going past 8");
-    const uint32_t holder = archives + kKartHolders + kKartHolderSize * (4 + i);
+    Bank().kartCharacter[i] = -1;
+    // Kart holder 4+i for bank 1 (players 5-8), 8+i for bank 2 (players 9-12): the ArchiveMgr has 12 (the race's
+    // racers), all free in the menus past players 1-4's.
+    static_assert(kNativeLocals * (1 + kExtraBanks) <= kMaxLocals, "a kart holder per player");
+    const uint32_t holder = archives + kKartHolders + kKartHolderSize * (kNativeLocals + BankFirst() + i);
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives
     const bool had = (ctx->gpr[3] & 0xFF) != 0;
@@ -351,7 +353,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
         MKW_GUEST_FUNC(8052AA88)(ctx); // ArchivesHolder::UnmountArchives
         *ctx = saved;
     }
-    for (uint32_t h : {heap, g_bank.kartBuffer}) {
+    for (uint32_t h : {heap, Bank().kartBuffer}) {
         ctx->gpr[3] = h;
         MKW_GUEST_FUNC(80226EBC)(ctx); // EGG::ExpHeap::FreeAll
         *ctx = saved;
@@ -364,7 +366,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     ctx->gpr[3] = holder;
     ctx->gpr[4] = name;
     ctx->gpr[5] = heap;
-    ctx->gpr[6] = g_bank.kartBuffer;
+    ctx->gpr[6] = Bank().kartBuffer;
     ctx->gpr[7] = 0;
     const double loadMs = MenuNowMs();
     MKW_GUEST_FUNC(8052A954)(ctx); // ArchivesHolder::LoadArchives
@@ -377,14 +379,14 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     PutBE32(loader + 12, ok ? 4u : 0u);
     PutBE32(loader + 16, character);
     PutBE32(loader + 20, type);
-    g_bank.kartCharacter[i] = ok ? static_cast<int32_t>(character) : -1;
-    g_bank.kartType[i] = type;
-    RT_LOGF("eight-view", "menu: player %u's karts (%s) %s in %.1f ms (archive %.1f)%c", 5 + i, path,
+    Bank().kartCharacter[i] = ok ? static_cast<int32_t>(character) : -1;
+    Bank().kartType[i] = type;
+    RT_LOGF("eight-view", "menu: player %u's karts (%s) %s in %.1f ms (archive %.1f)%c", 5 + BankFirst() + i, path,
             ok ? "loaded" : "NOT loaded", MenuNowMs() - startMs, loadedMs - loadMs, 10);
     return ok;
 }
 
-bool ExtraKartShown(uint32_t i) { return i < kExtraLocals && g_bank.karts && g_bank.kartCharacter[i] >= 0; }
+bool ExtraKartShown(uint32_t i) { return i < kExtraLocals && Bank().karts && Bank().kartCharacter[i] >= 0; }
 
 // Player 5+i's vehicle box in its "selected" look, as UpDownControl::HandleSelect (USA 0x8060E274) gives
 // players 1-4's when their cursor lands on it (without its sound): group 0 FreeToSelect (anim 1), group
@@ -775,8 +777,8 @@ extern "C" void VehicleModelControl_OnUpdate_805f3cf8(CpuContext* ctx) {
     }
     EightViewMenuModelsB(true);
     const uint32_t slot = Memory::Read8(ctx->gpr[3] + 372) & 3u;
-    if (g_bank.inRenderer != 0 && !ExtraKartShown(slot)) {
-        Memory::Write8(g_bank.inRenderer + kRendererBlocks + slot * 12 + 8, 1);
+    if (Bank().inRenderer != 0 && !ExtraKartShown(slot)) {
+        Memory::Write8(Bank().inRenderer + kRendererBlocks + slot * 12 + 8, 1);
     }
     MKW_GUEST_NEXT(805F3CF8)(ctx);
     EightViewMenuModelsB(false);
@@ -788,7 +790,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F3C8C, VehicleModelControl_InitSelf_805f3c8c, "V
 // MenuModelMgr::RequestKartModel (USA 0x805B3568): with players 5-8's kart records banked it sets theirs;
 // nothing while their bank is in without them (it would change players 1-4's).
 extern "C" void MenuModelMgr_RequestKartModel_8059e580(CpuContext* ctx) {
-    if (g_bank.in && !g_bank.karts) {
+    if (Bank().in && !Bank().karts) {
         return;
     }
     MKW_GUEST_NEXT(8059E580)(ctx);
@@ -799,8 +801,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059E580, MenuModelMgr_RequestKartModel_8059e580, "
 // MenuModelBRRESHandle::BindKartBRRES): while bank 1's MenuKartModelMgr::Update builds players 5-8's
 // karts (record p = player 5+p), their files come from kart holder 4+p.
 extern "C" void ArchiveMgr_GetKartArchiveFile_805413c8(CpuContext* ctx) {
-    if (g_bank.loadingKarts && ctx->gpr[4] < 4) {
-        ctx->gpr[4] += 4;
+    if (Bank().loadingKarts && ctx->gpr[4] < kNativeLocals) {
+        ctx->gpr[4] += kNativeLocals + BankFirst(); // (bank 1: holders 4-7; bank 2: 8-11)
     }
     MKW_GUEST_NEXT(805413C8)(ctx);
 }

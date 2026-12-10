@@ -45,6 +45,7 @@ extern "C" bool PAD_HLE_TestPadsActive(); // input/pad.cpp: MKW_TEST_PADS virtua
 extern "C" bool PAD_HLE_SoloTesting();     // input/pad.cpp: F10's solo testing (CPUs play players 2-8)
 extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
 bool EightViewPicksRoundSlots(uint32_t* first, uint32_t* count); // eight_view_picks.cpp: a round's players
+uint32_t EightViewPicksPlayers();                                 // eight_view_picks.cpp: players 1-N with race picks
 bool EightViewPicksRoundFromHeld(CpuContext* ctx);                // eight_view_picks.cpp: a 9-12 game's round
 void KeepExtrasHiddenInRound();                                   // menu_drift_select.part.h: players 5-8's, then
 void HideExtrasControls(bool hide);                               // menu_drift_select.part.h
