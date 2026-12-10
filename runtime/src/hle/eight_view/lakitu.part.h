@@ -176,7 +176,19 @@ struct Mem2ModelScope {
     Mem2ModelScope& operator=(const Mem2ModelScope&) = delete;
 };
 
-void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
+// Before each set of Lakitus is built: the race heap's free space (the manager's) and the model heaps' (B33).
+void LogLakituHeaps(CpuContext* ctx, uint32_t manager, const char* which) {
+    uint32_t model[2] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t h = ModelHeapHolder(i);
+        const uint32_t heap = h != 0 ? Memory::Read32(h + kModelHeapHolderOffset) : 0;
+        model[i] = IsGuestPointer(heap) ? HeapFreeBytes(ctx, heap) / 1024 : 0u;
+    }
+    RT_LOGF("eight-view", "Lakitu: building %s: race heap %u KB free, model heaps %u / %u KB%c", which,
+            HeapFreeBytes(ctx, manager) / 1024, model[0], model[1], 10);
+}
+
+void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager, uint32_t gameBytes) {
     const uint32_t scenario = RaceScenario();
     if (!HudForSpectators() || !g_state.assigned || scenario == 0) {
         RT_LOGF("eight-view", "Lakitu: spectator screens not ready (assigned %d); none made for them\n",
@@ -198,13 +210,17 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     // screens it has ~400 KB left, less than four more Lakitus need, and the load failed inside
     // ModelDirector::LinkAnimation (Dec 9, 2026). So a bank is only made when the heap has room for what the
     // previous bank took, plus a margin.
-    uint32_t bankBytes = 0;
+    // The first bank is measured against what the game's own four took (B33, Dec 10, 2026: on Toad's Factory with 12
+    // screens the race heap had 377 KB left for screens 5-8's, four Lakitus take ~590 KB, and the load crashed in
+    // ModelTransformator::PlayAnmNoBlend; Luigi Circuit had 822 KB).
+    uint32_t bankBytes = gameBytes;
     for (uint32_t bank = 1; bank < kBanks && bank * kBankSize < g_state.screens && !(s_noBank2 && bank > 1); ++bank) {
     const uint32_t freeBefore = HeapFreeBytes(ctx, manager);
     const uint32_t wanted = bankBytes + bankBytes / 4 + 64u * 1024u;
-    // Screens 9-12's bank when the race heap (MEM1) is short: built in the scene's MEM2 heap (L1).
+    // A bank, when the race heap (MEM1) is short: built in the scene's MEM2 heap (L1; every bank since B33). When MEM2
+    // is short too, that bank's screens get no Lakitu (logged) rather than a crash.
     uint32_t mem2 = 0, mem2Free = 0;
-    if (bank > 1 && freeBefore < wanted) {
+    if (freeBefore < wanted) {
         mem2 = SceneMem2Heap(ctx, &mem2Free);
         for (uint32_t i = 0; i < 2; ++i) {
             const uint32_t h = ModelHeapHolder(i);
@@ -249,6 +265,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
             }
         }
 
+        LogLakituHeaps(ctx, manager, bank == 1 ? "screens 5-8's" : "screens 9-12's");
         const SavedRegs regs = SaveRegisters(ctx);
         ctx->gpr[3] = mkw::lakitu::Manager::kSize;
         MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
@@ -283,14 +300,18 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     }
     g_lakituHolders[bank - 1] = holder;
     const uint32_t freeAfter = HeapFreeBytes(ctx, manager);
+    // What this bank took, for the next bank's check: from MEM2 when it was built there (MEM1 barely moves then).
+    const uint32_t mem1Bytes = freeBefore > freeAfter ? freeBefore - freeAfter : 0u;
+    uint32_t mem2Bytes = 0;
     if (mem2 != 0) {
         uint32_t mem2After = 0;
         SceneMem2Heap(ctx, &mem2After);
+        mem2Bytes = mem2Free > mem2After ? mem2Free - mem2After : 0u;
         RT_LOGF("eight-view", "Lakitu: screens %u-%u's bank built in the MEM2 heap: MEM1 %u KB -> %u KB, MEM2 %u KB -> %u KB%c",
                 bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), freeBefore / 1024, freeAfter / 1024,
                 mem2Free / 1024, mem2After / 1024, 10);
     }
-    bankBytes = freeBefore > freeAfter ? freeBefore - freeAfter : 0u;
+    bankBytes = std::max(bankBytes, mem1Bytes + mem2Bytes); // (never less than an earlier bank's)
     RT_LOGF("eight-view", "Lakitu: %u made for screens %u-%u (game made %u)\n", mkw::lakitu::Manager(holder).Count().Get(),
             bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), mkw::lakitu::Manager(manager).Count().Get());
     }
@@ -353,7 +374,12 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     // (A 12-screen battle, MKW_TWELVE_BATTLE=1, still crashes in the game's own Lakitu::Player::LoadGraphics with ~450 KB
     // of the race heap free, also with them built in MEM2 (Dec 10, 2026): not memory alone; battles with a 9-12 pick
     // stay at 8 screens, screens.part.h TwelveBattleCapped.)
+    const uint32_t gameFreeBefore = g_state.active ? HeapFreeBytes(ctx, manager) : 0u;
+    if (g_state.active) {
+        LogLakituHeaps(ctx, manager, "the game's own");
+    }
     WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
+    const uint32_t gameFreeAfter = g_state.active ? HeapFreeBytes(ctx, manager) : 0u;
     g_lakituManager = 0;
     g_lakituHolders = {};
     g_spectatorLakituModels.clear();
@@ -361,7 +387,7 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     if (!g_state.active) {
         return;
     }
-    CreateSpectatorLakitus(ctx, manager);
+    CreateSpectatorLakitus(ctx, manager, gameFreeBefore > gameFreeAfter ? gameFreeBefore - gameFreeAfter : 0u);
     if (!AnyLakituHolder()) {
         return;
     }
