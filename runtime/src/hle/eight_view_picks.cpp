@@ -727,11 +727,13 @@ void MenuLockAfterSectionPadUpdate(uint32_t sectionPad) {
 // entries here, as they are with CPUs on (the race makes them local players once it is built); the racers
 // past N stay empty, so the race has only the players. Racedata::InitRace counts the racers from their
 // types (RacedataScenario::ComputePlayerCounts), so the count follows. Only here, just before the race is
-// set up: the menus keep the game's own entries. N is the player pick, up to 12 (players 9-12 have picks
-// and pads now; WritePicksToMenuScenario, next, gives each filled racer its player's character and vehicle:
-// a filled racer with no pick crashed the race load).
+// set up: the menus keep the game's own entries. Only racers with a pick are filled (players 5-N, N up to
+// 12): WritePicksToMenuScenario, next, gives each its player's character and vehicle. A filled racer with no
+// pick crashed the race load, so with the 9-12 round skipped (MKW_TWELVE_NO_PICKS, team games) racers 9-12
+// stay empty and that game races on 8 screens.
 void FillEmptyPlayerRacers(uint32_t racedata) {
-    const uint32_t players = kNativeLocals + StorePlayers();
+    const Picks& picks = Store();
+    const uint32_t players = kNativeLocals + (picks.valid ? picks.count : 0u);
     if (players <= kNativeLocals || !IsGuestPointer(racedata)) {
         return;
     }
