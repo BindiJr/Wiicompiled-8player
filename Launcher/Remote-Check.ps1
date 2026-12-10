@@ -12,6 +12,7 @@ param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
     [string[]]$Only = @('M8'),
     [hashtable]$Env = @{},
+    [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [string]$Name = '',                                # test folder name on Mark (default: the local folder's name)
     [string]$Fetch = '',                               # a folder on Mark to copy back afterwards (e.g. captures)
     [string]$FetchTo = '',
@@ -51,7 +52,7 @@ Remove-Item $zip -Force
 $pairs = @(@($env:MKW_CHECK_SWITCHES) | Where-Object { $_ }) + @($Env.Keys | ForEach-Object { "$_=$($Env[$_])" })
 $jobEnv = @{} + $Env
 if ($pairs.Count -gt 0) { $jobEnv['MKW_CHECK_SWITCHES'] = $pairs -join ',' }
-$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
+$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); script = $Script; env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
 $remote = @"
 `$job = '$($job -replace "'", "''")' | ConvertFrom-Json
 # Two job slots on Mark (tasks MkwCheck1/MkwCheck2, job1/job2.json): take whichever is free, wait while both are busy.
