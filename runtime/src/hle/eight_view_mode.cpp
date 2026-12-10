@@ -206,6 +206,7 @@ private:
 #include "eight_view/coin_matrix.part.h"
 #include "eight_view/detail_culling.part.h"
 #include "eight_view/hud.part.h"
+#include "eight_view/hud_layout.part.h"
 #include "eight_view/coin_stacks.part.h"
 #include "eight_view/tv_tower_rows.part.h"
 #include "eight_view/divider.part.h"
