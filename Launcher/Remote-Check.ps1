@@ -2,7 +2,7 @@
 # second-pc-mark), so test games don't queue for this PC's game slot. No build on Mark: the program folder is
 # zipped (no UserData), copied over SSH, unpacked into C:\mkw\test\<Name>, and Launcher/Pre-Playtest-Check.ps1
 # (Mark's clone) runs it in Mark's desktop session through the "MkwCheck" scheduled task (games can't open a
-# window from an SSH session). portable.txt is left out so the copy uses Mark's own settings and game files. One job at a time on Mark; a second caller waits. Pass/fail only, never timing.
+# window from an SSH session). portable.txt is left out so the copy uses Mark's own settings and game files. Two jobs at a time on Mark (MkwCheck1/MkwCheck2); a third caller waits. Pass/fail only, never timing.
 #
 #   .\Launcher\Remote-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MyTest" -Only M8,B8
 #   .\Launcher\Remote-Check.ps1 -ExeDir ... -Only M12 -Env @{ MKW_CAPTURE_STEPS = '1800'; MKW_CAPTURE_DIR = 'C:\mkw\test\cap' } -Fetch C:\mkw\test\cap -FetchTo D:\caps
@@ -54,16 +54,24 @@ if ($pairs.Count -gt 0) { $jobEnv['MKW_CHECK_SWITCHES'] = $pairs -join ',' }
 $job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
 $remote = @"
 `$job = '$($job -replace "'", "''")' | ConvertFrom-Json
-`$lock = New-Object System.Threading.Mutex(`$false, 'Global\MkwRemoteCheck')
-try { [void]`$lock.WaitOne([TimeSpan]::FromMinutes($TimeoutMinutes)) } catch [System.Threading.AbandonedMutexException] { }
+# Two job slots on Mark (tasks MkwCheck1/MkwCheck2, job1/job2.json): take whichever is free, wait while both are busy.
+`$lock = `$null; `$slot = 0; `$t0 = Get-Date
+while (-not `$lock) {
+  foreach (`$s in 1, 2) {
+    `$m = New-Object System.Threading.Mutex(`$false, "Global\MkwRemoteSlot`$s")
+    `$got = `$false; try { `$got = `$m.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { `$got = `$true }
+    if (`$got -and (Get-ScheduledTask -TaskName "MkwCheck`$s").State -ne 'Running') { `$lock = `$m; `$slot = `$s; break }
+    if (`$got) { `$m.ReleaseMutex() }; `$m.Dispose()
+  }
+  if (-not `$lock) { if (((Get-Date)-`$t0).TotalMinutes -gt $TimeoutMinutes) { 'RESULT: FAILED (Mark busy)'; exit 1 }; Start-Sleep 5 }
+}
 try {
-  `$t0 = Get-Date
-  while ((Get-ScheduledTask -TaskName MkwCheck).State -eq 'Running') { if (((Get-Date)-`$t0).TotalMinutes -gt $TimeoutMinutes) { 'RESULT: FAILED (Mark busy)'; exit 1 }; Start-Sleep 5 }
+  "Mark slot `$slot"
   if (Test-Path `$job.exe) { Remove-Item `$job.exe -Recurse -Force }
   Expand-Archive 'C:\mkw\sync\$Name.zip' -DestinationPath `$job.exe -Force; Remove-Item 'C:\mkw\sync\$Name.zip' -Force
-  `$job | ConvertTo-Json -Depth 4 | Set-Content C:\mkw\test\job.json -Encoding UTF8
+  `$job | ConvertTo-Json -Depth 4 | Set-Content "C:\mkw\test\job`$slot.json" -Encoding UTF8
   Remove-Item `$job.out -ErrorAction SilentlyContinue
-  Start-ScheduledTask -TaskName MkwCheck
+  Start-ScheduledTask -TaskName "MkwCheck`$slot"
   `$t0 = Get-Date
   while (-not ((Test-Path `$job.out) -and (Select-String -Path `$job.out -Pattern '^EXIT' -Quiet))) { if (((Get-Date)-`$t0).TotalMinutes -gt $TimeoutMinutes) { 'RESULT: FAILED (timed out on Mark)'; exit 1 }; Start-Sleep 5 }
   Get-Content `$job.out | Select-String 'PASS|FAIL|passed|log:' | ForEach-Object { `$_.Line }
