@@ -59,6 +59,7 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> bloomStrength;    // [video] bloom_strength: percent of the game's bloom, 0, 50 or 100 (doc 57)
     std::optional<bool> bloomSoftThreshold;   // [video] bloom_soft_threshold: soft-knee bloom threshold (doc 57)
     std::optional<bool> bloomModernBlur;      // [video] bloom_modern_blur: multi-step bloom blur (doc 57)
+    std::optional<uint32_t> racerLight;       // [video] racer_light: 0 game's own, 1 soft, 2 crisp, 3 both (doc 57, night readability)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -555,6 +556,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.bloomSoftThreshold = FindConfigValue<bool>(document, "video", "bloom_soft_threshold");
     config.bloomModernBlur = FindConfigValue<bool>(document, "video", "bloom_modern_blur");
+    if (auto value = FindConfigUint(document, "video", "racer_light"); value && *value <= 3u) {
+        config.racerLight = *value;
+    }
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -845,6 +849,14 @@ inline bool SetBloomModernBlur(bool value) {
     return WriteSetting("video", "bloom_modern_blur", value ? "true" : "false");
 }
 
+inline bool SetRacerLight(uint32_t style) {
+    if (style > 3u) {
+        return false;
+    }
+    Mutable().racerLight = style;
+    return WriteSetting("video", "racer_light", std::to_string(style));
+}
+
 inline bool SetShadowFade(bool value) {
     Mutable().shadowFade = value;
     return WriteSetting("video", "shadow_fade", value ? "true" : "false");
@@ -1118,6 +1130,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
 }
 
 inline float ResolutionMultiplier(float fallback = 1.0f) {
+    // MKW_TEST_RESOLUTION=<multiplier> (testing: high-resolution captures with clean settings)
+    if (const char* v = std::getenv("MKW_TEST_RESOLUTION"); v != nullptr && std::atof(v) > 0.0) {
+        return static_cast<float>(std::atof(v));
+    }
     return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
 }
 
@@ -1293,6 +1309,10 @@ inline bool BloomSoftThreshold(bool fallback = false) {
 
 inline bool BloomModernBlur(bool fallback = false) {
     return Get().bloomModernBlur.value_or(fallback);
+}
+
+inline uint32_t RacerLight(uint32_t fallback = 0u) {
+    return Get().racerLight.value_or(fallback);
 }
 
 inline bool ShadowFade(bool fallback = false) {
