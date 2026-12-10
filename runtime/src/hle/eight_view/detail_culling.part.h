@@ -648,9 +648,107 @@ void LogCullingFrustums(uint32_t manager) {
     }
 }
 
+// ---- Culling with each cell's real view (doc 40 B28, docs/8-player/74 section 11) -------------------------------
+// The game's frustum (ClipInfoMgr +0x1C, 96 bytes a screen slot: eye, near, then six inward unit normals; A, C, E, F
+// are left, right, top, bottom) is built with tan(fovy) where the view uses tan(fovy / 2): twice the view's angle
+// each way, so at 8-12 screens 30-70% of what a cell keeps is off its view. The game's culled flags also decide
+// which objects it updates (about 40 places skip work for an object culled on all four slots: shadows, effects), so
+// they are left exactly as the game sets them. Instead, each screen's real view (+10% in tan, plus the object's
+// radius) is computed here from the same frustum axes and the screen's camera (fovy +16, canvas width / height +8 /
+// +12, and the Vert+ scale at 0x80386F24), and only the per-screen draw decision
+// (SetDisableDrawScnOptionsFromClipInfo) is handed "culled" for an object outside it: drawing only.
+// MKW_EIGHT_VIEW_CULL_VIEW=1 turns it on (default off until timed); MKW_EIGHT_VIEW_CAMERALOG=1 counts without it.
+bool CullViewOn() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_CULL_VIEW");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+bool CullViewCount() {
+    static const bool on = EnvSwitches::Get("MKW_EIGHT_VIEW_CAMERALOG") != nullptr;
+    return on || CullViewOn();
+}
+std::vector<uint16_t> g_viewOutside; // per ClipInfo: bit s set = outside screen s's real view
+bool g_viewOutsideValid = false;
+uint32_t g_cullViewFrames = 0;
+uint64_t g_cullViewDrawn = 0, g_cullViewRemoved = 0; // model-screen draws the game would make / that left the view
+
+// After a pass of ClipInfoMgr::Update has filled frustum slots 0..count-1 for screens first..first+count-1.
+void CaptureViewOutside(uint32_t manager, uint32_t first, uint32_t count, uint32_t cameras) {
+    const mkw::ClipInfoMgr clipMgr(manager);
+    const uint32_t table = Memory::Read32(manager + 0x1C);
+    const uint32_t pool = clipMgr.Pool().Get();
+    const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
+    if (!IsGuestPointer(table) || !IsGuestPointer(pool) || !IsGuestPointer(cameras)) {
+        return;
+    }
+    if (g_viewOutside.size() != used) {
+        g_viewOutside.assign(used, 0);
+    }
+    using V = std::array<float, 3>;
+    const auto norm = [](V a) {
+        const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        return l > 0.0f ? V{a[0] / l, a[1] / l, a[2] / l} : a;
+    };
+    const auto dot = [](const V& a, const V& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float vertPlus = std::max(1.0f, Memory::ReadFloat32(MKW_GADDR(80386F24))); // Vert+ below 16:9
+    for (uint32_t s = 0; s < count && s < mkw::ClipInfo::kScreenSlots && first + s < 16; ++s) {
+        const uint32_t frustum = table + s * 96u;
+        const uint32_t camera = Memory::Read32(cameras + (first + s) * 4u);
+        if (!IsGuestPointer(camera)) {
+            continue;
+        }
+        float f[22];
+        for (uint32_t i = 0; i < 22; ++i) {
+            f[i] = Memory::ReadFloat32(frustum + i * 4u);
+        }
+        const auto vec = [&](uint32_t k) { return V{f[4 + k * 3], f[5 + k * 3], f[6 + k * 3]}; };
+        const V A = vec(0), C = vec(2), E = vec(4), F = vec(5);
+        const V fwd = norm(V{A[0] + C[0] + E[0] + F[0], A[1] + C[1] + E[1] + F[1], A[2] + C[2] + E[2] + F[2]});
+        const V right = norm(V{A[0] - C[0], A[1] - C[1], A[2] - C[2]});
+        const V up = norm(V{E[0] - F[0], E[1] - F[1], E[2] - F[2]});
+        const float fovy = Memory::ReadFloat32(camera + 16) * 3.14159265f / 180.0f;
+        const float w = Memory::ReadFloat32(camera + 8), h = Memory::ReadFloat32(camera + 12);
+        if (!(fovy > 0.1f && fovy < 3.0f && w > 0.0f && h > 0.0f)) {
+            continue; // not a camera we can read: leave the screen to the game
+        }
+        const float t = 1.1f * std::tan(fovy * 0.5f);
+        const float th = std::atan(t * w / h), tv = std::atan(t * vertPlus);
+        const auto plane = [&](float a, const V& axis, float sign) {
+            return norm(V{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign, fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
+                          fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
+        };
+        const std::array<V, 4> planes = {plane(th, right, 1.0f), plane(th, right, -1.0f), plane(tv, up, 1.0f), plane(tv, up, -1.0f)};
+        const V eye{f[0], f[1], f[2]};
+        const uint16_t bit = static_cast<uint16_t>(1u << (first + s));
+        for (uint32_t i = 0; i < used; ++i) {
+            const mkw::ClipInfo clip = ClipAt(pool, i);
+            const uint32_t pos = clip.PositionPointer();
+            bool outside = false;
+            if (IsGuestPointer(pos)) {
+                const V d{Memory::ReadFloat32(pos) - eye[0], Memory::ReadFloat32(pos + 4) - eye[1], Memory::ReadFloat32(pos + 8) - eye[2]};
+                const float r = Memory::ReadFloat32(clip.Address() + 4);
+                for (const V& pl : planes) {
+                    outside = outside || dot(pl, d) < -r;
+                }
+            }
+            g_viewOutside[i] = static_cast<uint16_t>(outside ? (g_viewOutside[i] | bit) : (g_viewOutside[i] & ~bit));
+        }
+    }
+    g_viewOutsideValid = true;
+}
+
 extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     LogCullingFrustums(ctx->gpr[3]);
     g_spectatorClipValid = false;
+    g_viewOutsideValid = false;
+    if (CullViewCount() && ++g_cullViewFrames % 600 == 0 && g_cullViewDrawn != 0) {
+        RT_LOGF("eight-view", "cull view (%s): last 600 frames, %llu model draws per frame by the game's culling, %llu (%.0f%%) outside their cell's view%c",
+                CullViewOn() ? "on: not drawn" : "off: counted only", static_cast<unsigned long long>(g_cullViewDrawn / 600),
+                static_cast<unsigned long long>(g_cullViewRemoved / 600), 100.0 * static_cast<double>(g_cullViewRemoved) / static_cast<double>(g_cullViewDrawn), 10);
+        g_cullViewDrawn = g_cullViewRemoved = 0;
+    }
     if (!g_state.active || g_state.screens <= kNativeLocals) {
         MKW_GUEST_NEXT(80787774)(ctx);
         return;
@@ -690,6 +788,9 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
                 ctx->gpr[3] = manager;
                 MKW_GUEST_NEXT(80787774)(ctx);
             }
+            if (CullViewCount()) {
+                CaptureViewOutside(manager, first, std::min<uint32_t>(g_state.screens - first, mkw::ClipInfo::kScreenSlots), cameras);
+            }
             const uint32_t pool = clipMgr.Pool().Get();
             const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
             g_clipPool = pool;
@@ -722,6 +823,9 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     }
 
     MKW_GUEST_NEXT(80787774)(ctx);
+    if (CullViewCount() && spectatorPass) {
+        CaptureViewOutside(manager, 0, kNativeLocals, cameras);
+    }
     fourScreens.Restore();
     g_spectatorClipValid = spectatorPass && g_clipPool != 0;
 
@@ -1071,6 +1175,22 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         ctx->gpr[4] = requested;
     }
     const uint32_t screen = ctx->gpr[4];
+    // B28: outside this screen's real view (drawing only; the game's flags, which feed updates, are not changed).
+    bool viewOut = false;
+    if (g_viewOutsideValid && g_state.active && screen < 16) {
+        const int32_t vi = SpectatorClipIndex(ctx->gpr[3]);
+        if (vi >= 0 && static_cast<size_t>(vi) < g_viewOutside.size()) {
+            const uint8_t gameFlag = screen < kNativeLocals ? ModelClip(ctx->gpr[3]).ScreenFlags(screen).Get()
+                                                            : g_spectatorClip[static_cast<size_t>(vi)][screen - kNativeLocals];
+            if ((gameFlag & mkw::ClipInfo::kFlagCulled) == 0) {
+                ++g_cullViewDrawn;
+                if ((g_viewOutside[static_cast<size_t>(vi)] >> screen) & 1u) {
+                    ++g_cullViewRemoved;
+                    viewOut = CullViewOn();
+                }
+            }
+        }
+    }
     if (g_state.active && screen == 0 && !g_slot0Unculled.empty()) {
         const int32_t index = SpectatorClipIndex(ctx->gpr[3]);
         if (index >= 0 && static_cast<size_t>(index) < g_slot0Unculled.size() && g_slot0Unculled[static_cast<size_t>(index)]) {
@@ -1081,6 +1201,12 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         }
     }
     if (!g_state.active || screen < kNativeLocals) {
+        if (viewOut) {
+            const mkw::GuestRef<uint8_t> own = ModelClip(ctx->gpr[3]).ScreenFlags(screen);
+            const mkw::ScopedGuestWrite<uint8_t> culled(own, static_cast<uint8_t>(own.Get() | mkw::ClipInfo::kFlagCulled));
+            MKW_GUEST_NEXT(8055D554)(ctx);
+            return;
+        }
         MKW_GUEST_NEXT(8055D554)(ctx);
         return;
     }
@@ -1121,8 +1247,9 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         MKW_GUEST_NEXT(8055D554)(ctx);
         return;
     }
-    const mkw::ScopedGuestWrite<uint8_t> spectatorFlags(ModelClip(ctx->gpr[3]).ScreenFlags(slot),
-                                                        g_spectatorClip[index][screen - kNativeLocals]);
+    const mkw::ScopedGuestWrite<uint8_t> spectatorFlags(
+        ModelClip(ctx->gpr[3]).ScreenFlags(slot),
+        static_cast<uint8_t>(g_spectatorClip[index][screen - kNativeLocals] | (viewOut ? mkw::ClipInfo::kFlagCulled : 0u)));
     MKW_GUEST_NEXT(8055D554)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8055D554, ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554,
