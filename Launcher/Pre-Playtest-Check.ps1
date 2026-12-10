@@ -288,7 +288,10 @@ function Start-Case($case, $slot) {
     }
     $t0 = Get-Date
     $caseArgs = @($case.Args)
-    if ($Course -and -not ($caseArgs -match '^--race-battle')) {
+    # A VS course for VS cases; a battle arena (0x20-0x29) for battle cases (boot_race.cpp takes --race= with --race-battle).
+    $isBattle = [bool]($caseArgs -match '^--race-battle')
+    $isArena = $Course -and ([Convert]::ToInt32(($Course -replace '^0x', ''), 16) -ge 0x20)
+    if ($Course -and ($isBattle -eq $isArena)) {
         $caseArgs = @($caseArgs | Where-Object { $_ -notmatch '^--race=' }) + "--race=$Course"
     }
     $proc = Start-TestGame -Dir $dir -Arguments $caseArgs -Env $caseEnv
