@@ -35,6 +35,10 @@ sizes and grids). Their outputs are the tables below.
   16:9 look is the weaker one); every centred pop-up placed from the cell centre (why FINISH! moved: section 4).
 - **Menus:** keep the game's centred 16:9 layouts; extend banners and backdrops to the full width above 16:9; fix
   the 8-player menu parts that drift at 32:9.
+- **Camera readability (section 10):** MK8DX's 4x2 cells are the same shape as ours; its camera is higher,
+  pitched down and much wider vertically. Captured with data-only mods: a higher camera shows the most road for
+  the least change; a minimum of 64° across per cell (Vert+ in tall cells) shows the curve. Rule for 5-12 screens
+  only, behind a switch, proven visual-only with Test-SimDiff.
 - **Setting:** "Game layout 16:9 / 4:3" (today's option) plus "Picture: Fill / up to 21:9 / 16:9 / 4:3" in place
   of "Force aspect ratio".
 - **Ten changes, ordered (section 8);** H2 takes changes 1-4 (~55 lines on top of doc 73's plan); grids by shape
@@ -297,7 +301,7 @@ pixels. "Picture: 16:9" with bars is the answer there [I].
 Grids per section 2, field of view per section 3 (Hor+ to 110°, then Vert-; Vert+ below 16:9), HUD per section 4
 (the size factor; margins from the shorter side), menus per section 5.
 
-| Players | Shape | Grid (cell shape) | Field of view | HUD | Menus |
+| Players | Shape | Grid (cell shape) | Field of view (camera: section 10) | HUD | Menus |
 |---|---|---|---|---|---|
 | 1 | 4:3, 16:10 | full (1.33, 1.60) | Vert+ (today) | game's | game's; bars-free |
 | 1 | 16:9 | full (1.78) | as today | game's | game's |
@@ -335,7 +339,9 @@ fall in the row of their shape; the grid is chosen from the surface shape at rac
 | 9 | 1-4P HUD corners out to a centred 21:9 safe area above 16:9 | the 1-4P HUD hook of doc 71 A | ~40 lines | doc 71 A's hook |
 | 10 | Menus above 16:9: banners widened to the layer; 8-player menu parts in the centred 16:9 frame (drift page at 32:9); 4P divider across the full width at 32:9 | menu parts of `eight_view_*` (one owner), `divider.part.h` | ~40 lines | menu owner this round |
 
-1-4 and 8-9 are independent of each other; 5-6 touch `screens.part.h` (one owner per round).
+| 11 | Per-cell camera (section 10): minimum 64° across, height × 1.35 at 8-12 screens, switch `MKW_EIGHT_VIEW_CAMERA`; Test-SimDiff identical | a hook on `Kart::LoadCameraParam` (new file or `screens.part.h` neighbour) | ~50 lines, full LocalBuild | 5 (the grid known at load) |
+
+1-4, 8-9 and 11 are independent of each other; 5-6 touch `screens.part.h` (one owner per round).
 
 ## 9. Risks
 
@@ -358,3 +364,83 @@ fall in the row of their shape; the grid is chosen from the surface shape at rac
   mid-race keeps the old grid with wider cells (FOV cap and HUD follow per frame). Acceptable [I].
 - **Vert+ at 4:3 makes the HUD 25% smaller against the screen height.** By design (the HUD keeps its share of
   the width); the HUD size setting is the answer for a 4:3 TV.
+
+## 10. Camera readability per cell shape
+
+Question (user, via the conductor, Dec 10): in small cells, especially tall ones, players can't tell where the
+track goes. Does Mario Kart 8 Deluxe do something different with the camera, and what could we do?
+
+### What MK8DX appears to do (the user's reference picture) [I, read from one screenshot]
+
+![MK8DX 8-player reference](images/74-mk8dx-8player-reference.jpg)
+
+- **The same cell shape as ours:** a 4x2 grid of ~247 × 278 px cells (0.89), so the difference is the camera,
+  not the grid.
+- **Camera higher and pitched down:** the horizon sits ~25-35% from the cell's top (ours ~40-45%, with grandstand
+  and sky above it); the road ahead fills roughly the lower 60% of the cell.
+- **A wide vertical view:** buildings and pillars lean strongly toward the bottom (cells 1, 4, 6): the look of a
+  wide vertical field of view (~75-85°, against our 55°) pointed down. In a 0.89 cell that is roughly 70-80°
+  across, against our 50°.
+- **Kart close and low:** the kart is larger in the frame than ours (about a quarter to a third of the cell's
+  width), in the bottom third; the wide view keeps the road around it visible anyway.
+- **HUD:** item circles in the top outer corner (mirrored by half), place in the bottom outer corner, coins and lap
+  as one small line along the bottom edge; one shared map in the centre. Doc 73's anchors match this.
+
+### What our game does in tall and narrow cells today [V]
+
+The game's chase camera comes from `Race/Common.szs` `kartCameraParam.bin`: 36 tuples of **(vertical FOV,
+distance, height, aim height)** (decoded for this study; the 55° every capture logs is one of its values, and the
+mod captures below change it). The vertical FOV is fixed, so with Hor+ the horizontal view **shrinks with the
+cell**: 86° in a 16:9 4P quadrant, **50° in a 4x2 cell at 16:9**, still 50° in 4x2 at 4:3 (Vert+ adds height, not
+width: 70° tall), 69° in 4x3 at 16:9. A 50° view in a corner sees the road leave the frame within a kart length or two:
+that is the "don't know where the track goes" feeling [I]. The camera height and distance are the 4P values in
+every grid.
+
+### Candidate tricks, captured [V]
+
+Data-only mods (the tuples scaled in a copy of `Common.szs`, loaded with `MKW_MODS_DIR`; no game code), 8 screens,
+headless M8 race on the second PC (Mark), race step 1500. The vertical FOV logged per run confirms each mod took
+(55 -> 70°).
+
+![Camera variants at 8 screens](images/74-camera-8p-001500.jpg)
+
+| Variant | Change | What it does in a 4x2 cell |
+|---|---|---|
+| today | 55° vertical | 50° across; kart large; horizon ~40% down; the corner cuts off the curve |
+| **A: minimum horizontal view** | vertical FOV +15° (55 -> 70; in a 4x2 cell 50° -> 64° across, the 21:9 cell's view) | the curve and the kerbs on both sides show; karts smaller; more sky too |
+| **B: higher camera** | height × 1.4 (aim point unchanged, so it pitches down) | the most road ahead for the least change: horizon higher, less grandstand, kart the same size |
+| C: farther | distance, height and aim × 1.25 | smaller kart, a little more road; the least useful. **Its M8 race did not end in time on Mark [U]**: either a slow run or the camera reaching the simulation (some objects update only where a camera sees them); a reason to run Test-SimDiff on any camera change |
+| **D: A + B** | 70° and height × 1.35 | closest to MK8DX's framing: wide, pitched down, the track ahead readable; the kart is smaller than MK8DX's (it pulls closer as well) |
+
+Not captured (they need code): **a look-ahead yaw** (the camera turns a little into the corner: its aim point
+leads by a share of the kart's yaw rate or of the route's curvature ahead; MKW's camera already swings on drifts,
+this would add a lead on every turn), and **Vert+ only in tall cells** (A applies the wider view everywhere; the
+rule below applies it per cell). How other split-screen racers handle narrow cells was not verifiable tonight
+[U]; MK8DX is the one evidence.
+
+### Rule [I]
+
+One per-cell camera rule, in the 5-12 screen grids only (1-4 players keep the game's cameras unless the user opts
+in), behind a switch to compare (`MKW_EIGHT_VIEW_CAMERA = off / fov / full`):
+
+1. **Minimum horizontal view 64°** (the 21:9 4x2 cell's): where the cell's Hor+ view is narrower, widen the
+   vertical FOV until it reaches 64° across (Vert+ per cell). Together with section 3's 110° cap, every cell then
+   sees between 64° and 110° across.
+2. **Camera height × 1.35 at 8-12 screens** (× 1.2 at 6), aim point kept: pitched down, more road.
+3. **Look-ahead yaw** later, as its own test switch, if 1 + 2 are not enough at the TV.
+
+How: scale the tuples per race at load (`Kart::LoadCameraParam`, PAL 0x80592718: one hook, the race's grid known
+by then), so the camera code itself is untouched. **Visual-only must be proven**: Test-SimDiff identical with
+the switch on (variant C's unfinished race is the warning), and the frustum used for culling follows the wider
+view automatically (it is built from the same FOV).
+
+Applied per shape (the camera column of section 7) [E, 55° base]:
+
+| Grid | 4:3 | 16:9 | 21:9 | 32:9 |
+|---|---|---|---|---|
+| 3x2 (6) | 70° (Vert+ keeps the 16:9 width): none | 70°: none | 86°: none | 109°: none |
+| 4x2 (7-8) | 50° -> vertical 86° (70° today) | 50° -> vertical 70° | 64°: none | 93°: none |
+| 3x3 (9) | 86°: none | 86°: none | 102°: none | 5x2: 72°, none |
+| 4x3 (10-12) | 69°: none | 69°: none | 86°: none | 6x2: 64°, none |
+| height | × 1.35 at 8-12, × 1.2 at 6, every shape | | | |
+
