@@ -228,9 +228,9 @@ function New-TestCopy {
     if (-not (Test-Path -LiteralPath $config)) { throw "No Config.toml in $SettingsFrom (needed for the disc folder)" }
     if ($KeepSettings) { Copy-Item -LiteralPath $config -Destination (Join-Path $user 'Config.toml') }
     else {
-        $root = Select-String -LiteralPath $config -Pattern '^\s*dvd_root\s*=' | Select-Object -First 1
-        if (-not $root) { throw "No dvd_root in $config" }
-        Set-Content -LiteralPath (Join-Path $user 'Config.toml') -Value "[paths]`n$($root.Line.Trim())`n" -Encoding UTF8
+        $dvd = Select-String -LiteralPath $config -Pattern '^\s*dvd_root\s*=' | Select-Object -First 1
+        if (-not $dvd) { throw "No dvd_root in $config" }
+        Set-Content -LiteralPath (Join-Path $user 'Config.toml') -Value "[paths]`n$($dvd.Line.Trim())`n" -Encoding UTF8
     }
     $nand = Join-Path $SettingsFrom 'NAND'
     if (Test-Path -LiteralPath $nand) {
