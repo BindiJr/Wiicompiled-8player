@@ -82,7 +82,9 @@ try {
     if ($Full) { $bArgs += '-Full' }
     & powershell @bArgs 2>&1 | Select-Object -Last 2
     if ($LASTEXITCODE -ne 0) { Fail 'build' }
-    $env:AURORA_GEOMETRY_REUSE = '1'; $env:MKW_GX_DL_DIGEST = 'generation'; $env:MKW_DRAW_REPLAY = '1'
+    # The playtest switches: Pre-Playtest-Check gives its games a clean environment and takes switches only from
+    # -Switch or MKW_CHECK_SWITCHES (Remote-Check passes this one on to the second PC).
+    $env:MKW_CHECK_SWITCHES = 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1'
     $exeDir = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\PlaytestCheck'
     $where = 'here'
     if (-not $Local) {
@@ -92,7 +94,7 @@ try {
         if ($out | Select-String '^(PASS|FAIL) ') { $where = 'on Mark' } else { "Mark unavailable, checking here"; $out = $null }
     }
     if (-not $out) {
-        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Pre-Playtest-Check.ps1') -ExeDir $exeDir -Only $Checks 2>&1
+        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Pre-Playtest-Check.ps1') -ExeDir $exeDir -Only ($Checks -join ',') 2>&1
         $code = $LASTEXITCODE
     }
     $out | Select-String 'PASS|FAIL|passed' | ForEach-Object { $_.Line }

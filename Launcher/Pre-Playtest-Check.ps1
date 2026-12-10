@@ -12,6 +12,9 @@
 # for the whole file), its NAND, and a warm shader cache from -ShaderCacheFrom (default MergePlay, only read). The
 # game gets a clean environment: every MKW_* / AURORA_* variable of the shell is dropped, then the case's own and
 # -Switch's are set. After the case the copy keeps only UserData\Logs (4 days).
+# MKW_CHECK_SWITCHES in the shell (NAME=VALUE,...) is the one variable read here: its switches go to every case like
+# -Switch's (which win). Runners that can only set the environment (the second PC's run-check.ps1, through
+# Remote-Check's job) hand switches over that way.
 # Each case boots the game headless with test switches, waits for "test: ending the race" (or a timeout),
 # stops the game and reads that run's console.log:
 #   - "race screens 4 -> N" with the case's N
@@ -55,7 +58,7 @@ $exe = Join-Path $ExeDir 'WiiCompiled.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "No WiiCompiled.exe in $ExeDir" }
 $exe = (Resolve-Path -LiteralPath $exe).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
-$switches = ConvertTo-SwitchTable $Switch
+$switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
 
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
