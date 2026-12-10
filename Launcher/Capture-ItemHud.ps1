@@ -14,6 +14,7 @@ param(
     [string[]]$Only = @(),
     [int]$Width = 1280,
     [int]$RunTimeout = 240,
+    [string[]]$Switch = @(),                          # extra switches for every layout, NAME=VALUE
     [string]$Steps = ((0..22 | ForEach-Object { 1050 + 75 * $_ }) -join ',')
 )
 $ErrorActionPreference = 'Stop'
@@ -48,6 +49,7 @@ foreach ($name in $layouts.Keys) {
         Add-Content -LiteralPath $cfg -Value "`n[video]`nwindow_width = $w`nwindow_height = $h`nresolution_multiplier = 1`ndisplay_mode = `"windowed`"`n" -Encoding UTF8
         $vars = @{}; foreach ($k in $l.Env.Keys) { $vars[$k] = [string]$l.Env[$k] }
         $vars['MKW_CAPTURE_DIR'] = $caps
+        foreach ($s in $Switch) { $kv = $s -split '=', 2; if ($kv.Count -eq 2) { $vars[$kv[0]] = $kv[1] } }
         $t0 = Get-Date
         $proc = Start-TestGame -Dir $dir -Arguments $args4 -Env $vars
         $want = Join-Path $caps ('step-{0:D6}.bmp' -f $last)
