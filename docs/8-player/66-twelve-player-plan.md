@@ -469,10 +469,13 @@ the 3x3 cells; reported to the conductor (graphics).
   (Racedata::InitRace) over players 1-N with picks (1-12 after the round), with a last-resort swap to a free
   character of the same weight class, and logs the verdict (`cpu picks: race setup: ...`). Check case CPUPICK
   plants a clash (`MKW_TEST_CPU_CLASH`); SOLO and SOLO12 expect the verdict.
-- **FINISH! too low on the left (B22):** not reproduced. Headless races at 6, 8 and 12 screens show it at the
-  vertical centre of every cell; the user thinks it may have been another resolution. The control's root sits at
-  the screen centre (0, 0) in every quadrant's layout and the picture is offset from it, so it lands centred only
-  through the quadrant-to-cell mapping; the HUD layout rule (doc 73, H2) should place it from the cell centre.
+- **FINISH! too low on the left (B22):** a window-shape bug. The game moves the countdown / FINISH! control to its
+  quadrant's middle x and a fixed y of +-114 units, the quadrant's middle only on a 16:9 canvas (456 high). On a 4:3
+  window (canvas 608 high) the quadrant-to-cell mapping read 114 as near an edge: FINISH! sat low in the cells
+  using a top quadrant's layout (columns 1-2 of 4x2) and high in the others. Fixed: the control is centred in its
+  cell from the cell's own centre (`CentreCountInCell`), checked at 4:3 and 16:9 (8 screens) and 16:9 (12), the
+  countdown too. The HUD layout rule (doc 73, H2) should place every element this way, from the cell, at any
+  resolution (user, Dec 9).
 
 **Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, players 9-12
 pick in their round, pads 9-12 drive racers 9-12 with those picks, no CPU with a player's character) PASS.
