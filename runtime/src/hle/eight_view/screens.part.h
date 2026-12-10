@@ -1066,27 +1066,27 @@ extern "C" void PerScreenObj_Create_8078e1b0(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8078E1B0, PerScreenObj_Create_8078e1b0, "PerScreenObj_Create_8078e1b0");
 
-// operator new(size) (USA 0x80229A48, PAL 0x80229DCC): unchanged except for the object above.
-extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
+// operator new (USA 0x80229A48, PAL 0x80229DCC; the wrapper is in audio_2d.part.h): grows the object above.
+bool GrowPerScreenObjAllocation(CpuContext* ctx) {
     if (!g_perScreenObjArmed || ctx->gpr[3] != kPerScreenObjSize) {
-        MKW_GUEST_NEXT(80229DCC)(ctx);
-        return;
+        return false;
     }
     g_perScreenObjArmed = false;
     ctx->gpr[3] = kPerScreenObjGrown;
-    MKW_GUEST_NEXT(80229DCC)(ctx);
-    const uint32_t obj = ctx->gpr[3];
-    if (obj != 0 && Memory::Contains(obj, kPerScreenObjGrown)) {
-        for (uint32_t off = kPerScreenObjSize; off < kPerScreenObjGrown; off += 4) {
-            Memory::Write32(obj + off, 0);
-        }
-        if (g_perScreenObjGrown++ == 0) {
-            RT_LOGF("eight-view", "per-screen course object (B35): grown to %u bytes for %u screens (first at %08X)%c",
-                    kPerScreenObjGrown, g_state.screens, obj, 10);
-        }
+    return true;
+}
+void PerScreenObjAllocated(uint32_t obj) {
+    if (obj == 0 || !Memory::Contains(obj, kPerScreenObjGrown)) {
+        return;
+    }
+    for (uint32_t off = kPerScreenObjSize; off < kPerScreenObjGrown; off += 4) {
+        Memory::Write32(obj + off, 0);
+    }
+    if (g_perScreenObjGrown++ == 0) {
+        RT_LOGF("eight-view", "per-screen course object (B35): grown to %u bytes for %u screens (first at %08X)%c",
+                kPerScreenObjGrown, g_state.screens, obj, 10);
     }
 }
-REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229dcc");
 
 // operator new[] (USA 0x80229A6C, PAL 0x80229DF0): unchanged except for the route array above.
 extern "C" void OperatorNewArray_80229df0(CpuContext* ctx) {
