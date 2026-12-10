@@ -107,17 +107,18 @@ $eight = $play + @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_V
 $race = @('--race-players=4', '--race-cpu', '--headless')
 # The same races Build-Pgo.ps1 trained with: 8 screens at 60 fps (plain and interpolated), native 4
 # players, and 8 screens on another course.
-$scenarios = @(
+$races = @(
     @{ name = '8p-60'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-60i'; env = $eight + @{ MKW_FRAMERATE = '60i' }; args = $race },
     @{ name = '4p'; env = $play + @{ MKW_BOOT_SECTION = '27'; MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-course'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race + @('--race=0x0D') }
 )
 if ($Scenarios.Count -gt 0) {
-    $scenarios = @($scenarios | Where-Object { $Scenarios -contains $_.name })
-    if ($scenarios.Count -eq 0) { throw "No training race named $($Scenarios -join ', ')" }
+    # (Not $scenarios: PowerShell names ignore case, so it would be the -Scenarios parameter.)
+    $races = @($races | Where-Object { $Scenarios -contains $_.name })
+    if ($races.Count -eq 0) { throw "No training race named $($Scenarios -join ', ')" }
 }
-foreach ($s in $scenarios) {
+foreach ($s in $races) {
     $vars = $s.env.Clone()
     $vars['LLVM_PROFILE_FILE'] = (Join-Path $raw "$($s.name)-%p-%m.profraw")
     $saved = @{}
@@ -163,7 +164,7 @@ $info = [ordered]@{
     TrainedUtc = [DateTime]::UtcNow.ToString('o')
     SourceCommit = "$commit"
     Compiler = "$clangVersion"
-    Scenarios = @($scenarios | ForEach-Object { $_.name })
+    Scenarios = @($races | ForEach-Object { $_.name })
     TrainSecondsEach = $TrainSeconds
     Switches = @($play.Keys | Sort-Object | ForEach-Object { "$_=$($play[$_])" })
     Sha256 = (Get-MkwFileSha256 $merged)
