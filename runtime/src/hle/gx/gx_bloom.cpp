@@ -106,35 +106,66 @@ extern "C" void aurora_set_bloom_racer_mask(bool enabled); // aurora bloom.cpp
 // menu calls this when the choice changes. At start the soft and mask parts are set before the first frame
 // (plain flags, so the scene's render targets have the mask from the start and no race rebuilds its
 // pipelines for it); crisp, which asks aurora to rebuild pipelines, waits for the first light map.
-constexpr uint32_t kDefaultRacerLight = 5u;
 void GxApplyRacerLight(uint32_t style) {
     aurora_set_lightmap_mode((style & 1u) != 0 ? 5 : 0);
     aurora_set_lightmap_pixel((style & 2u) != 0);
     aurora_set_bloom_racer_mask((style & 4u) != 0);
 }
 
+extern "C" void aurora_set_racer_key_light(float gain, float saturation, float cap, float cool); // aurora bloom.cpp
+
+// Night racer lighting ([video] night_racer_lighting, G7): one setting over the night-racer pieces. On night
+// courses the course's light set lights every driver's light map with a strong warm key light (Moonview:
+// 1.0/1.0/0.59): the orange glow on caps and heads, which bloom then spreads.
+//   0 Original: the game's look (no racer light, no mask, key light as the course has it).
+//   1 Balanced: the key light capped at a daylight level and made a neutral moonlit white; racers kept out of
+//     the bloom.
+//   2 Subtle: the key light dimmer still and nearly grey, the soft racer light on top, racers out of the bloom.
+struct NightPreset {
+    uint32_t racerLight; // racer_light bits: 1 soft, 2 crisp, 4 racers out of bloom
+    float keyGain, keySaturation, keyCap, keyCool;
+};
+constexpr NightPreset kNightPresets[3] = {
+    {0u, 1.f, 1.f, 0.f, 0.f},
+    {4u, 1.f, 0.f, 0.55f, 1.f},
+    {5u, 0.6f, 0.2f, 0.45f, 1.f},
+};
+void GxApplyNightRacerLighting(uint32_t preset) {
+    const NightPreset& p = kNightPresets[preset > 2u ? 1u : preset];
+    GxApplyRacerLight(p.racerLight);
+    aurora_set_racer_key_light(p.keyGain, p.keySaturation, p.keyCap, p.keyCool);
+}
+
 namespace {
+// At start, before the first frame: the soft and mask parts (plain flags, so the scene's render targets have
+// the mask from the start and no race rebuilds its pipelines for it). The key light (it marks aurora's uniforms
+// dirty) and crisp (it asks aurora to rebuild pipelines) wait for the first light map.
 const bool s_racerLightAtStart = [] {
-    const uint32_t style = RuntimeConfigFile::RacerLight(kDefaultRacerLight);
-    aurora_set_lightmap_mode((style & 1u) != 0 ? 5 : 0);
-    aurora_set_bloom_racer_mask((style & 4u) != 0);
+    const NightPreset& p = kNightPresets[std::min(RuntimeConfigFile::NightRacerLighting(1u), 2u)];
+    aurora_set_lightmap_mode((p.racerLight & 1u) != 0 ? 5 : 0);
+    aurora_set_bloom_racer_mask((p.racerLight & 4u) != 0);
     return true;
 }();
 } // namespace
 
 // G7: EGG::LightTexture::Draw (the light map being drawn from the course's lights) is marked with bloom phase 0x11,
 // so aurora can adjust the light set's key light there (racer key light). Called by the LightTexture::Draw wrapper.
+void ApplyNightRacerLightingOnce() {
+    static const bool applied = [] {
+        GxApplyNightRacerLighting(RuntimeConfigFile::NightRacerLighting(1u));
+        return true;
+    }();
+    (void)applied;
+}
+
 void GxBloomMarkLightTextureDraw(bool inside) {
+    ApplyNightRacerLightingOnce();
     constexpr uint32_t kPhaseLightTextureDraw = 0x11u;
     SendPhase(inside ? kPhaseLightTextureDraw : kPhaseNone);
 }
 
 void GxBloomMarkLightmapCopy(bool inside) {
-    static const bool applied = [] {
-        GxApplyRacerLight(RuntimeConfigFile::RacerLight(kDefaultRacerLight));
-        return true;
-    }();
-    (void)applied;
+    ApplyNightRacerLightingOnce();
     constexpr uint32_t kPhaseLightmapCopy = 0x10u;
     SendPhase(inside ? kPhaseLightmapCopy : kPhaseNone);
 }
