@@ -103,6 +103,7 @@ inline constexpr uint32_t kThpPlayerStop = 0x80551658;           // THP::PlayerS
 inline constexpr uint32_t kThpPlayerGetVideoInfo = 0x80551D38;   // THP::PlayerGetVideoInfo
 inline constexpr uint32_t kOsSendMessage = 0x801A735C;           // OS::SendMessage
 inline constexpr uint32_t kOsReceiveMessage = 0x801A7424;        // OS::ReceiveMessage
+inline constexpr uint32_t kEggThreadRun = 0x8024373C;             // EGG::Thread::Run (a thread entry point)
 inline constexpr uint32_t kDvdFsInit = 0x8015DF1C;               // __DVDFSInit
 inline constexpr uint32_t kIsfsOpenLib = 0x80169BCC;             // ISFS::OpenLib (nand_isfs.cpp's return address)
 inline constexpr uint32_t kIpcSetBufferLo = 0x80193040;          // IPCSetBufferLo
