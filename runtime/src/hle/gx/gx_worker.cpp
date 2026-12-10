@@ -56,18 +56,54 @@ constexpr size_t kCapacity = size_t{8} << 20;
 constexpr auto kIdleSpin = std::chrono::microseconds{50};
 constexpr uint8_t kFifoBurstTag = 0xB0;
 
-uint8_t* g_ring = nullptr;
-uint64_t g_write = 0;
-std::atomic<uint64_t> g_head{0};
-std::atomic<uint64_t> g_tail{0};
-std::atomic<bool> g_consumerWaiting{false};
 constexpr uint64_t kNotWaiting = ~uint64_t{0};
-// Publish the required tail before rechecking it under g_tailMutex.
-std::atomic<uint64_t> g_waitTarget{kNotWaiting};
-std::mutex g_headMutex;
-std::condition_variable g_headCv;
-std::mutex g_tailMutex;
-std::condition_variable g_tailCv;
+} // namespace
+
+namespace detail {
+// The state both threads touch, grouped so that no line holds data one thread writes and the other
+// reads on its hot path: the game thread's producer state (read on every FIFO write and record),
+// the head the worker polls, the tail and waiting flag the worker writes, and each wait's lock.
+// Sharing a line with any of those turned the producer's hits into cross-core misses. It is one
+// object with external linkage because the optimizer splits internal-linkage aggregates into
+// their used fields, which keeps the alignment but lets other globals fill the padding.
+struct RingState {
+    // Producer only; the worker reads ring once when it starts.
+    alignas(64) uint8_t* ring = nullptr;
+    uint64_t write = 0;
+    // The last write position handed to the worker. Publishing every record kept the head line
+    // bouncing between the game thread and the polling worker.
+    uint64_t published = 0;
+    // A tail already observed; avoids reading the worker-written line per record.
+    uint64_t tailSeen = 0;
+    alignas(64) std::atomic<uint64_t> head{0};
+    alignas(64) std::atomic<uint64_t> tail{0};
+    alignas(64) std::atomic<bool> consumerWaiting{false};
+    // Publish the required tail before rechecking it under tailMutex.
+    alignas(64) std::atomic<uint64_t> waitTarget{~uint64_t{0}};
+    alignas(64) std::mutex headMutex;
+    std::condition_variable headCv;
+    alignas(64) std::mutex tailMutex;
+    std::condition_variable tailCv;
+};
+
+// Defined here, outside the unnamed namespace, on purpose: see RingState.
+extern RingState g_ringState;
+RingState g_ringState;
+} // namespace detail
+
+namespace {
+constexpr uint8_t*& g_ring = detail::g_ringState.ring;
+constexpr uint64_t& g_write = detail::g_ringState.write;
+constexpr uint64_t& g_published = detail::g_ringState.published;
+constexpr uint64_t& g_tailSeen = detail::g_ringState.tailSeen;
+constexpr std::atomic<uint64_t>& g_head = detail::g_ringState.head;
+constexpr std::atomic<uint64_t>& g_tail = detail::g_ringState.tail;
+constexpr std::atomic<bool>& g_consumerWaiting = detail::g_ringState.consumerWaiting;
+constexpr std::atomic<uint64_t>& g_waitTarget = detail::g_ringState.waitTarget;
+constexpr std::mutex& g_headMutex = detail::g_ringState.headMutex;
+constexpr std::condition_variable& g_headCv = detail::g_ringState.headCv;
+constexpr std::mutex& g_tailMutex = detail::g_ringState.tailMutex;
+constexpr std::condition_variable& g_tailCv = detail::g_ringState.tailCv;
 void (*g_waitCallback)() = nullptr;
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_abandon{false};
@@ -103,9 +139,6 @@ void WaitTailBriefly(std::unique_lock<std::mutex>& lock) {
 #endif
 }
 
-// Producer-only: the last write position handed to the worker. Publishing every record kept the
-// head cache line bouncing between the game thread and the polling worker.
-uint64_t g_published = 0;
 constexpr uint64_t kPublishBytes = 2048;
 
 void Publish() {
@@ -157,9 +190,6 @@ void WaitForTail(uint64_t minTail, bool service, PerfStats::WaitSite site) {
         }
     }
 }
-
-// Producer-only copy of a tail already observed; avoids reading the worker-written line per record.
-uint64_t g_tailSeen = 0;
 
 void WaitForSpace(size_t bytes) {
     if (g_write + bytes > kCapacity) {
@@ -217,6 +247,9 @@ void WorkerMain() {
 #if defined(_WIN32)
     SetThreadDescription(GetCurrentThread(), L"GX worker");
 #endif
+    // Start() allocates the ring before creating this thread and never replaces it. Reading it once
+    // keeps the worker off the producer's line, which the game thread writes on every FIFO write.
+    uint8_t* const ring = g_ring;
     uint64_t tail = g_tail.load(std::memory_order_relaxed);
     for (;;) {
         uint64_t head = g_head.load(std::memory_order_acquire);
@@ -252,7 +285,7 @@ void WorkerMain() {
             if (g_abandon.load(std::memory_order_acquire)) {
                 return;
             }
-            uint8_t* record = g_ring + tail % kCapacity;
+            uint8_t* record = ring + tail % kCapacity;
             const Header* header = reinterpret_cast<const Header*>(record);
             if (header->run != nullptr) {
                 try {
