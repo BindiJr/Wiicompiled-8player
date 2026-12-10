@@ -267,6 +267,10 @@ function Complete-Case($s) {
         $errorLine = [regex]::Match($text, '(?m)^.*\bERROR\b.*$')
         if ($errorLine.Success) { $why += 'ERROR line: ' + $errorLine.Value.Trim() }
         if ($text -match 'was written past its end') { $why += 'audio guard overrun' }
+        # A switch table out of order hides switches from the binary search (Dec 10, 2026: HUDLOG missed, 21,000
+        # "read but not in the switch table" lines in one battle, B8 timed out).
+        if ($text -match 'switch table out of order') { $why += 'env switch table out of order (env_switches.cpp)' }
+        if ($text -match 'is read but not in the switch table') { $why += 'a switch is read but not in the switch table (env_switches.cpp)' }
         if ($case.ContainsKey('Expect')) { foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } } }
         if ($case.ContainsKey('Forbid')) { foreach ($f in $case.Forbid) { if ($text -match $f) { $why += "matched forbidden '$f'" } } }
     }
