@@ -493,6 +493,24 @@ void UpdateBankModels(CpuContext* ctx, uint32_t mgr) {
     SwapDriverSlots();
     *ctx = saved;
     UpdateExtraKarts(ctx);
+    // A slot whose kart models are built but none is chosen (players 9-12: they picked their vehicles on their round's
+    // pages, never this bank's; players 5-8 after "Next race") gets its pick's vehicle, as the vehicle select would
+    // ask: MenuModelMgr::RequestKartModel(mgr, slot, vehicle) -> MenuKartModelMgr::SetKartModel, with this bank in.
+    std::array<uint32_t, kExtraLocals> vehicles{};
+    if (Bank().karts && EightViewPicksForRace(nullptr, &vehicles)) {
+        for (uint32_t s = 0; s < BankPlayers(); ++s) {
+            const uint8_t* record = Bank().kart.data() + s * 16;
+            if (record[4] == 0xFF && record[9] != 0) {
+                EightViewMenuModelsB(true);
+                ctx->gpr[3] = mgr;
+                ctx->gpr[4] = s;
+                ctx->gpr[5] = vehicles[BankFirst() + s];
+                MKW_GUEST_FUNC(8059E580)(ctx); // MenuModelMgr::RequestKartModel
+                *ctx = saved;
+                EightViewMenuModelsB(false);
+            }
+        }
+    }
 }
 
 // MenuModelMgr::Draw(mgr, i) (USA 0x805B34E4): for i 4-7, players 5-8's slot i-4 with their kart
