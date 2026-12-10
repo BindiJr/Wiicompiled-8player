@@ -25,6 +25,34 @@ inline constexpr uint32_t kOsLowMemory = 0x80000000;      // start of MEM1: OS l
 inline constexpr uint32_t kOsArenaLow = 0x80000030;       // u32 MEM1 arena low: the end of the program's static data
 inline constexpr uint32_t kOsThreadListHead = 0x800000DC; // OSThread* first thread (os_internal.h kThreadListHeadAddr)
 inline constexpr uint32_t kOsGlobalsEnd = 0x80004000;     // end of OS low memory and globals; static data follows
+// The rest of the OS low-memory globals the runtime writes at boot (system_bridge.cpp), as a Wii's loader would:
+inline constexpr uint32_t kOsDiscGameCode = 0x80000000;            // disc id: game code
+inline constexpr uint32_t kOsDiscMakerCode = 0x80000004;           // disc id: maker code + disc number
+inline constexpr uint32_t kOsLegacyMem1Size = 0x80000028;          // legacy MEM1 size
+inline constexpr uint32_t kOsArenaHigh = 0x80000034;               // legacy MEM1 arena high
+inline constexpr uint32_t kOsLegacySimulatedMem1Size = 0x800000F0; // legacy simulated MEM1 size
+inline constexpr uint32_t kOsBusClock = 0x800000F8;                // __OSBusClock
+inline constexpr uint32_t kOsCpuClock = 0x800000FC;                // __OSClock
+inline constexpr uint32_t kRetroRewindRuntimeMarker = 0x800017D8;  // set by recomp runtimes for Retro Rewind
+inline constexpr uint32_t kOsMem1PhysicalSize = 0x80003100;        // physical MEM1 size
+inline constexpr uint32_t kOsMem1SimulatedSize = 0x80003104;       // simulated MEM1 size
+inline constexpr uint32_t kOsMem1End = 0x80003108;                 // MEM1 end
+inline constexpr uint32_t kOsMem1ArenaLow = 0x8000310C;            // MEM1 arena low
+inline constexpr uint32_t kOsMem1ArenaHigh = 0x80003110;           // MEM1 arena high
+inline constexpr uint32_t kOsMem2PhysicalSize = 0x80003118;        // physical MEM2 size
+inline constexpr uint32_t kOsMem2SimulatedSize = 0x8000311C;       // simulated MEM2 size
+inline constexpr uint32_t kOsMem2End = 0x80003120;                 // MEM2 end
+inline constexpr uint32_t kOsMem2ArenaLow = 0x80003124;            // MEM2 arena low
+inline constexpr uint32_t kOsMem2ArenaHigh = 0x80003128;           // MEM2 arena high
+inline constexpr uint32_t kOsIpcBufferLow = 0x80003130;            // IPC buffer low
+inline constexpr uint32_t kOsIpcBufferHigh = 0x80003134;           // IPC buffer high
+inline constexpr uint32_t kOsHollywoodRevision = 0x80003138;       // Hollywood revision
+inline constexpr uint32_t kOsIosVersion = 0x80003140;              // IOS version
+inline constexpr uint32_t kOsIosDate = 0x80003144;                 // IOS build date
+inline constexpr uint32_t kOsIosReservedLow = 0x80003148;          // IOS reserved low
+inline constexpr uint32_t kOsIosReservedHigh = 0x8000314C;         // IOS reserved high
+inline constexpr uint32_t kOsAppGameCode = 0x80003180;             // OS app game code
+inline constexpr uint32_t kOsAppGameName = 0x80003194;             // OS app game name
 
 // --- Singletons: globals holding the object's pointer (sInstance) -------------------------------------------------------
 inline constexpr uint32_t kInputManagerInstance = 0x809BD70C;     // Input::Manager*
@@ -45,6 +73,12 @@ inline constexpr uint32_t kGameScreenVtable = 0x808B4C20; // GameScreen vtable; 
 inline constexpr uint32_t kThpInitialized = 0x809BECF0;      // u32 non-zero once the THP library is set up
 inline constexpr uint32_t kThpPlayer = 0x809BEBA0;           // THP player: u32 open at +0, u8 flags at +4..+7
 inline constexpr uint32_t kMovieAudioSystemTable = 0x8088FDB8; // u32 per MovieManager mode (+0xA8): THPPlayerPrepare's audio
+
+// --- Static constructor tables (system_bridge.cpp runs them at boot) ------------------------------------------------------
+inline constexpr uint32_t kDolCtorsStart = 0x80244DE0; // main.dol .ctors
+inline constexpr uint32_t kDolCtorsEnd = 0x80244EA0;
+inline constexpr uint32_t kRelCtorsStart = 0x8088F400; // StaticR.rel .ctors (the runtime runs them; there is no OSLink)
+inline constexpr uint32_t kRelCtorsEnd = 0x8088F704;
 
 // --- Game functions called through InvokeIndirectCpu (MKW_GUEST_FUNC keeps literal hex, see above) ----------------------
 inline constexpr uint32_t kMovieManagerPrepareAsync = 0x80529D68; // MovieManager::PrepareAsync (also a task callback)
