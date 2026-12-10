@@ -128,6 +128,9 @@ inline constexpr uint32_t kOsReschedCounter = 0x8038691C;           // Reschedul
 inline constexpr uint32_t kOsReschedPending = 0x80386920;           // RunQueueHint / reschedule pending
 inline constexpr uint32_t kOsPowerHandlerActive = 0x80386940;   // power event handler registered
 inline constexpr uint32_t kOsPowerCallbackPtr = 0x80386948;     // the registered power callback
+inline constexpr uint32_t kStmInitialized = 0x80386934;         // STM initialized
+inline constexpr uint32_t kStmImmediateHandle = 0x80386938;     // /dev/stm/immediate handle
+inline constexpr uint32_t kStmEventHookHandle = 0x8038693C;     // /dev/stm/eventhook handle
 inline constexpr uint32_t kOsSchedulerInitFlag = 0x80347130;    // non-zero once the scheduler globals are set up
 inline constexpr uint32_t kOsThreadAttrSource = 0x80385AA8;      // the thread attribute block OSCreateThread copies
 
