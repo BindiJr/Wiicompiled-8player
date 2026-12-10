@@ -36,6 +36,11 @@ param(
     [switch]$NoPgo,
     # Build without thin LTO (on by default since Dec 3, 2026; see the configure step).
     [switch]$NoLto,
+    # Build mode (doc 40, T4). -Release (also what no switch means, so the installer, Build-Pgo and
+    # Train-Pgo are unchanged): PGO + thin LTO, for anything shipped or timed. -Dev: PGO, no LTO, so a
+    # one-line change relinks in seconds instead of the ~72 s ThinLTO link; for workers' test builds.
+    [switch]$Dev,
+    [switch]$Release,
     # Compiler cache (ccache) between builds; see the compiler-cache step. Used when ccache.exe is
     # found (this path, $env:MKW_COMPILER_CACHE, <Toolkit>\ccache, %LOCALAPPDATA%\Programs\WiiCompiled\ccache);
     # -NoCompilerCache turns it off.
@@ -84,6 +89,10 @@ function Reset-LocalDirectory([string]$Path) {
 $Workspace = [IO.Path]::GetFullPath($Workspace)
 $Toolkit = [IO.Path]::GetFullPath($Toolkit)
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if ($Dev -and $Release) { throw 'Pass -Dev or -Release, not both.' }
+if ($Release -and $NoLto) { throw '-Release builds keep thin LTO; leave out -NoLto (or use -Dev).' }
+$buildMode = if ($Dev) { 'dev' } else { 'release' }
+if ($Dev) { $NoLto = [switch]$true }
 if (-not [string]::IsNullOrWhiteSpace($BaseOutputDirectory)) {
     $BaseOutputDirectory = [IO.Path]::GetFullPath($BaseOutputDirectory)
 }
@@ -517,7 +526,9 @@ try {
             Write-Host "MKWCBUILD: Profile-guided optimisation with $pgoProjectName.profdata.gz$pgoAge"
         }
         $ltoLink = ''
-        if ($NoLto) {
+        if ($Dev) {
+            Write-Host 'MKWCBUILD: Dev build: thin LTO off (-Release for a shipped or timed build)'
+        } elseif ($NoLto) {
             Write-Host 'MKWCBUILD: Thin LTO off (-NoLto)'
         } else {
             $pgoFlags = ("$pgoFlags -flto=thin").Trim()
@@ -636,6 +647,14 @@ try {
         if ($compilerCacheExe) {
             [IO.File]::WriteAllText($configureIdentityFile, $configureIdentity)
         }
+        # The cache settings above live only in this process. A later ninja-only rebuild of this folder
+        # (Build-Playtest's fast path) loads them from here, or every compile would miss the cache.
+        $compilerCacheEnvFile = Join-Path $build 'compiler-cache-env.json'
+        if ($compilerCacheExe) {
+            $compilerCacheEnv | ConvertTo-Json | Set-Content -LiteralPath $compilerCacheEnvFile -Encoding UTF8
+        } elseif (Test-Path -LiteralPath $compilerCacheEnvFile) {
+            Remove-Item -LiteralPath $compilerCacheEnvFile -Force
+        }
         if ($shippedFlagsCurrent -and -not [string]::IsNullOrWhiteSpace($NativeToolchainFingerprint)) {
             [ordered]@{
                 SchemaVersion = 2
@@ -691,6 +710,9 @@ try {
                 RetroWfcPayloadSha256 = if ($isRetro -and -not $SkipRetroWfcPayload) { Get-MkwFileSha256 (Join-Path $RetroWfcOfflineDirectory $retroWfcPayloadFile) } else { $null }
                 RetroWfcPayloadLength = if ($isRetro -and -not $SkipRetroWfcPayload) { (Get-Item -LiteralPath (Join-Path $RetroWfcOfflineDirectory $retroWfcPayloadFile)).Length } else { $null }
                 Compiler = "llvm-mingw clang-22 sha256:$compilerSha"
+                BuildMode = $buildMode
+                ThinLto = -not $NoLto
+                PgoProfile = if ($pgoUse) { Split-Path -Leaf $pgoUse } else { $null }
             }
             $provenance | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Destination 'local-build.json') -Encoding UTF8
         }

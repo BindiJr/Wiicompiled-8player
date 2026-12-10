@@ -444,3 +444,85 @@ Applied per shape (the camera column of section 7) [E, 55° base]:
 | 4x3 (10-12) | 69°: none | 69°: none | 86°: none | 6x2: 64°, none |
 | height | × 1.35 at 8-12, × 1.2 at 6, every shape | | | |
 
+## 11. Built: camera per cell, wide grids, dividers (Dec 10, 2026, branch `w/camera-grids`)
+
+Task #6 from sections 3, 7 and 10. Built and checked on the second PC (Mark, its window 854 × 480, 16:9) during
+this PC's quiet hours; the 32:9 captures and Test-SimDiff ran here after 05:00.
+
+### What changed
+
+| Piece | How | Where |
+|---|---|---|
+| **Camera per cell** | `kartCameraParam.bin` is found in memory when the race builds its karts (`Kart::Manager` ctor) and rewritten from a kept copy of the original for this race's cells: the 36 vertical FOVs scaled in tan so the rest view is at least **64° across at 5-12 screens** and at most **110° across in every race**; heights × **1.35 at 8-12 screens, × 1.2 at 6** (aim kept, so pitched down). The game's own camera code does the rest (speed widening, projection, culling). Log: `camera: 4x2 cells 0.91 wide, 8 screens: vertical 55.0 -> 68.8, across 64.0, height x1.35 (full, 1 table)` | `screens.part.h` (`ApplyRaceCamera`) |
+| Switch | `MKW_EIGHT_VIEW_CAMERA = full` (default) / `fov` / `off` | `env_switches.cpp` |
+| **Grids on 32:9-class windows** (wider than 2.9:1, taken at race setup) | 9-10 players **5x2** (one TV screen at 9), 11-12 **6x2** (one at 11); dividers drawn line by line. `MKW_EIGHT_VIEW_WIDE_GRIDS=0` keeps the 16:9 grids | `screens.part.h` (`kWideGrids`, `GridFor`, `TwelveGridScreens`) |
+| **Dividers on wide windows** | the game's own 2-4 player "+" and our line-by-line grids: the horizontal line lengthened to the layer's width while it draws | `divider.part.h` (`WidenGameDivider`, `DrawGridDividers`) |
+| Culling log | `MKW_EIGHT_VIEW_CAMERALOG=1`: the frustum table, the cameras, and an object count (below) | `detail_culling.part.h` |
+| Switch table | `MKW_EIGHT_VIEW_HUDLOG` was out of order (the table's search missed it: "switch table out of order" in every log) | `env_switches.cpp` |
+
+The view's shape uses canvas units: each camera projects with its cell's canvas width / height (`GameScreen` +8 /
++12: 208.3 × 228 in a 4x2 cell at 16:9), and the 16:9 canvas is 832 units, 2.6% wider than the picture.
+
+**Not done: 2 players side by side from 21:9.** The game's 2-player HUD is laid out for stacked screens; a side by
+side split needs the 2P HUD placed per cell (H2's work), so it stays a follow-up (doc 40).
+
+### Captures (16:9, Mark; same build, `MKW_EIGHT_VIEW_CAMERA=off` vs default)
+
+![8 screens before / after](images/74-camera-8p-before-after.jpg)
+
+![12 screens before / after](images/74-camera-12p-before-after.jpg)
+
+8 screens: 50° -> 64° across and pitched down: the curve and the road ahead show in every cell. 12 screens: the
+4x3 cells already see 71° across, so only the height changes.
+
+### Captures at 32:9 (this PC, 2400 × 675, build a2ed2585; "off" = `MKW_EIGHT_VIEW_CAMERA=off` and `MKW_EIGHT_VIEW_WIDE_GRIDS=0`)
+
+![8 screens at 32:9](images/74-wide-8.jpg)
+
+![12 screens at 32:9: 4x3 before, 6x2 after](images/74-wide-12.jpg)
+
+![9 players in 5x2 with a TV screen; 4 players with the divider across the width](images/74-wide-9-4.jpg)
+
+- 8 screens: the cells are 16:9 quadrants (93° across), so the minimum doesn't apply; the camera is higher.
+- 12 screens: 4x3's long, low cells (2.67) become **6x2** (1.19, 64° across); dividers line by line.
+- 9 players: **5x2** with the tenth cell a TV screen (the game's spectator camera); the minimap sits on the
+  middle column's edge.
+- 4 players: the game's "+" now spans the width, and the **110° cap** takes out the smeared edges the doc 74
+  section 1 capture showed (123° across before).
+
+### The culling frustum against the cell (item d) [V]
+
+Read from the frustum table (`ClipInfoMgr` +0x1C → 96 bytes a screen: eye position, near, then six unit normals)
+in three runs (8 screens at 68.8°, 12 at 55°, battle at 57.1°): the angle between the top and bottom planes is
+180° − 2·fovy and between the left and right planes 180° − 2·atan(tan(fovy) · aspect), to the tenth of a degree
+in all three. **The game culls with tan(fovy) where the view uses tan(fovy / 2)**: the culling volume is twice
+the view's angle each way (about 2.6× wider in tan at 55°). So:
+
+- **No pop-in** from the wider view or from Vert+ at 4:3 (the volume follows the camera's own FOV and aspect, and
+  stays 2.6× wider until a cell is ~2.7× taller than 16:9). Checked: the same deterministic frame drawn with the
+  game's culling and with nothing culled (`MKW_EIGHT_VIEW_CULL=0`) differs only in the karts' particles and wheel
+  animation (run-to-run), nothing at any cell's edge.
+- **Objects drawn for nothing:** one frame, screen 0, Luigi Circuit, the ClipInfo objects (karts, items, course
+  objects; not the course model):
+
+| Run | Objects | Inside the game's frustum | The game's own "not culled" | Inside the view + 10% |
+|---|---|---|---|---|
+| 8 screens (68.8°, cell 0.91) | 137 | 26 | 26 | 18 |
+| 12 screens (55°, cell 1.37) | 137 | 22 | 21 | 6 |
+
+The model reproduces the game's own culling (26/26, 22/21), and **30-70% of what each cell culls in is outside
+its view**. Not tightened tonight [I]: the culled flag also decides which objects the game updates on some paths,
+so a tighter volume is a simulation risk that needs its own Test-SimDiff, and its gain (fewer draws per cell, worth
+most at 12 screens) needs a timing run with the machine alone. Follow-up in doc 40.
+
+### Checks
+
+**Test-SimDiff PASS** on Mark (`Remote-Build.ps1 -Script Test-SimDiff.ps1`, build 311fe214): 8-view with the camera
+on (default `full`: 68.8° vertical, height × 1.35) races identically to the game's own 4-player race, "on = off over
+2811 ticks". The FOV and height changes reach only the camera. (Section 10's variant C also changed the distance, which
+this build doesn't; why its race didn't finish on Mark is still not known.)
+M8, M12, B8 PASS on Mark with the camera on (and M8, M12 again for the captures and counts). After merging main
+b73914e5 (b29771ed), on this PC: **M8, M12, B8 PASS; Test-SimDiff PASS** again (on = on2 = off over 2811 ticks;
+the script notes one random draw made only in the 4-player run at tick 680, with no effect on any racer). One B8 on
+Mark at 03:16 timed out with frames of ~440 ms while Mark was loaded; it passed here in 55 s.
+
