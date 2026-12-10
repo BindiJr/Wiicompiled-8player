@@ -52,6 +52,8 @@ bool GrowGessoMgrAllocation(CpuContext* ctx); // with the Blooper code below
 void GessoMgrAllocated(uint32_t mgr);
 bool EightViewAudioGrowAllocation(CpuContext* ctx); // eight_view_audio.cpp
 void EightViewAudioAllocated(uint32_t block);       // eight_view_audio.cpp
+bool GrowPerScreenObjAllocation(CpuContext* ctx);   // screens.part.h (B35, Moonview's per-screen object)
+void PerScreenObjAllocated(uint32_t obj);           // screens.part.h
 
 extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
     const bool warning = g_growItemWarningMgr && ctx->gpr[3] == kItemWarningMgrSize;
@@ -61,7 +63,11 @@ extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
     const bool pow = GrowPowMgrAllocation(ctx);
     const bool gesso = GrowGessoMgrAllocation(ctx);
     const bool audio = EightViewAudioGrowAllocation(ctx); // race audio managers for 8 screens
+    const bool perScreen = GrowPerScreenObjAllocation(ctx);
     MKW_GUEST_NEXT(80229DCC)(ctx);
+    if (perScreen) {
+        PerScreenObjAllocated(ctx->gpr[3]);
+    }
     if (warning) {
         g_itemWarningGrown.Add(ctx->gpr[3]);
     }
