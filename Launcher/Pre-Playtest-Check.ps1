@@ -48,9 +48,10 @@ param(
     [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'),
     # writes each case's result (name, ok, seconds, log, why) here as JSON
     [string]$ResultFile = '',
-    # MKW_TEST_FAST: the game's retraces this many times as often (pass/fail only; 1 = real time). The race plays
-    # the same (Test-SimDiff); MKW_TEST_END_RACE counts race seconds, so a case's race is that much shorter in wall time.
-    [ValidateRange(1, 16)][int]$Fast = 4
+    # MKW_TEST_FAST: the game's retraces this many times as often (pass/fail only; 1 = real time, the default).
+    # Off by default: 8- and 12-screen races already run below 60 fps headless, so it saved little (M8 62 -> 45 s,
+    # M12 43 -> 46 s on Mark, Dec 10, 2026) and B8 took 183 s instead of 45 s (doc 40, T6).
+    [ValidateRange(1, 16)][int]$Fast = 1
 )
 
 $ErrorActionPreference = 'Stop'
