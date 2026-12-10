@@ -52,10 +52,9 @@ param(
     # Off by default: 8- and 12-screen races already run below 60 fps headless, so it saved little (M8 62 -> 45 s,
     # M12 43 -> 46 s on Mark, Dec 10, 2026) and B8 took 183 s instead of 45 s (doc 40, T6).
     [ValidateRange(1, 16)][int]$Fast = 1,
-    # Pass/fail copies render small and plain: a 1280x720 window, resolution x1, MSAA off, per-pixel lighting off (an
-    # inherited near-4K window drew 8-12 screens at full size). -FullRender keeps the copy's default video settings;
-    # -KeepSettings keeps the user's. Visual-Check has its own fixed settings.
-    [switch]$FullRender
+    # Copies render small and plain: a 1280x720 window, resolution x1, MSAA off, per-pixel lighting off. Off by default:
+    # it saved no time on Mark (doc 40, T6), and the default settings keep MSAA and lighting covered.
+    [switch]$SmallRender
 )
 
 $ErrorActionPreference = 'Stop'
@@ -196,7 +195,7 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
     $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
-    if (-not $FullRender -and -not $KeepSettings) {
+    if ($SmallRender -and -not $KeepSettings) {
         Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = 1280`n" +
             "window_height = 720`nresolution_multiplier = 1`nmsaa = 1`nper_pixel_lighting = false`n")
     }
