@@ -318,6 +318,120 @@ pages a frame would be fine and a few thousand would eat the gain. (Write-watch,
   more of the game thread **and** the section 6 count shows the update rewrites only a few hundred of the draw's
   pages per frame.
 
+## 8. Stage 3 after this doc: two retries, where it stands (Dec 9-10, 2026)
+
+None of the stage 3 code is on `eight-player-split-screen`. It is parked on three branches, each built on the one
+before:
+
+| Branch | Tip | What it adds |
+|---|---|---|
+| `w/draw-threads` | 12d9c59 | Stages 1-3 of doc 53 (doc 53 itself lives on these branches, not on main) |
+| `w/stage3-effects` | 8178254 | `MKW_EFFECT_CALC_EARLY` (W1 above), bloom seeds, the particle-axis guard, a mutex in the stale-view check |
+| `w/stage3-private` | e0a6adb0 | `MKW_PARTICLE_AXIS_PER_SCREEN`, the check mode `MKW_DRAW_THREADS=3check`. Base 5d8df21, aurora 1c10711 |
+
+The last built and tested commit of `w/stage3-private` is fe8bf374. e0a6adb0 on top of it (it logs the GX tokens
+around the first stream difference) was **never built**: its build stopped during configure, before any compile,
+for a reason not looked into.
+
+### What the retries found
+
+- **W1 is built and exact on its own.** `MKW_EFFECT_CALC_EARLY=1`: Visual-Check identical against off, Test-SimDiff
+  PASS, M8 and B8 PASS. **[V]** No speed value by itself (three pairs with the playtest switches: off 8.50 / 8.62 /
+  8.61 ms, on 8.34 / 8.60 / 8.57 ms; the first two off runs were disturbed).
+- **W9, new: the particles' previous axis.** nw4r::ef keeps a "previous axis" in every particle (+0xCC, three
+  floats) that the directional, free, point and stripe draw strategies read and rewrite on every draw
+  (`DrawDirectionalStrategy::DrawDirectional`, USA `0x80040A90`). Each screen's draw continues from what the
+  screen before it left, so the screens depend on each other in order. **[V]** Section 3 missed it: the probe had
+  it under per-screen scratch. With an exact guard, stage 3 redid 19,996 of 41,320 screen draws.
+- **W9 is solved by giving each screen its own copy.** `MKW_PARTICLE_AXIS_PER_SCREEN=1`: a host-side table per
+  screen holds every particle's axis (keyed by the particle's address, checked against its object id at +8);
+  the hook on `ParticleManager::Draw` (PAL `0x80034F80`) puts the screen's axes in before the draw and puts the
+  particle's own bytes back after it, so no draw leaves a change in a particle. **[V]** Results:
+  - Sequential drawing with the switch on is pixel-identical to off in all 7 Visual-Check captures, and costs
+    nothing measurable (8.54 / 8.57 / 8.47 ms against off above).
+  - Stage 3 at N=4 redoes 286 of 34,600 screen draws (0.8%), all for the vertex-copy seam; none for the axis.
+- **Timing, first sign of a gain.** With `AURORA_GEOMETRY_REUSE=1` only, two pairs: game-thread busy off 9.26 /
+  9.32 ms, stage 3 N=4 8.06 (disturbed) / 7.45 ms. Frame rate 59.74 / 59.86 fps against 59.97 / 59.99. Per
+  parallel frame the stage's own counters give 3.3-3.7 ms for the phase and 4.2-4.4 ms waiting for the GX worker
+  between merges (doc 53's view-ring wait, unchanged). Two pairs are not a verdict.
+- **Stage 3 crashes with `MKW_DRAW_REPLAY=1`** (6 of 6 runs, N=2 and N=4, a corrupted GX stream in the log:
+  "draw vertex data overrun", then an access violation). With `MKW_GX_DL_DIGEST=generation` alone it runs
+  (7.46 ms, 59.84 fps). Not looked into. **[V]**
+- **Simulation and races are fine:** Test-SimDiff PASS at N=4; M8 and B8 PASS at N=4.
+
+### Why it is not pixel-exact yet
+
+All six Visual-Check runs (three at N=4, three at N=2, baseline = sequential with both switches) differ.
+
+1. **A fixed difference.** Capture `step-005100` differs by the same 6,449 pixels in every run, and the N=2 and
+   N=4 captures are byte-identical to each other: on one screen a distant kart is drawn in a slightly different
+   pose. `step-002400` differs by the same 1,010 pixels in four of six runs. So at least one cause does not
+   depend on timing. **[V]**
+2. **Run-to-run differences**, from a few pixels to 12.9% of the frame (one N=4 run, `step-004200`). **[V]**
+3. **Ruled out for the fixed one:** the stale-view check. With `MKW_VIEW_CHECK=0` (baseline and stage 3 both) the
+   `step-005100` difference is still there. **[V]** (Those runs were noisier than the others and came out at a
+   larger capture size, so nothing else is read from them.)
+
+### The lead: the GX stream differs near its start
+
+`MKW_DRAW_THREADS=3check` uses no job: every screen is drawn by a job and again in order on the game thread, the
+picture shown is the in-order one, and the two are compared (the words each leaves in guest memory, and the GX
+stream token by token). One M8 race, N=4, 8,590 jobs: **[V]**
+
+- 7,518 jobs (seven in eight, so most likely every screen but the first) have a different GX stream, and the
+  first difference is on average at **token 73 of 24,530**. Something at the very start of a screen's draw
+  depends on the screens drawn before it.
+- 7,819 jobs leave different words in memory, 69,984 distinct words in 3,856 ranges. Most are expected: the
+  models' view rings (a job writes the slot the frame started at, the in-order draw the next one; ranges of
+  hundreds of words of matrix floats, and one-word ring counters that differ by the screen number).
+- Short ranges that are not rings, in order of how often they differ:
+  - `0x91076690`-`0x910768B0` and the words that point at them (`0x810F9A20`, `0x810F9D38`, `0x810F9DB8`,
+    `0x80382BE0`): they look like a heap's block headers and free-list links, so the draw allocates and frees
+    there and the result depends on the order. **[I]** A guess at the owner: `EGG::TextureBuffer` (the
+    bloom / post-effect buffers).
+  - `0x80394718` (12 words) and `0x803946D8` (6 words): floats that differ on **all** screens including the
+    first, written by the job and not by the in-order draw. A job of screen 0 starts from the same memory as
+    the in-order draw of screen 0, so this one is not an order effect: the job runs a path the game thread
+    does not, or the other way round. **[I]** Possibly g3d's state block.
+  - `0x803809C8`: a pair of counters.
+
+  The full list is in the shared notes (below).
+
+### What a fresh session should try first
+
+1. **Build e0a6adb0 and read the tokens at the first stream difference** (the `stream screen N first difference`
+   lines, job against in order, 40 tokens each side). A gather-pipe byte run decodes as GX commands; whether the
+   difference is an address (a buffer or ring slot: harmless by itself) or a value says where to look next.
+2. **Name `0x80394718` / `0x803946D8`** (USA addresses; `projects/mkwii-ntsc-u` map) and find why a job writes
+   them and the in-order draw does not. This is the only difference seen on screen 0, where order cannot be the
+   reason, so it is the cleanest one to explain.
+3. **Name the heap at `0x91076xxx`.** If it is the texture-buffer pool, every job allocates the same buffer (all
+   start from the frame's first state) where the in-order draws would get different ones: two screens' EFB copies
+   then go to one address.
+4. **Make the check mode quieter before reading more of it:** leave the view-ring ranges out (compare a job's
+   ring slot with the slot the in-order draw used), then the short list is the whole list.
+5. Only then time it again. For the pairs: stage 3 cannot run with the playtest switch `MKW_DRAW_REPLAY=1` yet.
+
+Still true from doc 53 section 9: the merge is by difference in 8-byte words against the frame's first memory,
+which is not the same as drawing in order (a job that changes 4 bytes of a word writes all 8 back; a job that
+writes a word back to its first value is not seen as a write); and the 4 ms a frame of waiting for the GX worker
+between merges needs per-job ring positions.
+
+### Section 7, updated
+
+- **W1:** done, exact, keep it off; it only matters with stage 3.
+- **Parallel screens (a):** the particle blocker is gone and the first timing is in stage 3's favour, but it is
+  not pixel-exact and the cause is not found. **Not ready; worth one more round** on the list above.
+- **Pipelining (b):** unchanged, no-go.
+- Section 3's claim that host-side hook state does not block parallel screens was wrong: the stale-view check's
+  records are shared between the draw threads (an M8 race crashed in them; fixed with a mutex on
+  `w/stage3-effects`). Other hooks under the 3D draw have not been audited for it.
+
+**Where things are.** Build workspace `D:\mariokart_8_player\stage3-ws`, toolkit `D:\mariokart_8_player\stage3-toolkit`
+(its translator is published from `w/stage3-private`; the draw-alt seed option needs it), test build
+`%LOCALAPPDATA%\Programs\WiiCompiled\Stage3P` (fe8bf374). Shared notes folder `stage3-private\`: the check-mode
+console log and range list, the Visual-Check crops, the timing CSVs and the scripts.
+
 ## Sources
 
 - Translated code: `D:\mariokart_8_player\draw-threads-ws\generated\build_shards\base_common` (NTSC-U), functions
