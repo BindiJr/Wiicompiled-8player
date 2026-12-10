@@ -71,6 +71,7 @@ function Copy-Touched([string]$from, [string]$to, [string[]]$extra) {
 Copy-Touched "$R\projects" "$Ws\projects" @()
 # The translator source: LocalBuild publishes Translator.Cli.exe from it (cached by a hash of the source; doc 40, U1).
 robocopy "$R\translator" "$Ws\translator" /MIR /XD bin obj TestResults /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy "$R\Launcher\WiiCompiled.Setup.Common" "$Ws\Launcher\WiiCompiled.Setup.Common" /MIR /XD bin obj /NFL /NDL /NJH /NJS /NP | Out-Null
 Copy-Item "$R\Launcher\LocalBuild.ps1", "$R\Launcher\NativeBuildFlags.ps1" $Ws -Force
 "snapshot of the working tree taken $(Get-Date -Format HH:mm)"
 git -C $R rev-parse --short HEAD
