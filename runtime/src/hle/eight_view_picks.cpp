@@ -36,7 +36,6 @@
 #include <cstring>
 
 uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Players pick (0 = none)
-uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pick (0 = none)
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
@@ -693,11 +692,11 @@ void MenuLockAfterSectionPadUpdate(uint32_t sectionPad) {
 // entries here, as they are with CPUs on (the race makes them local players once it is built); the racers
 // past N stay empty, so the race has only the players. Racedata::InitRace counts the racers from their
 // types (RacedataScenario::ComputePlayerCounts), so the count follows. Only here, just before the race is
-// set up: the menus keep the game's own entries. A 9-12 Players pick fills racers up to its count too
-// (screens 9-12 follow racers 9-12 until those players have pads).
+// set up: the menus keep the game's own entries. Racers 9-12 of a 9-12 Players pick stay empty: nothing
+// picks their characters or vehicles with CPU: None (the race load crashed on them), and until players
+// 9-12 have pads their screens follow CPUs, so with no CPUs that pick races on the 8-player split.
 void FillEmptyPlayerRacers(uint32_t racedata) {
-    const uint32_t extras = StorePlayers();
-    const uint32_t players = std::max(extras == 0 ? 0u : kNativeLocals + extras, EightViewMenuTwelvePlayers());
+    const uint32_t players = kNativeLocals + StorePlayers();
     if (players <= kNativeLocals || !IsGuestPointer(racedata)) {
         return;
     }
