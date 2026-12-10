@@ -82,11 +82,12 @@ void DrawExtraDividers(CpuContext* ctx, uint32_t pass) {
     // before, tuned against the 1-player race section, where the game hides its lines and only a
     // 1 px seam shows.
     const float x = Memory::ReadFloat32(pane + kPaneTrans);
-    // Column borders: a quarter of the screen either side of the centre in 4x2; in 3x2 the column
-    // edges (CellEdge, in EFB units across the layer's 2 * halfW), whose centre has no border (the
-    // game's own centre line is hidden, see Page_Draw).
-    const float left = GridColumns() == 3 ? halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 1) / kEfbWidth - 1.0f) : -halfW / 2.0f;
-    const float right = GridColumns() == 3 ? halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 2) / kEfbWidth - 1.0f) : halfW / 2.0f;
+    // Column borders besides the game's centre line: the grid's column edges (CellEdge, in EFB units across the
+    // layer's 2 * halfW), from the grid table. 4 columns: edges 1 and 3 (a quarter either side of the centre, the
+    // centre line is the game's); 3 columns: edges 1 and 2 (the game's centre line is hidden, see Page_Draw).
+    const uint32_t cols = GridColumns();
+    const float left = halfW * (2.0f * CellEdge(0.0f, kEfbWidth, 1) / kEfbWidth - 1.0f);
+    const float right = halfW * (2.0f * CellEdge(0.0f, kEfbWidth, cols - 1) / kEfbWidth - 1.0f);
     for (const float dx : {left, right}) {
         Memory::WriteFloat32(pane + kPaneTrans, x + dx);
         ctx->gpr[3] = g_dividerCtrl;

@@ -479,3 +479,18 @@ the 3x3 cells; reported to the conductor (graphics).
 
 **Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, players 9-12
 pick in their round, pads 9-12 drive racers 9-12 with those picks, no CPU with a player's character) PASS.
+
+### Lakitu for screens 9-12 (step c): not done
+
+Bank 2's four Lakitus need about 590 KB in the race's MEM1 heap, which has about 230-400 KB left with 12 screens,
+so the bank is skipped (logged "Lakitu: none for screens 9-12"); screens 9-12 have no Lakitu at the start, after
+a fall or when reversing. Tried (Dec 9): building the bank with the scene's MEM2 heap (GameScene +3224) as the current
+heap. It crashed in Lakitu::Player::LoadGraphics -> ModelTransformator::PlayAnmNoBlend as the short MEM1 heap
+did, so LoadGraphics allocates from a fixed heap, not the current one. Next: find the heap LoadGraphics and its
+model loads use and give bank 2 a MEM2 heap there, or free about 200 KB of MEM1 elsewhere in a 12-screen race.
+
+### Leftovers (step d)
+
+The divider's column edges and the stereo pan by column read the grid table for any column count. The TV tower's
+board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
+players 9-12 pick in a round of their own on players 1-4's places.

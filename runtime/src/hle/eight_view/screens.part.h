@@ -156,13 +156,16 @@ int ColumnSide(uint32_t screen) {
     }
     return col < cols / 2 ? -1 : 1;
 }
-// Stereo pan by column, as the per-player sounds are placed: 4x2 -1, -0.4, +0.4, +1; 3x2 -1, 0, +1.
+// Stereo pan by column, as the per-player sounds are placed: 4 columns -1, -0.4, +0.4, +1 (the inner two kept
+// nearer the middle than an even spread); otherwise evenly from -1 to +1 (3 columns: -1, 0, +1).
 float ColumnPan(uint32_t screen) {
-    if (GridColumns() == 3) {
-        return static_cast<float>(ColumnSide(screen));
+    const uint32_t cols = GridColumns();
+    const uint32_t col = GridColumn(screen);
+    if (cols == 4) {
+        static constexpr float kPan4[4] = {-1.0f, -0.4f, 0.4f, 1.0f};
+        return kPan4[col & 3u];
     }
-    static constexpr float kPan4[4] = {-1.0f, -0.4f, 0.4f, 1.0f};
-    return kPan4[GridColumn(screen) & 3u];
+    return cols > 1 ? -1.0f + 2.0f * static_cast<float>(col) / static_cast<float>(cols - 1) : 0.0f;
 }
 
 // The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
