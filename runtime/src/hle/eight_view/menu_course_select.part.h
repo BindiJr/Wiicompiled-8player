@@ -205,6 +205,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x8083CEC8, BattleStageSelect_AfterControlUpdate_8083
 
 // The model bank of an extra picture: the course pages' players 9-12 are bank 2 (index 1); everything else bank 1.
 uint32_t NoteControlBank(uint32_t control) {
+    for (uint32_t i = 0; i < g_drift.player.size(); ++i) { // (the drift select's pictures: players 9-12's in bank 2)
+        if (g_drift.player[i].model != 0 && g_drift.player[i].model == control) {
+            return i / kNativeLocals;
+        }
+    }
     for (const CoursePage& cp : g_course) {
         for (uint32_t i = 0; i < cp.model.size(); ++i) {
             if (cp.model[i] != 0 && cp.model[i] == control) {

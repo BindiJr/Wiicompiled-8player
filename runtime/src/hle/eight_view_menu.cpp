@@ -119,7 +119,20 @@ std::array<bool, kExtraLocals> g_extrasRegistered{};
 uint32_t g_padControlVtable = 0; // PadControl's vtable, to know reconnect windows
 bool g_buildingConnect = false;
 
+// A 9-12 player game where players 9-N pick on the shared character, vehicle and drift pages with players 1-8 (M13,
+// Dec 10, 2026; user: two columns of six). MKW_TWELVE_PICK_ROUND=1: their separate round after players 1-8's, as before.
+} // namespace
+bool EightViewMenuTwelveShared() {
+    static const bool s_round = EnvSwitches::Get("MKW_TWELVE_PICK_ROUND") != nullptr;
+    const uint32_t twelve = EightViewMenuTwelvePlayers();
+    return !s_round && twelve > kEightLocals && twelve <= kMaxLocals;
+}
+namespace {
+// The extra players on the menu pages: players 5-N (5-8, or 5-12 with EightViewMenuTwelveShared).
 uint32_t ExtraPlayers() {
+    if (EightViewMenuTwelveShared()) {
+        return EightViewMenuTwelvePlayers() - kNativeLocals;
+    }
     const uint32_t players = EightViewMenuPlayers();
     return players > kNativeLocals && players <= kMaxLocals ? players - kNativeLocals : 0;
 }

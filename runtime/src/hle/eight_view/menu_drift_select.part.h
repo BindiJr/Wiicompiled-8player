@@ -134,10 +134,11 @@ void BuildDriftControls(CpuContext* ctx, uint32_t page) {
                 ctx->gpr[5] = dp.model;
                 ctx->gpr[6] = 0;
                 MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+                const BankScope bank(i / kNativeLocals); // (player 5+i: bank 1 for 5-8, bank 2 for 9-12; slot i % 4)
                 EightViewMenuModelsB(true);
                 ctx->gpr[3] = dp.model;
                 ctx->gpr[4] = s + kDsModel;
-                ctx->gpr[5] = i;
+                ctx->gpr[5] = i % kNativeLocals;
                 MKW_GUEST_FUNC(805F4348)(ctx); // NoteModelControl::Load
                 EightViewMenuModelsB(false);
             }

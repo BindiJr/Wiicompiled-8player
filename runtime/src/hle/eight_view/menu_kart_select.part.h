@@ -175,10 +175,11 @@ void BuildKartControls(CpuContext* ctx, uint32_t page) {
                 ctx->gpr[5] = kp.model;
                 ctx->gpr[6] = 0;
                 MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
+                const BankScope bank(i / kNativeLocals); // (player 5+i: bank 1 for 5-8, bank 2 for 9-12; slot i % 4)
                 EightViewMenuModelsB(true);
                 ctx->gpr[3] = kp.model;
                 ctx->gpr[4] = s + kStrModel;
-                ctx->gpr[5] = i;
+                ctx->gpr[5] = i % kNativeLocals;
                 MKW_GUEST_FUNC(805F3A50)(ctx); // VehicleModelControl::Load
                 EightViewMenuModelsB(false);
             }
@@ -259,6 +260,7 @@ void ShowExtraKart(CpuContext* ctx, uint32_t i) {
         MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
     }
     if (kp.model != 0) {
+        const BankScope bank(i / kNativeLocals);
         EightViewMenuModelsB(true);
         ctx->gpr[3] = kp.model;
         ctx->gpr[4] = static_cast<uint32_t>(kart);
@@ -386,7 +388,14 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     return ok;
 }
 
-bool ExtraKartShown(uint32_t i) { return i < kExtraLocals && Bank().karts && Bank().kartCharacter[i] >= 0; }
+// Player 5+i's kart models are in (their bank's slot i % 4).
+bool ExtraKartShown(uint32_t i) {
+    if (i >= kExtraLocals) {
+        return false;
+    }
+    const BankScope bank(i / kNativeLocals);
+    return Bank().karts && Bank().kartCharacter[i % kNativeLocals] >= 0;
+}
 
 // Player 5+i's vehicle box in its "selected" look, as UpDownControl::HandleSelect (USA 0x8060E274) gives
 // players 1-4's when their cursor lands on it (without its sound): group 0 FreeToSelect (anim 1), group
@@ -424,7 +433,8 @@ void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
         kp.character = characters[i];
         FillExtraKarts(ctx, page, i, characters[i]);
         if (kp.model != 0) {
-            LoadExtraKart(ctx, i, characters[i]); // (nothing when this character's are already in)
+            const BankScope bank(i / kNativeLocals);
+            LoadExtraKart(ctx, i % kNativeLocals, characters[i]); // (nothing when this character's are already in)
         }
         RT_LOGF("eight-view", "menu: player %u (character %u) has %u vehicles%c", 5 + i, characters[i], kp.count, 10);
         if (kp.count == 0) {
@@ -662,6 +672,15 @@ bool IsExtraVehicleControl(uint32_t control) {
     }
     return false;
 }
+// The model bank of one of the vehicle select's extra pictures (players 9-12's: bank 2), else 0.
+uint32_t VehicleControlBank(uint32_t control) {
+    for (uint32_t i = 0; i < g_kart.player.size(); ++i) {
+        if (g_kart.player[i].model != 0 && g_kart.player[i].model == control) {
+            return i / kNativeLocals;
+        }
+    }
+    return 0;
+}
 
 // Page::InitControlGroup for the vehicle select being built: room for players 5-8's boxes and pictures.
 bool EightViewMenuGrowKartGroup(CpuContext* ctx) {
@@ -757,6 +776,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80849D80, MultiKartSelect_AfterControlUpdate_80849d
 #define EIGHT_VIEW_VEHICLE_BANKED(pal, name)                                                    \
     extern "C" void name(CpuContext* ctx) {                                                     \
         const bool extra = IsExtraVehicleControl(ctx->gpr[3]);                                  \
+        const BankScope bank(VehicleControlBank(ctx->gpr[3]));                                  \
         if (extra) {                                                                            \
             EightViewMenuModelsB(true);                                                         \
         }                                                                                       \
@@ -775,9 +795,10 @@ extern "C" void VehicleModelControl_OnUpdate_805f3cf8(CpuContext* ctx) {
         MKW_GUEST_NEXT(805F3CF8)(ctx);
         return;
     }
+    const BankScope bank(VehicleControlBank(ctx->gpr[3]));
     EightViewMenuModelsB(true);
     const uint32_t slot = Memory::Read8(ctx->gpr[3] + 372) & 3u;
-    if (Bank().inRenderer != 0 && !ExtraKartShown(slot)) {
+    if (Bank().inRenderer != 0 && !ExtraKartShown(BankFirst() + slot)) {
         Memory::Write8(Bank().inRenderer + kRendererBlocks + slot * 12 + 8, 1);
     }
     MKW_GUEST_NEXT(805F3CF8)(ctx);
