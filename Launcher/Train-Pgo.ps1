@@ -32,11 +32,20 @@ param(
     [int]$TrainSeconds = 110,
     [switch]$SkipGenerate,
     # stop after the instrumented build (train later with -SkipGenerate, when no game is running)
-    [switch]$GenerateOnly
+    [switch]$GenerateOnly,
+    # Another workspace and toolkit (default: $Root\BuildWorkspace, $Root\Toolkit), e.g. Nightly-Pgo.ps1's own.
+    [string]$Workspace = '',
+    [string]$Toolkit = '',
+    # Where the game is trained (default $Root\PgoTrain).
+    [string]$TrainDir = '',
+    # Write the profile only here, never into the workspace or -SourceTree (a candidate, Nightly-Pgo.ps1).
+    [string]$OutDir = '',
+    # Only these training races (names below; default all), e.g. one for a dry run.
+    [string[]]$Scenarios = @()
 )
 $ErrorActionPreference = 'Stop'
-$ws = Join-Path $Root 'BuildWorkspace'
-$toolkit = Join-Path $Root 'Toolkit'
+$ws = if ($Workspace) { $Workspace } else { Join-Path $Root 'BuildWorkspace' }
+$toolkit = if ($Toolkit) { $Toolkit } else { Join-Path $Root 'Toolkit' }
 . (Join-Path $ws 'NativeBuildFlags.ps1')
 $cmake = Join-Path $toolkit 'CMake\bin\cmake.exe'
 $bin = Join-Path $toolkit 'llvm-mingw\bin'
@@ -74,7 +83,7 @@ if (-not $SkipGenerate) {
 
 if ($GenerateOnly) { Write-Host 'PGO: instrumented build done (-GenerateOnly)'; return }
 Write-Host 'PGO: training'
-$train = Join-Path $Root 'PgoTrain'
+$train = if ($TrainDir) { $TrainDir } else { Join-Path $Root 'PgoTrain' }
 New-Item -ItemType Directory -Force -Path $train | Out-Null
 # Data files the game needs beside it come from Experiment (or Base); the exe and DLLs from the build.
 $source = @('Experiment', 'Base') | ForEach-Object { Join-Path $Root $_ } |
@@ -104,6 +113,10 @@ $scenarios = @(
     @{ name = '4p'; env = $play + @{ MKW_BOOT_SECTION = '27'; MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-course'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race + @('--race=0x0D') }
 )
+if ($Scenarios.Count -gt 0) {
+    $scenarios = @($scenarios | Where-Object { $Scenarios -contains $_.name })
+    if ($scenarios.Count -eq 0) { throw "No training race named $($Scenarios -join ', ')" }
+}
 foreach ($s in $scenarios) {
     $vars = $s.env.Clone()
     $vars['LLVM_PROFILE_FILE'] = (Join-Path $raw "$($s.name)-%p-%m.profraw")
@@ -158,6 +171,7 @@ $info = [ordered]@{
 }
 $targets = @(Join-Path $ws 'runtime\pgo')
 if (-not [string]::IsNullOrWhiteSpace($SourceTree)) { $targets += (Join-Path $SourceTree 'runtime\pgo') }
+if ($OutDir) { $targets = @($OutDir) } # a candidate: the workspace and the source tree keep their profile
 foreach ($dir in $targets) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -LiteralPath $gz -Destination (Join-Path $dir "$Project.profdata.gz") -Force
