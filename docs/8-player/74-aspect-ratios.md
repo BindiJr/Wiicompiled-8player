@@ -521,5 +521,8 @@ most at 12 screens) needs a timing run with the machine alone. Follow-up in doc 
 on (default `full`: 68.8° vertical, height × 1.35) races identically to the game's own 4-player race, "on = off over
 2811 ticks". The FOV and height changes reach only the camera. (Section 10's variant C also changed the distance, which
 this build doesn't; why its race didn't finish on Mark is still not known.)
-M8, M12, B8 PASS on Mark with the camera on (and M8, M12 again for the captures and counts).
+M8, M12, B8 PASS on Mark with the camera on (and M8, M12 again for the captures and counts). After merging main
+b73914e5 (b29771ed), on this PC: **M8, M12, B8 PASS; Test-SimDiff PASS** again (on = on2 = off over 2811 ticks;
+the script notes one random draw made only in the 4-player run at tick 680, with no effect on any racer). One B8 on
+Mark at 03:16 timed out with frames of ~440 ms while Mark was loaded; it passed here in 55 s.
 
