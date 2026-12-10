@@ -179,6 +179,13 @@ inline constexpr uint32_t kAiDmaCallback = 0x80386480;         // AI DMA callbac
 inline constexpr uint32_t kAxPb = 0x80386590;                  // __AXPB (the voice parameter blocks)
 inline constexpr uint32_t kAxMaxVoices = 0x8038659C;           // __AXMaxVoices
 
+// --- AX output DSP setup (ax_mix.cpp: __AXOutInitDSP's values and flags) ---------------------------------------------------
+inline constexpr uint32_t kAxOutDspInitVector = 0x80385800;   // u16 DSP init vector
+inline constexpr uint32_t kAxOutDspResumeVector = 0x80385802; // u16 DSP resume vector
+inline constexpr uint32_t kAxOutUcodeLength = 0x80385804;     // u16 microcode length
+inline constexpr uint32_t kAxOutDspDone = 0x80386524;         // __AXDSPDoneFlag (done callback sets it)
+inline constexpr uint32_t kAxOutDspInitialized = 0x80386528;  // __AXDSPInitFlag
+
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
 inline constexpr uint32_t kMiiHeadsModelInit = 0x807DC048;  // MiiHeadsModel::Init
