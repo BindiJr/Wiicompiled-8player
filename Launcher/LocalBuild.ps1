@@ -36,11 +36,23 @@ param(
     [switch]$NoPgo,
     # Build without thin LTO (on by default since Dec 3, 2026; see the configure step).
     [switch]$NoLto,
+    # Build mode (doc 40, T4). -Release (also what no switch means, so the installer, Build-Pgo and
+    # Train-Pgo are unchanged): PGO + thin LTO, for anything shipped or timed. -Dev: PGO, no LTO, so a
+    # one-line change relinks in seconds instead of the ~72 s ThinLTO link; for workers' test builds.
+    [switch]$Dev,
+    [switch]$Release,
     # Compiler cache (ccache) between builds; see the compiler-cache step. Used when ccache.exe is
     # found (this path, $env:MKW_COMPILER_CACHE, <Toolkit>\ccache, %LOCALAPPDATA%\Programs\WiiCompiled\ccache);
     # -NoCompilerCache turns it off.
     [string]$CompilerCache = '',
-    [switch]$NoCompilerCache
+    [switch]$NoCompilerCache,
+    # The translator (doc 40, U1). A development workspace carries the checkout's translator\ source (the
+    # callers mirror it in beside runtime\), and the build publishes Translator.Cli.exe from it, cached under
+    # a hash of that source in <Workspace>\translator-build, so translator changes reach the build. A staged
+    # install workspace has no translator\ source and keeps the toolkit's bundled one. -Translator names an
+    # exe to use instead of either; -TranslatorSource a translator\ folder elsewhere.
+    [string]$Translator = '',
+    [string]$TranslatorSource = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,6 +96,10 @@ function Reset-LocalDirectory([string]$Path) {
 $Workspace = [IO.Path]::GetFullPath($Workspace)
 $Toolkit = [IO.Path]::GetFullPath($Toolkit)
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if ($Dev -and $Release) { throw 'Pass -Dev or -Release, not both.' }
+if ($Release -and $NoLto) { throw '-Release builds keep thin LTO; leave out -NoLto (or use -Dev).' }
+$buildMode = if ($Dev) { 'dev' } else { 'release' }
+if ($Dev) { $NoLto = [switch]$true }
 if (-not [string]::IsNullOrWhiteSpace($BaseOutputDirectory)) {
     $BaseOutputDirectory = [IO.Path]::GetFullPath($BaseOutputDirectory)
 }
@@ -118,7 +134,81 @@ if (-not [string]::IsNullOrWhiteSpace($RetroRewindPackageDirectory) -and
     $RetroRewindPackageDirectory.StartsWith($realWorkspace + '\', [StringComparison]::OrdinalIgnoreCase)) {
     $RetroRewindPackageDirectory = $Workspace + $RetroRewindPackageDirectory.Substring($realWorkspace.Length)
 }
-$translator = Join-Path $Toolkit 'Translator\Translator.Cli.exe'
+# Which translator: an explicit -Translator, else one published from translator\ source (the workspace's own,
+# or -TranslatorSource), else the toolkit's bundled one. The translate steps' provenance records the binary,
+# so a different translator re-runs translation by itself.
+function Get-MkwTranslatorSourceSha256([string[]]$Roots) {
+    <#
+    One hash over every source file the CLI is built from (root name, relative path and bytes), tests and
+    outputs left out: translator\ and the one project outside it the CLI references
+    (Launcher\WiiCompiled.Setup.Common, which a workspace carries at the same relative place).
+    #>
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $buffer = New-Object IO.MemoryStream
+    try {
+    foreach ($Root in $Roots) {
+    if (-not (Test-Path -LiteralPath $Root)) { continue }
+    $label = [Text.Encoding]::UTF8.GetBytes("root $(Split-Path -Leaf $Root)`n")
+    $buffer.Write($label, 0, $label.Length)
+    $files = Get-ChildItem -LiteralPath $Root -Recurse -File |
+        Where-Object {
+            $rel = $_.FullName.Substring($Root.Length).TrimStart('\')
+            $rel -notmatch '(^|\\)(bin|obj|tests|TestResults)(\\|$)' -and
+            $_.Extension -in @('.cs', '.csproj', '.sln', '.props', '.targets', '.json', '.resx', '.editorconfig')
+        } | Sort-Object { $_.FullName.Substring($Root.Length).ToLowerInvariant() }
+        foreach ($f in $files) {
+            $rel = [Text.Encoding]::UTF8.GetBytes($f.FullName.Substring($Root.Length).TrimStart('\').ToLowerInvariant().Replace('\', '/') + "`n")
+            $buffer.Write($rel, 0, $rel.Length)
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            $len = [Text.Encoding]::UTF8.GetBytes("$($bytes.Length)`n")
+            $buffer.Write($len, 0, $len.Length)
+            $buffer.Write($bytes, 0, $bytes.Length)
+        }
+    }
+        return ([BitConverter]::ToString($sha.ComputeHash($buffer.ToArray())) -replace '-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+if ([string]::IsNullOrWhiteSpace($TranslatorSource)) {
+    $candidate = Join-Path $Workspace 'translator'
+    if (Test-Path -LiteralPath (Join-Path $candidate 'src\Translator.Cli\Translator.Cli.csproj') -PathType Leaf) {
+        $TranslatorSource = $candidate
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($Translator)) {
+    $translator = [IO.Path]::GetFullPath($Translator)
+    $translatorOrigin = 'override (-Translator)'
+} elseif (-not [string]::IsNullOrWhiteSpace($TranslatorSource)) {
+    $TranslatorSource = [IO.Path]::GetFullPath($TranslatorSource).TrimEnd('\')
+    $setupCommon = Join-Path (Split-Path -Parent $TranslatorSource) 'Launcher\WiiCompiled.Setup.Common'
+    if (-not (Test-Path -LiteralPath (Join-Path $setupCommon 'WiiCompiled.Setup.Common.csproj') -PathType Leaf)) {
+        throw "The translator CLI references $setupCommon, which is missing: mirror Launcher\WiiCompiled.Setup.Common beside translator\."
+    }
+    $translatorSourceSha = Get-MkwTranslatorSourceSha256 @($TranslatorSource, $setupCommon)
+    $translatorBuild = Join-Path $Workspace ('translator-build\' + $translatorSourceSha.Substring(0, 16))
+    $translator = Join-Path $translatorBuild 'Translator.Cli.exe'
+    if (Test-Path -LiteralPath $translator -PathType Leaf) {
+        $translatorOrigin = "source $TranslatorSource (hash $translatorSourceSha, cached build)"
+    } else {
+        $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+        if ($null -eq $dotnet) { throw "Building the translator from $TranslatorSource needs the .NET SDK (dotnet) on PATH; pass -Translator to use a prebuilt one." }
+        # Not a MKWCBUILD:STEP: the installer's step list is a contract, and install workspaces never get here.
+        Write-Host "MKWCBUILD: Building the translator from source ($TranslatorSource)"
+        $staging = "$translatorBuild.partial"
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+        & $dotnet.Source publish (Join-Path $TranslatorSource 'src\Translator.Cli\Translator.Cli.csproj') -c Release -r win-x64 `
+            --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:PublishReadyToRun=true -p:DebugType=None -o $staging --nologo -v quiet
+        if ($LASTEXITCODE -ne 0) { throw "Building the translator from $TranslatorSource failed (dotnet publish exit $LASTEXITCODE)." }
+        if (-not (Test-Path -LiteralPath (Join-Path $staging 'Translator.Cli.exe') -PathType Leaf)) { throw "dotnet publish left no Translator.Cli.exe in $staging." }
+        # Older builds of other sources stay until the next clean; only the hash's own folder is replaced.
+        if (Test-Path -LiteralPath $translatorBuild) { Remove-Item -LiteralPath $translatorBuild -Recurse -Force }
+        Move-Item -LiteralPath $staging -Destination $translatorBuild
+        $translatorOrigin = "source $TranslatorSource (hash $translatorSourceSha, built now)"
+    }
+} else {
+    $translator = Join-Path $Toolkit 'Translator\Translator.Cli.exe'
+    $translatorOrigin = 'toolkit (bundled)'
+}
 # A translator step takes 3-19 s on 16 threads; past this it has hung, and failing lets the clean retry run.
 $translatorTimeoutSeconds = 1800
 $toolchain = Get-MkwBuildSafePath $Toolkit 'toolchain' 'CMake\bin\cmake.exe'
@@ -147,6 +237,7 @@ foreach ($required in @(
     @($cc, 'Bundled C compiler'), @($cxx, 'Bundled C++ compiler'), @($windres, 'Bundled resource compiler'),
     @((Join-Path $assets 'main.dol'), 'Extracted main.dol'), @((Join-Path $assets 'StaticR.rel'), 'Extracted StaticR.rel')
 )) { Assert-File $required[0] $required[1] }
+Write-Host ("MKWCBUILD: translator {0}: {1} (exe sha256 {2})" -f $translatorOrigin, $translator, (Get-MkwFileSha256 $translator))
 
 # Everything Mario-Kart-specific this script needs is read from the project file rather than
 # restated here: the translation entry point below, and (through the retro-rewind profile the
@@ -517,7 +608,9 @@ try {
             Write-Host "MKWCBUILD: Profile-guided optimisation with $pgoProjectName.profdata.gz$pgoAge"
         }
         $ltoLink = ''
-        if ($NoLto) {
+        if ($Dev) {
+            Write-Host 'MKWCBUILD: Dev build: thin LTO off (-Release for a shipped or timed build)'
+        } elseif ($NoLto) {
             Write-Host 'MKWCBUILD: Thin LTO off (-NoLto)'
         } else {
             $pgoFlags = ("$pgoFlags -flto=thin").Trim()
@@ -636,6 +729,14 @@ try {
         if ($compilerCacheExe) {
             [IO.File]::WriteAllText($configureIdentityFile, $configureIdentity)
         }
+        # The cache settings above live only in this process. A later ninja-only rebuild of this folder
+        # (Build-Playtest's fast path) loads them from here, or every compile would miss the cache.
+        $compilerCacheEnvFile = Join-Path $build 'compiler-cache-env.json'
+        if ($compilerCacheExe) {
+            $compilerCacheEnv | ConvertTo-Json | Set-Content -LiteralPath $compilerCacheEnvFile -Encoding UTF8
+        } elseif (Test-Path -LiteralPath $compilerCacheEnvFile) {
+            Remove-Item -LiteralPath $compilerCacheEnvFile -Force
+        }
         if ($shippedFlagsCurrent -and -not [string]::IsNullOrWhiteSpace($NativeToolchainFingerprint)) {
             [ordered]@{
                 SchemaVersion = 2
@@ -691,6 +792,9 @@ try {
                 RetroWfcPayloadSha256 = if ($isRetro -and -not $SkipRetroWfcPayload) { Get-MkwFileSha256 (Join-Path $RetroWfcOfflineDirectory $retroWfcPayloadFile) } else { $null }
                 RetroWfcPayloadLength = if ($isRetro -and -not $SkipRetroWfcPayload) { (Get-Item -LiteralPath (Join-Path $RetroWfcOfflineDirectory $retroWfcPayloadFile)).Length } else { $null }
                 Compiler = "llvm-mingw clang-22 sha256:$compilerSha"
+                BuildMode = $buildMode
+                ThinLto = -not $NoLto
+                PgoProfile = if ($pgoUse) { Split-Path -Leaf $pgoUse } else { $null }
             }
             $provenance | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Destination 'local-build.json') -Encoding UTF8
         }

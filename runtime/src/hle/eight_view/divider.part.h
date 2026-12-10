@@ -126,7 +126,10 @@ void DrawGridDividers(CpuContext* ctx, uint32_t pass, uint32_t tate, uint32_t yo
         draw();
     }
     Memory::WriteFloat32(root + kPaneTrans, x0);
-    Memory::WriteFloat32(yoko + 0x4C, yokoW);
+    // Row lines long enough for the layer's width (the game's line stops short on a 32:9 window).
+    const float rootScale = Memory::ReadFloat32(root + kPaneScale);
+    const float needed = rootScale > 0.0f ? 2.0f * halfW * 1.02f / rootScale : yokoW;
+    Memory::WriteFloat32(yoko + 0x4C, std::max(yokoW, needed));
     // Each column's row lines, clipped to the column.
     Memory::WriteFloat32(tate + 0x4C, 0.0f);
     const float vx = g_viewportState[0], vy = g_viewportState[1], vw = g_viewportState[2], vh = g_viewportState[3];
@@ -141,6 +144,7 @@ void DrawGridDividers(CpuContext* ctx, uint32_t pass, uint32_t tate, uint32_t yo
         }
     }
     Memory::WriteFloat32(root + kPaneTrans + 4, y0);
+    Memory::WriteFloat32(yoko + 0x4C, yokoW);
     Memory::WriteFloat32(tate + 0x4C, tateW);
     GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
                             static_cast<uint32_t>(sh));
@@ -289,7 +293,46 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
     }
 }
 
+// 2-4 player races (the game's own split screen) on a window much wider than 16:9: the game's "+" has a
+// horizontal line of fixed length, which stopped short of both screen edges at 32:9 (doc 74, Dec 9 captures).
+// While the page holding it draws, the line is made long enough for the layer's width. True when it drew the page.
+bool WidenGameDivider(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    FindDivider(page);
+    if (page != g_dividerPage || !IsGuestPointer(g_dividerCtrl)) {
+        return false;
+    }
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 416.0f;
+    const uint32_t root = Memory::Read32(g_dividerCtrl + kCtrlRootPane);
+    const uint32_t yoko = FindChildPane(root, "yoko_line");
+    const float rootScale = Memory::ReadFloat32(root + kPaneScale);
+    if (yoko == 0 || halfW <= 416.5f || !(rootScale > 0.0f)) {
+        return false;
+    }
+    const float width = Memory::ReadFloat32(yoko + 0x4C);
+    const float needed = 2.0f * halfW * 1.02f / rootScale; // the layer's full width, in the line's units
+    if (width >= needed) {
+        return false;
+    }
+    Memory::WriteFloat32(yoko + 0x4C, needed);
+    MKW_GUEST_NEXT(8060235C)(ctx);
+    Memory::WriteFloat32(yoko + 0x4C, width);
+    return true;
+}
+
 extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
+    // 1-4 players: the HUD size setting (hud.part.h). Not in 8-view (g_hudPage), not at 100%.
+    if (g_hudPage == 0 && g_hud14Page != 0 && ctx->gpr[3] == g_hud14Page && g_inRaceScene) {
+        const float k = HudSizeFactor();
+        const uint32_t scenario = RaceScenario();
+        const uint32_t screens = scenario != 0 ? mkw::RaceScenario(scenario).ScreenCount().Get() : 0u;
+        if (k != 1.0f && screens >= 1 && screens <= kNativeLocals) {
+            ScaleHud14(k, screens);
+            MKW_GUEST_NEXT(8060235C)(ctx);
+            RestoreHud14();
+            return;
+        }
+    }
     if (!g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] == g_hudPage) {
         DrawPlayerLayerWithSmallAlerts(ctx);
         return;
@@ -358,6 +401,9 @@ extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
         if (rowLine != 0) {
             Memory::WriteFloat32(rowLine + kPaneTrans + 4, rowLineY);
         }
+        return;
+    }
+    if (!g_state.active && g_inRaceScene && WidenGameDivider(ctx)) {
         return;
     }
     if (!g_drawingSharedHud || g_hudPage == 0 || ctx->gpr[3] != g_hudPage) {

@@ -19,6 +19,7 @@
 #include "update_notice.h"
 #include "wiimote_host.h"
 #include "hle/eight_view_tv_board.h"
+#include "hle/eight_view_hud_tune.h"
 
 #include <future>
 #include <imgui.h>
@@ -77,6 +78,13 @@ void SetMixWorkerEnabled(bool enabled);
 void PipelinePopInLogTick() noexcept; // hle/pipeline_popin_log.cpp (audit T4)
 
 const char* SplitScreenFrameRateLabel(); // split_screen_experiment.cpp
+
+// Controller connection health (input/pad_health.cpp).
+std::vector<std::string> PAD_HLE_HealthLines();
+void PAD_HLE_SetHealthMeasuring(bool on);
+bool PAD_HLE_HealthMeasuring();
+void PAD_HLE_SetWirelessFriendly(bool on);
+bool PAD_HLE_WirelessFriendly();
 
 namespace settings_overlay {
 namespace {
@@ -630,6 +638,33 @@ std::string WiiRemoteLabel(const Wiimote::SlotInfo& info) {
         label += " + " + info.extension;
     }
     return label;
+}
+
+// Controller connection health (input/pad_health.cpp, doc 40 C1): per pad, its report rate, longest gap,
+// lag spikes and drops over the last 10 s, while measuring; and the wireless-friendly rumble switch.
+void DrawConnectionHealth() {
+    if (!ImGui::CollapsingHeader("Controller connection")) {
+        return;
+    }
+    ImGui::Indent();
+    bool measuring = PAD_HLE_HealthMeasuring();
+    if (ImGui::Checkbox("Measure each controller's connection", &measuring)) {
+        PAD_HLE_SetHealthMeasuring(measuring);
+    }
+    bool friendly = PAD_HLE_WirelessFriendly();
+    if (ImGui::Checkbox("Wireless-friendly rumble (fewer rumble messages)", &friendly)) {
+        PAD_HLE_SetWirelessFriendly(friendly);
+    }
+    if (measuring) {
+        const std::vector<std::string> lines = PAD_HLE_HealthLines();
+        if (lines.empty()) {
+            ImGui::TextDisabled("First numbers after 10 seconds.");
+        }
+        for (const std::string& line : lines) {
+            ImGui::TextUnformatted(line.c_str());
+        }
+    }
+    ImGui::Unindent();
 }
 
 // Pairing, the console's Wii Remote settings and the driver switch; applies to every remote.
@@ -1583,6 +1618,7 @@ void DrawControllerSettings() {
     DrawWiiRemoteSetup();
     DrawRumbleSettings();
     DrawDirectInputSetting();
+    DrawConnectionHealth();
 }
 
 void DrawAudioSettings() {
@@ -1692,6 +1728,70 @@ void DrawEightPlayerSettings() {
         "players falls back to the game's 4-screen battle.",
         "MKW_EIGHT_VIEW_BATTLE");
     {
+        // Race HUD size (doc 40 H1): one factor on the item, lap and place sizes at every player count; applies at once.
+        static const uint32_t kSizes[] = {85, 100, 120, 140};
+        const char* sizeEnv = EnvSwitches::Get("MKW_HUD_SIZE");
+        const bool sizeLocked = sizeEnv != nullptr && *sizeEnv != 0;
+        const uint32_t size = RuntimeConfigFile::EightPlayerHudSize();
+        char sizeLabel[16];
+        std::snprintf(sizeLabel, sizeof(sizeLabel), "%u%%", size);
+        ImGui::BeginDisabled(sizeLocked);
+        ImGui::SetNextItemWidth(140.0f);
+        if (ImGui::BeginCombo("Race HUD size", sizeLabel)) {
+            for (const uint32_t s : kSizes) {
+                char label[16];
+                std::snprintf(label, sizeof(label), "%u%%", s);
+                if (ImGui::Selectable(label, s == size)) {
+                    RuntimeConfigFile::SetEightPlayerHudSize(s);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::TextDisabled("The item box, lap and place, at any player count; at 6-12 screens a size that does not fit is "
+                            "shrunk to fit. 100%% is the default size.");
+        if (sizeLocked) {
+            ImGui::TextDisabled("Set for this run by MKW_HUD_SIZE=%s (not saved).", sizeEnv);
+        }
+        ImGui::PopTextWrapPos();
+        // Debug: the HUD solver's margin, gap and lap size and each grid's element size, live (doc 40 T7).
+        if (ImGui::TreeNode("HUD tuning (debug, not saved)")) {
+            EightViewHudTuning* t = EightViewHudTune();
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Margin (share of cell height)", &t->marginShare, 0.0f, 0.2f, "%.3f");
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Least margin (units)", &t->marginMin, 0.0f, 30.0f, "%.1f");
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Gap (share of cell height)", &t->gapShare, 0.0f, 0.1f, "%.3f");
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat("Lap size (of the place)", &t->lapRel, 0.5f, 1.2f, "%.2f");
+            for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+                char label[48];
+                std::snprintf(label, sizeof(label), "Element, %u-screen grid##%u", t->gridScreens[i], i);
+                ImGui::SetNextItemWidth(220.0f);
+                ImGui::SliderFloat(label, &t->element[i], 0.3f, 1.2f, "%.2f");
+            }
+            if (ImGui::Button("Copy values")) {
+                std::string text;
+                char line[96];
+                std::snprintf(line, sizeof(line), "margin share %.3f, least margin %.1f, gap share %.3f, lap %.2f\n",
+                              t->marginShare, t->marginMin, t->gapShare, t->lapRel);
+                text += line;
+                for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+                    std::snprintf(line, sizeof(line), "element %u screens: %.2f\n", t->gridScreens[i], t->element[i]);
+                    text += line;
+                }
+                ImGui::SetClipboardText(text.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reset")) {
+                EightViewHudTuneReset();
+            }
+            ImGui::TreePop();
+        }
+    }
+    {
         // Solo testing and its player: the boxes show what is in effect. While MKW_SOLO_TESTING or
         // MKW_SOLO_PLAYER sets it for this run they are locked, so a run's override is never saved to
         // Config.toml (conductor, Dec 5, 2026). Unchecking turns solo off at once on the menus (the pads read
@@ -1720,17 +1820,17 @@ void DrawEightPlayerSettings() {
         }
         ImGui::PopTextWrapPos();
 
-        // Which player the solo tester races as (with solo testing on): any of 1-8 (2-4 in a 2-4 player
-        // game, 5-8 in a 5-8 player game).
+        // Which player the solo tester races as (with solo testing on): any of 1-12 (2-4 in a 2-4 player
+        // game, 5-8 in a 5-8 player game, 5-12 in a 9-12 player game).
         ImGui::Indent();
         const char* playerEnv = EnvSwitches::Get("MKW_SOLO_PLAYER");
         const bool playerLocked = playerEnv != nullptr && *playerEnv != 0;
         ImGui::BeginDisabled(!solo || playerLocked);
-        static const uint32_t kPlayers[] = {1, 2, 3, 4, 5, 6, 7, 8};
+        static const uint32_t kPlayers[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
         const uint32_t saved = RuntimeConfigFile::EightPlayerSoloPlayer();
         const uint32_t current = playerLocked ? static_cast<uint32_t>(std::atoi(playerEnv)) : saved;
         char preview[16];
-        std::snprintf(preview, sizeof(preview), "Player %u", current >= 1 && current <= 8 ? current : 1u);
+        std::snprintf(preview, sizeof(preview), "Player %u", current >= 1 && current <= 12 ? current : 1u);
         ImGui::SetNextItemWidth(140.0f);
         if (ImGui::BeginCombo("Drive as player", preview)) {
             for (const uint32_t p : kPlayers) {
@@ -1746,7 +1846,7 @@ void DrawEightPlayerSettings() {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
         ImGui::TextDisabled("Your controller drives this player's kart in races, and the CPU drives every other "
                             "player, player 1 too. Pick one the race has (2-4 in a 2-4 player game, 5-8 in a "
-                            "5-8 player game); otherwise you drive player 1. The menus stay on your controller. "
+                            "5-8 player game, 5-12 in a 9-12 player game); otherwise you drive player 1. The menus stay on your controller. "
                             "Applies from the next race.");
         if (playerLocked) {
             ImGui::TextDisabled("Set for this run by MKW_SOLO_PLAYER=%s (not saved).", playerEnv);

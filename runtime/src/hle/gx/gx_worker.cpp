@@ -13,6 +13,7 @@ void NoteInlineCaller(void* returnAddress);
 
 #include <dolphin/gx/GXAurora.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>

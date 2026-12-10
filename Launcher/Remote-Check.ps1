@@ -12,21 +12,25 @@ param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
     [string[]]$Only = @('M8'),
     [hashtable]$Env = @{},
+    [string]$EnvPairs = '',                           # the same as text, 'NAME=value,NAME2=value' (survives powershell -File)
     [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [string]$Name = '',                                # test folder name on Mark (default: the local folder's name)
     [string]$Fetch = '',                               # a folder on Mark to copy back afterwards (e.g. captures)
     [string]$FetchTo = '',
-    [string]$HostAddr = 'mason@192.168.68.81',
+    [string]$HostAddr = 'mason@Mark',                 # by name: its DHCP address changes (.81 -> .59, Dec 10)
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 30
 )
+foreach ($pair in ($EnvPairs -split ',' | Where-Object { $_ -match '=' })) { $kv = $pair -split '=', 2; $Env[$kv[0].Trim()] = $kv[1].Trim() }
 $ErrorActionPreference = 'Continue'
 $ExeDir = (Resolve-Path $ExeDir).Path
 if (-not (Test-Path (Join-Path $ExeDir 'WiiCompiled.exe'))) { "RESULT: FAILED (no WiiCompiled.exe in $ExeDir)"; exit 1 }
 if ($ExeDir -match '\\native-build\\') { "RESULT: FAILED (copy the build to a test folder first)"; exit 1 }
 if (-not $Name) { $Name = Split-Path $ExeDir -Leaf }
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
-$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30')
+# OpenSSH doesn't always resolve the LAN name; Windows does. Look the name up here and connect by address.
+if ($HostAddr -match '^([^@]+)@([^.:]+)$') { try { $ip = ([Net.Dns]::GetHostAddresses($Matches[2]) | Where-Object { $_.AddressFamily -eq 'InterNetwork' -and $_.IPAddressToString -notlike '169.254.*' } | Sort-Object { if ($_.IPAddressToString -like '192.168.*') { 0 } else { 1 } } | Select-Object -First 1).IPAddressToString; if ($ip) { $HostAddr = "$($Matches[1])@$ip" } } catch { } }
+$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ServerAliveInterval=30')
 function Remote([string]$script) {
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
     & ssh @ssh $HostAddr "powershell -NoProfile -EncodedCommand $enc 2>`$null"

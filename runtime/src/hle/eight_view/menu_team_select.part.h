@@ -399,7 +399,7 @@ void SetTeamModel(CpuContext* ctx, uint32_t i, uint32_t character) {
         return;
     }
     tp.modelCharacter = static_cast<int32_t>(character);
-    if (GetBE32(g_bank.driver.data() + i * 12) == character) {
+    if (GetBE32(Bank().driver.data() + i * 12) == character) {
         // Bank 1's slot i already holds this driver (the character select loaded it): asking again
         // (ModelRenderer::RequestCharacterModel) reloaded it, so players 5-8's drivers vanished and popped
         // back on every visit (user, Dec 3). Only the rest of DriverModelControl::RequestModel (USA
@@ -428,12 +428,12 @@ void SetTeamModel(CpuContext* ctx, uint32_t i, uint32_t character) {
 // OnBackPress back to 0). Players 5-8's drivers kept their character-select "picked" pose on this page
 // (user, Dec 3). With bank 1 in: the driver is its slot i, and the kart records it toggles are 5-8's.
 void SetExtraDriverState(CpuContext* ctx, uint32_t i, uint32_t state) {
-    const uint32_t driver = GetBE32(g_bank.driver.data() + i * 12 + 8); // (bank 1's slot i, swapped out)
+    const uint32_t driver = GetBE32(Bank().driver.data() + i * 12 + 8); // (bank 1's slot i, swapped out)
     if (!IsGuestPointer(driver)) {
         return;
     }
     EightViewMenuModelsB(true);
-    if (!g_bank.in) {
+    if (!Bank().in) {
         return;
     }
     const CpuContext saved = *ctx;
