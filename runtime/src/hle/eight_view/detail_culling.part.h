@@ -538,7 +538,40 @@ void ClearCulledFlags(uint32_t pool, uint32_t used) {
 std::vector<uint8_t> g_slot0Unculled;
 std::vector<uint8_t> g_itemClip; // per ClipInfo: 1 when it belongs to an item object
 
+// MKW_EIGHT_VIEW_CAMERALOG=1 (docs/8-player/74 section 10, culling vs the cell): once, at the 600th Update, the four
+// frustum slots as the previous Update left them (manager +0x1C, 96 bytes each) and the first cameras of the camera
+// list (PAL 0x809C1868: +4 count, +8 array), as floats, to compare the culling volume with each cell's view.
+void LogCullingFrustums(uint32_t manager) {
+    static const bool s_on = EnvSwitches::Get("MKW_EIGHT_VIEW_CAMERALOG") != nullptr;
+    static uint32_t s_calls = 0;
+    if (!s_on || ++s_calls != 600 || !IsGuestPointer(manager)) {
+        return;
+    }
+    const auto floats = [](uint32_t addr, uint32_t count) {
+        std::string out;
+        char buf[24];
+        for (uint32_t i = 0; i < count; ++i) {
+            std::snprintf(buf, sizeof(buf), " %.4g", Memory::ReadFloat32(addr + i * 4u));
+            out += buf;
+        }
+        return out;
+    };
+    for (uint32_t slot = 0; slot < mkw::ClipInfo::kScreenSlots; ++slot) {
+        RT_LOGF("eight-view", "cameralog: frustum %u:%s%c", slot, floats(manager + 0x1C + slot * 96u, 24).c_str(), 10);
+    }
+    const uint32_t list = MKW_GADDR(809C1868);
+    const uint32_t count = Memory::Read32(list + 4);
+    const uint32_t array = Memory::Read32(list + 8);
+    for (uint32_t i = 0; i < count && i < 4 && IsGuestPointer(array); ++i) {
+        const uint32_t camera = Memory::Read32(array + i * 4u);
+        if (IsGuestPointer(camera)) {
+            RT_LOGF("eight-view", "cameralog: camera %u %08X:%s%c", i, camera, floats(camera, 40).c_str(), 10);
+        }
+    }
+}
+
 extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
+    LogCullingFrustums(ctx->gpr[3]);
     g_spectatorClipValid = false;
     if (!g_state.active || g_state.screens <= kNativeLocals) {
         MKW_GUEST_NEXT(80787774)(ctx);
