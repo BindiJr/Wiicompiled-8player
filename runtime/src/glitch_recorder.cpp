@@ -103,6 +103,9 @@ struct Recorder {
     uint64_t darkStartNanos = 0;
     uint8_t darkGenerated = 0, darkBlack = 0, darkFallback = 0;
     float darkLowest = 0.0f;
+    std::array<float, 96> patchMean{}; // running mean of each of aurora's 8 x 12 patches (0: not started)
+    uint32_t darkMostPatches = 0;      // most patches dark at once in this run
+    uint8_t darkCol0 = 0, darkCol1 = 0, darkRow0 = 0, darkRow1 = 0; // where (columns of 12, rows of 8)
     double lastAutoDumpMs = -1e9;
     uint32_t autoDumps = 0;
 };
@@ -196,14 +199,26 @@ void Dump(Recorder& r, const char* why = "F7") {
     const uint64_t pressNanos = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
     // brightness: mean of the presented image, 0-255 (-1 not known); vi_black: the game had the screen blanked.
+    // patches: the picture's brightness in 8 rows of 12 patches, top row first, one hex digit each (0 black, f
+    // white), rows separated by '.'; in a 4x3 split screen each screen is 3 patches wide.
     std::fprintf(f, "section,ms_before_press,interval_ms,wait_ms,late_ms,slack_ms,wake_late_ms,generated,duplicated,"
-                    "vi_black,efb_fallback,brightness\n");
+                    "vi_black,efb_fallback,brightness,patches\n");
     for (uint32_t i = 0; i < presents; ++i) {
         const AuroraPresentSample& p = s_presents[i];
-        std::fprintf(f, "present,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%.1f\n",
+        char patches[8 * 13 + 1] = {};
+        size_t at = 0;
+        for (uint32_t row = 0; row < 8 && p.brightness >= 0.0f; ++row) {
+            for (uint32_t column = 0; column < 12; ++column) {
+                patches[at++] = "0123456789abcdef"[p.cells[row * 12 + column] >> 4];
+            }
+            if (row != 7) {
+                patches[at++] = '.';
+            }
+        }
+        std::fprintf(f, "present,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%.1f,%s\n",
                      (static_cast<double>(pressNanos) - static_cast<double>(p.presentedAtNanos)) / 1e6, p.intervalMs,
                      p.waitMs, p.lateMs, p.slackMs, p.wakeLateMs, p.interpolated, p.duplicated, p.viBlack,
-                     p.efbFallback, p.brightness);
+                     p.efbFallback, p.brightness, patches);
     }
     // aurora's graphics events (swapchain/surface, render targets made again, uniform resizes, device lost).
     static std::array<AuroraGfxEvent, 64> s_gfxEvents;
@@ -261,12 +276,31 @@ void CheckDarkFrames(Recorder& r, const FrameRow& x) {
         if (p.brightness < 0.0f) {
             continue; // not sampled
         }
-        const bool dark = r.meanBrightness > 16.0f && p.brightness < 0.05f * r.meanBrightness;
+        // Patches far darker than their own running mean: 6 or more together (half a screen of a 4x3 grid) count
+        // as part of the picture going dark, e.g. one screen.
+        uint32_t darkPatches = 0;
+        uint8_t col0 = 12, col1 = 0, row0 = 8, row1 = 0;
+        for (uint32_t k = 0; k < 96; ++k) {
+            if (r.patchMean[k] > 16.0f && static_cast<float>(p.cells[k]) < 0.05f * r.patchMean[k]) {
+                ++darkPatches;
+                col0 = std::min<uint8_t>(col0, static_cast<uint8_t>(k % 12));
+                col1 = std::max<uint8_t>(col1, static_cast<uint8_t>(k % 12));
+                row0 = std::min<uint8_t>(row0, static_cast<uint8_t>(k / 12));
+                row1 = std::max<uint8_t>(row1, static_cast<uint8_t>(k / 12));
+            }
+        }
+        const bool wholeDark = r.meanBrightness > 16.0f && p.brightness < 0.05f * r.meanBrightness;
+        const bool dark = wholeDark || darkPatches >= 6;
         if (dark) {
             if (r.darkRun++ == 0) {
                 r.darkStartNanos = p.presentedAtNanos;
                 r.darkGenerated = r.darkBlack = r.darkFallback = 0;
                 r.darkLowest = p.brightness;
+                r.darkMostPatches = 0;
+            }
+            if (darkPatches >= r.darkMostPatches) {
+                r.darkMostPatches = darkPatches;
+                r.darkCol0 = col0, r.darkCol1 = col1, r.darkRow0 = row0, r.darkRow1 = row1;
             }
             r.darkGenerated += p.interpolated;
             r.darkBlack |= p.viBlack;
@@ -278,15 +312,24 @@ void CheckDarkFrames(Recorder& r, const FrameRow& x) {
             const double ms = static_cast<double>(p.presentedAtNanos - r.darkStartNanos) / 1e6;
             const bool sceneChange = r.darkFallback != 0 || r.darkBlack != 0;
             const bool flash = r.darkRun <= 15 && ms <= 300.0 && !sceneChange;
+            char where[72];
+            if (r.darkMostPatches >= 90) {
+                std::snprintf(where, sizeof(where), "whole picture");
+            } else {
+                std::snprintf(where, sizeof(where), "part: columns %u-%u of 12, rows %u-%u of 8 (%u of 96 patches)",
+                              r.darkCol0 + 1, r.darkCol1 + 1, r.darkRow0 + 1, r.darkRow1 + 1, r.darkMostPatches);
+            }
             char text[160];
-            std::snprintf(text, sizeof(text),
-                          "%s: %u present(s), %.0f ms, brightness %.1f against %.0f before (%u generated%s%s), level %u, %s",
-                          flash ? "dark frame" : sceneChange ? "screen dark (no frame drawn)" : "screen dark", r.darkRun, ms, r.darkLowest, r.meanBrightness,
-                          r.darkGenerated, r.darkBlack ? ", the game had the screen blanked" : "",
-                          r.darkFallback ? ", no display copy" : "", x.level, x.inRace ? "in a race" : "menus");
+            std::snprintf(text, sizeof(text), "%s: %s, %u present(s), %.0f ms, lowest %.0f of %.0f (%u generated%s%s), level %u, %s",
+                          flash ? "dark frame" : sceneChange ? "dark, no frame drawn" : "dark for longer", where,
+                          r.darkRun, ms, r.darkLowest, r.meanBrightness, r.darkGenerated,
+                          r.darkBlack ? ", game blanked" : "", r.darkFallback ? ", no display copy" : "", x.level,
+                          x.inRace ? "race" : "menus");
             AddEvent(r, text);
+            if (!sceneChange) {
+                RT_LOGF("glitch", "%s%c", text, 10); // also the longer ones: a screen's own wipe shows here
+            }
             if (flash) {
-                RT_LOGF("glitch", "%s%c", text, 10);
                 const double nowMs = NowMs(r);
                 if (nowMs - r.lastAutoDumpMs > 10000.0 && r.autoDumps < 12) {
                     r.lastAutoDumpMs = nowMs;
@@ -297,6 +340,10 @@ void CheckDarkFrames(Recorder& r, const FrameRow& x) {
             r.darkRun = 0;
         }
         r.meanBrightness = r.meanBrightness < 0.0f ? p.brightness : r.meanBrightness * 0.95f + p.brightness * 0.05f;
+        for (uint32_t k = 0; k < 96; ++k) {
+            const float value = static_cast<float>(p.cells[k]);
+            r.patchMean[k] = r.patchMean[k] <= 0.0f ? value : r.patchMean[k] * 0.95f + value * 0.05f;
+        }
     }
 }
 } // namespace
