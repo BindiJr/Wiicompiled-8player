@@ -31,6 +31,7 @@ struct Entry {
 constexpr Entry kSwitches[] = {
     {"MKW_AUDIO_STATS", Tier::Diagnostic},
     {"MKW_AX_PB_PREFETCH", Tier::Kill},
+    {"MKW_BLOOM_TRACE", Tier::Diagnostic},
     {"MKW_BOOT_SECTION", Tier::Test},
     {"MKW_CAPTURE_DIR", Tier::Diagnostic},
     {"MKW_CAPTURE_DRIFT_PAGE", Tier::Diagnostic},
@@ -54,7 +55,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_DRIVER_NEAR", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_RANDOM", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_RINGS", Tier::Kill},
-    {"MKW_EIGHT_VIEW_HUDLOG", Tier::Diagnostic},
+    {"MKW_EIGHT_VIEW_HUDLOG", Tier::Diagnostic}, // ('L' sorts before '_': the table is binary-searched)
     {"MKW_EIGHT_VIEW_HUD_LAP_TOP", Tier::Test},
     {"MKW_EIGHT_VIEW_HUD_ROW", Tier::Test},
     {"MKW_EIGHT_VIEW_HUD_SOLVER", Tier::Test},
