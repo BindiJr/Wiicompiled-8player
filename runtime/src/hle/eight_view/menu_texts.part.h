@@ -171,7 +171,9 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
     const CpuContext saved = *ctx;
     const uint32_t scratch = (ctx->gpr[1] - 0x200u) & ~0xFu; // the variant name, below the stack
     ctx->gpr[1] = scratch - 0x100u;
-    // One more box, built as the game builds its own (in player 1+colour's colour; recoloured at draw).
+    // One more box, built as the game builds its own (in player 1+colour's colour; recoloured at draw). Always as a player
+    // 1-4 box: the game's colour index 4+ is its grey reconnect box, and players 9-12's boxes, loaded as 5-8, stayed dim
+    // on the join and confirm pages after joining (B32, user playtest Dec 10, 2026).
     auto addBox = [&](uint32_t index, uint32_t colour) -> uint32_t {
         ctx->gpr[3] = kPadControlSize;
         MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
@@ -204,7 +206,7 @@ extern "C" void RegisteredPads_OnInit_80602fe8(CpuContext* ctx) {
         return box;
     };
     for (uint32_t i = 0; i < extras; ++i) {
-        const uint32_t box = addBox(kNativeLocals + i, i);
+        const uint32_t box = addBox(kNativeLocals + i, i % kNativeLocals);
         if (box == 0) {
             break;
         }
@@ -602,9 +604,47 @@ void JoinSoundNote(CpuContext* ctx, uint32_t player) {
 }
 } // namespace
 
+void FrameCaptureNamed(const char* name); // frame_capture.cpp
+namespace {
+// MKW_MENU_BOOT=connect with MKW_CAPTURE_DIR (B32's check, case MBCONFIRM): the join page once all but two have joined,
+// then the confirm page a second after it is up.
+void ConnectPageCaptures() {
+    static const bool s_on = [] {
+        const char* boot = EnvSwitches::Get("MKW_MENU_BOOT");
+        const char* dir = EnvSwitches::Get("MKW_CAPTURE_DIR");
+        return boot != nullptr && std::strcmp(boot, "connect") == 0 && dir != nullptr && *dir != 0;
+    }();
+    static uint32_t s_step = 0, s_frames = 0;
+    if (!s_on || s_step >= 3 || g_connect.extras < 2) {
+        return;
+    }
+    uint32_t joined = 0;
+    for (uint32_t i = 0; i < g_connect.extras; ++i) {
+        joined += g_connect.joined[i] ? 1u : 0u;
+    }
+    if (s_step == 0 && joined + 2 >= g_connect.extras) {
+        if (++s_frames == 20) {
+            FrameCaptureNamed("connect-join");
+            s_step = 1;
+            s_frames = 0;
+        }
+        return;
+    }
+    const uint32_t confirm = mkw::SectionMgr::Get().Section().Page(mkw::page::kConfirmPads);
+    if (s_step >= 1 && IsGuestPointer(confirm) && Memory::Read32(confirm + kPageState) == 4 && ++s_frames == 60) {
+        FrameCaptureNamed("connect-confirm");
+        s_step = 2;
+    } else if (s_step == 2 && s_frames >= 90) {
+        RT_LOGF("eight-view", "menu: confirm page captured (%u of %u extra players joined)%c", joined, g_connect.extras, 10);
+        s_step = 3;
+    }
+}
+} // namespace
+
 extern "C" void RegisteredPads_AfterControlUpdate_80603258(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80603258)(ctx);
+    ConnectPageCaptures();
     TestJumpFromConfirmPads(ctx);
     ConfirmPadsBackToJoin();
     if (page != g_connect.page || g_connect.portPlayers == 0) {
