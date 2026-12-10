@@ -172,6 +172,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_TWELVE_BATTLE", Tier::Test},
     {"MKW_TWELVE_LAKITU", Tier::Test},
     {"MKW_TWELVE_NO_PICKS", Tier::Test},
+    {"MKW_TWELVE_PICK_ROUND", Tier::Test},
     {"MKW_TWELVE_TEN", Tier::Test},
     {"MKW_TWELVE_VIEW", Tier::Test},
     {"MKW_UNLOCK_ALL", Tier::Setting},

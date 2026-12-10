@@ -68,6 +68,11 @@ struct BankScope {
     BankScope(const BankScope&) = delete;
     BankScope& operator=(const BankScope&) = delete;
 };
+uint32_t SelectModelBank(uint32_t bank) {
+    const uint32_t previous = g_curBank;
+    g_curBank = bank < kExtraBanks ? bank : 0u;
+    return previous;
+}
 // The first extra player of the current bank (0 or 4: player 5 or 9) and how many it has.
 uint32_t BankFirst() { return g_curBank * kNativeLocals; }
 uint32_t BankPlayers() {
@@ -347,9 +352,10 @@ void EightViewMenuModelsB(bool on) {
             // Players 5-8's characters in their renderer blocks (+0 of each), whenever the blocks were
             // first copied (from players 1-4's, if the renderer page came later than their picks): later
             // pages' pictures (NoteModelControl) ask the block which character to show.
-            for (uint32_t i = 0; g_curBank == 0 && i < ExtraPlayers() && i < kExtraLocals; ++i) {
-                if (g_names.modelCharacter[i] >= 0) {
-                    Memory::Write32(Bank().inRenderer + kRendererBlocks + i * 12, static_cast<uint32_t>(g_names.modelCharacter[i]));
+            for (uint32_t s = 0; s < BankPlayers() && BankFirst() + s < kExtraLocals; ++s) {
+                const int32_t character = g_names.modelCharacter[BankFirst() + s];
+                if (character >= 0) {
+                    Memory::Write32(Bank().inRenderer + kRendererBlocks + s * 12, static_cast<uint32_t>(character));
                 }
             }
         }
@@ -360,6 +366,15 @@ void EightViewMenuModelsB(bool on) {
     Bank().in = on;
 }
 
+// The model bank of one of the character select's extra model controls (players 9-12's: bank 2), else 0.
+uint32_t ExtraModelBank(uint32_t control) {
+    for (uint32_t i = 0; i < g_names.model.size(); ++i) {
+        if (g_names.model[i] != 0 && g_names.model[i] == control) {
+            return i / kNativeLocals;
+        }
+    }
+    return 0;
+}
 bool IsTeamExtraModel(uint32_t control); // Part 4b: players 5-8's models on the team select
 bool IsExtraModelControl(uint32_t control) {
     if (IsTeamExtraModel(control)) {
@@ -617,6 +632,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x8059E04C, MenuModelMgr_DestroyInstance_8059e04c, "M
 // DriverModelControl::OnUpdate(control) (USA 0x80636688): players 5-8's with their bank in.
 extern "C" void DriverModelControl_OnUpdate_805f356c(CpuContext* ctx) {
     const bool extra = IsExtraModelControl(ctx->gpr[3]);
+    const BankScope bank(ExtraModelBank(ctx->gpr[3]));
     if (extra) {
         EightViewMenuModelsB(true);
     }
