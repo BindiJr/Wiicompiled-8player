@@ -198,6 +198,8 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_LAKITULOG` | diagnostic |  | `runtime/src/hle/eight_view/lakitu.part.h:235` |
 | `MKW_EIGHT_VIEW_NOTES` | diagnostic |  | `runtime/src/hle/eight_view_menu.cpp:141` |
 | `MKW_EIGHT_VIEW_TABLECHECK` | diagnostic |  | `runtime/src/hle/eight_view/race_table.part.h:152` |
+| `MKW_FRAME_PACE_EARLY` | opt-in |  | `runtime/src/hle/vi.cpp` (1 = 30 fps races present a few ms after the retrace, by what the renderer needs; a number from 2 = fixed ms; P17, not measured on a real display yet) |
+| `MKW_PACE_TRACE` | diagnostic |  | `runtime/src/hle/vi.cpp` (N = for N frames of a 30 fps race, where the game thread slept and when it handed over; plus late presents per second) |
 | `MKW_FRAME_TRACE` | diagnostic |  | `runtime/src/perf_stats.cpp:142` |
 | `MKW_GUEST_HEAP_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/heap_check.part.h:38` |
 | `MKW_LOD_STUDY` | diagnostic |  | `runtime/src/hle/lod_study.cpp:62` |
