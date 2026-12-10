@@ -354,7 +354,7 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
     const bool outerLeft = GridColumns() == 3 || ColumnSide(owner) < 0;
     const float left = cell.x, right = cell.x + cell.w, top = cell.top, bottom = cell.top - cell.h;
     const LayerBox safe{left + margin, right - margin, bottom + margin, top - margin};
-    const float element = ElementScale();
+    const float element = ElementScale() * HudSizeFactor(); // the HUD size setting (hud.part.h)
     // The compact grids' lap is "1/3" at 0.85 of the place (user, Dec 9); the 6-screen grid keeps "LAP 1/3" at the
     // element size, as before.
     std::array<float, 3> size{element, element * (RaceGrid().compact ? kLapRel : 1.0f), element}; // x the 4-player scale

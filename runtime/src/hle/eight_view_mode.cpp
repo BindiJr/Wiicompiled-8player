@@ -43,6 +43,7 @@ bool EightPlayerSettingSpectatorScreens();
 bool EightPlayerSettingSpectatorPads();
 bool EightPlayerSettingSixScreen();
 bool EightPlayerSettingBattle();
+uint32_t EightPlayerSettingHudSize(); // [eight_player] hud_size, percent
 
 namespace {
 
