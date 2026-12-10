@@ -495,7 +495,6 @@ The divider's column edges and the stereo pan by column read the grid table for 
 board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
 players 9-12 pick in a round of their own on players 1-4's places.
 
-<<<<<<< HEAD
 ### The 12-player leftovers (Dec 10, 2026, `w/twelve-left`)
 
 - **(a) The round's colours:** while players 9-N's pick round runs, the menus' player colour table (PAL 0x80895CC0,
@@ -512,7 +511,6 @@ players 9-12 pick in a round of their own on players 1-4's places.
   every colour slot up to 12); solo testing's "Drive as player" goes to 12. The F10 controller rows already list 12.
 - Found on the second PC: its save has VS "CPU: None", so SOLO12 there needs `w/no-cpu-vs` c5610365 (fills racers
   9-12 from their picks) to get 12 screens; with main's fill, racers 9-12 stay empty and the race has 8.
-=======
 ### L1 (Lakitu for screens 9-12): two tries, not solved (Dec 10, 2026, `w/lakitu`)
 
 - `Lakitu::Player::LoadGraphics` (USA 0x8071E0D4) allocates its object with plain `new` (the current heap), binds the
@@ -538,4 +536,31 @@ players 9-12 pick in a round of their own on players 1-4's places.
   1-4, with ~450 KB of the race heap free, and also when those four were built in MEM2 the same way. So it is not
   memory alone (an object the crash reads is still in MEM1: another heap holder or a missing resource in battle).
   The B24 guard stays: a 9-12 pick in battle has 8 screens.
->>>>>>> 89dd24371c7820bca788f91e583e6cbb4e290da4
+### (b) Players 9-12's karts on the course page: the design (Dec 10, 2026, not built)
+
+Read through on `w/course-bank`; stopped after the first box (the brief's "if the menu model code fights you,
+write it up"): it is a careful ~300-line change across five menu files, better built with local test runs.
+
+What assumes one extra bank today (`menu_models.part.h`, `menu_kart_select.part.h`, `menu_course_select.part.h`):
+- **One global bank** `g_bank` (driver slots, renderer blocks, kart records, archive loaders, heaps), swapped in by
+  `EightViewMenuModelsB(bool)` from ~15 call sites (character, kart, drift, team and course pages; the
+  `NoteModelControl` / `DriverModelControl` hooks).
+- **Textures:** `MenuModelMgr_Init` makes 4 more (`new[kMaxLocals * 4]` already holds 12 pointers, only 8 filled);
+  `RendererMenu_DrawModels` raises the model count to 8; `MenuModelMgr_Draw` maps indexes 4-7 to bank 1's slot i-4.
+- **Kart archives:** players 5-8 load into ArchiveMgr kart holders 4-7 (`LoadExtraKart`, the
+  `GetKartArchiveFile` hook adds 4; a static_assert guards going past 8); `FreeExtraKarts` unmounts 4-7. The ArchiveMgr
+  has 12 holders (the race's racers), so 8-11 are free in the menus too.
+- **Earlier picks** (`PutEarlierPicks`) refill bank 1 from players 5-8's picks after each new menu scene; players
+  9-12's picks sit after them in the store (index 4-7, `EightViewPicksForRace` already returns 8).
+
+The change:
+1. `g_bank` becomes `g_banks[kExtraBanks]` (bank 1 = players 5-8, bank 2 = players 9-12); `EightViewMenuModelsB(bool)`
+   stays as `EightViewMenuModels(1, on)`; a control's bank comes from a small table filled where the control is made.
+2. Textures 8-11 made in `MenuModelMgr_Init` for a 9-12 pick; `DrawModels` count up to 12; `Draw` index 8-11 -> bank 2.
+3. Bank 2's kart heaps (4 x 0xE1000 + a 0xC8000 buffer from the scene's MEM2 heap, ~4.4 MB; ~151 MB free), loaders
+   for holders 8-11 (the hook adds 4 x bank), `FreeExtraKarts` unmounts 8-11.
+4. `PutEarlierPicks` for bank 2 from picks 4-7 (players 9-12 only have picks after their round, so bank 2 fills when
+   the course page's scene starts).
+5. Course page: `BuildCourseModels` adds 4 more `NoteModelControl`s for players 9-12 (bank 2, slots 0-3);
+   `LayOutCoursePage` lays out 12 (6 rows a side; the row pitch already scales with the count).
+Checks: SOLO12 reaches the course page (capture its frame), M8 / SOLO unchanged (bank 2 only with a 9-12 pick).
