@@ -42,6 +42,8 @@ param(
     [ValidateRange(1, 2)][int]$Parallel = 1,
     # playtest switches for every case, NAME=VALUE (override the case's own)
     [string[]]$Switch = @(),
+    # the race course for every race case (internal id, e.g. 0x04 Toad's Factory; replaces the case's own --race=)
+    [string]$Course = '',
     # copy the whole Config.toml of -ExeDir (the user's resolution, MSAA, lighting) instead of clean settings
     [switch]$KeepSettings,
     # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
@@ -66,6 +68,11 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "No WiiCompiled.exe in $ExeDir" 
 $exe = (Resolve-Path -LiteralPath $exe).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 $switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
+# MKW_CHECK_COURSE=<id> as a switch is the same as -Course (it reaches the second PC through MKW_CHECK_SWITCHES)
+if ($switches.ContainsKey('MKW_CHECK_COURSE')) {
+    if (-not $Course) { $Course = $switches['MKW_CHECK_COURSE'] }
+    $switches.Remove('MKW_CHECK_COURSE')
+}
 
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
@@ -260,7 +267,11 @@ function Start-Case($case, $slot) {
         New-Item -ItemType Directory -Force $caseEnv['MKW_CAPTURE_DIR'] | Out-Null
     }
     $t0 = Get-Date
-    $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
+    $caseArgs = @($case.Args)
+    if ($Course -and -not ($caseArgs -match '^--race-battle')) {
+        $caseArgs = @($caseArgs | Where-Object { $_ -notmatch '^--race=' }) + "--race=$Course"
+    }
+    $proc = Start-TestGame -Dir $dir -Arguments $caseArgs -Env $caseEnv
     $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }
     return [pscustomobject]@{
         Case = $case; Slot = $slot; Dir = $dir; Exe = (Join-Path $dir 'WiiCompiled.exe'); Proc = $proc; T0 = $t0
