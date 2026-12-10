@@ -86,7 +86,7 @@ bool PAD_HLE_HealthMeasuring();
 void PAD_HLE_SetWirelessFriendly(bool on);
 bool PAD_HLE_WirelessFriendly();
 
-void GxApplyRacerLight(uint32_t style); // gx_bloom.cpp: racer light at night (the F10 video menu applies a change)
+void GxApplyNightRacerLighting(uint32_t preset); // gx_bloom.cpp: night racer lighting (the F10 video menu applies a change)
 
 namespace settings_overlay {
 namespace {
@@ -201,7 +201,7 @@ bool g_bloomModernBlur = [] {
 // Racer light at night ([video] racer_light, doc 57 night readability): bit 1 soft (the light maps' highlights rolled
 // off), bit 2 crisp (light-map lookups per pixel), bit 4 bloom keeps racers out. gx_bloom.cpp applies the saved
 // value at the first light map; the menu applies a change at once.
-uint32_t g_racerLight = RuntimeConfigFile::RacerLight(0u);
+uint32_t g_nightRacerLighting = RuntimeConfigFile::NightRacerLighting(1u); // G7: 0 original, 1 balanced, 2 subtle
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
 // Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
@@ -1934,20 +1934,17 @@ void DrawGraphicsSettings() {
             aurora_set_bloom_modern_blur(g_bloomModernBlur);
             RuntimeConfigFile::SetBloomModernBlur(g_bloomModernBlur);
         }
-        static constexpr const char* kRacerLights[] = {"Off (game's own)", "Soft", "Crisp"};
-        int racerLight = (g_racerLight & 2u) != 0 ? 2 : (g_racerLight & 1u) != 0 ? 1 : 0;
-        bool racersOutOfBloom = (g_racerLight & 4u) != 0;
-        const bool lightChanged =
-            ImGui::Combo("Racer light", &racerLight, kRacerLights, static_cast<int>(std::size(kRacerLights)));
-        const bool maskChanged = ImGui::Checkbox("Keep racers out of bloom", &racersOutOfBloom);
-        if (lightChanged || maskChanged) {
-            g_racerLight = (racerLight == 1 ? 1u : racerLight == 2 ? 2u : 0u) | (racersOutOfBloom ? 4u : 0u);
+        static constexpr const char* kNightRacerLighting[] = {"Original", "Balanced", "Subtle"};
+        int nightLighting = static_cast<int>(std::min(g_nightRacerLighting, 2u));
+        if (ImGui::Combo("Night racer lighting", &nightLighting, kNightRacerLighting,
+                         static_cast<int>(std::size(kNightRacerLighting)))) {
+            g_nightRacerLighting = static_cast<uint32_t>(nightLighting);
             GX_SYNC_INLINE();
-            ::GxApplyRacerLight(g_racerLight);
-            RuntimeConfigFile::SetRacerLight(g_racerLight);
+            ::GxApplyNightRacerLighting(g_nightRacerLighting);
+            RuntimeConfigFile::SetNightRacerLighting(g_nightRacerLighting);
         }
-        ImGui::TextDisabled("How karts and drivers are lit on night courses: Soft rolls off the brightest spots,");
-        ImGui::TextDisabled("Crisp lights them per pixel. Out of bloom: the glow doesn't wash over racers.");
+        ImGui::TextDisabled("How drivers are lit on night courses. Original: the game's warm light on every racer.");
+        ImGui::TextDisabled("Balanced: a moonlit white, no brighter than in daylight, kept out of the bloom. Subtle: dimmer.");
     }
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
