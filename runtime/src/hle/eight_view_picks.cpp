@@ -14,6 +14,10 @@
 // next page or section), back (the first page's back button), and any section change (main menu,
 // disconnect, home menu) through SectionMgr::ExitSection.
 //
+// A 9-12 player game (docs/8-player/66 section 10): players 1-8 pick on the shared pages, then players 9-N pick in
+// a round of their own the same way (bank 1 = players 9-N on SectionPad slots 0..N-9, pads 9-N), from the shared
+// drift select's way on. Their picks are kept after players 5-8's (picks index 4..N-5) and written into racers 8..N-1.
+//
 // Addresses: USA in comments, PAL in hooks (MKW_GADDR / REGISTER_* take PAL).
 
 #include "eight_view_picks.h"
@@ -36,9 +40,12 @@
 #include <cstring>
 
 uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Players pick (0 = none)
+uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pick (0 = none)
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
+void EightViewMenuHideExtrasForRound(bool hide);                  // eight_view_menu.cpp: players 5-8's, in a 9-12 round
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
+void EightViewCpuPicksAtRaceSetup(CpuContext* ctx, uint32_t racedata); // the same, at each race setup
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
 // eight_view_mode.cpp: updates an extra GCNController and its holder for pad 5-8 (padIndex 0-3), as
 // the race does each input update; returns the PAD error of the status read (-1: no pad).
@@ -94,7 +101,8 @@ constexpr uint32_t kGcnChannel = 0x9C;
 
 struct Round {
     bool active = false;
-    uint32_t count = 0;          // bank 1's player count (N - 4)
+    uint32_t first = 0;          // the round's first extra player: 0 (players 5-N), 4 (a 9-12 game's players 9-N)
+    uint32_t count = 0;          // bank 1's player count (N - 4, or N - 8)
     uint32_t sectionParams = 0;
     uint32_t sectionPad = 0;
     uint32_t racedata = 0;
@@ -191,10 +199,11 @@ uint32_t SystemHeapAlloc(CpuContext* ctx, uint32_t size) {
 }
 std::array<uint32_t, kExtraLocals> g_madeController{}, g_madeHolder{};
 
-bool MakeMenuController(CpuContext* ctx, uint32_t i) {
-    if (g_madeController[i] != 0) {
-        g_round.controller[i] = g_madeController[i];
-        g_round.holder[i] = g_madeHolder[i];
+// Round slot `i` (bank 1's player i+1) gets extra player `extra`'s (pad 5+extra) controller.
+bool MakeMenuController(CpuContext* ctx, uint32_t i, uint32_t extra) {
+    if (g_madeController[extra] != 0) {
+        g_round.controller[i] = g_madeController[extra];
+        g_round.holder[i] = g_madeHolder[extra];
         g_round.padErr[i] = 0;
         return true;
     }
@@ -230,21 +239,34 @@ bool MakeMenuController(CpuContext* ctx, uint32_t i) {
     MKW_GUEST_FUNC(80522364)(ctx); // Input::ControllerParams::Fill
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(80520EBC)(ctx); // ControllerHolder::CreateRumbleController
-    Memory::Write32(controller + kGcnChannel, kNativeLocals + i);
+    Memory::Write32(controller + kGcnChannel, kNativeLocals + extra);
     restoreHeap();
     *ctx = saved;
     g_round.controller[i] = controller;
     g_round.holder[i] = holder;
-    g_madeController[i] = controller;
-    g_madeHolder[i] = holder;
+    g_madeController[extra] = controller;
+    g_madeHolder[extra] = holder;
     g_round.padErr[i] = 0; // until its first update: no reconnect screen before the pad is read
     return true;
 }
 
-// Whether the drift select of players 1-4 should be followed by a round for players 5-8.
+// A 9-12 player game's players 9-N, after players 1-8 picked on the shared pages (0 otherwise).
+uint32_t TwelveRoundPlayers() {
+    const uint32_t twelve = EightViewMenuTwelvePlayers();
+    if (twelve <= kEightLocals || twelve > kMaxLocals || EnvSwitches::Get("MKW_TWELVE_NO_PICKS") != nullptr) {
+        return 0;
+    }
+    return twelve - kEightLocals;
+}
+
+// Whether the drift select should be followed by a round: players 5-8's after players 1-4's drift select (the
+// older way), or a 9-12 player game's players 9-N's after the shared drift select (players 1-8's).
 bool WantsRound(uint32_t page) {
     const uint32_t players = EightViewMenuPlayers();
-    if (players <= kNativeLocals || players > kMaxLocals || PageId(page) != mkw::page::kMultiDriftSelect || EightViewMenuDriftShared(page)) {
+    if (players <= kNativeLocals || players > kMaxLocals || PageId(page) != mkw::page::kMultiDriftSelect) {
+        return false;
+    }
+    if (EightViewMenuDriftShared(page) && TwelveRoundPlayers() == 0) {
         return false; // (players 5-8 picked on this drift select with 1-4: no round)
     }
     const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
@@ -257,17 +279,19 @@ bool WantsRound(uint32_t page) {
     const uint32_t count = params.MenuPlayerCount().Get();
     if (gameMode != mkw::Settings::kGameModeVs || (flags & mkw::Settings::kModeFlagTeams) != 0 || count != kNativeLocals ||
         !IsGuestPointer(SectionPage(mkw::page::kCharacterSelect)) || !IsGuestPointer(SectionPage(mkw::page::kMultiKartSelect))) {
-        RT_LOGF("eight-view", "picks: no round for players 5-%u (mode %u, flags %X, count %u); they race the CPUs' picks%c",
-                players, gameMode, flags, count, 10);
+        RT_LOGF("eight-view", "picks: no round for players %u-%u (mode %u, flags %X, count %u); they race the CPUs' picks%c",
+                EightViewMenuDriftShared(page) ? kEightLocals + 1 : kNativeLocals + 1,
+                EightViewMenuDriftShared(page) ? EightViewMenuTwelvePlayers() : players, gameMode, flags, count, 10);
         return false;
     }
     return true;
 }
 
-void StartRound(CpuContext* ctx) {
+void StartRound(CpuContext* ctx, bool twelve) {
     const uint32_t players = EightViewMenuPlayers();
     Round round;
-    round.count = players - kNativeLocals;
+    round.first = twelve ? kEightLocals - kNativeLocals : 0u;
+    round.count = twelve ? TwelveRoundPlayers() : players - kNativeLocals;
     const uint32_t mgr = SectionMgr();
     round.sectionParams = Memory::Read32(mgr + kSectionParams);
     round.sectionPad = mgr + kSectionPad;
@@ -293,8 +317,8 @@ void StartRound(CpuContext* ctx) {
     }
     g_round = round;
     for (uint32_t i = 0; i < g_round.count; ++i) {
-        if (!MakeMenuController(ctx, i)) {
-            RT_LOGF("eight-view", "picks: no memory for player %u's menu controller; no round%c", i + kNativeLocals + 1, 10);
+        if (!MakeMenuController(ctx, i, g_round.first + i)) {
+            RT_LOGF("eight-view", "picks: no memory for player %u's menu controller; no round%c", g_round.first + i + kNativeLocals + 1, 10);
             g_round = {};
             return;
         }
@@ -304,9 +328,9 @@ void StartRound(CpuContext* ctx) {
     sp.MenuPlayerCount().Set(g_round.count);
     g_round.firstPage = mkw::page::kCharacterSelect;
     for (uint32_t i = 0; i < g_round.count; ++i) {
-        const int32_t character = EightViewPickLast(ExtraPick::kCharacter, i);
-        const int32_t vehicle = EightViewPickLast(ExtraPick::kVehicle, i);
-        const int32_t drift = EightViewPickLast(ExtraPick::kDrift, i);
+        const int32_t character = EightViewPickLast(ExtraPick::kCharacter, g_round.first + i);
+        const int32_t vehicle = EightViewPickLast(ExtraPick::kVehicle, g_round.first + i);
+        const int32_t drift = EightViewPickLast(ExtraPick::kDrift, g_round.first + i);
         if (character >= 0) sp.Character(i).Set(static_cast<uint32_t>(character));
         if (vehicle >= 0) sp.Vehicle(i).Set(static_cast<uint32_t>(vehicle));
         if (drift >= 0) sp.Drift(i).Set(static_cast<uint32_t>(drift));
@@ -314,7 +338,7 @@ void StartRound(CpuContext* ctx) {
     // Characters already picked on the shared character select: straight to the vehicles, with
     // those characters where the kart select reads them (SectionParams, menu racers 0..).
     std::array<uint32_t, kExtraLocals> chars{};
-    if (EnvSwitches::Get("MKW_TEST_ROUND_FROM_CHARS") == nullptr && EightViewPicksAllDone(ExtraPick::kCharacter, &chars)) {
+    if (!twelve && EnvSwitches::Get("MKW_TEST_ROUND_FROM_CHARS") == nullptr && EightViewPicksAllDone(ExtraPick::kCharacter, &chars)) {
         for (uint32_t i = 0; i < g_round.count; ++i) {
             sp.Character(i).Set(chars[i]);
             MenuRacer(g_round.racedata, i).CharacterId().Set(chars[i]);
@@ -331,14 +355,21 @@ void StartRound(CpuContext* ctx) {
         }
     }
     g_round.active = true;
-    RT_LOGF("eight-view", "picks: players 5-%u pick now (bank 1: count %u, SectionPad slots 0-%u = pads 5-%u)%c", players,
-            g_round.count, g_round.count - 1, players, 10);
+    if (twelve) {
+        EightViewMenuHideExtrasForRound(true); // players 5-8's boxes and tags from the shared pages
+    }
+    const uint32_t from = kNativeLocals + g_round.first + 1, to = kNativeLocals + g_round.first + g_round.count;
+    RT_LOGF("eight-view", "picks: players %u-%u pick now (bank 1: count %u, SectionPad slots 0-%u = pads %u-%u)%c", from, to,
+            g_round.count, g_round.count - 1, from, to, 10);
 }
 
 // Puts bank 0 back (the count, picks, menu scenario racers, SectionPad slots, drift of players 1-4's
 // holders, CharacterSelect's previous page).
 void RestoreBank0(CpuContext* ctx) {
     Round& r = g_round;
+    if (r.first > 0) {
+        EightViewMenuHideExtrasForRound(false);
+    }
     for (uint32_t k = 0; k < r.sectionParamsBank0.size(); ++k) {
         Memory::Write8(r.sectionParams + kSpBankFirst + k, r.sectionParamsBank0[k]);
     }
@@ -396,13 +427,15 @@ void WritePicksToMenuScenario(uint32_t racedata, const char* when) {
     }
 }
 
-// Players 5-N's race picks, and each as their last pick (their start next time).
+// Players 5+first .. 5+first+n-1's race picks (all of players 5-N's when n is 0), and each as their last pick (their
+// start next time). The race picks then run to them: a 9-12 game's players 9-N (first 4) after players 5-8's.
 void SetRacePicks(const std::array<uint32_t, kExtraLocals>& characters, const std::array<uint32_t, kExtraLocals>& vehicles,
-                  const std::array<uint32_t, kExtraLocals>& drifts, const char* how) {
+                  const std::array<uint32_t, kExtraLocals>& drifts, const char* how, uint32_t first = 0, uint32_t n = 0) {
     Picks& picks = Store();
     picks.valid = true;
-    picks.count = StorePlayers();
-    for (uint32_t i = 0; i < picks.count; ++i) {
+    const uint32_t end = std::min<uint32_t>(first + (n != 0 ? n : StorePlayers()), kExtraLocals);
+    picks.count = end;
+    for (uint32_t i = first; i < end; ++i) {
         picks.character[i] = characters[i];
         picks.vehicle[i] = vehicles[i];
         picks.drift[i] = drifts[i];
@@ -417,15 +450,16 @@ void SetRacePicks(const std::array<uint32_t, kExtraLocals>& characters, const st
 void FinishRound(CpuContext* ctx) {
     std::array<uint32_t, kExtraLocals> characters{}, vehicles{}, drifts{};
     const mkw::SectionParams sp(g_round.sectionParams);
-    for (uint32_t i = 0; i < g_round.count; ++i) {
+    const uint32_t first = g_round.first, count = g_round.count;
+    for (uint32_t i = 0; i < count; ++i) {
         const mkw::ScenarioPlayer racer = MenuRacer(g_round.racedata, i);
-        characters[i] = racer.CharacterId().Get();
-        vehicles[i] = racer.KartId().Get();
-        drifts[i] = sp.Drift(i).Get();
+        characters[first + i] = racer.CharacterId().Get();
+        vehicles[first + i] = racer.KartId().Get();
+        drifts[first + i] = sp.Drift(i).Get();
     }
     const uint32_t racedata = g_round.racedata;
     RestoreBank0(ctx);
-    SetRacePicks(characters, vehicles, drifts, "their round");
+    SetRacePicks(characters, vehicles, drifts, "their round", first, count);
     WritePicksToMenuScenario(racedata, "after their round");
     EightViewCpuPicksAfterExtraPicks(racedata);
 }
@@ -434,8 +468,9 @@ void AbortRound(CpuContext* ctx, const char* why) {
     if (!g_round.active) {
         return;
     }
+    const uint32_t from = kNativeLocals + g_round.first + 1, to = kNativeLocals + g_round.first + g_round.count;
     RestoreBank0(ctx);
-    RT_LOGF("eight-view", "picks: players 5-8's round left (%s); bank 0 back%c", why, 10);
+    RT_LOGF("eight-view", "picks: players %u-%u's round left (%s); bank 0 back%c", from, to, why, 10);
 }
 } // namespace
 
@@ -536,7 +571,7 @@ void EightViewPicksAfterSectionPadUpdate(uint32_t sectionPad) {
     }
     for (uint32_t i = 0; i < g_round.count; ++i) {
         const uint32_t slot = sectionPad + 4 + i * 16;
-        const uint32_t id = EightViewPads::ControllerId(i);
+        const uint32_t id = EightViewPads::ControllerId(g_round.first + i);
         Memory::Write32(slot + 0, id);
         Memory::Write32(slot + 4, g_round.padErr[i] == -1 ? 0u : id);
         Memory::Write32(slot + 8, 0);
@@ -552,7 +587,7 @@ void EightViewPicksAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
         return;
     }
     for (uint32_t i = 0; i < g_round.count; ++i) {
-        g_round.padErr[i] = EightViewUpdateExtraController(ctx, i, g_round.controller[i], g_round.holder[i], manager);
+        g_round.padErr[i] = EightViewUpdateExtraController(ctx, g_round.first + i, g_round.controller[i], g_round.holder[i], manager);
     }
 }
 
@@ -605,7 +640,7 @@ void MenuLockAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
     // who joined keeps their place, as the user's playtest of Dec 5, 2026 asked.)
     if (g_lock.pad < 0) {
         for (uint32_t i = 0; i < players - kNativeLocals; ++i) {
-            if (EightViewMenuExtraJoined(i) && !EightViewPads::Present(i) && MakeMenuController(ctx, i)) {
+            if (EightViewMenuExtraJoined(i) && !EightViewPads::Present(i) && MakeMenuController(ctx, i, i)) {
                 g_lock.pad = static_cast<int32_t>(i);
                 g_lock.backFor = 0;
                 g_lock.sinceA = 0;
@@ -690,6 +725,7 @@ void MenuLockAfterSectionPadUpdate(uint32_t sectionPad) {
 void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata) {
     AbortRound(ctx, "race set up");
     WritePicksToMenuScenario(racedata, "race setup");
+    EightViewCpuPicksAtRaceSetup(ctx, racedata); // and no CPU with their characters, at every race
 }
 
 // RaceinfoPlayer_ct (eight_view_mode.cpp): the drift type player 5+slot picked, for their race holder.
@@ -714,7 +750,7 @@ extern "C" void Menu_LoadNextPageById_80837720(CpuContext* ctx) {
                 g_round.active ? 1 : 0, 10);
     }
     if (!g_round.active && WantsRound(page)) {
-        StartRound(ctx);
+        StartRound(ctx, EightViewMenuDriftShared(page));
         if (g_round.active) {
             ctx->gpr[4] = g_round.firstPage;
         }
@@ -737,7 +773,7 @@ extern "C" void Menu_ChangeSectionById_80837e40(CpuContext* ctx) {
                 g_round.active ? 1 : 0, 10);
     }
     if (!g_round.active && WantsRound(page)) {
-        StartRound(ctx);
+        StartRound(ctx, EightViewMenuDriftShared(page));
         if (g_round.active) {
             ctx->gpr[4] = g_round.firstPage;
             MKW_GUEST_NEXT(80837720)(ctx); // Menu::LoadNextPageById(page, CharacterSelect, button)
@@ -816,5 +852,34 @@ REGISTER_NATIVE_WRAPPER_AS(0x807E3880, CtrlMenuCharacterSelect_OnMiiButtonClick_
                            "CtrlMenuCharacterSelect_OnMiiButtonClick_807e3880");
 
 bool EightViewPicksRoundActive() {
+    return g_round.active;
+}
+
+// Players 1-N with race picks of their own: 4 + the picks' count (8 + 9-N's in a 9-12 game after their round), 0 none.
+uint32_t EightViewPicksPlayers() {
+    const Picks& picks = Store();
+    return picks.valid && picks.count > 0 ? kNativeLocals + picks.count : 0u;
+}
+
+// eight_view_menu.cpp's held drift-select call, made once players 5-8 have picked (it goes straight to the game's
+// Menu functions, past the hooks below): a 9-12 game's round for players 9-N starts from it as from the page's own
+// call. True when it did: ctx's page id is then the round's first page, to load by id.
+bool EightViewPicksRoundFromHeld(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    if (g_round.active || !WantsRound(page)) {
+        return false;
+    }
+    StartRound(ctx, EightViewMenuDriftShared(page));
+    if (!g_round.active) {
+        return false;
+    }
+    ctx->gpr[4] = g_round.firstPage;
+    return true;
+}
+
+// The round's players: bank 1's player i is extra player first+i (player 5+first+i).
+bool EightViewPicksRoundSlots(uint32_t* first, uint32_t* count) {
+    if (first != nullptr) *first = g_round.first;
+    if (count != nullptr) *count = g_round.count;
     return g_round.active;
 }

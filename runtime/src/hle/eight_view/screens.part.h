@@ -491,11 +491,14 @@ void AwardsRacersLocal(); // below
 // Racedata::InitRace copies the menu scenario into the race scenario; the race is set up from
 // that copy, so this is the last point before RaceScene loads anything.
 void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata); // eight_view_picks.cpp
+void EightViewCpuPicksAfterInitRace(uint32_t racedata);                 // eight_view_cpu_picks.cpp
 extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
     // Players 5-8's character, vehicle (eight_view_picks.cpp) into the menu scenario before it is copied.
-    EightViewPicksBeforeInitRace(ctx, ctx->gpr[3]);
+    const uint32_t racedata = ctx->gpr[3];
+    EightViewPicksBeforeInitRace(ctx, racedata);
     Deactivate("new race");
     MKW_GUEST_NEXT(805302C4)(ctx);
+    EightViewCpuPicksAfterInitRace(racedata); // (logs a CPU with a player's character in the race's copy)
     AwardsRacersLocal();
     if (Enabled()) {
         Activate();
