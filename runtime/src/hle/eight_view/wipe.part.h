@@ -332,7 +332,59 @@ uint32_t EightViewVtxColourOffset(uint32_t pane) {
 
 void EightViewMenuBeforeLayoutDraw(uint32_t control); // eight_view_menu.cpp
 // MainLayout::Draw(mainLayout), called by LayoutUIControl::Draw with the control's MainLayout.
+// The menus' top and bottom banners (MenuMulti bg/obi_top, obi_bottom; B27, doc 74 section 5): the game draws its menu
+// layouts in a centred 16:9 frame (832 units) on a wider window, and the banners stopped at its edges (cut-off bars at
+// 32:9). For the draw, the banner pane (obi_top / obi_bottom: the bar's left, middle and right pieces and the
+// checkered end) is widened about the screen centre by the layer's half width / 416, the checkered end keeping its
+// own width; put back after (no other pane, the bottom bar's help text included).
+struct WidenBannerScope {
+    uint32_t bar = 0, check = 0;
+    float barScale = 0.0f, checkScale = 0.0f;
+    explicit WidenBannerScope(uint32_t ctrl) {
+        if (!IsGuestPointer(ctrl) || g_projectionVector[0] != 1.0f || g_projectionVector[1] <= 0.0f) {
+            return; // (only under an orthographic projection: a layout's)
+        }
+        const float widen = (1.0f / g_projectionVector[1]) / 416.0f;
+        if (widen <= 1.01f) {
+            return;
+        }
+        const uint32_t root = Memory::Read32(ctrl + kCtrlRootPane);
+        if (!IsGuestPointer(root)) {
+            return;
+        }
+        uint32_t holder = 0; // the pane the check hangs from
+        if (const uint32_t top = FindChildPane(root, "obi_top"); top != 0) {
+            bar = top;
+            holder = FindChildPane(top, "title_null");
+        } else if (const uint32_t all = FindChildPane(root, "bottom_all_null"); all != 0) {
+            bar = FindChildPane(all, "obi_bottom");
+            holder = bar;
+        }
+        if (bar == 0) {
+            return;
+        }
+        check = holder != 0 ? FindChildPane(holder, "check") : 0;
+        barScale = Pane(bar).ScaleX().Get();
+        Pane(bar).ScaleX().Set(barScale * widen);
+        if (check != 0) {
+            checkScale = Pane(check).ScaleX().Get();
+            Pane(check).ScaleX().Set(checkScale / widen);
+        }
+    }
+    ~WidenBannerScope() {
+        if (bar != 0) {
+            Pane(bar).ScaleX().Set(barScale);
+        }
+        if (check != 0) {
+            Pane(check).ScaleX().Set(checkScale);
+        }
+    }
+    WidenBannerScope(const WidenBannerScope&) = delete;
+    WidenBannerScope& operator=(const WidenBannerScope&) = delete;
+};
+
 extern "C" void MainLayout_Draw_805e9268(CpuContext* ctx) {
+    const WidenBannerScope widenBanner(ctx->gpr[3] - kMainLayoutInCtrl); // (B27: menu banners across a wide window)
     EightViewMenuBeforeLayoutDraw(ctx->gpr[3] - kMainLayoutInCtrl); // players 5-8's menu boxes
     if (!g_spectatorRows.empty()) {
         const uint32_t ctrl = ctx->gpr[3] - kMainLayoutInCtrl;
