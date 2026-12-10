@@ -65,7 +65,18 @@ constexpr float kPointFromSide = 88.0f;
 constexpr float kPointFromBottom = 60.0f;
 constexpr float kAddPointIn = 142.0f;
 constexpr float kAddPointUp = 45.0f;
-float ElementScale() { return RaceGrid().element; } // the grid table (screens.part.h, doc 71 option B)
+float ElementScale() { return TunedElement(); } // the grid table (screens.part.h, doc 71 option B), as F10 tunes it
+// The race HUD size setting (F10, [eight_player] hud_size; MKW_HUD_SIZE wins for a run): one factor on the item,
+// lap and place sizes the solver aims for at 6-12 screens (hud_layout.part.h); the solver still shrinks what doesn't
+// fit its cell. 100% is the sizes as before. Read each frame, so F10 changes show at once. (doc 40 H1)
+float HudSizeFactor() {
+    static const uint32_t s_env = [] {
+        const char* v = EnvSwitches::Get("MKW_HUD_SIZE");
+        const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+        return n == 85u || n == 100u || n == 120u || n == 140u ? n : 0u;
+    }();
+    return static_cast<float>(s_env != 0 ? s_env : EightPlayerSettingHudSize()) / 100.0f;
+}
 
 struct HudControl {
     uint32_t ctrl = 0;
@@ -282,7 +293,7 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     Pane(pane).TransX().Set(x);
     Pane(pane).TransY().Set(y);
     // PlaceInCell already scaled the pane by the cell scale; enlarge to the element scale.
-    const float grow = ElementScale() / k;
+    const float grow = ElementScale() * HudSizeFactor() / k;
     Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * grow);
     Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * grow);
 }
