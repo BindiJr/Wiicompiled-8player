@@ -155,6 +155,8 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EXP_WIPE_SCREEN` | test |  | `runtime/src/hle/eight_view/wipe.part.h:54` |
 | `MKW_EXTRA_PADS_FROM_PORT1` | test |  | `runtime/src/hle/input/pad.cpp:739` |
 | `MKW_HUMAN_PLAYERS` | test |  | `runtime/src/hle/boot_race.cpp:120` |
+| `MKW_MENU_BOOT` | test | yes | `runtime/src/hle/boot_menu.cpp` (T5: boot the multiplayer menus and walk them to a page; implies `MKW_SOLO_TESTING=1`) |
+| `MKW_MENU_RULES` | test | yes | `runtime/src/hle/boot_menu.cpp` (the license's VS rules for `MKW_MENU_BOOT`: `cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D`) |
 | `MKW_RACE_DETERMINISTIC` | test | yes | `runtime/src/hle/deterministic_clock.cpp:27` |
 | `MKW_RACE_PLAY` | test |  | `runtime/src/hle/race_determinism.cpp:297` |
 | `MKW_RACE_RECORD` | test |  | `runtime/src/hle/race_determinism.cpp:290` |
