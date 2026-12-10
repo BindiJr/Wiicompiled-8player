@@ -189,6 +189,10 @@ $cases = @(
     @{ Name = 'MBCONNECT'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
        Until = '\[menu-boot\] reached connect'; Expect = @('menu: connect screen with 12 boxes') }
+    # B32: players 9-12's boxes lit like 1-8's on the join and confirm pages (pictures with MKW_CAPTURE_DIR)
+    @{ Name = 'MBCONFIRM'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12'; MKW_CAPTURE_DIR = 'captures' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = 'menu: confirm page captured'; Expect = @('menu: connect screen with 12 boxes') }
     @{ Name = 'MBCHARS'; Env = @{ MKW_MENU_BOOT = 'characters'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
        Until = '\[menu-boot\] reached characters'; Expect = @('menu: solo testing: player 8 joins') }
