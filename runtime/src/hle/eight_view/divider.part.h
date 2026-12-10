@@ -229,7 +229,8 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F0440, ControlManipulator_GetHudSlotIdColor_805f
 // pop/pulse animation, so the alert is shrunk at draw time through its root pane instead: scaled
 // by kItemAlertScale and shifted so the icon stays where the game put it.
 constexpr float kItemAlertScale = 0.6f; // at 8 screens (4x2), where it was set
-constexpr float kItemAlertMargin = 40.0f; // half an alert icon, in the alert's own units
+constexpr float kItemAlertMargin = 51.2f; // half an alert icon, in the alert's own units (its box is 102.4; 40 left
+                                          // the icon 4-7 units over the cell's side, B37 measurements)
 // The alert follows its layout's HUD like the place, lap and item window do (B37, Dec 10, 2026). The player layer is
 // as wide as a 4x2 cell at every grid, so at 3 rows (9-12 screens) an alert of 8 screens' size took ~30% of the
 // shorter cell's height and covered the lap counter. It shrinks with the grid's element size (0.62-0.66 of 4P size
