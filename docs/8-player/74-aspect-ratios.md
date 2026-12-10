@@ -502,18 +502,23 @@ the view's angle each way (about 2.6× wider in tan at 55°). So:
   stays 2.6× wider until a cell is ~2.7× taller than 16:9). Checked: the same deterministic frame drawn with the
   game's culling and with nothing culled (`MKW_EIGHT_VIEW_CULL=0`) differs only in the karts' particles and wheel
   animation (run-to-run), nothing at any cell's edge.
-- **Objects drawn for nothing:** one frame, screen 0, Luigi Circuit, the ClipInfo objects (karts, items, course
-  objects; not the course model):
+- **Objects drawn for nothing (corrected Dec 10, B28 on `w/cull-view`):** the "inside the view" column first
+  printed here (18 of 26 at 8 screens, 6 of 22 at 12, "30-70% off view") came from a plane model that misread the
+  frustum's orientation (it rebuilt one forward axis from all four normals; with the pairs taken apart, it still put
+  player 1's own kart outside screen 0). It is withdrawn. The working measure asks the game itself: one extra
+  `ClipInfoMgr::Update` pass with each camera's FOV narrowed to the real view + 10%, before the game's own passes.
+  Model draws per frame the game's culling keeps, and how many are outside their cell's view (headless, Luigi
+  Circuit, deterministic, 600-frame windows):
 
-| Run | Objects | Inside the game's frustum | The game's own "not culled" | Inside the view + 10% |
-|---|---|---|---|---|
-| 8 screens (68.8°, cell 0.91) | 137 | 26 | 26 | 18 |
-| 12 screens (55°, cell 1.37) | 137 | 22 | 21 | 6 |
+| Screens | Draws per frame (game's culling) | Outside the view + 10% |
+|---|---|---|
+| 8 (4x2, camera 68.8°) | 674-767 | 115-205 (17-30%) |
+| 12 (4x3, 55°) | 1008-1011 | 136-141 (13-14%) |
 
-The model reproduces the game's own culling (26/26, 22/21), and **30-70% of what each cell culls in is outside
-its view**. Not tightened tonight [I]: the culled flag also decides which objects the game updates on some paths,
-so a tighter volume is a simulation risk that needs its own Test-SimDiff, and its gain (fewer draws per cell, worth
-most at 12 screens) needs a timing run with the machine alone. Follow-up in doc 40.
+  B28 (`MKW_EIGHT_VIEW_CULL_VIEW=1`) skips those draws, drawing only; the game's flags, which gate updates, are
+  untouched. Frames with it on are pixel-identical to off at 8 and 12 screens; Test-SimDiff passes with it on at 8 screens
+  (2262 ticks) and 12 screens (2811 ticks). Timing:
+  doc 40 P16 (tonight's quiet window).
 
 ### Checks
 
