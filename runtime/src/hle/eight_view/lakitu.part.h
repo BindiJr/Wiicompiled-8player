@@ -112,6 +112,31 @@ uint32_t BecomeCurrentHeap(CpuContext* ctx, uint32_t heap) {
 // *(holder + 16), holder = a global pair at PAL 0x809C1850 (USA 0x809BD090) by the director's +60 (0 or 1), not the
 // current heap. So a bank built in MEM2 also has holder 0's heap pointed at the MEM2 heap for the call (L1, Dec 10).
 constexpr uint32_t kModelHeapHolderOffset = 16;
+// ... and the g3d animation objects (AnmObjChrRes / AnmObjChrBlend::Construct, through
+// ModelTransformator::LinkAnimationByName) take the holder's allocator at +24, an EGG::Allocator over its heap.
+constexpr uint32_t kModelAllocatorOffset = 24;
+constexpr uint32_t kEggAllocatorSize = 64; // EGG::Allocator is 28 bytes (MEMAllocator, vtable, heap, alignment)
+uint32_t g_mem2ModelAllocator = 0;         // an EGG::Allocator over the scene's MEM2 heap, made once per race
+uint32_t g_mem2ModelAllocatorHeap = 0;
+uint32_t Mem2ModelAllocator(CpuContext* ctx, uint32_t mem2) {
+    if (g_mem2ModelAllocator != 0 && g_mem2ModelAllocatorHeap == mem2) {
+        return g_mem2ModelAllocator;
+    }
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = kEggAllocatorSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new (the current heap: MEM2 here)
+    const uint32_t block = ctx->gpr[3];
+    if (IsGuestPointer(block)) {
+        ctx->gpr[3] = block;
+        ctx->gpr[4] = mem2;
+        ctx->gpr[5] = 32;
+        MKW_GUEST_FUNC(8020F62C)(ctx); // EGG::Allocator::__ct(allocator, heap, alignment)
+    }
+    RestoreRegisters(ctx, regs);
+    g_mem2ModelAllocator = IsGuestPointer(block) ? block : 0;
+    g_mem2ModelAllocatorHeap = g_mem2ModelAllocator != 0 ? mem2 : 0;
+    return g_mem2ModelAllocator;
+}
 uint32_t ModelHeapHolder(uint32_t i) {
     const uint32_t holder = Memory::Read32(MKW_GADDR(809C1850) + i * 4);
     return IsGuestPointer(holder) ? holder : 0;
@@ -206,13 +231,19 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
             const uint32_t previousHeap = mem2 != 0 ? BecomeCurrentHeap(ctx, mem2) : 0;
             const uint32_t modelHolder = mem2 != 0 ? ModelHeapHolder(0) : 0;
             const uint32_t modelHeap = modelHolder != 0 ? Memory::Read32(modelHolder + kModelHeapHolderOffset) : 0;
+            const uint32_t modelAllocator = modelHolder != 0 ? Memory::Read32(modelHolder + kModelAllocatorOffset) : 0;
+            const uint32_t mem2Allocator = modelHolder != 0 ? Mem2ModelAllocator(ctx, mem2) : 0;
             if (modelHolder != 0) {
                 Memory::Write32(modelHolder + kModelHeapHolderOffset, mem2);
+                if (mem2Allocator != 0) {
+                    Memory::Write32(modelHolder + kModelAllocatorOffset, mem2Allocator);
+                }
             }
             ctx->gpr[3] = holder;
             MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
             if (modelHolder != 0) {
                 Memory::Write32(modelHolder + kModelHeapHolderOffset, modelHeap);
+                Memory::Write32(modelHolder + kModelAllocatorOffset, modelAllocator);
             }
             if (mem2 != 0) {
                 BecomeCurrentHeap(ctx, previousHeap);
@@ -301,6 +332,8 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
     g_lakituManager = 0;
     g_lakituHolders = {};
+    g_mem2ModelAllocator = 0; // (made in the race scene's heap, gone with the last race)
+    g_mem2ModelAllocatorHeap = 0;
     g_spectatorLakituModels.clear();
     g_spectatorLakituShadows.clear();
     if (!g_state.active) {
