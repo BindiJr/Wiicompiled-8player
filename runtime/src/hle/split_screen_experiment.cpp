@@ -439,6 +439,7 @@ const char* SplitScreenFrameRateLabel() {
 // replay the whole menu frame one to five times for 2D motion they don't interpolate. So between races it
 // is off; MKW_MENU_INTERPOLATION=1 keeps the old behaviour (testing, measurements).
 extern bool g_inRaceScene; // eight_view/screens.part.h: between RaceScene::OnEnter and OnExit
+extern "C" uint32_t aurora_get_frame_interpolation_fps(); // aurora/gfx.h
 namespace {
 bool MenuInterpolationKept() {
     static const bool s_kept = EnvSwitches::Get("MKW_MENU_INTERPOLATION") != nullptr;
@@ -459,6 +460,8 @@ void FrameRateObserveScene() {
         return;
     }
     s_last = inRace;
+    RT_LOGF("exp", "frame rate: %s, game draws every %u retrace(s), interpolation target %u\n",
+            inRace ? "race scene" : "menus", g_retracesPerFrame, aurora_get_frame_interpolation_fps());
     // In a 30 fps race the frame rate controller owns the override; leaving a race always applies the menu rule.
     if (!inRace || !g_fr.wanted30) {
         SetRaceInterpolationOverride(SixtyFpsSceneOverride());
