@@ -60,8 +60,17 @@ $cases = @(
     @{ Name = 'M8';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23' }; Args = $raceArgs; Screens = 8 }
     # 12 screens in a 4x3 grid (MKW_TWELVE_VIEW, docs/8-player/66 section 7): players 5-8 on CPU-driven pads as in M8,
     # screens 9-12 follow the next four CPUs. First 12-player milestone; not in -Quick.
+    # 9-11 players (a 9-12 pick, MKW_TEST_MENU_PLAYERS=N): players 5-N on CPU-driven pads, 3x3 for 9, 4x3 with 2 / 1
+    # TV screens for 10 / 11 (docs/8-player/66 section 10).
+    @{ Name = 'M9';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs; Screens = 9
+       Expect = @('pads: racer 9 \(screen 9\) driven by extra pad 5') }
+    @{ Name = 'M10';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '10' }; Args = $raceArgs; Screens = 12
+       Expect = @('screens 11-12 are TV screens', 'pads: racer 10 \(screen 10\) driven by extra pad 6') }
+    @{ Name = 'M11';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '11' }; Args = $raceArgs; Screens = 12
+       Expect = @('screens 12-12 are TV screens', 'pads: racer 11 \(screen 11\) driven by extra pad 7') }
     @{ Name = 'M12';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
-       Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12') }
+       Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12',
+                  'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     @{ Name = 'M6TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
        Expect = @('six-screen: .*TV screens') }
     @{ Name = 'M8TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
@@ -87,6 +96,13 @@ $cases = @(
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
                   'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers') }
+    # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
+    # stand-ins) and drive racers 9-12 on pads 9-12; the pick pages have players 5-8 (docs/8-player/66 section 10).
+    @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+                                         MKW_EXP_PAD1_SCRIPT = $soloScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
+       Expect = @('menu: connect screen with 12 boxes', 'menu: solo testing: player 12 joins',
+                  'pads: racer 12 \(screen 12\) driven by extra pad 8') }
 )
 if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 if ($Only.Count -gt 0) {
