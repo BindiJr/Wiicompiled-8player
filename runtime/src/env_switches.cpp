@@ -52,6 +52,8 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_DRIVER_NEAR", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_RANDOM", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_RINGS", Tier::Kill},
+    {"MKW_EIGHT_VIEW_HUD_LAP_TOP", Tier::Test},
+    {"MKW_EIGHT_VIEW_HUD_SOLVER", Tier::Test},
     {"MKW_EIGHT_VIEW_HUDLOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_ITEM_PARITY", Tier::Kill},
     {"MKW_EIGHT_VIEW_ITEM_SOUND_BANK", Tier::Kill},
