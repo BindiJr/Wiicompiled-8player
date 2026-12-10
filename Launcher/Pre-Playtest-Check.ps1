@@ -96,7 +96,8 @@ $noCpuScript = $ev -join ','
 # 200 reads later, then A's for the team page (players 1-4 confirm; the others are solo testing's stand-ins).
 $ev = @(); $t = 1500; $ev += "${t}:A"
 foreach ($k in 0..1) { $t += 250; $ev += "${t}:A" }
-$t += 250; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A"
+$t += 700; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A" # (as NOCPU: the page needs ~700 reads; earlier, DOWN picked Battle)
+$t += 250; $ev += "${t}:A"
 $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
 $t += 900; foreach ($k in 0..13) { $ev += "${t}:A"; $t += 250 }
