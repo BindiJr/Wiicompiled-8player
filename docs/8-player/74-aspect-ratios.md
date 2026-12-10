@@ -475,7 +475,20 @@ side split needs the 2P HUD placed per cell (H2's work), so it stays a follow-up
 8 screens: 50° -> 64° across and pitched down: the curve and the road ahead show in every cell. 12 screens: the
 4x3 cells already see 71° across, so only the height changes.
 
-CAPTURES-329
+### Captures at 32:9 (this PC, 2400 × 675, build a2ed2585; "off" = `MKW_EIGHT_VIEW_CAMERA=off` and `MKW_EIGHT_VIEW_WIDE_GRIDS=0`)
+
+![8 screens at 32:9](images/74-wide-8.jpg)
+
+![12 screens at 32:9: 4x3 before, 6x2 after](images/74-wide-12.jpg)
+
+![9 players in 5x2 with a TV screen; 4 players with the divider across the width](images/74-wide-9-4.jpg)
+
+- 8 screens: the cells are 16:9 quadrants (93° across), so the minimum doesn't apply; the camera is higher.
+- 12 screens: 4x3's long, low cells (2.67) become **6x2** (1.19, 64° across); dividers line by line.
+- 9 players: **5x2** with the tenth cell a TV screen (the game's spectator camera); the minimap sits on the
+  middle column's edge.
+- 4 players: the game's "+" now spans the width, and the **110° cap** takes out the smeared edges the doc 74
+  section 1 capture showed (123° across before).
 
 ### The culling frustum against the cell (item d) [V]
 
