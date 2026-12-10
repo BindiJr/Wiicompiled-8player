@@ -254,7 +254,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x807A8F04, Item_GessoMgr_CreateInstance_807a8f04, "I
 // (ResetPerRaceState): "at update n" means n updates into each race, not only the first race of the run
 // (audit D10).
 namespace {
-void FrameCaptureBurst(const char* tag, uint32_t steps, uint32_t every); // frame_capture.cpp
 struct TestSwitchSteps {
     long pow = 0;
     long thunder = 0;
@@ -266,6 +265,7 @@ struct TestSwitchSteps {
 TestSwitchSteps g_testSwitchSteps;
 } // namespace
 
+void FrameCaptureBurst(const char* tag, uint32_t steps, uint32_t every); // frame_capture.cpp (file scope there)
 // Test switch: MKW_EXP_POW_FRAME=<n> deploys a POW from racer 1 at PowMgr update n, then every 600
 // updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
 extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
