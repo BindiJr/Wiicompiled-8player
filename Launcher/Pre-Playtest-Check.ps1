@@ -63,6 +63,10 @@ $switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
 $race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_GUEST_HEAP_CHECK = '300' }
+# Most cases only check that the screens and HUD come up, the setup lines appear and the race ends cleanly: 10 s of
+# race does that ($short). M8 (the long VS race, also a heap-check net) and C8M (samples the coin piles over time) keep
+# -EndRaceAfter. Boot, load, intro and countdown take about 15 s whatever the race length.
+$short = $race.Clone(); $short['MKW_TEST_END_RACE'] = "$([Math]::Min($EndRaceAfter, 10))"
 $pads = @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' }
 # 0x2B is the real battle section (the menus use it for 5-8 players too); without it the boot races the battle in
 # the 1-player VS section 0x20 (VS HUD, no battle end). Builds before #7 (docs/8-player/24-battle-mode.md gap 1) fail
@@ -83,34 +87,34 @@ $cases = @(
     @{ Name = 'M8';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23' }; Args = $raceArgs; Screens = 8 }
     # No CPU with a player's character (eight_view_cpu_picks.cpp): M8 with a clash planted at race setup (the first CPU
     # given player 5's character); the race-setup check has to pick again. Not in -Quick.
-    @{ Name = 'CPUPICK'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_CPU_CLASH = '1' }; Args = $raceArgs; Screens = 8
+    @{ Name = 'CPUPICK'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_CPU_CLASH = '1' }; Args = $raceArgs; Screens = 8
        Expect = @('cpu picks: test: racer 9 given player 5', 'cpu picks: CPU has a player''s character',
                   'cpu picks: race setup: no CPU has a character of players 1-8') }
     # 12 screens in a 4x3 grid (MKW_TWELVE_VIEW, docs/8-player/66 section 7): players 5-8 on CPU-driven pads as in M8,
     # screens 9-12 follow the next four CPUs. First 12-player milestone; not in -Quick.
     # 9-11 players (a 9-12 pick, MKW_TEST_MENU_PLAYERS=N): players 5-N on CPU-driven pads, 3x3 for 9, 4x3 with 2 / 1
     # TV screens for 10 / 11 (docs/8-player/66 section 10).
-    @{ Name = 'M9';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs; Screens = 9
+    @{ Name = 'M9';   Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs; Screens = 9
        Expect = @('pads: racer 9 \(screen 9\) driven by extra pad 5') }
-    @{ Name = 'M10';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '10' }; Args = $raceArgs; Screens = 12
+    @{ Name = 'M10';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '10' }; Args = $raceArgs; Screens = 12
        Expect = @('screens 11-12 are TV screens', 'pads: racer 10 \(screen 10\) driven by extra pad 6') }
-    @{ Name = 'M11';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '11' }; Args = $raceArgs; Screens = 12
+    @{ Name = 'M11';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '11' }; Args = $raceArgs; Screens = 12
        Expect = @('screens 12-12 are TV screens', 'pads: racer 11 \(screen 11\) driven by extra pad 7') }
-    @{ Name = 'M12';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
+    @{ Name = 'M12';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
        Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
-    @{ Name = 'M6TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
+    @{ Name = 'M6TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
        Expect = @('six-screen: .*TV screens') }
-    @{ Name = 'M8TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
-    @{ Name = 'M2';   Env = $race + @{ MKW_BOOT_SECTION = '21' }; Args = @('--headless', '--race-players=2', '--race-cpu'); Screens = 4 }
-    @{ Name = 'M3';   Env = $race + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
-    @{ Name = 'B6';   Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
+    @{ Name = 'M8TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
+    @{ Name = 'M2';   Env = $short + @{ MKW_BOOT_SECTION = '21' }; Args = @('--headless', '--race-players=2', '--race-cpu'); Screens = 4 }
+    @{ Name = 'M3';   Env = $short + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
+    @{ Name = 'B6';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
-    @{ Name = 'B8';   Env = $race + $pads + $battle; Args = $battleArgs; Screens = 8
+    @{ Name = 'B8';   Env = $short + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
     # Coin Runners, 8 screens (the coin manager capped to 4 screens; build #13 ran out of heap while the race
     # loaded). Any extra per-screen coin stacks must be made once per race, not once per coin.
-    @{ Name = 'C8';   Env = $race + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
+    @{ Name = 'C8';   Env = $short + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
        Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
        Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
     # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
@@ -119,7 +123,7 @@ $cases = @(
        Screens = 8; CoinMatrix = $true }
     # Solo testing through the menus (8 players, VS, Luigi Circuit): port 1 scripted with MKW_EXP_PAD1_SCRIPT
     # (MKW_TEST_PADS would turn solo testing off); the stand-ins join and pick by themselves.
-    @{ Name = 'SOLO'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
+    @{ Name = 'SOLO'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
                                        MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
@@ -128,7 +132,7 @@ $cases = @(
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
     # picks on pads 9-12 (docs/8-player/66 section 10).
-    @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+    @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
        Expect = @('menu: connect screen with 12 boxes', 'menu: solo testing: player 12 joins',
@@ -138,14 +142,14 @@ $cases = @(
     # SOLO with the VS rules' CPU: None (user, Dec 9, 2026: no CPUs gave the 4-player split). Players 5-8's racers
     # were left empty, so they got no screens. Only the 8 players race. The menu boot (MKW_MENU_BOOT, boot_menu.cpp)
     # walks the menus (port 1 presses once each page is up, no timed script) with CPU: None in the license's rules.
-    @{ Name = 'NOCPU'; Env = $race + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '8' }
+    @{ Name = 'NOCPU'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('\[menu-boot\] rules: cpu .* -> 3', '\[menu-boot\] course picked',
                   'race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
                   'assigned screens 4-7 to spectat' <# another thread's log line can land inside it #>) }
     # The same as a 12-player game: players 9-12 join and pick in their own round, and with no CPUs the race is the
     # 12 players on 12 screens.
-    @{ Name = 'NOCPU12'; Env = $race + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
+    @{ Name = 'NOCPU12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
        Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now',
                   '\[menu-boot\] course picked', 'pads: racer 12 \(screen 12\) driven by extra pad 8') }
