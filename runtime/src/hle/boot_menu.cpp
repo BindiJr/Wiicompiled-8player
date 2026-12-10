@@ -251,9 +251,15 @@ uint16_t Tick() {
     const uint32_t id = mkw::IsGuestPointer(top) ? Memory::Read32(top + 4) : 0xFFFFFFFFu;
     if (id != p.page) {
         RT_LOGF("menu-boot", "page %u up (vtable %08X)%c", id, mkw::IsGuestPointer(top) ? Memory::Read32(top) : 0u, 10);
-        if (p.page == kPageCourseSelect && p.coursePicked && c.course >= 0) {
-            p.courseWrites = 600;
-            RT_LOGF("menu-boot", "course 0x%02X written into the menu scenario%c", c.course, 10);
+        if (p.page == kPageCourseSelect && p.coursePicked) {
+            if (c.course >= 0) {
+                p.courseWrites = 600;
+                RT_LOGF("menu-boot", "course 0x%02X written into the menu scenario%c", c.course, 10);
+            }
+            if (c.target == Target::Race || c.target == Target::Results) {
+                p.done = true; // the race loads; port 1 presses nothing in it
+                RT_LOGF("menu-boot", "course picked; the race loads%c", 10);
+            }
         }
         p.page = id;
         p.ticks = 0;
@@ -297,12 +303,9 @@ uint16_t Tick() {
         Press(kButtonA, c.target == Target::Rules ? "A (Rules)" : "A (Solo Race)");
         return 0;
     case kPageCourseSelect:
+        // (Again every 3 s until the page goes: the first A can come before the page takes input.)
         Press(kButtonA, "A (course)");
         p.coursePicked = true;
-        if (c.target == Target::Race || c.target == Target::Results) {
-            p.done = true; // the race loads; port 1 presses nothing in it
-            RT_LOGF("menu-boot", "course picked; the race loads%c", 10);
-        }
         return 0;
     default:
         Press(kButtonA, "A");

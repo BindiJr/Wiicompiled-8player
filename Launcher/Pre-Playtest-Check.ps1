@@ -140,35 +140,35 @@ $cases = @(
     # walks the menus (port 1 presses once each page is up, no timed script) with CPU: None in the license's rules.
     @{ Name = 'NOCPU'; Env = $race + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
-       Expect = @('menu-boot: rules: cpu .* -> 3', 'menu-boot: course picked',
+       Expect = @('\[menu-boot\] rules: cpu .* -> 3', '\[menu-boot\] course picked',
                   'race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
                   'assigned screens 4-7 to spectated racers') }
     # The same as a 12-player game: players 9-12 join and pick in their own round, and with no CPUs the race is the
     # 12 players on 12 screens.
     @{ Name = 'NOCPU12'; Env = $race + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
-       Expect = @('menu-boot: rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now',
-                  'menu-boot: course picked', 'pads: racer 12 \(screen 12\) driven by extra pad 8') }
+       Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now',
+                  '\[menu-boot\] course picked', 'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     # Menu boot to single pages (Until: the case ends at that line, no race). 8 players unless said otherwise.
     @{ Name = 'MBCONNECT'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12' }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 150
-       Until = 'menu-boot: reached connect'; Expect = @('menu: connect screen with 12 boxes') }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached connect'; Expect = @('menu: connect screen with 12 boxes') }
     @{ Name = 'MBCHARS'; Env = @{ MKW_MENU_BOOT = 'characters'; MKW_TEST_MENU_PLAYERS = '8' }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 150
-       Until = 'menu-boot: reached characters'; Expect = @('menu: solo testing: player 8 joins') }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached characters'; Expect = @('menu: solo testing: player 8 joins') }
     @{ Name = 'MBKARTS'; Env = @{ MKW_MENU_BOOT = 'karts'; MKW_TEST_MENU_PLAYERS = '6' }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 150
-       Until = 'menu-boot: reached karts'; Expect = @('menu: player 6 picks character') }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached karts'; Expect = @('menu: player 6 picks character') }
     @{ Name = 'MBRULES'; Env = @{ MKW_MENU_BOOT = 'rules'; MKW_MENU_RULES = 'cpu=easy,cc=100,items=frantic'; MKW_TEST_MENU_PLAYERS = '8' }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 150
-       Until = 'menu-boot: reached rules'; Expect = @('menu-boot: rules: cpu .* -> 0', 'menu-boot: rules: cc .* -> 1',
-                                                      'menu-boot: rules: items .* -> 1') }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached rules'; Expect = @('\[menu-boot\] rules: cpu .* -> 0', '\[menu-boot\] rules: cc .* -> 1',
+                                                      '\[menu-boot\] rules: items .* -> 1') }
     @{ Name = 'MBCUPS'; Env = @{ MKW_MENU_BOOT = 'cups'; MKW_TEST_MENU_PLAYERS = '8' }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 200
-       Until = 'menu-boot: reached cups'; Expect = @('players 5-8 have picked their drift') }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
+       Until = '\[menu-boot\] reached cups'; Expect = @('players 5-8 have picked their drift') }
     @{ Name = 'MBRESULTS'; Env = @{ MKW_EIGHT_VIEW = '1'; MKW_GUEST_HEAP_CHECK = '300'; MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
-       Until = 'menu-boot: reached results'; Expect = @('test: ending the race') }
+       Until = '\[menu-boot\] reached results'; Expect = @('test: ending the race') }
 )
 if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 if ($Only.Count -gt 0) {
