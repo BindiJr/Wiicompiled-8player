@@ -53,7 +53,7 @@ struct ModelBank {
     bool loadingKarts = false; // bank 1's MenuKartModelMgr::Update: kart holder p is 4+p
     bool picksPut = false;     // players 5-8's earlier picks put in this bank (PutEarlierPicks)
 };
-static_assert(kExtraLocals <= kNativeLocals, "players 5-8's bank copies the game's 4 model slots; more extra players need a redesign");
+static_assert(kMenuExtraLocals <= kNativeLocals, "players 5-8's bank copies the game's 4 model slots; more extra players need a redesign");
 ModelBank g_bank;
 bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character); // Part 3: player 5+i's kart archive
 

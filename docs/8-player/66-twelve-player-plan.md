@@ -414,3 +414,50 @@ same build (milestone 1: 12.6 ms without screens 9-12's HUD, listeners and ballo
 
 **Seen in passing (pre-existing, also on d45d9880 and the MergePlay exe):** in the boot test race the place of the
 two leaders (Mario, Funky Kong) is missing at race step 1500 and back by 1800; not seen in the Visual-Check race.
+
+---
+
+## 10. Milestone 3: 9-12 players (Dec 9, 2026, branch `w/twelve-m3`)
+
+### Grids per player count (step a)
+
+The user's rules (Dec 9): "9 player should be a 3 by 3 layout, 10 player should either have 2 spectator cams or a
+3 2 3 2 layout, and 11 should be 3 by 4 with spectator cam, and then 4 by 3 for 12 player... 4 should be on the
+width". The grid table (`kGrids`, `screens.part.h`) describes a grid as equal-width columns, each with its own
+number of rows (`columnRows`), so every cell, divider, scissor, HUD cell and `CalcDimensions` come from one place.
+
+| Players | Grid | TV screens | Picture (headless, step 1500) |
+|---|---|---|---|
+| 9 | 3x3, cells 16:9 | none | ![9](images/66-grid-9.png) |
+| 10 | 4x3 (default) | 2: the TV director's shot, and the best-placed racer the first isn't showing | ![10](images/66-grid-10.png) |
+| 10 | 3-2-3-2 (`MKW_TWELVE_TEN=3232`, for comparison) | none; columns of 3 and 2 cells, so cells differ in height (1:1.5) | ![10x](images/66-grid-10x.png) |
+| 11 | 4x3 | 1 | ![11](images/66-grid-11.png) |
+| 12 | 4x3 | none | (section 8) |
+
+Recommendation [I]: 4x3 with 2 TV cells for 10 (equal cells, the same size as 11 and 12); the user decides.
+3-2-3-2's dividers are drawn line by line (`DrawGridDividers`); the other grids shift the game's "+".
+
+**Found on the way:** a results row (and the TV tower's rows, filled directly) asked the row animation for "screen
+8-11" (a row has 7: players 1-4, plain, team red, team blue): crash at the end of 10-11 player races. Every fill
+now maps an out-of-range request to the bank slot, and the tower fills through the same hook.
+
+**Open [V]:** 9 players at 4x MSAA run at 27 fps: the render worker takes 21 ms a frame with the 3x3 grid only
+(6, 10, 12 screens at 60 fps with MSAA on; 3x3 at 60 fps with MSAA off, render 9 ms). An MSAA path in aurora with
+the 3x3 cells; reported to the conductor (graphics).
+
+### Players 9-12 (step b, first part)
+
+- **Counts:** `kMaxLocals` 12 (`kExtraLocals` 8). `kEightLocals` (8) names the 5-8 / 9-12 menu ranges, which used
+  `kMaxLocals` before; `kMenuExtraLocals` (4) is the pick pages' bank (players 5-8 pick, the game's 4 slots copied
+  once).
+- **Pads:** aurora `PAD_MAX_CONTROLLERS` 12 (aurora `c6e7f4e`), Switch light patterns for players 9-12 (0xA, 0xB,
+  0xE, 0xC), test pads 1-12 (`MKW_TEST_PADS`), config ports 1-12 (`<button>_10` .. `_12` keys), solo player up to 12.
+- **Race:** a 9-12 pick gives players 5-N pads (`PadSlotCount`): racers 9-12 are local from the build and driven by
+  pads 9-12 (extra pads 5-8), as players 5-8 are by pads 5-8. Without a pick (`MKW_TWELVE_VIEW` alone) all eight.
+- **Connect page:** players 9-12's boxes are ordinary extras: they join with their pads (press A), in their
+  colours. Their grid icon shows player 8's (the indicator font has 8 grid glyphs; writing 12 overran the font).
+- **Pick pages: not yet.** Players 9-12 race with the CPU's character and vehicle; the character, vehicle and drift
+  pages still have players 1-8 (step b2: a second menu model bank).
+
+**Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, pads 9-12
+drive racers 9-12) PASS.

@@ -127,7 +127,9 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
     }
     // A 9-12 player game or a 12-screen race: 4x3 grids (rows of players 1-4, 5-8, 9-12), else 4x2.
     const uint32_t rows = TwelveColoursWanted() ? 3u : 2u;
-    for (uint32_t player = 0; player < kMaxLocals; ++player) {
+    // 8 glyphs (codes 0xF128-0xF12F): players 1-8's grids. Players 9-12 have none of their own yet (their icons
+    // show player 8's, menu_connect.part.h GridIconId); writing 12 ran past the set into the font's data.
+    for (uint32_t player = 0; player < kEightLocals; ++player) {
         const uint32_t playerRow = player / kNativeLocals;
         for (uint32_t y = 0; y < kFontCellH; ++y) {
             // Two rows: rows 0-23 are the bar's rows 1-24 (top line and cells), rows 24-49 its rows 5-30

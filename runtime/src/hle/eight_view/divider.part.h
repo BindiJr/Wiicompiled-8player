@@ -204,7 +204,7 @@ extern "C" void ControlManipulator_GetHudSlotIdColor_805f0440(CpuContext* ctx) {
     const uint32_t slot = ctx->gpr[3];
     // Slots 4-7: players 5-8, in an 8-screen race and in the 5-8 player menus (eight_view_menu.cpp);
     // slots 8-11 (players 9-12) only in a 9-12 player game or a 12-screen race.
-    const uint32_t lastSlot = TwelveColoursWanted() ? kColouredPlayers : kMaxLocals;
+    const uint32_t lastSlot = TwelveColoursWanted() ? kColouredPlayers : kEightLocals;
     if (!((g_state.active && g_state.screens > kNativeLocals) || EightViewMenuPlayers() > kNativeLocals) || slot < kNativeLocals || slot >= lastSlot) {
         MKW_GUEST_NEXT(805F0440)(ctx);
         return;
