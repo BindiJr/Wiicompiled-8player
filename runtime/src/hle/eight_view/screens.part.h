@@ -1047,6 +1047,43 @@ extern "C" void RouteHolder_Init_806f0ad8(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, RouteHolder_Init_806f0ad8, "RouteHolder_Init_806f0ad8");
 
+// B35 (doc 40): 9-12 screens on Moonview Highway corrupted the race heap and then crashed in ScnGroup::G3dProc. A
+// course object class (vtable PAL 0x808CD128, constructor 0x80784DF8, 0x84 bytes, unnamed) keeps one u32 per screen
+// at +0x74..+0x80 (4 screens), and its per-screen virtual method (PAL 0x80784E54, this r3, screen r4) writes
+// this + 0x74 + 4 * screen: for screens 4-11 that is up to 32 bytes past the object, over the next heap block's
+// header (heap check: "used block ...: signature 0000 (header 00000001 00000001)" at 9 screens). For those
+// screens the 32 bytes after the object are kept as they were around the call: the method still runs for the screen
+// (it then redoes its work each time: what it stores is a "last value" to skip unchanged work), but nothing it
+// writes there reaches the neighbouring block.
+namespace {
+constexpr uint32_t kPerScreenObjSlots = 0x74;  // u32[4], one per screen
+constexpr uint32_t kPerScreenObjSize = 0x84;
+constexpr uint32_t kPerScreenObjSpill = 4u * (kMaxScreens - kNativeLocals); // screens 4-11: 32 bytes
+}
+extern "C" void PerScreenObj_Update_80784e54(CpuContext* ctx) {
+    const uint32_t obj = ctx->gpr[3];
+    const uint32_t screen = ctx->gpr[4];
+    if (screen < kNativeLocals || screen >= kMaxScreens || !Memory::Contains(obj + kPerScreenObjSize, kPerScreenObjSpill)) {
+        MKW_GUEST_NEXT(80784E54)(ctx);
+        return;
+    }
+    std::array<uint32_t, kPerScreenObjSpill / 4> kept{};
+    for (uint32_t i = 0; i < kept.size(); ++i) {
+        kept[i] = Memory::Read32(obj + kPerScreenObjSize + i * 4u);
+    }
+    MKW_GUEST_NEXT(80784E54)(ctx);
+    for (uint32_t i = 0; i < kept.size(); ++i) {
+        Memory::Write32(obj + kPerScreenObjSize + i * 4u, kept[i]);
+    }
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "per-screen object %08X (vtable %08X): screen %u's slot is past its 4; the bytes after it kept%c", obj,
+                Memory::Read32(obj), screen, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x80784E54, PerScreenObj_Update_80784e54, "PerScreenObj_Update_80784e54");
+
 // operator new[] (USA 0x80229A6C, PAL 0x80229DF0): unchanged except for the route array above.
 extern "C" void OperatorNewArray_80229df0(CpuContext* ctx) {
     if (g_routeArraysLeft != 0) {
