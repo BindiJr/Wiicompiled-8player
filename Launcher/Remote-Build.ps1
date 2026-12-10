@@ -17,14 +17,16 @@ param(
     [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [switch]$Full,                                     # force a full LocalBuild (new hooks); the default lets LocalBuild decide
     [string]$Fetch = '', [string]$FetchTo = '',
-    [string]$HostAddr = 'mason@192.168.68.81',
+    [string]$HostAddr = 'mason@Mark',                 # by name: its DHCP address changes (.81 -> .59, Dec 10)
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 60
 )
 $ErrorActionPreference = 'Continue'
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
-$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=20')
+# OpenSSH doesn't always resolve the LAN name; Windows does. Look the name up here and connect by address.
+if ($HostAddr -match '^([^@]+)@([^.:]+)$') { try { $ip = ([Net.Dns]::GetHostAddresses($Matches[2]) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1).IPAddressToString; if ($ip) { $HostAddr = "$($Matches[1])@$ip" } } catch { } }
+$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=20')
 # Scripts go to Mark as files: Windows' SSH shell cuts command lines at about 8,000 characters (an -EncodedCommand
 # of the build step was truncated: "Missing closing '}'").
 function Remote([string]$script) {
