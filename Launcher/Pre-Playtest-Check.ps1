@@ -54,6 +54,21 @@ $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
 $t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
 $soloScript = $ev -join ','
+# The same with the VS rules' "CPU: None" (NOCPU): on the Solo / Team Race page UP to Rules and A; on the rules
+# page DOWN to CPU, RIGHT twice to None, A (on to the next row), DOWN 4 times to OK, A; back on the page DOWN to
+# Solo Race and A. The rest as in SOLO, 3350 reads later. The pages wait for input, so each step leaves time to
+# spare (200-700 reads): with steps 100 reads apart a slow boot lost the UP and the CPUs stayed on.
+$ev = @(); $t = 1500; $ev += "${t}:A"
+foreach ($k in 0..1) { $t += 250; $ev += "${t}:A" }
+$t += 700; $ev += "${t}:UP"; $t += 200; $ev += "${t}:A"
+$t += 450; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:RIGHT"; $t += 200; $ev += "${t}:RIGHT"; $t += 200; $ev += "${t}:A"
+foreach ($k in 0..3) { $t += 200; $ev += "${t}:DOWN" }
+$t += 200; $ev += "${t}:A"; $t += 450; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A"
+$t += 250; $ev += "${t}:A"
+$t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
+foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
+$t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
+$noCpuScript = $ev -join ','
 
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
@@ -87,6 +102,13 @@ $cases = @(
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
                   'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers') }
+    # SOLO with the VS rules' CPU: None (user, Dec 9, 2026: no CPUs gave the 4-player split). Players 5-8's racers
+    # were left empty, so they got no screens. Only the 8 players race.
+    @{ Name = 'NOCPU'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
+                                        MKW_EXP_PAD1_SCRIPT = $noCpuScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 480
+       Expect = @('race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
+                  'assigned screens 4-7 to spectated racers') }
 )
 if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 if ($Only.Count -gt 0) {

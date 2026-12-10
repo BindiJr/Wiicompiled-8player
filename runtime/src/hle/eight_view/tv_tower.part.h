@@ -452,7 +452,10 @@ void EightViewRaceTick(CpuContext* ctx) {
         const uint32_t timer = (ctx->gpr[1] - 0x100u) & ~0xFu;
         const uint32_t ms = g_countdownSteps * 1000u / 60u;
         uint32_t finished = 0;
-        for (uint32_t r = 0; raceinfo.PlayersArray() != 0 && r < kPlayerCount; ++r) {
+        // Only the race's racers: Raceinfo's array has one entry per racer (race scenario +0x4, u8; 8 in a
+        // race with CPU: None and 8 players), so slots past them read the next heap block (NOCPU case).
+        const uint32_t racers = RaceScenario() != 0 ? std::min<uint32_t>(Memory::Read8(RaceScenario() + 4), kPlayerCount) : 0u;
+        for (uint32_t r = 0; raceinfo.PlayersArray() != 0 && r < racers; ++r) {
             const mkw::RaceinfoPlayer info = raceinfo.Player(r);
             if (!info.Valid() || info.Finished()) {
                 continue;

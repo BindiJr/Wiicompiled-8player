@@ -36,6 +36,7 @@
 #include <cstring>
 
 uint32_t EightViewMenuPlayers(); // eight_view_mode.cpp: the main menu's 2-8 Players pick (0 = none)
+uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pick (0 = none)
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
@@ -686,9 +687,43 @@ void MenuLockAfterSectionPadUpdate(uint32_t sectionPad) {
     }
 }
 
+// With the VS rules' "CPU: None" the menus leave every racer past the 4 menu players empty (type none),
+// so the race had no racer for players 5-N: PickSpectated passes over empty racers, no screen was given to
+// them and the race fell back to the 4-player split (user, Dec 9, 2026). Players 5-N's racers become CPU
+// entries here, as they are with CPUs on (the race makes them local players once it is built); the racers
+// past N stay empty, so the race has only the players. Racedata::InitRace counts the racers from their
+// types (RacedataScenario::ComputePlayerCounts), so the count follows. Only here, just before the race is
+// set up: the menus keep the game's own entries. A 9-12 Players pick fills racers up to its count too
+// (screens 9-12 follow racers 9-12 until those players have pads).
+void FillEmptyPlayerRacers(uint32_t racedata) {
+    const uint32_t extras = StorePlayers();
+    const uint32_t players = std::max(extras == 0 ? 0u : kNativeLocals + extras, EightViewMenuTwelvePlayers());
+    if (players <= kNativeLocals || !IsGuestPointer(racedata)) {
+        return;
+    }
+    const mkw::RaceScenario menu = mkw::Racedata(racedata).Menu();
+    const uint32_t gameMode = menu.Settings().GameMode().Get();
+    if (gameMode != mkw::Settings::kGameModeVs && gameMode != mkw::Settings::kGameModeBattle) {
+        return;
+    }
+    uint32_t filled = 0;
+    for (uint32_t r = kNativeLocals; r < players && r < mkw::kRacerCount; ++r) {
+        const mkw::ScenarioPlayer racer = menu.Player(r);
+        if (racer.PlayerType().Get() == mkw::ScenarioPlayer::kTypeNone) {
+            racer.PlayerType().Set(mkw::ScenarioPlayer::kTypeCpu);
+            ++filled;
+        }
+    }
+    if (filled > 0) {
+        RT_LOGF("eight-view", "race setup: %u of racers 5-%u were empty (CPU: None); entries for players 5-%u now%c", filled,
+                players, players, 10);
+    }
+}
+
 // Racedata::InitRace (eight_view_mode.cpp, before the menu scenario is copied).
 void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata) {
     AbortRound(ctx, "race set up");
+    FillEmptyPlayerRacers(racedata);
     WritePicksToMenuScenario(racedata, "race setup");
 }
 
