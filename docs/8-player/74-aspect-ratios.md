@@ -516,7 +516,8 @@ the view's angle each way (about 2.6× wider in tan at 55°). So:
 | 12 (4x3, 55°) | 1008-1011 | 136-141 (13-14%) |
 
   B28 (`MKW_EIGHT_VIEW_CULL_VIEW=1`) skips those draws, drawing only; the game's flags, which gate updates, are
-  untouched. Frames with it on are pixel-identical to off at 8 and 12 screens; Test-SimDiff passes with it on. Timing:
+  untouched. Frames with it on are pixel-identical to off at 8 and 12 screens; Test-SimDiff passes with it on at 8 screens
+  (2262 ticks) and 12 screens (2811 ticks). Timing:
   doc 40 P16 (tonight's quiet window).
 
 ### Checks
