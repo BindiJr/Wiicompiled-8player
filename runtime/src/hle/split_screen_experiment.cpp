@@ -332,8 +332,21 @@ void JudgeWindow() {
     }
 }
 
-void ApplyPending(CpuContext* ctx) {
-    if (!g_fr.pending) {
+// A level switch is made after the frame is drawn and handed over (FrameRateAfterFrame), never in the middle
+// of the game's frame (B36). Made right after a race step, as before, the game's 30 fps flag changed between
+// that step and its draw, and that one frame drew the course from the last screen's camera on every screen
+// with broken karts (seen at every 60 -> 30 switch at 8 and 12 screens; auto mode makes that switch whenever
+// the PC falls behind). MKW_FRAMERATE_SWITCH_AT_FRAME_END=0 switches right after the step again.
+bool SwitchAtFrameEnd() {
+    static const bool s_on = [] {
+        const char* v = EnvSwitches::Get("MKW_FRAMERATE_SWITCH_AT_FRAME_END");
+        return v == nullptr || v[0] != '0';
+    }();
+    return s_on;
+}
+
+void ApplyPending(CpuContext* ctx, bool afterFrame = false) {
+    if (!g_fr.pending || (SwitchAtFrameEnd() && !afterFrame)) {
         return;
     }
     g_fr.pending = false;
@@ -360,6 +373,20 @@ void FollowModeChange(CpuContext* ctx) {
     ApplyPending(ctx);
 }
 
+// MKW_TEST_FRAMERATE_FLIP=N (testing, B36): every N race steps the level flips between native 60 and 30
+// interpolated to 60, as auto mode or a setting change does mid-race. Use with MKW_FRAMERATE=60 or 60i.
+void TestFlipLevel() {
+    static const uint32_t s_every = [] {
+        const char* text = EnvSwitches::Get("MKW_TEST_FRAMERATE_FLIP");
+        return text != nullptr ? static_cast<uint32_t>(std::strtoul(text, nullptr, 10)) : 0u;
+    }();
+    if (s_every == 0 || g_fr.raceSteps == 0 || g_fr.raceSteps % s_every != 0 || g_fr.pending) {
+        return;
+    }
+    std::snprintf(g_reason, sizeof(g_reason), "test flip at race step %u", g_fr.raceSteps);
+    Request(g_fr.level == FrameLevel::Native60 ? FrameLevel::Interp60 : FrameLevel::Native60);
+}
+
 void UpdateAutoFrameRate(CpuContext* ctx) {
     if (!g_fr.wanted30) {
         return;
@@ -367,6 +394,7 @@ void UpdateAutoFrameRate(CpuContext* ctx) {
     ++g_fr.raceSteps;
     ++g_fr.stepsSinceFrame;
     FollowModeChange(ctx);
+    TestFlipLevel();
     ApplyPending(ctx);
 }
 
@@ -458,6 +486,14 @@ int SixtyFpsSceneOverride() {
     return InRace() || MenuInterpolationKept() ? -1 : 0;
 }
 } // namespace
+
+// vi.cpp, right after a drawn frame is handed to aurora: a waiting level switch is made here, so the next
+// frame runs at the new rate from its first step.
+void FrameRateAfterFrame() {
+    if (SwitchAtFrameEnd() && g_fr.pending && g_fr.wanted30 && g_currentCpuContext != nullptr) {
+        ApplyPending(g_currentCpuContext, true);
+    }
+}
 
 // vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
 // SetFramerate).
