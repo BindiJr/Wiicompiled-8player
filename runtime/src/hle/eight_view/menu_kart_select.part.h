@@ -509,7 +509,7 @@ void LayOutKartPage(CpuContext* ctx, uint32_t page) {
         if (!base.set) {
             continue;
         }
-        const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * t.kartColumnStep;
+        const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * (t.kartColumnStep + SideColumnsOut());
         const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {

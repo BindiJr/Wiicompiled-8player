@@ -294,7 +294,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     const Place& right = g_layout.baseTag[1];
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         EightViewRow row;
-        if (!EightViewColumnRow(players, p, left.x, right.x, row)) {
+        if (!EightViewColumnRow(players, p, left.x - SideColumnsOut(), right.x + SideColumnsOut(), row)) {
             continue;
         }
         const uint32_t tag = TagControl(page, p);

@@ -128,6 +128,23 @@ bool EightViewMenuTwelveShared() {
     return !s_round && twelve > kEightLocals && twelve <= kMaxLocals;
 }
 namespace {
+} // namespace
+extern "C" void AuroraGetSurfaceSize(uint32_t* width, uint32_t* height); // aurora GXAurora.h
+namespace {
+// The menu layer's half width in layout units: 304 at 16:9 (and narrower), growing with a wider window (608 at 32:9).
+float MenuLayerHalfWidth() {
+    uint32_t w = 0, h = 0;
+    AuroraGetSurfaceSize(&w, &h);
+    const float aspect = w != 0 && h != 0 ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
+    return 304.0f * std::max(1.0f, aspect / (16.0f / 9.0f));
+}
+// How far the side columns of the 12-player pick pages move out on a window wider than 16:9 (M13: at the window's
+// edges); 0 with 8 players or fewer (their pages stay in the centred 16:9 frame).
+uint32_t ExtraPlayers(); // below
+float SideColumnsOut() {
+    return ExtraPlayers() > kEightLocals - kNativeLocals ? MenuLayerHalfWidth() - 304.0f : 0.0f;
+}
+
 // The extra players on the menu pages: players 5-N (5-8, or 5-12 with EightViewMenuTwelveShared).
 uint32_t ExtraPlayers() {
     if (EightViewMenuTwelveShared()) {
