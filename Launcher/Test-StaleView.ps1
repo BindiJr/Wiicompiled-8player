@@ -11,7 +11,8 @@
 #   .\Launcher\Test-StaleView.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\B9Test"
 #   .\Launcher\Test-StaleView.ps1 -ExeDir ... -Only fixed
 #
-# Exit code 0 when both cases pass. About 1.5 minutes per case (plus waiting for other games to close).
+# Exit code 0 when both cases pass. About 1 minute per case (plus waiting for a pass/fail test slot). Each case's
+# switches go to Pre-Playtest-Check as -Switch (its games get a clean environment, Test-Slot.ps1).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
@@ -22,7 +23,6 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 
 $check = Join-Path $PSScriptRoot 'Pre-Playtest-Check.ps1'
-$logRoot = Join-Path $ExeDir 'UserData\Logs'
 
 $cases = @(
     @{ Name = 'rings5'; Env = @{ MKW_EIGHT_VIEW_DRIVER_RINGS = '0'; MKW_VIEW_CHECK = 'log' }
@@ -37,25 +37,19 @@ if ($Only) { $cases = @($cases | Where-Object { $_.Name -eq $Only }) }
 
 $failed = 0
 foreach ($case in $cases) {
-    $saved = @{}
-    foreach ($k in $case.Env.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, $case.Env[$k], 'Process')
+    $resultFile = Join-Path $env:TEMP ("stale-view-{0}-{1}.json" -f $case.Name, $PID)
+    $caseSwitches = @($case.Env.Keys | ForEach-Object { "$_=$($case.Env[$_])" })
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $check -ExeDir $ExeDir -Only M8 -Switch ($caseSwitches -join ',') -ResultFile $resultFile | Out-Host
+    $m8 = $LASTEXITCODE
+    $log = $null
+    if (Test-Path -LiteralPath $resultFile) {
+        $log = (Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json) | Select-Object -First 1 -ExpandProperty Log
+        Remove-Item -LiteralPath $resultFile -Force
     }
-    $t0 = Get-Date
-    try {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $check -ExeDir $ExeDir -Only M8 | Out-Host
-        $m8 = $LASTEXITCODE
-    } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
-    }
-    $run = Get-ChildItem -LiteralPath $logRoot -Directory | Where-Object { $_.CreationTime -ge $t0 } |
-        Sort-Object CreationTime -Descending | Select-Object -First 1
     $why = @()
     if ($m8 -ne 0) { $why += 'M8 case failed' }
-    if (-not $run) { $why += 'no run folder' }
+    if (-not $log) { $why += 'no run log' }
     else {
-        $log = Join-Path $run.FullName 'console.log'
         $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
         foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } }
         foreach ($f in $case.Forbid) { if ($text -match $f) { $why += "matched '$f'" } }

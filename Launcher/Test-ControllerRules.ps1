@@ -12,13 +12,22 @@
 param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
     [string[]]$Only = @(),
-    [int]$CaseTimeout = 150
+    [int]$CaseTimeout = 150,
+    # playtest switches for every case, NAME=VALUE
+    [string[]]$Switch = @(),
+    # copy the whole Config.toml of -ExeDir instead of clean settings (Test-Slot.ps1 New-TestCopy)
+    [switch]$KeepSettings,
+    # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
+    [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay')
 )
 $ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+# Each case: a pass/fail test slot, a fresh copy of -ExeDir and a clean environment (Test-Slot.ps1).
+. (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 # Two cases run windowed (menu checks): test switches such as MKW_TEST_PADS only take effect there with
 # MKW_ALLOW_TEST_SWITCHES=1 (runtime env_switches.h; --headless runs don't need it).
-$env:MKW_ALLOW_TEST_SWITCHES = '1'
-Set-StrictMode -Version 3.0
+$baseEnv = @{ MKW_ALLOW_TEST_SWITCHES = '1' }
+$switches = ConvertTo-SwitchTable $Switch
 
 $exe = (Resolve-Path -LiteralPath (Join-Path $ExeDir 'WiiCompiled.exe')).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
@@ -63,45 +72,32 @@ if ($Only.Count -gt 0) {
     if ($cases.Count -eq 0) { throw "No case named $($Only -join ', ')" }
 }
 
-$logRoots = @((Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'), (Join-Path $ExeDir 'UserData\Logs'))
-function Find-RunFolder([int]$ProcessId, [datetime]$Since) {
-    $sinceSecs = ([DateTimeOffset]$Since).ToUnixTimeSeconds() - 5
-    foreach ($root in $logRoots) {
-        if (-not (Test-Path -LiteralPath $root)) { continue }
-        $hit = Get-ChildItem -LiteralPath $root -Directory -Filter "*_pid$ProcessId" -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match "_(\d+)_pid$ProcessId$" -and [long]$Matches[1] -ge $sinceSecs } | Select-Object -First 1
-        if ($hit) { return $hit.FullName }
-    }
-    return $null
-}
-
 $failed = 0
 foreach ($case in $cases) {
-    while (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('WiiCompiled', 'ninja') }).Count -gt 0) {
-        Start-Sleep -Seconds 10
-    }
-    $t0 = Get-Date
-    $saved = @{}
-    foreach ($k in $case.Env.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, [string]$case.Env[$k], 'Process')
-    }
+    $slot = Enter-TestSlot -Kind PassFail
+    $proc = $null; $runDir = $null
     try {
-        $start = @{ FilePath = $exe; PassThru = $true; WorkingDirectory = $ExeDir; WindowStyle = 'Hidden' }
-        if ($case.Args.Count -gt 0) { $start.ArgumentList = $case.Args }
-        $proc = Start-Process @start
-    }
-    finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') } }
-    $runDir = $null
-    while (((Get-Date) - $t0).TotalSeconds -lt [Math]::Min($case.Seconds, $CaseTimeout) -and -not $proc.HasExited) {
+        $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+        $gameEnv = $baseEnv.Clone()
+        foreach ($k in $case.Env.Keys) { $gameEnv[$k] = [string]$case.Env[$k] }
+        foreach ($k in $switches.Keys) { $gameEnv[$k] = $switches[$k] }
+        $logRoots = @(Join-Path $dir 'UserData\Logs')
+        $t0 = Get-Date
+        $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $gameEnv
+        while (((Get-Date) - $t0).TotalSeconds -lt [Math]::Min($case.Seconds, $CaseTimeout) -and -not $proc.HasExited) {
+            Start-Sleep -Seconds 2
+            if (-not $runDir) { $runDir = Find-TestRunFolder $logRoots $proc.Id $t0 }
+        }
+        Stop-TestGame $proc
         Start-Sleep -Seconds 2
-        if (-not $runDir) { $runDir = Find-RunFolder $proc.Id $t0 }
+    } finally {
+        Stop-TestGame $proc
+        Exit-TestSlot $slot
     }
-    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(15000) | Out-Null }
-    Start-Sleep -Seconds 2
-    if (-not $runDir) { $runDir = Find-RunFolder $proc.Id $t0 }
+    if (-not $runDir) { $runDir = Find-TestRunFolder $logRoots $proc.Id $t0 }
     $log = if ($runDir) { Join-Path $runDir 'console.log' } else { $null }
     $text = if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Raw } else { '' }
+    Remove-TestCopyFiles $dir
     $why = @()
     if (-not $text) { $why += 'no console.log' }
     foreach ($e in $case.Expect) { if ($text -and -not $text.Contains($e)) { $why += "no line '$e'" } }
