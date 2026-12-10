@@ -11,7 +11,8 @@
 //   MKW_MENU_BOOT=cups        the cup select
 //   MKW_MENU_BOOT=race        on through the course select into the race
 //   MKW_MENU_BOOT=results     the race (end it with MKW_TEST_END_RACE), then stops on the results
-//   MKW_MENU_RULES=cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D
+//   MKW_MENU_RULES=cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D,mode=teams
+//   (mode=teams: Team Race instead of Solo Race; the team page is confirmed with A like any other page)
 //
 // The VS rules are the license's (the save file's), as the rules page writes them: RKSYS::LicenseMgr's
 // GetCC / GetCPUDifficulty / GetVehicleType / GetCourseChoice / GetItemsType (USA 0x805425D0-0x805426C0) read
@@ -70,6 +71,7 @@ constexpr uint32_t kPageStateActive = 4;
 // GameCube button bits (PADStatus +0).
 constexpr uint16_t kButtonA = 0x0100;
 constexpr uint16_t kButtonUp = 0x0008;
+constexpr uint16_t kButtonDown = 0x0004;
 
 // Save: RKSYS::SaveManager* at PAL 0x809BD748 (USA 0x809B8F88); s16 current license at +0x36, licenses
 // from +0x38, 0x93F0 bytes each; VS rules at license + 0x9128.
@@ -84,6 +86,7 @@ struct Config {
     Target target = Target::None;
     std::array<int, kRuleRows> rules{{-1, -1, -1, -1, -1}}; // -1: leave the license's
     int course = -1;
+    bool teams = false; // mode=teams: Team Race on the Solo / Team Race page
 };
 
 int RuleValue(uint32_t row, std::string_view v) {
@@ -132,6 +135,10 @@ const Config& Get() {
             }
             const std::string_view key = item.substr(0, eq);
             const std::string_view value = item.substr(eq + 1);
+            if (key == "mode") {
+                c.teams = value == "teams";
+                continue;
+            }
             if (key == "course") {
                 c.course = static_cast<int>(std::strtoul(std::string(value).c_str(), nullptr, 0));
                 continue;
@@ -144,7 +151,7 @@ const Config& Get() {
                 }
             }
             if (!known) {
-                RT_LOGF("menu-boot", "MKW_MENU_RULES: %.*s is not a rule (cc, cpu, vehicles, courses, items, course)%c",
+                RT_LOGF("menu-boot", "MKW_MENU_RULES: %.*s is not a rule (cc, cpu, vehicles, courses, items, course, mode)%c",
                         static_cast<int>(key.size()), key.data(), 10);
             }
         }
@@ -306,7 +313,12 @@ uint16_t Tick() {
             Press(kButtonUp, "UP (to Rules)");
             return 0;
         }
-        Press(kButtonA, c.target == Target::Rules ? "A (Rules)" : "A (Solo Race)");
+        // Team Race is the button below Solo Race (the cursor's place on opening).
+        if (c.target != Target::Rules && c.teams && p.presses % 2 == 0) {
+            Press(kButtonDown, "DOWN (to Team Race)");
+            return 0;
+        }
+        Press(kButtonA, c.target == Target::Rules ? "A (Rules)" : c.teams ? "A (Team Race)" : "A (Solo Race)");
         return 0;
     case kPageCourseSelect:
         // (Again every 3 s until the page goes: the first A can come before the page takes input.)
