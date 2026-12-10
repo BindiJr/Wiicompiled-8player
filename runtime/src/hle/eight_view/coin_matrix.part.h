@@ -101,9 +101,9 @@ int32_t CoinMatrixRacerOnScreen(uint32_t screen) {
         return -1;
     }
     for (uint32_t r = 0; r < kPlayerCount; ++r) {
-        const uint32_t entry = PlayerEntry(scenario.Address(), r);
-        if (Memory::Read32(entry + kPlayerType) != kTypeNone &&
-            static_cast<int8_t>(Memory::Read8(entry + kPlayerScreen)) == static_cast<int32_t>(screen)) {
+        const mkw::ScenarioPlayer player = scenario.Player(r);
+        if (player.PlayerType().Get() != mkw::ScenarioPlayer::kTypeNone &&
+            static_cast<int32_t>(player.Screen().Get()) == static_cast<int32_t>(screen)) {
             return static_cast<int32_t>(r);
         }
     }
