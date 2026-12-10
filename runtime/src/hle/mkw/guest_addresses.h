@@ -103,6 +103,14 @@ inline constexpr uint32_t kThpPlayerStop = 0x80551658;           // THP::PlayerS
 inline constexpr uint32_t kThpPlayerGetVideoInfo = 0x80551D38;   // THP::PlayerGetVideoInfo
 inline constexpr uint32_t kOsSendMessage = 0x801A735C;           // OS::SendMessage
 inline constexpr uint32_t kOsReceiveMessage = 0x801A7424;        // OS::ReceiveMessage
+inline constexpr uint32_t kEggThreadRun = 0x8024373C;             // EGG::Thread::Run (a thread entry point)
+inline constexpr uint32_t kIpcInit = 0x80192F7C;                // IPCInit
+inline constexpr uint32_t kOsInitContext = 0x801A20BC;           // OS::InitContext
+inline constexpr uint32_t kOsDefaultPowerCallback = 0x801ABC0C;  // OS::__DefaultPowerCallback
+inline constexpr uint32_t kOsUnlockAllMutex = 0x801A8088;        // OS::__UnlockAllMutex
+inline constexpr uint32_t kOsExitThread = 0x801AA0F0;            // OSExitThread (a new thread's return address)
+inline constexpr uint32_t kThpVideoDecoder = 0x805529A8;         // THP::VideoDecoder (a thread entry point)
+inline constexpr uint32_t kThpVideoDecoderOnMemory = 0x80552A74; // THP::VideoDecoderOnMemory (a thread entry point)
 inline constexpr uint32_t kDvdFsInit = 0x8015DF1C;               // __DVDFSInit
 inline constexpr uint32_t kIsfsOpenLib = 0x80169BCC;             // ISFS::OpenLib (nand_isfs.cpp's return address)
 inline constexpr uint32_t kIpcSetBufferLo = 0x80193040;          // IPCSetBufferLo
@@ -118,6 +126,10 @@ inline constexpr uint32_t kOsInterruptHandlerTablePtr = 0x803868F8; // __OSInter
 inline constexpr uint32_t kOsSchedulerDisableCount = 0x80386918;    // OSDisableScheduler nesting count
 inline constexpr uint32_t kOsReschedCounter = 0x8038691C;           // Reschedule counter
 inline constexpr uint32_t kOsReschedPending = 0x80386920;           // RunQueueHint / reschedule pending
+inline constexpr uint32_t kOsPowerHandlerActive = 0x80386940;   // power event handler registered
+inline constexpr uint32_t kOsPowerCallbackPtr = 0x80386948;     // the registered power callback
+inline constexpr uint32_t kOsSchedulerInitFlag = 0x80347130;    // non-zero once the scheduler globals are set up
+inline constexpr uint32_t kOsThreadAttrSource = 0x80385AA8;      // the thread attribute block OSCreateThread copies
 
 // --- DVD SDK globals (dvd.cpp: set as DVDInit and the finished cancel/reset would leave them) ------------------------------
 inline constexpr uint32_t kDvdCommandQueue = 0x80343230;        // __DVDCommandQueue (WaitingQueue)
@@ -143,6 +155,29 @@ inline constexpr uint32_t kIpcArenaHi = 0x80386780;          // __IPCArenaHi
 inline constexpr uint32_t kIsfsHeapHandle = 0x80386784;      // ISFS heap handle
 inline constexpr uint32_t kIpcBufferLo = 0x803867EC;         // IPC buffer window, low
 inline constexpr uint32_t kIpcBufferHi = 0x803867F0;         // IPC buffer window, high
+
+// --- AX / DSP globals and callbacks (ax_internal.h) ------------------------------------------------------------------------
+inline constexpr uint32_t kAxDspInitCallback = 0x80126948;    // __AXDSPInitCallback
+inline constexpr uint32_t kAxDspResumeCallback = 0x80126954;  // __AXDSPResumeCallback
+inline constexpr uint32_t kAxDspDoneCallback = 0x801269A8;    // the AX task's done callback (MAP.txt calls it __AXDSPRequestCallback)
+inline constexpr uint32_t kAxDspRequestCallback = 0x801269B8; // the AX task's request callback (unnamed in MAP.txt)
+inline constexpr uint32_t kAxIramMmem = 0x8027F820;           // AX microcode IRAM image
+inline constexpr uint32_t kAxDspTask = 0x802F81A0;            // the AX DSP task
+inline constexpr uint32_t kAxDramMmem = 0x802F8200;           // AX microcode DRAM image
+inline constexpr uint32_t kDspInitialized = 0x80386608;       // DSP initialized flag
+inline constexpr uint32_t kDspAssertPending = 0x80386610;     // DSP assert (rude) task pending
+inline constexpr uint32_t kDspAssertTask = 0x80386614;        // DSP assert (rude) task
+inline constexpr uint32_t kDspCurrentTask = 0x8038661C;       // DSP current task
+inline constexpr uint32_t kDspFirstTask = 0x80386620;         // DSP first task
+inline constexpr uint32_t kDspRunningTask = 0x80386624;       // DSP running task
+
+// --- AI / AX globals (audio.cpp) -------------------------------------------------------------------------------------------
+inline constexpr uint32_t kAiInitialized = 0x80386448;         // AI initialized flag
+inline constexpr uint32_t kAiCallbackBusy = 0x8038644C;        // AI DMA callback running
+inline constexpr uint32_t kAiCallbackStackSwitch = 0x8038647C; // AI callback stack switch
+inline constexpr uint32_t kAiDmaCallback = 0x80386480;         // AI DMA callback
+inline constexpr uint32_t kAxPb = 0x80386590;                  // __AXPB (the voice parameter blocks)
+inline constexpr uint32_t kAxMaxVoices = 0x8038659C;           // __AXMaxVoices
 
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
