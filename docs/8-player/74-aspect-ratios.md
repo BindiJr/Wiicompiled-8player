@@ -14,7 +14,31 @@ Throwaway scripts (not in the repo): `capture.ps1` (headless races at forced win
 `choose.py` (cell shapes, field of view, grid choice), `shapes.py` (doc 73's `solve.py` run at other layer
 sizes and grids). Their outputs are the tables below.
 
-SUMMARY-PLACEHOLDER
+## Summary
+
+- **Today the game follows any window shape with no crop and no stretch [V]:** Hor+ above 16:9 (the canvas and
+  the HUD layer get wider at the same height), Vert+ below it (taller at the same width). Every split-screen cell
+  is a fixed share of that canvas, and each camera is Hor+ by its own cell's shape at a fixed vertical FOV of
+  55° (55-60° with speed, the same at every shape and count: LOD dump).
+- **Captures at 4:3, 16:9, 21:9 and 32:9 × 1, 4, 6, 8, 12 players (section 1):** our grids (6, 8, 12) and their
+  HUD hold up at every shape; **21:9 is the best shape for 8-12 players** (cells 1.19-1.78). Problems are at the
+  edges of the range: at 32:9 the 1-player and 4-player views reach 123° across (edges smeared 4.5x), **the
+  game's own 1-4P HUD stays at its 16:9 spots** (mid-cell at 4P), the 4P "+" divider stops short of the screen
+  edges, and the 8-screen HUD is drawn at its 16:9 size (0.72) in cells that are full 4P quadrants.
+- **Grids:** keep each count's 16:9 grid (the user's picks) from 4:3 to 21:9; switch only when cells pass 2.4
+  wide: at 32:9, **9 -> 5x2 + TV, 10 -> 5x2, 11-12 -> 6x2**, and **2 players side by side from 21:9**. Bars stay
+  a setting, not the default.
+- **3D view:** Hor+ up to 110° across, then Vert- (crop top and bottom, never smear); Vert+ below 16:9 as today.
+- **HUD (for H2, doc 73):** sizes from the cell, not the player count (16:9 values × sqrt of the usable-area
+  ratio, capped at 4P size: 8 screens at 32:9 get the 4P size); one margin from the cell's **shorter** side;
+  STACK-first placement in narrow cells for the user to compare at 16:9 (user, Dec 9: the corner is fine, the
+  16:9 look is the weaker one); every centred pop-up placed from the cell centre (why FINISH! moved: section 4).
+- **Menus:** keep the game's centred 16:9 layouts; extend banners and backdrops to the full width above 16:9; fix
+  the 8-player menu parts that drift at 32:9.
+- **Setting:** "Game layout 16:9 / 4:3" (today's option) plus "Picture: Fill / up to 21:9 / 16:9 / 4:3" in place
+  of "Force aspect ratio".
+- **Ten changes, ordered (section 8);** H2 takes changes 1-4 (~55 lines on top of doc 73's plan); grids by shape
+  ~40 lines; the FOV cap is the one new hook.
 
 ---
 
@@ -41,7 +65,23 @@ Two consequences that drive everything below:
 
 ### What the captures are
 
-CAPTURES-PLACEHOLDER
+Headless boot races (`MKW_RACE_DETERMINISTIC`, Luigi Circuit, race step 1500, CPU drivers), forced window sizes in
+the test copy's own `Config.toml` (windowed, resolution 2x), build 9dec15e0 (the `PlaytestCheck` exe). The runtime
+saves the **present source** (the content framebuffer before it is stretched to the window: 1783 × 912 at 16:9,
+3567 × 912 at 32:9), so every picture here is resized to the window's shape, i.e. as the player sees it. 16:10 and
+the user's 2560 × 1360 were not captured (between 4:3 and 16:9, and 6% wider than 16:9: the cells tables cover
+them). 8 screens at 16:9 = the 4x2 grid as playtested; 6 = `MKW_TEST_MENU_PLAYERS=6` (3x2); 12 = `MKW_TWELVE_VIEW`.
+
+| Players | 4:3 / 16:9 / 21:9 / 32:9 (top to bottom) | What the captures show [V] |
+|---|---|---|
+| 1 | ![1 player](images/74-race-1p.jpg) | 4:3 gains sky (Vert+). At 21:9 and 32:9 the view widens (102° / 123° across); at 32:9 the trees and kerbs at the edges are smeared. **The HUD stays at its 16:9 spots**: at 32:9 the place sits a quarter in from the left edge, time and lap near the centre. |
+| 4 | ![4 players](images/74-race-4p.jpg) | The game's 2x2. At 21:9 and 32:9 the game's own controls keep their 16:9 quadrant offsets: lap and place drift into the middle of each wide cell. **At 32:9 the "+" divider's horizontal line stops short of both screen edges** (the game's control is 832 units wide; our 4x2 extension doesn't run at 4P). |
+| 6 | ![6 players](images/74-race-6p.jpg) | 3x2 at every shape; the HUD follows the cell edges. Cells 0.89 (4:3) to 2.37 (32:9); 32:9 is the widest view that still looks natural. |
+| 8 | ![8 players](images/74-race-8p.jpg) | 4x2: tall cells at 4:3, square-ish at 16:9, a perfect 16:9 quadrant per cell at 32:9 (where the HUD, at its 16:9 size, looks small: the user's note). |
+| 12 | ![12 players](images/74-race-12p.jpg) | 4x3: 1.00 (4:3), 1.33 (16:9), **1.78 at 21:9: every cell a 16:9 picture**, 2.67 at 32:9 (long, low cells: the 6x2 case). |
+
+Logs [V]: `hud projection extent 416.0 x 228.0` (16:9), `416.0 x 304.0` (4:3), `832.0 x 228.0` (32:9); render
+size 1877 × 1056 at 16:9 and 3755 × 1056 at 32:9 (2x).
 
 ## 2. The cells the current grids give, per shape
 
@@ -60,6 +100,10 @@ the vertical FOV grows and the horizontal stays the 16:9 one.
 | 10-12 (4x3) | 1.00 · 208×203 · 70°/70° | 1.20 · 208×169 · 70°/60° | 1.33 · 208×152 · 70°/55° | 1.41 · 220×152 · 73°/55° | 1.78 · 277×152 · 86°/55° | 2.67 · 416×152 · 108°/55° |
 
 What stands out [E]:
+
+- **2 players (the game's stacked screens) are the exception to the 55° rule [U]:** at 55° their 3.56 cells would
+  be 123° across, which the game cannot have shipped; its 2P camera presumably uses a narrower vertical FOV. Not
+  captured (no 2P run): the first check of change 6.
 
 - **Nothing breaks below 16:9.** At 16:10 and 4:3 every cell keeps the width (and the horizontal view) it has at
   16:9 and only gains height. The 4x2 cells get tall (0.67 at 4:3), but they see what they see at 16:9 plus more
@@ -97,8 +141,8 @@ narrower cells than the user's 16:9 grids, and doc 73's solver needs margins of 
 ## 3. The 3D view per cell
 
 **How it works today [V].** The game builds each camera's projection from its fixed vertical field of view and its
-`GameScreen` width / height (doc 21). The LOD dump (`MKW_LOD_STUDY`, 8 screens, both 16:9 and 32:9) reads the
-vertical FOV as **55.0° at rest, up to ~58° with speed**, the same at both shapes: so the vertical view is fixed
+`GameScreen` width / height (doc 21). The LOD dump (`MKW_LOD_STUDY`, every capture run: 1, 4, 6, 8, 12 screens at 4:3, 21:9, 32:9) reads the
+vertical FOV as **55.0° at rest, up to ~58-60° with speed**, the same at every shape and count: so the vertical view is fixed
 and the horizontal view follows the cell's shape (Hor+ per cell). Below 16:9 the global `gScreenScaleY` widens
 the vertical view instead (Vert+), so horizontal stays the 16:9 cell's.
 
@@ -115,7 +159,7 @@ the vertical view instead (Vert+), so horizontal stays the 16:9 cell's.
 | 3.56 | 123° | 4.5x | 1P / 2x2 at 32:9 |
 | 7.11 | 150° | 15x | 2P stacked at 32:9 |
 
-The 32:9 1-screen capture (section 1) shows it: the trackside trees and the near road at the edges are smeared,
+The 32:9 1-player and 4-player captures (section 1) show it: the trackside trees and the near road at the edges are smeared,
 karts at the edge look twice as wide as at the centre. 21:9 (2.7x) still reads as a normal wide view (most PC
 racing games ship Hor+ to 21:9 unchanged) [I].
 
@@ -202,7 +246,30 @@ H2 come out of it:
 
 ## 5. Menus and 2D screens
 
-MENUS-SECTION
+Captures (`MKW_BOOT_SECTION=54`, solo testing with 8 players through the menus, `MKW_CAPTURE_FRAMES`), 32:9 and 4:3:
+
+![Menus at 32:9 and 4:3](images/74-menus.jpg)
+
+What the game does [V]: its menu layouts are drawn in the same canvas, so they follow the window like the race:
+
+- **Below 16:9 (4:3):** the layouts keep their width and gain empty bands above and below; the scanline backdrop
+  fills them. Looks right.
+- **Above 16:9 (21:9, 32:9):** the layouts stay in the middle 832 units (16:9). The backdrop fills the width, but
+  the **top and bottom banners end at the 16:9 edges** (cut-off bars at 32:9), and the 3D models behind
+  (the flag) are centred. The course intro and every 3D scene fill the width.
+- **Our 8-player parts at 32:9:** on the drift page, players 5-8's Modern / Classic labels sit far left of their
+  karts. `eight_view_layout.cpp` places parts in layout units (two side columns); one of its inputs follows the
+  layer width and another doesn't [U, which one]. Fine at 4:3 (same frame).
+
+Treatment [I]:
+
+| Part | Below 16:9 | Above 16:9 |
+|---|---|---|
+| The game's menu layouts | as today (bands) | as today: a centred 16:9 frame. Stretching menus distorts them; moving their corners out leaves holes in hand-made panels |
+| Banners (title bar, Back bar) and backdrops | as today | widen to the layer: scale the banner panes' x about the centre by `halfW / 416` (the divider already does this kind of thing per frame) |
+| Our 8-player menu parts | as today | placed in the same centred 16:9 frame as the game's (fix the drift page at 32:9) |
+| Race HUD 1-4P | as today | corners out to the edges, up to a centred 21:9 area (section 4) |
+| F10 settings overlay | ImGui in window pixels at the OS scale (`aurora/lib/imgui.cpp`), independent of the game's shape | same; its "Picture" row is the new setting (section 6) |
 
 ## 6. The aspect setting
 
@@ -266,7 +333,7 @@ fall in the row of their shape; the grid is chosen from the surface shape at rac
 | 7 | Field-of-view cap per cell (hfov ≤ 110°), frustum included | `dynamic_aspect.cpp` or the camera / `GameScreen` projection hook; `ClipInfoMgr` frustum | ~60 lines, one new hook | none; full LocalBuild if a dispatch hook |
 | 8 | "Picture" setting (Fill / up to 21:9 / 16:9 / 4:3), replacing "Force aspect ratio" | `settings_overlay.cpp`, `dynamic_aspect.cpp`, aurora viewport policy (a 21:9 letterbox policy) | ~50 lines + aurora ~20 | `settings_overlay.cpp` owner |
 | 9 | 1-4P HUD corners out to a centred 21:9 safe area above 16:9 | the 1-4P HUD hook of doc 71 A | ~40 lines | doc 71 A's hook |
-| 10 | Menus: section 5's treatment | MENU-CHANGE | | |
+| 10 | Menus above 16:9: banners widened to the layer; 8-player menu parts in the centred 16:9 frame (drift page at 32:9); 4P divider across the full width at 32:9 | menu parts of `eight_view_*` (one owner), `divider.part.h` | ~40 lines | menu owner this round |
 
 1-4 and 8-9 are independent of each other; 5-6 touch `screens.part.h` (one owner per round).
 
@@ -278,7 +345,7 @@ fall in the row of their shape; the grid is chosen from the surface shape at rac
   6) is a new layout for the game's 2P HUD: its variants were drawn for stacked screens [U].
 - **The game's own 2D layouts.** They were drawn for 608 × 456 with 16:9 variants that only move corner items
   out to x ±416 (doc 71). Above 16:9 they stay inside the middle 832 units: fine for the race HUD (section 4's
-  safe area turns it into a choice), MENU-RISK. Below 16:9 (Vert+) the layouts get empty bands above and below
+  safe area turns it into a choice), and for menus a centred 16:9 frame is the safe answer (section 5). Below 16:9 (Vert+) the layouts get empty bands above and below
   and keep their size against the width.
 - **Performance at 32:9.** Same EFB height, so the framebuffer doubles at the same multiplier (render size
   3755 × 1056 at 2x for 2400 × 675 against 1877 × 1056 at 16:9 [V, log]); at the user's 4x on a 5120 × 1440 monitor
