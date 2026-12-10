@@ -132,6 +132,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_LOD_KART_FAR` | opt-in |  | `runtime/src/hle/lod_study.cpp:337` |
 | `MKW_LOD_SCALE` | opt-in |  | `runtime/src/hle/lod_study.cpp:75` |
 | `MKW_LOD_SCALE_CULL` | opt-in |  | `runtime/src/hle/lod_study.cpp:90` |
+| `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
 | `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |
 | `MKW_EIGHT_VIEW_PADS_CPU` | test | yes | `runtime/src/hle/eight_view/pads.part.h:78` |
@@ -194,6 +195,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_GUEST_HEAP_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/heap_check.part.h:38` |
 | `MKW_LOD_STUDY` | diagnostic |  | `runtime/src/hle/lod_study.cpp:62` |
 | `MKW_LOD_STUDY_DIR` | diagnostic |  | `runtime/src/hle/lod_study.cpp:98` |
+| `MKW_PAD_HEALTH` | diagnostic |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_PERF_SAMPLE` | diagnostic |  | `runtime/src/perf_sampler.cpp:78` |
 | `MKW_PERF_SAMPLE_DELAY` | diagnostic |  | `runtime/src/perf_sampler.cpp:446` |
 | `MKW_PERF_SAMPLE_FOCUS` | diagnostic |  | `runtime/src/perf_sampler.cpp:273` |
