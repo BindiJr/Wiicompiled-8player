@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Name,
     [string[]]$Only = @(),
     [hashtable]$Env = @{},
+    [string]$EnvPairs = '',                           # the same as text, 'NAME=value,NAME2=value' (survives powershell -File)
     [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [switch]$Full,                                     # force a full LocalBuild (new hooks); the default lets LocalBuild decide
     [string]$Fetch = '', [string]$FetchTo = '',
@@ -21,6 +22,7 @@ param(
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 60
 )
+foreach ($pair in ($EnvPairs -split ',' | Where-Object { $_ -match '=' })) { $kv = $pair -split '=', 2; $Env[$kv[0].Trim()] = $kv[1].Trim() }
 $ErrorActionPreference = 'Continue'
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
