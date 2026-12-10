@@ -32,7 +32,7 @@ $jobs = foreach ($list in $streams) {
     Start-Job -ArgumentList $check, $ExeDir, ($Cases -join ','), $list -ScriptBlock {
         param($check, $exeDir, $cases, $list)
         foreach ($c in $list) {
-            $out = & $check -ExeDir $exeDir -Only ($cases -split ',') -Course $c 2>&1 | ForEach-Object { "$_" }
+            $out = & $check -ExeDir $exeDir -Only ($cases -split ',') -Course $c *>&1 | ForEach-Object { "$_" }
             $runDir = ($out | Where-Object { $_ -match 'copies and logs: (.*)$' } | Select-Object -First 1) -replace '.*copies and logs: ', ''
             foreach ($case in ($cases -split ',')) {
                 $line = $out | Where-Object { $_ -cmatch "^(PASS|FAIL) +$case " } | Select-Object -First 1
