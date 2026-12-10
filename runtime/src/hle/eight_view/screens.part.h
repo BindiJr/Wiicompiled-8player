@@ -34,7 +34,8 @@ bool SixScreenSwitch() {
 // the race crashed loading the game's own Lakitus (B24, Dec 10, 2026). Until there is memory for it (L1, doc 66
 // section 10), such a battle has 8 screens: players 9-12 sit it out as CPU racers (no screen, no pad).
 bool TwelveBattleCapped() {
-    if (EightViewMenuTwelvePlayers() <= kEightLocals) {
+    static const bool s_allow = EnvSwitches::Get("MKW_TWELVE_BATTLE") != nullptr; // test: a 9-12 battle at 12 screens
+    if (EightViewMenuTwelvePlayers() <= kEightLocals || s_allow) {
         return false;
     }
     const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
