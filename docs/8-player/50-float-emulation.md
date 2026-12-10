@@ -389,7 +389,7 @@ busy per frame, median / mean of the windows:
 
 Faster or equal in every pair (by the mean, faster in all four), about 0.1 ms of game busy at 8 screens, inside
 the ~0.15 ms the lookup's share allowed. That passes the 0.05 ms small-win rule. The builds and the pair script
-(`D:\mariokart_8_player	ranslator-next-ws\pair.ps1`: one shader warm-up per build, then alternating races,
+(`D:\mariokart_8_player\translator-next-ws\pair.ps1`: one shader warm-up per build, then alternating races,
 a run that overlaps a build or another game marked DISTURBED) for a repeat:
 
 ```powershell
