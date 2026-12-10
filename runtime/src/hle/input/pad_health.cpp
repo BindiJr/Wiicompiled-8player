@@ -81,10 +81,12 @@ void Summarize(uint64_t nowMs) {
                           h.spikes, h.gaps);
             reports = buf;
         } else {
-            reports = pad != nullptr ? "no reports yet" : PAD_HLE_TestPadsActive() ? "test pad (no reports)" : "no pad";
+            reports = pad != nullptr  ? "no reports yet"
+                      : seen.present ? "virtual input, no controller (test pads, solo stand-ins)"
+                                     : "no controller now";
         }
         std::snprintf(buf, sizeof(buf), "slot %u (%s): %s | drops %u, absent %.1f s", slot + 1,
-                      name != nullptr && *name != '\0' ? name : PAD_HLE_TestPadsActive() ? "test pad" : "-", reports.c_str(),
+                      name != nullptr && *name != '\0' ? name : "-", reports.c_str(),
                       seen.drops, static_cast<double>(seen.absentMs) / 1000.0);
         lines.push_back(buf);
         seen.drops = 0;
