@@ -47,7 +47,14 @@ param(
     # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
     [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'),
     # writes each case's result (name, ok, seconds, log, why) here as JSON
-    [string]$ResultFile = ''
+    [string]$ResultFile = '',
+    # MKW_TEST_FAST: the game's retraces this many times as often (pass/fail only; 1 = real time, the default).
+    # Off by default: 8- and 12-screen races already run below 60 fps headless, so it saved little (M8 62 -> 45 s,
+    # M12 43 -> 46 s on Mark, Dec 10, 2026) and B8 took 183 s instead of 45 s (doc 40, T6).
+    [ValidateRange(1, 16)][int]$Fast = 1,
+    # Copies render small and plain: a 1280x720 window, resolution x1, MSAA off, per-pixel lighting off. Off by default:
+    # it saved no time on Mark (doc 40, T6), and the default settings keep MSAA and lighting covered.
+    [switch]$SmallRender
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +70,10 @@ $switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
 $race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_GUEST_HEAP_CHECK = '300' }
+# Most cases only check that the screens and HUD come up, the setup lines appear and the race ends cleanly: 10 s of
+# race does that ($short). M8 (the long VS race, also a heap-check net) and C8M (samples the coin piles over time) keep
+# -EndRaceAfter. Boot, load, intro and countdown take about 15 s whatever the race length.
+$short = $race.Clone(); $short['MKW_TEST_END_RACE'] = "$([Math]::Min($EndRaceAfter, 10))"
 $pads = @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' }
 # 0x2B is the real battle section (the menus use it for 5-8 players too); without it the boot races the battle in
 # the 1-player VS section 0x20 (VS HUD, no battle end). Builds before #7 (docs/8-player/24-battle-mode.md gap 1) fail
@@ -77,55 +88,53 @@ $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
 $t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
 $soloScript = $ev -join ','
-# The same with the VS rules' "CPU: None" (NOCPU): on the Solo / Team Race page UP to Rules and A; on the rules
-# page DOWN to CPU, RIGHT twice to None, A (on to the next row), DOWN 4 times to OK, A; back on the page DOWN to
-# Solo Race and A. The rest as in SOLO, 3350 reads later. The pages wait for input, so each step leaves time to
-# spare (200-700 reads): with steps 100 reads apart a slow boot lost the UP and the CPUs stayed on.
+# The same as SOLO in team VS (TEAM12): on the Solo / Team Race page DOWN to Team Race and A; the rest as in SOLO
+# 200 reads later, then A's for the team page (players 1-4 confirm; the others are solo testing's stand-ins).
 $ev = @(); $t = 1500; $ev += "${t}:A"
 foreach ($k in 0..1) { $t += 250; $ev += "${t}:A" }
-$t += 700; $ev += "${t}:UP"; $t += 200; $ev += "${t}:A"
-$t += 450; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:RIGHT"; $t += 200; $ev += "${t}:RIGHT"; $t += 200; $ev += "${t}:A"
-foreach ($k in 0..3) { $t += 200; $ev += "${t}:DOWN" }
-$t += 200; $ev += "${t}:A"; $t += 450; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A"
+$t += 700; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A" # (as NOCPU: the page needs ~700 reads; earlier, DOWN picked Battle)
 $t += 250; $ev += "${t}:A"
 $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
-$t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
-$noCpuScript = $ev -join ','
+$t += 900; foreach ($k in 0..13) { $ev += "${t}:A"; $t += 250 }
+$teamScript = $ev -join ','
 
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
     @{ Name = 'M8';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23' }; Args = $raceArgs; Screens = 8 }
     # No CPU with a player's character (eight_view_cpu_picks.cpp): M8 with a clash planted at race setup (the first CPU
     # given player 5's character); the race-setup check has to pick again. Not in -Quick.
-    @{ Name = 'CPUPICK'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_CPU_CLASH = '1' }; Args = $raceArgs; Screens = 8
+    @{ Name = 'CPUPICK'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_CPU_CLASH = '1' }; Args = $raceArgs; Screens = 8
        Expect = @('cpu picks: test: racer 9 given player 5', 'cpu picks: CPU has a player''s character',
                   'cpu picks: race setup: no CPU has a character of players 1-8') }
     # 12 screens in a 4x3 grid (MKW_TWELVE_VIEW, docs/8-player/66 section 7): players 5-8 on CPU-driven pads as in M8,
     # screens 9-12 follow the next four CPUs. First 12-player milestone; not in -Quick.
     # 9-11 players (a 9-12 pick, MKW_TEST_MENU_PLAYERS=N): players 5-N on CPU-driven pads, 3x3 for 9, 4x3 with 2 / 1
     # TV screens for 10 / 11 (docs/8-player/66 section 10).
-    @{ Name = 'M9';   Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs; Screens = 9
+    @{ Name = 'M9';   Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs; Screens = 9
        Expect = @('pads: racer 9 \(screen 9\) driven by extra pad 5') }
-    @{ Name = 'M10';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '10' }; Args = $raceArgs; Screens = 12
+    @{ Name = 'M10';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '10' }; Args = $raceArgs; Screens = 12
        Expect = @('screens 11-12 are TV screens', 'pads: racer 10 \(screen 10\) driven by extra pad 6') }
-    @{ Name = 'M11';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '11' }; Args = $raceArgs; Screens = 12
+    @{ Name = 'M11';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '11' }; Args = $raceArgs; Screens = 12
        Expect = @('screens 12-12 are TV screens', 'pads: racer 11 \(screen 11\) driven by extra pad 7') }
-    @{ Name = 'M12';  Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
+    @{ Name = 'M12';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
        Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
-    @{ Name = 'M6TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
+    @{ Name = 'M6TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
        Expect = @('six-screen: .*TV screens') }
-    @{ Name = 'M8TV'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
-    @{ Name = 'M2';   Env = $race + @{ MKW_BOOT_SECTION = '21' }; Args = @('--headless', '--race-players=2', '--race-cpu'); Screens = 4 }
-    @{ Name = 'M3';   Env = $race + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
-    @{ Name = 'B6';   Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
+    @{ Name = 'M8TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
+    @{ Name = 'M2';   Env = $short + @{ MKW_BOOT_SECTION = '21' }; Args = @('--headless', '--race-players=2', '--race-cpu'); Screens = 4 }
+    @{ Name = 'M3';   Env = $short + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
+    @{ Name = 'B6';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
-    @{ Name = 'B8';   Env = $race + $pads + $battle; Args = $battleArgs; Screens = 8
+    # A 9-12 player pick in battle: 8 screens, players 9-12 sit out (B24: the race heap ran out at 12 screens).
+    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 8
+       Expect = @('twelve: a battle with 12 players has 8 screens') }
+    @{ Name = 'B8';   Env = $short + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
     # Coin Runners, 8 screens (the coin manager capped to 4 screens; build #13 ran out of heap while the race
     # loaded). Any extra per-screen coin stacks must be made once per race, not once per coin.
-    @{ Name = 'C8';   Env = $race + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
+    @{ Name = 'C8';   Env = $short + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
        Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
        Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
     # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
@@ -134,7 +143,7 @@ $cases = @(
        Screens = 8; CoinMatrix = $true }
     # Solo testing through the menus (8 players, VS, Luigi Circuit): port 1 scripted with MKW_EXP_PAD1_SCRIPT
     # (MKW_TEST_PADS would turn solo testing off); the stand-ins join and pick by themselves.
-    @{ Name = 'SOLO'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
+    @{ Name = 'SOLO'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
                                        MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
@@ -143,7 +152,12 @@ $cases = @(
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
     # picks on pads 9-12 (docs/8-player/66 section 10).
-    @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+    # SOLO12 in team VS: players 9-12's pick round runs before the team page (docs/8-player/66 section 10).
+    @{ Name = 'TEAM12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
+                                         MKW_EXP_PAD1_SCRIPT = $teamScript }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
+       Expect = @('menu: solo testing: player 12 joins', 'picks: players 9-12 pick now', 'picks: racers 5-12 get players 5-12''s picks') }
+    @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
        Expect = @('menu: connect screen with 12 boxes', 'menu: solo testing: player 12 joins',
@@ -151,14 +165,59 @@ $cases = @(
                   'cpu picks: race setup: no CPU has a character of players 1-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     # SOLO with the VS rules' CPU: None (user, Dec 9, 2026: no CPUs gave the 4-player split). Players 5-8's racers
-    # were left empty, so they got no screens. Only the 8 players race.
-    @{ Name = 'NOCPU'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '8'; MKW_SOLO_TESTING = '1'
-                                        MKW_EXP_PAD1_SCRIPT = $noCpuScript }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 480
-       Expect = @('race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
-                  'assigned screens 4-7 to spectated racers') }
+    # were left empty, so they got no screens. Only the 8 players race. The menu boot (MKW_MENU_BOOT, boot_menu.cpp)
+    # walks the menus (port 1 presses once each page is up, no timed script) with CPU: None in the license's rules.
+    @{ Name = 'NOCPU'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '8' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
+       Expect = @('\[menu-boot\] rules: cpu .* -> 3', '\[menu-boot\] course picked',
+                  'race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
+                  'assigned screens 4-7 to spectat' <# another thread's log line can land inside it #>) }
+    # The same as a 12-player game: players 9-12 join and pick in their own round, and with no CPUs the race is the
+    # 12 players on 12 screens.
+    @{ Name = 'NOCPU12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
+       Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now',
+                  '\[menu-boot\] course picked', 'pads: racer 12 \(screen 12\) driven by extra pad 8') }
+    # Menu boot to single pages (Until: the case ends at that line, no race). 8 players unless said otherwise.
+    @{ Name = 'MBCONNECT'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached connect'; Expect = @('menu: connect screen with 12 boxes') }
+    @{ Name = 'MBCHARS'; Env = @{ MKW_MENU_BOOT = 'characters'; MKW_TEST_MENU_PLAYERS = '8' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached characters'; Expect = @('menu: solo testing: player 8 joins') }
+    @{ Name = 'MBKARTS'; Env = @{ MKW_MENU_BOOT = 'karts'; MKW_TEST_MENU_PLAYERS = '6' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached karts'; Expect = @('menu: player 6 picks character') }
+    @{ Name = 'MBRULES'; Env = @{ MKW_MENU_BOOT = 'rules'; MKW_MENU_RULES = 'cpu=easy,cc=100,items=frantic'; MKW_TEST_MENU_PLAYERS = '8' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = '\[menu-boot\] reached rules'; Expect = @('\[menu-boot\] rules: cpu .* -> 0', '\[menu-boot\] rules: cc .* -> 1',
+                                                      '\[menu-boot\] rules: items .* -> 1') }
+    @{ Name = 'MBCUPS'; Env = @{ MKW_MENU_BOOT = 'cups'; MKW_TEST_MENU_PLAYERS = '8' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
+       Until = '\[menu-boot\] reached cups'; Expect = @('players 5-8 have picked their drift') }
+    @{ Name = 'MBRESULTS'; Env = @{ MKW_EIGHT_VIEW = '1'; MKW_GUEST_HEAP_CHECK = '300'; MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
+       Until = '\[menu-boot\] reached results'; Expect = @('test: ending the race') }
 )
 if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
+# Night readability captures (doc 57; only when named in -Only): NR<screens>-<lightmap>-<bloom>, Moonview Highway
+# (0x0A), deterministic, screens 1 / 4 (the game's own split) / 8. lightmap: off, flat, half, norim, rim (the
+# AURORA_LIGHTMAP_MODE diagnostics and options); bloom: game, none, new (soft threshold + modern blur). Each case
+# captures into its own subfolder of MKW_CAPTURE_DIR (MKW_CAPTURE_STEPS from the switches).
+$nrLightmap = @{ OFF = @{}; FLAT = @{ AURORA_LIGHTMAP_MODE = '1' }; HALF = @{ AURORA_LIGHTMAP_MODE = '2'; AURORA_LIGHTMAP_GAIN = '0.5' }
+                 NORIM = @{ AURORA_LIGHTMAP_MODE = '3' }; RIM = @{ AURORA_LIGHTMAP_MODE = '4' }; SOFT = @{ AURORA_LIGHTMAP_MODE = '5' }; SOFTER = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_LIGHTMAP_SOFT = '0.12,0.3' }
+                 PIX = @{ AURORA_LIGHTMAP_PIXEL = '1' }; PIXSOFT = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5' } }
+$nrBloom = @{ GAME = @{}; NONE = @{ MKW_BLOOM_STRENGTH = '0' }; NEW = @{ AURORA_BLOOM_SOFT = '1'; AURORA_BLOOM_MODERN = '1' } }
+foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
+    if ($name -notmatch '^NR(1|4|8)-([A-Z]+)-([A-Z]+)$' -or -not $nrLightmap.ContainsKey($Matches[2]) -or -not $nrBloom.ContainsKey($Matches[3])) { continue }
+    $n = [int]$Matches[1]
+    $e = @{ MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_RACE_DETERMINISTIC = '1'; MKW_FRAMERATE = '60'; MKW_BOOT_SECTION = $(if ($n -eq 1) { '20' } else { '27' }) }
+    if ($n -eq 8) { $e += @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' } }
+    foreach ($k in $nrLightmap[$Matches[2]].Keys) { $e[$k] = $nrLightmap[$Matches[2]][$k] }
+    foreach ($k in $nrBloom[$Matches[3]].Keys) { $e[$k] = $nrBloom[$Matches[3]][$k] }
+    $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', '--race=0x0A')
+                 Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
+}
 if ($Only.Count -gt 0) {
     $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })
     $cases = @($cases | Where-Object { $want -contains $_.Name.ToUpperInvariant() })
@@ -188,9 +247,18 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
     $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    if ($SmallRender -and -not $KeepSettings) {
+        Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = 1280`n" +
+            "window_height = 720`nresolution_multiplier = 1`nmsaa = 1`nper_pixel_lighting = false`n")
+    }
     $caseEnv = @{}
     foreach ($k in $case.Env.Keys) { $caseEnv[$k] = [string]$case.Env[$k] }
     foreach ($k in $switches.Keys) { $caseEnv[$k] = $switches[$k] }
+    if ($Fast -gt 1 -and -not $caseEnv.ContainsKey('MKW_TEST_FAST')) { $caseEnv['MKW_TEST_FAST'] = "$Fast" }
+    if ($case.ContainsKey('CapSub') -and $caseEnv['MKW_CAPTURE_DIR']) {
+        $caseEnv['MKW_CAPTURE_DIR'] = Join-Path $caseEnv['MKW_CAPTURE_DIR'] $case.CapSub
+        New-Item -ItemType Directory -Force $caseEnv['MKW_CAPTURE_DIR'] | Out-Null
+    }
     $t0 = Get-Date
     $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
     $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }
@@ -211,8 +279,10 @@ function Step-Case($s) {
     if ($s.Proc.HasExited) { $s.ExitedEarly = $true; $done = $true }
     elseif ((Get-Date) -ge $s.Deadline) { $done = $true }
     else {
+        # a menu case (Until) ends at its line instead of the race's end
+        $endLine = if ($s.Case.ContainsKey('Until')) { $s.Case.Until } else { 'test: ending the race' }
         if (-not $s.EndedAt -and $s.Log -and (Test-Path -LiteralPath $s.Log) -and
-            (Select-String -LiteralPath $s.Log -SimpleMatch 'test: ending the race' -Quiet)) { $s.EndedAt = Get-Date }
+            (Select-String -LiteralPath $s.Log -Pattern $endLine -Quiet)) { $s.EndedAt = Get-Date }
         # a few seconds past the race end, so a crash in the results scene shows too
         if ($s.EndedAt -and ((Get-Date) - $s.EndedAt).TotalSeconds -ge 8) { $done = $true }
     }
@@ -233,10 +303,15 @@ function Complete-Case($s) {
     $text = if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Raw } else { '' }
     if (-not $text) { $why += 'no console.log' }
     else {
-        $m = [regex]::Matches($text, 'race screens (\d+) -> (\d+)')
-        if ($m.Count -eq 0) { $why += 'no "race screens" line' }
-        elseif ([int]$m[0].Groups[2].Value -ne $case.Screens) { $why += "race screens 4 -> $($m[0].Groups[2].Value), want $($case.Screens)" }
-        if ($text -notmatch 'test: ending the race') { $why += 'race never ended' }
+        if ($case.ContainsKey('Until')) {
+            # a menu case: no race; it passes once its line is in the log
+            if ($text -notmatch $case.Until) { $why += "no line matching '$($case.Until)'" }
+        } else {
+            $m = [regex]::Matches($text, 'race screens (\d+) -> (\d+)')
+            if ($m.Count -eq 0) { $why += 'no "race screens" line' }
+            elseif ([int]$m[0].Groups[2].Value -ne $case.Screens) { $why += "race screens 4 -> $($m[0].Groups[2].Value), want $($case.Screens)" }
+            if ($text -notmatch 'test: ending the race') { $why += 'race never ended' }
+        }
         if ($text -match 'unmapped guest touch(?!es)') { $why += 'unmapped guest touch' }
         if ($text -match 'Runtime error') { $why += 'Runtime error' }
         # Lines the runtime marks as errors: heap check, grown-manager misses, [dvd] and others. In the 40 runs
@@ -244,6 +319,10 @@ function Complete-Case($s) {
         $errorLine = [regex]::Match($text, '(?m)^.*\bERROR\b.*$')
         if ($errorLine.Success) { $why += 'ERROR line: ' + $errorLine.Value.Trim() }
         if ($text -match 'was written past its end') { $why += 'audio guard overrun' }
+        # A switch table out of order hides switches from the binary search (Dec 10, 2026: HUDLOG missed, 21,000
+        # "read but not in the switch table" lines in one battle, B8 timed out).
+        if ($text -match 'switch table out of order') { $why += 'env switch table out of order (env_switches.cpp)' }
+        if ($text -match 'is read but not in the switch table') { $why += 'a switch is read but not in the switch table (env_switches.cpp)' }
         if ($case.ContainsKey('Expect')) { foreach ($e in $case.Expect) { if ($text -notmatch $e) { $why += "no line matching '$e'" } } }
         if ($case.ContainsKey('Forbid')) { foreach ($f in $case.Forbid) { if ($text -match $f) { $why += "matched forbidden '$f'" } } }
     }

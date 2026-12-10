@@ -1,82 +1,140 @@
-# 8-player research notes
+# 8-player docs: start here
 
-Notes for reading the current code before attempting an 8-local-player split-screen mod. Each section says how a part works today, where it lives (runtime files, and game functions by PAL address and `MAP.txt` name), and what assumes 4 players.
+The fork is WiiCompiled with 8 local players (12 is the goal), each on its own screen. These docs were written
+by many sessions over about two weeks, so some are history. This page says which are current.
 
-| Section | Covers |
-| --- | --- |
-| [1. Split-screen](01-split-screen.md) | How the screen count is chosen, how the per-screen renderer list is built and walked each frame, screen layouts, HUD, and every 4-player limit found so far |
-| [2. Per-screen effects](02-per-screen-effects.md) | Bloom, depth of field, lens flare, shadows and other framebuffer-copy effects, plus how the runtime and aurora handle those copies |
-| [3. Memory and heaps](03-memory.md) | MEM1/MEM2 sizes, the OS arena, and how the game sizes its race heaps |
-| [4. Input](04-input.md) | The 4-port limits in aurora, the runtime and the game's input classes |
-| [5. Double-draw experiment](05-double-draw-experiment.md) | How to measure whether the rendering pipeline can handle 8 screens |
-| [6. Experimental 8-view mode](06-eight-view-mode.md) | A playable prototype: 2–4 player VS races get doubled screens, with spectator views of CPUs; every patch and its reason |
-| [7. Profiling](07-profiling.md) | Per-thread frame timing (`MKW_PERF_STATS=2`): why the prototype runs at 30 fps and how much headroom 8 views leave |
-| [8. Eight controllers](08-eight-controllers.md) | Players 5–8 on their own pads; 5–8 Players buttons on the main menu |
-| [10. Race audio inventory](10-audio-inventory.md) | Every per-screen audio structure, what 8-view covers, and a two-bank design |
-| [20. Local parity](20-local-parity.md) | Racers 5–8 built as local players (the default): every game reader of the local/screen state, its status, and what was fixed or retired |
-| [21. Six-screen layout](21-six-screen-layout.md) | On by default (`[eight_player] six_screen` / `MKW_EIGHT_VIEW_SIX=0` turns it off): 5–6 players in a 3×2 grid; a spare screen (5 or 7 players) gets the game's automatic TV camera |
-| [23. Broadcast philosophy](23-broadcast-philosophy.md) | Rethinking sports-broadcast conventions for Mario Kart: who watches, dramatic irony, three acts, replays and the film of the race, a second monitor; roadmap |
-| [29. Race replays](29-race-replays.md) | Replays bottom-up: record every player's inputs (the game's own ghost writer), re-run the race (its ghost and replay modes); why video buffers were dropped; plan and risks |
-| [22. TV director ideas](22-tv-director-ideas.md) | Design ideas, ranked: choosing the TV screen's racer like a sports broadcast (battles, final lap, blue shell, captions) |
-| [28. Wild performance ideas](28-wild-performance-ideas.md) | Brainstorm, ranked: 30 → 60 frame interpolation (prototyped and optimized), auto frame rate (built), PGO, culling, native g3d, threads |
-| [24. Battle mode](24-battle-mode.md) | Design note: what Balloon Battle and Coin Runners need for 5–8 players (coin manager overrun, battle HUD, teams, menus), hook points and order of work |
-| [25. Performance roadmap](25-performance-roadmap.md) | The order to try performance work in: measure, free speed, fallback quality, less repeated work, translator, native g3d, then draw-once or a core per screen |
-| [26. CPU character picks](26-cpu-character-picks.md) | How the game picks CPU characters and vehicles, why CPUs could get players 5-8's characters, and the fix: the game's own pickers run again with the real player count |
-| [27. Typed game structures](27-typed-structs.md) | Plan for reading game structures through typed accessors instead of raw offsets (`runtime/src/hle/mkw/guest_types.h`; not used by the 8-player code yet) |
+- **What to do next:** [40 backlog](40-backlog.md), the one list of open work.
+- **Where 12 players stands:** [66](66-twelve-player-plan.md) (plan, plus built milestones in sections 8 and 9).
+- **How sessions work:** `CLAUDE.md` in the repo root.
 
-## Conventions
+**Status words:** *current* = still describes the code; *done* = built and finished, read for the why;
+*historical* = a record of a step or an old plan; *replaced by N*; *design, not built* = nothing in the code yet;
+*parked* = tried or studied and set aside; **?** = I could not tell from the doc's top and doc 40.
 
-- **PAL addresses** (from [`projects/mkwii/MAP.txt`](../../projects/mkwii/MAP.txt)) are what the runtime's hook macros (`REGISTER_NATIVE_WRAPPER_AS`, `MKW_GUEST_FUNC`) take. The runtime converts them for USA and Japanese builds.
-- **USA addresses** match the generated code in `%LOCALAPPDATA%\Programs\WiiCompiled\BuildWorkspace\generated\build_shards\base_common\` for a USA install: search for `func_<ADDRESS IN CAPITALS>`. Calls appear as `InvokeDirectCpu<0x…u>` or `MKW_STATIC_TRANSLATED_CALL(0x…u, …)`.
-- **[V]** = checked in the generated or runtime code. **[I]** = inferred from symbol names, neighbouring functions or address offsets. Treat [I] items as leads to confirm.
-- `aurora-main/` is a git submodule and is empty until you run `git submodule update --init --recursive`. Until then, read it in the setup's copy at `BuildWorkspace\aurora-main\`.
-- The generated code is derived from Nintendo's binary. Read it locally; don't commit or share it. These notes only cite names and addresses.
+Docs numbered 49, 53, 54, 56, 60 and 68-71 and 73 are cited by other docs but are not on this branch (they live on
+their own `w/` branches, for example 53 on `w/draw-threads`, 71 and 73 on the HUD study branches). Numbers are
+not reused or renumbered.
 
-## The short version
+## Docs
 
-- **Rendering:** the GX/aurora layer doesn't care how many screens there are. The 4-screen limit is in game code: `ComputePlayerCounts`, `CalcDimensions`, `hudPlayerIds[4]` and the HUD layer mapping.
-- **Effects** that copy the framebuffer per screen are the riskiest part to scale, both for correctness (copy sizes, the 32 depth-probe limit) and for speed (each copy drains the GX worker thread).
-- **Memory:** race heaps grow with the space available, and MEM2 can be raised from 128 to 256 MiB.
-- **Input:** 4 ports are hard-coded in three layers. GameCube-style pads are the easier route to 8 than Wii Remotes.
-- **Run the experiment first.** It tells you whether performance work is needed before any of the above.
-- **Performance:** 8 views fit inside the game's 30 fps split-screen budget with about 12 ms to spare; the renderer is not the limit ([07](07-profiling.md)).
+| # | Title | What it is | Status |
+|---|---|---|---|
+| [01](01-split-screen.md) | Split-screen | How the game picks screen count, builds its per-screen renderer list and draws it; every 4-player limit | current (base-game reference) |
+| [02](02-per-screen-effects.md) | Per-screen effects and EFB copies | Bloom, DoF, shadows and other framebuffer-copy effects, per screen | current reference |
+| [03](03-memory.md) | Memory and heaps | MEM1/MEM2 sizes, how race heaps are sized | current reference |
+| [04](04-input.md) | Input: the 4-port limit | The three layers (aurora, runtime, game classes) that had 4 ports | historical (the limits were lifted; see 12) |
+| [05](05-double-draw-experiment.md) | Draw every screen twice | Experiment to size 8 screens; code removed Dec 3 | historical, replaced by 06 |
+| [06](06-eight-view-mode.md) | Experimental 8-view mode | The first playable 8-screen prototype and its patches | historical (the mode is now the real code, see overview) |
+| [07](07-profiling.md) | Profiling the 8-view mode | Per-thread timing; why races run at 30 fps by design | done (numbers superseded by 17, 48) |
+| [08](08-eight-controllers.md) | Eight controllers | Plan for players 5-8 on their own pads | done, replaced by 12, 20, 39 |
+| [09](09-audit.md) | Best-practices audit (Nov 30) | Read-only review with lettered findings | historical; findings tracked in 44 |
+| [10](10-audio-inventory.md) | Race audio inventory | Every per-screen audio structure and a two-bank design | done? (bank design built; check against code) |
+| [11](11-player-colours.md) | Player colours | Where each player's colour is defined and drawn | current |
+| [12](12-input-inventory.md) | Input inventory and design | Every place input keeps per-player state, one design | done? |
+| [13](13-race-state-inventory.md) | Race state inventory | Scenario, Raceinfo, karts, items, cameras per player | done; the "racers 5-8 are CPUs" parts are replaced by 16, 20 |
+| [14](14-ui-inventory.md) | UI inventory | Pages, HUD, pause, results, selects per player or slot | done? |
+| [15](15-player-picks.md) | Picks for players 5-8 | Character, vehicle, drift picks store and second round | done |
+| [16](16-build-as-local-plan.md) | Build racers 5-8 as local players | The plan; now the only path since Dec 3 | done |
+| [17](17-performance.md) | Performance at 8 players | What costs most at 8 screens, GX copy fix | historical (Dec 1-3 numbers; see 48, 52) |
+| [18](18-menu-flow.md) | Menu flow for 5-8 players | Design for the main-menu to race flow | done (built; the second-round part is marked superseded in the doc) |
+| [19](19-rumble.md) | Rumble for players 5-8 | Design and what was built (option C) | done |
+| [20](20-local-parity.md) | Local parity of every reader | Every game reader of local/screen state, fixed or retired | current reference |
+| [21](21-six-screen-layout.md) | Six-screen layout and TV screen | 3x2 grid, spare TV screen for 5 or 7 players; on by default | done |
+| [22](22-tv-director-ideas.md) | TV director | Ideas and the built camera director and tower | done (parts) ; ideas past step 3 not built? |
+| [23](23-broadcast-philosophy.md) | A broadcast from first principles | What the TV screen is for; steps A and C built | partly built; direction note |
+| [24](24-battle-mode.md) | Battle mode with 5-8 players | Balloon Battle and Coin Runners; on by default since Dec 5 | done (first steps); see 40 B1b |
+| [25](25-performance-roadmap.md) | Performance roadmap | Ordered plan from doc 28's ideas | historical (Dec 2); see 36, 48 |
+| [26](26-cpu-character-picks.md) | CPU picks with 5-8 players | CPUs may no longer copy players 5-8's characters | done |
+| [27](27-typed-structs.md) | Typed game structures | Plan and log for replacing raw offsets | done, leftovers in memory notes (some constants still raw) |
+| [28](28-wild-performance-ideas.md) | Wild performance ideas | Brainstorm of every speed idea | historical brainstorm |
+| [29](29-race-replays.md) | Race replays by re-simulation | Record inputs, re-run the race; replaces video replays | design, not built |
+| [30](30-pgo.md) | PGO as the normal build | Stored profile, every build is PGO | current |
+| [31](31-visual-check.md) | Visual check | Same race, same pictures: capture and compare | current (`Launcher/Visual-Check.ps1`) |
+| [32](32-draw-replay-study.md) | Draw-replay study | Measurement of repeated drawing at 8 screens | done (led to 33) |
+| [33](33-draw-replay.md) | Draw replay | Draw a model once, replay GX output; exact but no net gain; off by default | parked (candidate for retirement, 40 P14) |
+| [34](34-lod-and-distance.md) | LOD and distance hiding | The floating drivers; option A "keep" on by default | done |
+| [35](35-installer.md) | Installing the fork | How others install it, under a separate identity | current |
+| [36](36-performance-attempts.md) | Every performance attempt | One list: on, opt-in, experiment, rejected, parked | current (as of Dec 5; later work is in 48, 52, 58, 59) |
+| [37](37-overnight-dec5.md) | Overnight report, Dec 5 | Decisions waiting on the user that night | historical |
+| [38](38-race-screen-table.md) | One race screen table | Design: one answer to "which racer is on screen N"; cases for the checks | partly built (`race_table.part.h` exists; steps 6-8 open, see 40); later rows? |
+| [39](39-controller-rules.md) | Controller rules | One model of which pad is which player; tested by `Test-ControllerRules` | built? (tests exist; doc still says "draft") |
+| [40](40-backlog.md) | Backlog | The one list of open work, by id (B, P, G, T, H, C, Q) | **current, the source of truth** |
+| [41](41-controller-layout.md) | Controller layout | Base game's GameCube controls on every pad | done? |
+| [42](42-controller-layout-proposals.md) | Optional controller layouts | Proposal; Simple (now "Modern") scheme decided | done for Simple; presets still open (40 B11) |
+| [43](43-simple-controls-research.md) | "Simple" controls research | MK8-style scheme; built Dec 6 (section 8) | done |
+| [44](44-technical-audit.md) | Independent technical audit | Read-only audit with fix list (P0-P2) | current as a checklist; some items fixed, see its status column |
+| [45](45-dead-zones.md) | Stick dead zones | How the stick reaches the game, default dead zones per pad | current |
+| [46](46-localcount-inventory.md) | Local player count readers | Every game code place that reads the count | current reference (for 12) |
+| [47](47-env-switches.md) | Environment switches | Inventory and registry of `MKW_*` switches | current? (steps 1-4 done; list may lag) |
+| [48](48-performance-plan.md) | Performance plan | Where a frame goes now, ranked ideas, worker briefs | current (Dec 6); partly acted on |
+| [50](50-float-emulation.md) | Float emulation | Cheaper PowerPC float emulation, bit for bit | done? (branch `w/float-emu`) |
+| [51](51-mod-support.md) | Mod support by re-translation | Plan for mods; proof of concept in `51-mod-support-poc/` | design, proof of concept only |
+| [52](52-performance-next.md) | Performance: more headroom | Where more frame time can come from | current; results in the next row |
+| [52](52-performance-next-results.md) | Results of the three cheap experiments | Outcomes: one already in, one parked, one no win | done (meant to fold into 52) |
+| [55](55-graphics.md) | Graphics improvements | Six candidates checked; settings added, all off by default | current |
+| [57](57-bloom.md) | Bloom | How the game draws it; three gentler settings | done |
+| [58](58-render-side-profile.md) | Render side profile | Where aurora's frame time goes | done (led to 59) |
+| [59](59-geometry-reuse.md) | Geometry reuse in aurora | Design plus built level A (FIFO 6.70 to 4.57 ms) | done (level A built); more levels open? |
+| [61](61-mutex-fast-path.md) | Lock fast path | Exact but under the noise; shelved Dec 8 | parked (branch `w/mutex-fastpath`) |
+| [62](62-sound-on-its-own-thread.md) | Sound on its own thread | Research; measurement open (40 P8) | design, not built |
+| [63](63-draw-phase-untangle.md) | Making the draw phase read-only | What the draw phase writes besides draw data | research; feeds 40 P9, P11 |
+| [64](64-parallel-karts.md) | Parallel kart updates | Speculate and check; verdict no-go | parked (re-measure is 40 P12) |
+| [65](65-visual-only-rule.md) | A looser exactness rule | Race identical, visual state may differ | research (rule adopted?) |
+| [66](66-twelve-player-plan.md) | Twelve local players | The plan; sections 8-9 record milestones 1 and 2 | **current**, the 12-player plan |
+| [67](67-connect-menu-study.md) | Controller-connect screen | Matching the base game's look; layout B decided and built | done |
+| [72](72-controller-bridge-study.md) | Wireless controller bridge | Study for 12 wireless pads (40 C1); no code or hardware | design, not built |
 
-## Removed switches (Dec 3, 2026)
+Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
+reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), `images/` (screenshots used by 34, 66, 67).
 
-Older notes still mention these as history. Finished investigations: `MKW_EXP_FLYOVER_LOG`, `MKW_EXP_TRICK_LOG`, `MKW_EXP_TRICK_MASH`, `MKW_PIN_THREADS`. Replaced experiments and old spellings: `MKW_EXP_SCREENS`, `MKW_EXP_DOUBLE_DRAW`, `MKW_FORCE_60FPS` (use `MKW_FRAMERATE=60`). Options not chosen: `MKW_EIGHT_VIEW_MAP_IN_TV`, `MKW_EIGHT_VIEW_MENU_GRID`, `MKW_EIGHT_VIEW_GRID_COLOUR`. Tuning knobs now fixed values: `MKW_EIGHT_VIEW_MAP_SCALE`, `MKW_EIGHT_VIEW_AUDIO_SPLIT`, `MKW_EIGHT_VIEW_INNER_PAN`, `MKW_EIGHT_VIEW_CONNECT_GRID`, `MKW_EIGHT_VIEW_MODEL_PAIR`, `MKW_EIGHT_VIEW_NAME_DY`.
+## How the 8/12-player code fits together
 
-**Second round (Dec 3, 2026)**, off switches for fixes confirmed in playtests, and leftovers from the first round:
-`MKW_EXP_LOCAL_AT_BUILD` (racers 5–8 are always built as local players; its CPU fallback and `MKW_EIGHT_VIEW_PADS_VOICE`
-went with it), `MKW_EIGHT_VIEW_AUDIO`, `_AUDIO_BUDGET`, `_AUDIO_BUDGET_SIZE`, `_AUDIO_GROW`, `_AUDIO_AMBIENCE`,
-`_AUDIO_KART` (with its dead stage-2 code), `_CPU_PICKS`, `_PICKS`, `_DRIVER_NEAR`, `_FLYOVER_DETAIL`, `_FLYOVER_PADS`,
-`_KART_DETAIL`, `_KART_LAYOUT`, `_LAKITU`, `_MENU_MODELS`, `_RUMBLE`, `_SHADOWS`, `_HIDE_PAIRING`, `_SIX_EVEN`,
-`_DIVIDER_WIDTH`, and `MKW_EXP_PAD5_RECORD`/`_REPLAY` (replaced by `MKW_RACE_RECORD`/`MKW_RACE_PLAY`).
-TV (Dec 3): `MKW_EIGHT_VIEW_TV_REPLAY` and the video-buffer replay behind it (replays are re-simulated from recorded
-inputs, [29](29-race-replays.md)), and the tower knobs `MKW_EIGHT_VIEW_TV_TOWER_X`, `_Y`, `_H`, `_OPACITY` (now fixed
-at 0.02, 0.05, 0.64, 0.82) and `_FULL`.
+**The unity build.** Nearly all the mod lives in `runtime/src/hle/eight_view_mode.cpp`. It `#include`s about 34
+fragments from `runtime/src/hle/eight_view/*.part.h` (screens, race table, hud, pads, race_input, lakitu, items,
+coin stacks, the `menu_*` pages, the TV director and tower, and so on), so they compile as one unit and share
+state in `g_state`. Other files stand alone: `eight_view_menu.cpp`, `eight_view_picks.cpp`,
+`eight_view_cpu_picks.cpp`, `eight_view_audio.cpp`, `eight_view_layout.cpp`, `eight_view_pads.cpp`. Edit
+one fragment and the whole unit rebuilds (backlog Q4 wants it split).
 
-## Settings (Dec 3, 2026)
+**The screen interface (doc 66, section 8).** Counts are in `runtime/src/hle/eight_view_counts.h`: `kNativeLocals`
+4, `kMaxLocals` 8, `kBankedScreens` 8, `kMaxScreens` 12. "Which racer is on screen N" is `ScreenRacerAt(screen)`.
+"What kind of screen" comes from the race table. The grid is the `kGrids` table in `eight_view/screens.part.h`
+(`GridFor(count)`: 6 is 3x2, 8 is 4x2, 12 is 4x3). Where a screen sits is `CellInLayer` for the HUD layer, plus
+`CellInViewport` and `ScissorToCell` for the game's viewport. Use these, not literal 4s and 8s.
 
-The 8-player options are saved in `Config.toml` under `[eight_player]` and shown in the F10 bar's **8 players** menu.
-They apply from the next race. Each one's environment variable, when set, wins over the saved value (test runs).
+**The race table.** `eight_view_race_table.h` and `eight_view/race_table.part.h` hold one table per race, built when
+8-view starts and not written during it. Each screen has a kind (native player, native CPU, pad player, spectated CPU,
+TV) and feature flags (HUD, Lakitu, listener, and so on), read with `RaceTableLive().At(s)` and `FlagsFor`.
+Design and the list of disagreements it replaced: doc 38.
 
-| Setting | Default | Variable | What it does |
-| --- | --- | --- | --- |
-| `six_screen` | on | `MKW_EIGHT_VIEW_SIX` | 5-6 players race on a 3x2 grid; with 5 the spare screen is a TV view |
-| `battle` | on | `MKW_EIGHT_VIEW_BATTLE` | Balloon Battle and Coin Runners for 5-8 players (on by default since Dec 5; `0` turns it off) |
-| `spectator_screens` | off | `MKW_EIGHT_VIEW` | 2-4 player VS races get extra screens following CPUs (not needed for a 5-8 Players pick) |
-| `spectator_pads` | off | `MKW_EIGHT_VIEW_PADS` | pads 5-8 drive those racers (on by itself after a 5-8 Players pick) |
+**The HUD.** `eight_view/hud.part.h` builds the game's own HUD controls for each screen and places them with
+hand-tuned constants. Scaling and layout studies are docs 71 and 73 (not on this branch); the work is backlog H1 and
+H2. Name balloons, coin stacks and the TV tower are separate fragments.
 
-## Code layout (Dec 3, 2026)
+**The input path.** Pads 1-4 go through the game's `PADRead`; pads 5-8 are extra holders. `runtime/src/hle/input/pad.cpp`
+copies pad state into the guest, `eight_view_pads.cpp` and `eight_view/pads.part.h` own pads 5-8 and their rumble,
+`eight_view/race_input.part.h` and `reconnect.part.h` feed them into the race and the reconnect window. Which pad is
+which player is doc 39. Schemes (Modern, Classic) are `input/simple_controls.cpp`; the wireless-bridge idea for 12 is
+doc 72.
 
-`eight_view_mode.cpp` and `eight_view_menu.cpp` were split by topic into parts in `runtime/src/hle/eight_view/`. Each
-`*.part.h` is included once, in order, at the end of its main file, so the compiler still sees one translation unit
-with the same code (checked by comparing the preprocessed output before and after). Edit the part for your topic;
-shared state and helpers stay at the top of the main file. Parts are not standalone headers: never include them
-anywhere else. Turning a part into its own `.cpp` (with the shared declarations in a header and a named namespace,
-because the runtime is built in unity batches) can be done one part at a time later.
+**Aurora's role.** `aurora-main` is a git submodule (the private fork `BindiJr/aurora-wiicompiled`, branch
+`wiicompiled-8player`). It is the graphics and platform layer: it takes the game's GX commands and draws them (the FIFO
+processor in docs 58 and 59), and reads gamepads. Commit aurora changes first, then the main repo. In a fresh
+worktree run `git submodule update --init aurora-main`.
 
-| Main file | Parts |
-| --- | --- |
-| `eight_view_mode.cpp` (state, scenario helpers, activation) | `screens` (six-screen layout, TV screen), `detail_culling`, `hud`, `tv_tower_rows`, `divider`, `name_balloons`, `lakitu`, `audio_3d` (listeners, sound budget), `wipe`, `audio_2d` (item warnings, stereo placement), `items` (POW, Bloopers), `tv_director`, `tv_tower`, `results_music`, `pads`, `reconnect`, `race_input` (item sounds, finish handover, pads 5-8 input, rumble), `main_menu`, `per_race_state` |
-| `eight_view_menu.cpp` (menu state and helpers) | `menu_texts`, `menu_box_colours`, `menu_texts_bmg`, `menu_connect`, `menu_character_select`, `menu_models`, `menu_kart_select`, `menu_drift_select`, `menu_team_select`, `menu_course_select` |
+**The translator.** `translator/` turns the Wii DOL into C++ (`translate-recursive`, `generate-data-init`,
+`emit-build-shards`); the runtime in `runtime/` and the generated code compile into one executable. The mod hooks
+game functions by address (PAL addresses from `projects/mkwii/MAP.txt`). Hooks on functions the game calls through a
+table need a full build, not a ninja-only one. The build is `Launcher/LocalBuild.ps1`, profile-guided (doc 30); mods are
+doc 51.
+
+**The checks, in `Launcher/`.**
+- `Pre-Playtest-Check.ps1`: headless races, PASS/FAIL per case: M8 (8 screens), M12 (12), M6TV and M8TV (TV screen),
+  M2 and M3, B6 and B8 (battle), C8 and C8M (Coin Runners, coin-pile grid), SOLO (through the menus).
+  `-Quick` runs M8, B8, C8. The cases come from doc 38 section 4.
+- `Test-ControllerRules.ps1`: scripted virtual pads against doc 39's rules.
+- `Test-StaleView.ps1`: a model drawn with a view made for another screen (backlog B9).
+- `Test-SimDiff.ps1`: the same seeded race three times; proves the screens do not change the race itself.
+- `Visual-Check.ps1`: frame capture and compare against a baseline (doc 31).
+
+**The backlog.** [Doc 40](40-backlog.md) is the one list. User playtest feedback goes in through the conductor.
