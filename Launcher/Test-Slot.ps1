@@ -104,6 +104,23 @@ function Format-ProcessList($Processes) {
     return (@($Processes) | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '
 }
 
+# Waits until no foreign game runs (see the top); $false when one still runs after -TimeoutSeconds (0: look once).
+# A script that keeps its slot across several games calls this before each one.
+function Wait-NoForeignGames {
+    param([int]$TimeoutSeconds = -1, [switch]$Quiet)
+    $deadline = if ($TimeoutSeconds -lt 0) { [datetime]::MaxValue } else { (Get-Date).AddSeconds($TimeoutSeconds) }
+    $said = $false
+    while ($true) {
+        $foreign = Test-ForeignGames
+        if ($foreign.Count -eq 0) { return $true }
+        if (-not $Quiet -and -not $said) {
+            Write-Host "  waiting: $(Format-ProcessList $foreign) running (not started through the test slots)"; $said = $true
+        }
+        if ((Get-Date) -ge $deadline) { return $false }
+        Start-Sleep -Seconds 5
+    }
+}
+
 # Takes a slot. -TimeoutSeconds -1 (default) waits as long as it takes; 0 tries once. Returns the slot (pass it to
 # Exit-TestSlot) or $null when it could not get one in time.
 function Enter-TestSlot {
@@ -166,13 +183,8 @@ function Enter-TestSlot {
         $held += $mutexes[$got]
         # Release Timing before waiting out foreign games, so a waiting timing run is not kept out by them twice.
         $timing.ReleaseMutex(); $timing.Dispose(); $timing = $null
-        while ($true) {
-            $foreign = Test-ForeignGames
-            if ($foreign.Count -eq 0) { break }
-            & $say 'foreign' "$(Format-ProcessList $foreign) running (not started through the test slots)"
-            if ((& $left) -eq 0) { return $null }
-            Start-Sleep -Seconds 5
-        }
+        $wait = & $left
+        if (-not (Wait-NoForeignGames -TimeoutSeconds $(if ($wait -lt 0) { -1 } else { [int][Math]::Ceiling($wait / 1000) }) -Quiet:$Quiet)) { return $null }
         $script:TestSlotHeld[$index] = $true
         $slot = [pscustomobject]@{ Kind = 'PassFail'; Index = $index; Mutexes = @($held) }
         $held = @()

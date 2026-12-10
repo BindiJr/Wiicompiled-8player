@@ -240,19 +240,29 @@ $queue = New-Object System.Collections.Queue
 foreach ($c in $cases) { $queue.Enqueue($c) }
 $running = New-Object System.Collections.ArrayList
 $waited = 0.0 # seconds with no case running, waiting for a slot (other games, a timing run)
+# The slots are kept from the first case to the last (a timing run started meanwhile waits for the whole check);
+# before each case in a kept slot, foreign games are waited out again.
+$slots = New-Object System.Collections.ArrayList
+$idle = New-Object System.Collections.Queue
 try {
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
         if ($queue.Count -gt 0 -and $running.Count -lt $Parallel) {
-            # With nothing running, wait for a slot; with a case running, only try (its game must be watched).
-            if ($running.Count -eq 0) {
-                $w0 = Get-Date
-                $slot = Enter-TestSlot -Kind PassFail
-                $waited += ((Get-Date) - $w0).TotalSeconds
-            } else { $slot = Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet }
+            # With nothing running, wait; with a case running, only try (its game must be watched).
+            $block = $running.Count -eq 0
+            $w0 = Get-Date
+            $slot = $null
+            if ($idle.Count -gt 0) {
+                $ok = if ($block) { Wait-NoForeignGames } else { Wait-NoForeignGames -TimeoutSeconds 0 -Quiet }
+                if ($ok) { $slot = $idle.Dequeue() }
+            } elseif ($slots.Count -lt $Parallel) {
+                $slot = if ($block) { Enter-TestSlot -Kind PassFail } else { Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet }
+                if ($slot) { [void]$slots.Add($slot) }
+            }
+            if ($block) { $waited += ((Get-Date) - $w0).TotalSeconds }
             if ($slot) {
                 $case = $queue.Dequeue()
                 try { [void]$running.Add((Start-Case $case $slot)) }
-                catch { Exit-TestSlot $slot; throw }
+                catch { $idle.Enqueue($slot); throw }
                 continue
             }
         }
@@ -260,11 +270,12 @@ try {
         foreach ($s in @($running)) {
             if (-not (Step-Case $s)) { continue }
             $running.Remove($s)
-            try { $results += Complete-Case $s } finally { Exit-TestSlot $s.Slot }
+            try { $results += Complete-Case $s } finally { $idle.Enqueue($s.Slot) }
         }
     }
 } finally {
-    foreach ($s in @($running)) { Stop-TestGame $s.Proc; Exit-TestSlot $s.Slot }
+    foreach ($s in @($running)) { Stop-TestGame $s.Proc }
+    foreach ($slot in @($slots)) { Exit-TestSlot $slot }
 }
 
 # In table order (with -Parallel the lines above come in finishing order).
