@@ -86,7 +86,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | Tier | Count |
 | --- | --- |
 | setting | 10 |
-| kill | 22 |
+| kill | 23 |
 | opt-in | 8 |
 | test | 42 |
 | diagnostic | 31 |
@@ -118,6 +118,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_TV_DIRECTOR` | kill |  | `runtime/src/hle/eight_view/tv_director.part.h:23` |
 | `MKW_EIGHT_VIEW_TV_TOWER` | kill |  | `runtime/src/hle/eight_view/tv_tower_rows.part.h:47` |
 | `MKW_FRAME_INTERPOLATION` | setting |  | `runtime/src/settings_overlay.cpp:117` |
+| `MKW_GLITCH_RECORDER` | kill |  | `runtime/src/glitch_recorder.cpp:86` (0 = no flight recorder; F7 dumps the last 600 frames to `UserData\Logs\glitch-<date>-<time>.csv`) |
 | `MKW_GX_FIFO_FAST` | kill |  | `runtime/src/hle/gx/gx_stubs.cpp:34` |
 | `MKW_GX_LAYOUT_HASH` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:554` |
 | `MKW_GX_VTX_SHADOW` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:25` |
