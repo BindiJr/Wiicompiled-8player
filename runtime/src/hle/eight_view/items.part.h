@@ -285,7 +285,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
     }
     // Test switch MKW_TEST_POW=<update>[,<player>] (B37): one POW from that player (1-12, default 1) at PowMgr update
     // <update> (race steps since the race's POW manager was made), the same in every run. With MKW_CAPTURE_DIR set,
-    // the next 120 race steps are captured every 4th (pow-step-NNNNNN.bmp: the warning, the fall and the hit).
+    // the next 240 race steps are captured every 6th (pow-step-NNNNNN.bmp: the warning, the fall and the hit).
     static const std::pair<long, long> s_testPow = [] {
         const char* v = EnvSwitches::Get("MKW_TEST_POW");
         if (v == nullptr || *v == 0) {
@@ -305,7 +305,7 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         RestoreRegisters(ctx, regs);
         ctx->gpr[3] = mgr;
         RT_LOGF("eight-view", "test: POW deployed by racer %ld at POW update %ld%c", s_testPow.second, s_testPow.first, 10);
-        FrameCaptureBurst("pow", 120, 4);
+        FrameCaptureBurst("pow", 240, 6);
     }
     // Test switch: MKW_EXP_THUNDER_SCREEN=<1-8> makes the racer on that screen strike lightning
     // (Item::ObjThunder::ApplyToPlayers, USA 0x807A91C0) at update 700, then every 600 updates.

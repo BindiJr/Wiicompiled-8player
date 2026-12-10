@@ -3,8 +3,8 @@
 # race in its own test copy (Test-Slot.ps1) at a forced window size; items come from test switches, not menus:
 #   MKW_EXP_GIVE=7,1,9,2   a blue shell, a red shell, a star, a banana to every racer from update 900, every 300
 #                          (the CPUs fire them, so alerts come up on the screens they head for)
-#   MKW_TEST_POW=1450,1    one POW from racer 1 at POW update 1450; the 120 race steps after it are captured every
-#                          4th as pow-step-NNNNNN.bmp
+#   MKW_TEST_POW=1450,1    one POW from racer 1 at POW update 1450; the 240 race steps after it are captured every
+#                          6th as pow-step-NNNNNN.bmp
 #   MKW_TEST_ALERT_MEASURE=1  one line per alert per screen in console.log: size and place against the cell, PASS/FAIL
 # Frames: MKW_CAPTURE_STEPS from 1050 every 75 to 2700, into <OutDir>\<layout>\step-NNNNNN.bmp.
 #
