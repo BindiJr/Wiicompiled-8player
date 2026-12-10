@@ -17,6 +17,7 @@
 #include "abi_bridge.h"
 #include "env_switches.h"
 #include "guest_function_imports.h"
+#include "mkw/guest_addresses.h"
 
 #include <atomic>
 #include <cstdint>
@@ -36,6 +37,8 @@ thread_local uint64_t t_clock = 0;
 
 class Scope {
 public:
+    // palAddress salts the clock and is the same in every region (the PAL name, not MKW_ADDR), so a race
+    // repeats across regions too.
     Scope(uint32_t palAddress, std::atomic<uint32_t>& calls) : m_active(Deterministic()) {
         if (!m_active) {
             return;
@@ -76,31 +79,31 @@ bool DeterministicClockRead(uint64_t& timeBase) {
 }
 
 extern "C" void MiiHeadsModel_Init_807dc048(CpuContext* ctx) {
-    Scope scope(0x807DC048u, g_heads);
+    Scope scope(mkw::addr::kMiiHeadsModelInit, g_heads);
     MKW_GUEST_NEXT(807DC048)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807DC048, MiiHeadsModel_Init_807dc048, "MiiHeadsModel_Init_807dc048");
 
 extern "C" void RFL_MiddleDbRandom0_800c99b0(CpuContext* ctx) {
-    Scope scope(0x800C99B0u, g_rfl0);
+    Scope scope(mkw::addr::kRflMiddleDbRandom0, g_rfl0);
     MKW_GUEST_NEXT(800C99B0)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x800C99B0, RFL_MiddleDbRandom0_800c99b0, "RFL_MiddleDbRandom0_800c99b0");
 
 extern "C" void RFL_MiddleDbRandom1_800c9b00(CpuContext* ctx) {
-    Scope scope(0x800C9B00u, g_rfl1);
+    Scope scope(mkw::addr::kRflMiddleDbRandom1, g_rfl1);
     MKW_GUEST_NEXT(800C9B00)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x800C9B00, RFL_MiddleDbRandom1_800c9b00, "RFL_MiddleDbRandom1_800c9b00");
 
 extern "C" void RFL_MiddleDbRandom2_800ca520(CpuContext* ctx) {
-    Scope scope(0x800CA520u, g_rfl2);
+    Scope scope(mkw::addr::kRflMiddleDbRandom2, g_rfl2);
     MKW_GUEST_NEXT(800CA520)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x800CA520, RFL_MiddleDbRandom2_800ca520, "RFL_MiddleDbRandom2_800ca520");
 
 extern "C" void RFL_MiddleDbRandom3_800ca660(CpuContext* ctx) {
-    Scope scope(0x800CA660u, g_rfl3);
+    Scope scope(mkw::addr::kRflMiddleDbRandom3, g_rfl3);
     MKW_GUEST_NEXT(800CA660)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x800CA660, RFL_MiddleDbRandom3_800ca660, "RFL_MiddleDbRandom3_800ca660");

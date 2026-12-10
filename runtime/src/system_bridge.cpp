@@ -1,4 +1,5 @@
 #include "system_bridge.h"
+#include "hle/mkw/guest_addresses.h"
 
 #include <cctype>
 #include <fstream>
@@ -334,8 +335,8 @@ void SystemBridge::Initialize() {
     // These set up vtables and other critical infrastructure
     RT_LOG(RT_TAG_RUNTIME) << "Running static constructors for main DOL..." << std::endl;
 
-    const uint32_t dolCtorStart = MKW_GADDR(80244DE0);
-    const uint32_t dolCtorEnd = MKW_GADDR(80244EA0);
+    const uint32_t dolCtorStart = MKW_ADDR(kDolCtorsStart);
+    const uint32_t dolCtorEnd = MKW_ADDR(kDolCtorsEnd);
 
     int dolCount = 0;
     for (uint32_t addr = dolCtorStart; addr < dolCtorEnd; addr += 4) {
@@ -379,8 +380,8 @@ void SystemBridge::Initialize() {
     RT_LOG(RT_TAG_RUNTIME) << "Running static constructors for StaticR.rel..." << std::endl;
 
     // Define range for StaticR.rel .ctors
-    const uint32_t ctorStart = MKW_GADDR(8088f400);
-    const uint32_t ctorEnd = MKW_GADDR(8088f704);
+    const uint32_t ctorStart = MKW_ADDR(kRelCtorsStart);
+    const uint32_t ctorEnd = MKW_ADDR(kRelCtorsEnd);
 
     int count = 0;
     for (uint32_t addr = ctorStart; addr < ctorEnd; addr += 4) {
@@ -431,7 +432,7 @@ void SystemBridge::WriteGuestMemorySnapshot(std::ostream& os, const std::filesys
            << (dump.good() ? "" : " (write failed)") << std::endl;
     };
 
-    constexpr uint32_t kMem1Base = 0x80000000u;
+    constexpr uint32_t kMem1Base = Memory::kMem1CachedBase;
     constexpr uint32_t kMem1Size = 0x01800000u;
     if (Memory::Contains(kMem1Base, kMem1Size)) {
         writeRegion("MEM1", kMem1Base, kMem1Size, mem1Path);
@@ -525,12 +526,12 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
     // Retro Rewind reads the region byte directly from here while building its
     // Retro-WFC payload URL, and OSGetAppGamename reads the app code mirrors
     // at 0x80003180/0x80003194 while building NAS auth fields.
-    entries.push_back({0x80000000u, ::GuestRegion::CurrentFacts().gameCode, "Disc game code"});
-    entries.push_back({0x80000004u, 0x30310100u, "Disc maker/id"});  // 01 + disc 1
-    entries.push_back({0x80003180u, ::GuestRegion::CurrentFacts().gameCode, "OS app game code"});
-    entries.push_back({0x80003194u, ::GuestRegion::CurrentFacts().gameCode, "OS app gamename"});
+    entries.push_back({mkw::addr::kOsDiscGameCode, ::GuestRegion::CurrentFacts().gameCode, "Disc game code"});
+    entries.push_back({mkw::addr::kOsDiscMakerCode, 0x30310100u, "Disc maker/id"});  // 01 + disc 1
+    entries.push_back({mkw::addr::kOsAppGameCode, ::GuestRegion::CurrentFacts().gameCode, "OS app game code"});
+    entries.push_back({mkw::addr::kOsAppGameName, ::GuestRegion::CurrentFacts().gameCode, "OS app gamename"});
     if (RuntimeProduct::IsRetroRewind()) {
-        entries.push_back({0x800017D8u, 0x00000001u, "Retro Rewind recomp runtime marker", true});
+        entries.push_back({mkw::addr::kRetroRewindRuntimeMarker, 0x00000001u, "Retro Rewind recomp runtime marker", true});
     }
 
     for (const auto& reservation : RecompMod::MemoryReservations()) {
@@ -547,22 +548,22 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
     }
 
     // Seed OS clock values used by SDK timing helpers (OSBusClock/OSClock).
-    entries.push_back({0x800000F8u, kBusClockHz, "__OSBusClock"});
-    entries.push_back({0x800000FCu, kCpuClockHz, "__OSClock"});
-    entries.push_back({0x80003140u, kIos36Version, "IOS36 version"});
-    entries.push_back({0x80003144u, kIos36Date, "IOS36 date"});
+    entries.push_back({mkw::addr::kOsBusClock, kBusClockHz, "__OSBusClock"});
+    entries.push_back({mkw::addr::kOsCpuClock, kCpuClockHz, "__OSClock"});
+    entries.push_back({mkw::addr::kOsIosVersion, kIos36Version, "IOS36 version"});
+    entries.push_back({mkw::addr::kOsIosDate, kIos36Date, "IOS36 date"});
 
     if (mem1Size != 0) {
         const uint32_t mem1End = Memory::kMem1CachedBase + mem1Size;
-        entries.push_back({0x80000028u, mem1Size, "Legacy MEM1 size", true});
-        entries.push_back({0x80000030u, kMem1ArenaLoDefault, "Legacy MEM1 arena lo", true});
-        entries.push_back({0x80000034u, mem1ArenaHiDefault, "Legacy MEM1 arena hi", true});
-        entries.push_back({0x800000F0u, mem1Size, "Legacy simulated MEM1 size", true});
-        entries.push_back({0x80003100u, mem1Size, "Physical MEM1 size", true});
-        entries.push_back({0x80003104u, mem1Size, "Simulated MEM1 size", true});
-        entries.push_back({0x80003108u, mem1End, "MEM1 end", true});
-        entries.push_back({0x8000310Cu, kMem1ArenaLoDefault, "MEM1 arena lo", true});
-        entries.push_back({0x80003110u, mem1ArenaHiDefault, "MEM1 arena hi", true});
+        entries.push_back({mkw::addr::kOsLegacyMem1Size, mem1Size, "Legacy MEM1 size", true});
+        entries.push_back({mkw::addr::kOsArenaLow, kMem1ArenaLoDefault, "Legacy MEM1 arena lo", true});
+        entries.push_back({mkw::addr::kOsArenaHigh, mem1ArenaHiDefault, "Legacy MEM1 arena hi", true});
+        entries.push_back({mkw::addr::kOsLegacySimulatedMem1Size, mem1Size, "Legacy simulated MEM1 size", true});
+        entries.push_back({mkw::addr::kOsMem1PhysicalSize, mem1Size, "Physical MEM1 size", true});
+        entries.push_back({mkw::addr::kOsMem1SimulatedSize, mem1Size, "Simulated MEM1 size", true});
+        entries.push_back({mkw::addr::kOsMem1End, mem1End, "MEM1 end", true});
+        entries.push_back({mkw::addr::kOsMem1ArenaLow, kMem1ArenaLoDefault, "MEM1 arena lo", true});
+        entries.push_back({mkw::addr::kOsMem1ArenaHigh, mem1ArenaHiDefault, "MEM1 arena hi", true});
     }
 
     if (mem2Size != 0) {
@@ -576,16 +577,16 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
         g_dvdFstReservedBase = ipcBufLo - kDvdFstReserveSize;
         const uint32_t mem2ArenaHi = g_dvdFstReservedBase;
 
-        entries.push_back({0x80003118u, mem2Size, "Physical MEM2 size", true});
-        entries.push_back({0x8000311Cu, mem2Size, "Simulated MEM2 size", true});
-        entries.push_back({0x80003120u, mem2End, "MEM2 end", true});
-        entries.push_back({0x80003124u, kMem2LoFloor, "MEM2 arena lo", true});
-        entries.push_back({0x80003128u, mem2ArenaHi, "MEM2 arena hi", true});
-        entries.push_back({0x80003130u, ipcBufLo, "IPC Buffer lo", true});
-        entries.push_back({0x80003134u, ipcBufHi, "IPC Buffer hi", true});
-        entries.push_back({0x80003138u, 0x00000002u, "Hollywood revision", true});
-        entries.push_back({0x80003148u, iosReservedLo, "IOS reserved lo", true});
-        entries.push_back({0x8000314Cu, physicalMem2End, "IOS reserved hi", true});
+        entries.push_back({mkw::addr::kOsMem2PhysicalSize, mem2Size, "Physical MEM2 size", true});
+        entries.push_back({mkw::addr::kOsMem2SimulatedSize, mem2Size, "Simulated MEM2 size", true});
+        entries.push_back({mkw::addr::kOsMem2End, mem2End, "MEM2 end", true});
+        entries.push_back({mkw::addr::kOsMem2ArenaLow, kMem2LoFloor, "MEM2 arena lo", true});
+        entries.push_back({mkw::addr::kOsMem2ArenaHigh, mem2ArenaHi, "MEM2 arena hi", true});
+        entries.push_back({mkw::addr::kOsIpcBufferLow, ipcBufLo, "IPC Buffer lo", true});
+        entries.push_back({mkw::addr::kOsIpcBufferHigh, ipcBufHi, "IPC Buffer hi", true});
+        entries.push_back({mkw::addr::kOsHollywoodRevision, 0x00000002u, "Hollywood revision", true});
+        entries.push_back({mkw::addr::kOsIosReservedLow, iosReservedLo, "IOS reserved lo", true});
+        entries.push_back({mkw::addr::kOsIosReservedHigh, physicalMem2End, "IOS reserved hi", true});
     }
 
     bool patchedAny = false;
@@ -609,9 +610,9 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
     }
 
     if (patchedAny && mem2Size != 0) {
-        const uint32_t patchedLo = Memory::Read32(0x80003124u);
-        const uint32_t patchedHi = Memory::Read32(0x80003128u);
-        const uint32_t patchedSize = Memory::Read32(0x8000311Cu);
+        const uint32_t patchedLo = Memory::Read32(mkw::addr::kOsMem2ArenaLow);
+        const uint32_t patchedHi = Memory::Read32(mkw::addr::kOsMem2ArenaHigh);
+        const uint32_t patchedSize = Memory::Read32(mkw::addr::kOsMem2SimulatedSize);
         RT_LOG(RT_TAG_RUNTIME) << "MEM2 defaults active -> size=" << (patchedSize / (1024 * 1024))
                   << " MB, arena 0x" << std::hex << std::uppercase << patchedLo
                   << " - 0x" << patchedHi << std::dec << std::nouppercase << std::endl;
