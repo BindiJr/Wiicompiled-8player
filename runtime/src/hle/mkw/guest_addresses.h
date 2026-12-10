@@ -104,6 +104,11 @@ inline constexpr uint32_t kThpPlayerGetVideoInfo = 0x80551D38;   // THP::PlayerG
 inline constexpr uint32_t kOsSendMessage = 0x801A735C;           // OS::SendMessage
 inline constexpr uint32_t kOsReceiveMessage = 0x801A7424;        // OS::ReceiveMessage
 inline constexpr uint32_t kEggThreadRun = 0x8024373C;             // EGG::Thread::Run (a thread entry point)
+inline constexpr uint32_t kOsInitContext = 0x801A20BC;           // OS::InitContext
+inline constexpr uint32_t kOsUnlockAllMutex = 0x801A8088;        // OS::__UnlockAllMutex
+inline constexpr uint32_t kOsExitThread = 0x801AA0F0;            // OSExitThread (a new thread's return address)
+inline constexpr uint32_t kThpVideoDecoder = 0x805529A8;         // THP::VideoDecoder (a thread entry point)
+inline constexpr uint32_t kThpVideoDecoderOnMemory = 0x80552A74; // THP::VideoDecoderOnMemory (a thread entry point)
 inline constexpr uint32_t kDvdFsInit = 0x8015DF1C;               // __DVDFSInit
 inline constexpr uint32_t kIsfsOpenLib = 0x80169BCC;             // ISFS::OpenLib (nand_isfs.cpp's return address)
 inline constexpr uint32_t kIpcSetBufferLo = 0x80193040;          // IPCSetBufferLo
@@ -119,6 +124,8 @@ inline constexpr uint32_t kOsInterruptHandlerTablePtr = 0x803868F8; // __OSInter
 inline constexpr uint32_t kOsSchedulerDisableCount = 0x80386918;    // OSDisableScheduler nesting count
 inline constexpr uint32_t kOsReschedCounter = 0x8038691C;           // Reschedule counter
 inline constexpr uint32_t kOsReschedPending = 0x80386920;           // RunQueueHint / reschedule pending
+inline constexpr uint32_t kOsSchedulerInitFlag = 0x80347130;    // non-zero once the scheduler globals are set up
+inline constexpr uint32_t kOsThreadAttrSource = 0x80385AA8;      // the thread attribute block OSCreateThread copies
 
 // --- DVD SDK globals (dvd.cpp: set as DVDInit and the finished cancel/reset would leave them) ------------------------------
 inline constexpr uint32_t kDvdCommandQueue = 0x80343230;        // __DVDCommandQueue (WaitingQueue)
