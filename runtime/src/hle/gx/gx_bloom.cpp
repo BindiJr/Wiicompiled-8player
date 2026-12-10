@@ -102,17 +102,29 @@ extern "C" void aurora_set_bloom_racer_mask(bool enabled); // aurora bloom.cpp
 
 // Racer light ([video] racer_light, night readability): bit 0 = soft (the light maps' highlights rolled off,
 // aurora light-map mode 5), bit 1 = crisp (light-map lookups per pixel), bit 2 = bloom leaves racers out
-// (racer mask). 0 = the game's own look. The settings menu calls this when the choice changes; otherwise it
-// is applied at the first light map.
+// (racer mask). 0 = the game's own look; the default is 5 (mask + soft, user's pick Dec 10, 2026). The settings
+// menu calls this when the choice changes. At start the soft and mask parts are set before the first frame
+// (plain flags, so the scene's render targets have the mask from the start and no race rebuilds its
+// pipelines for it); crisp, which asks aurora to rebuild pipelines, waits for the first light map.
+constexpr uint32_t kDefaultRacerLight = 5u;
 void GxApplyRacerLight(uint32_t style) {
     aurora_set_lightmap_mode((style & 1u) != 0 ? 5 : 0);
     aurora_set_lightmap_pixel((style & 2u) != 0);
     aurora_set_bloom_racer_mask((style & 4u) != 0);
 }
 
+namespace {
+const bool s_racerLightAtStart = [] {
+    const uint32_t style = RuntimeConfigFile::RacerLight(kDefaultRacerLight);
+    aurora_set_lightmap_mode((style & 1u) != 0 ? 5 : 0);
+    aurora_set_bloom_racer_mask((style & 4u) != 0);
+    return true;
+}();
+} // namespace
+
 void GxBloomMarkLightmapCopy(bool inside) {
     static const bool applied = [] {
-        GxApplyRacerLight(RuntimeConfigFile::RacerLight(0u));
+        GxApplyRacerLight(RuntimeConfigFile::RacerLight(kDefaultRacerLight));
         return true;
     }();
     (void)applied;
