@@ -54,6 +54,18 @@ inline constexpr uint32_t kOsIosReservedHigh = 0x8000314C;         // IOS reserv
 inline constexpr uint32_t kOsAppGameCode = 0x80003180;             // OS app game code
 inline constexpr uint32_t kOsAppGameName = 0x80003194;             // OS app game name
 
+// --- OS low memory used by the OS emulation (os_internal.h, dvd.cpp; same in every region) ---------------------------------
+inline constexpr uint32_t kOsFstStart = 0x80000038;              // FST* (the disc file table the runtime builds)
+inline constexpr uint32_t kOsFstSize = 0x8000003C;               // u32 FST size
+inline constexpr uint32_t kOsPhysicalContext = 0x800000C0;       // OSContext* physical
+inline constexpr uint32_t kOsInterruptMaskLo = 0x800000C4;       // u32 interrupt mask
+inline constexpr uint32_t kOsInterruptMaskHi = 0x800000C8;       // u32 interrupt mask (user)
+inline constexpr uint32_t kOsCurrentContext = 0x800000D4;        // OSContext* current
+inline constexpr uint32_t kOsExceptionContext = 0x800000D8;      // OSContext* default exception context
+inline constexpr uint32_t kOsThreadListTail = 0x800000E0;        // OSThread* last added thread
+inline constexpr uint32_t kOsRunningContext = 0x800000E4;        // OSThread* running
+inline constexpr uint32_t kOsInterruptHandlerTable = 0x80003040; // __OSInterruptHandler table (0x80 bytes)
+
 // --- Singletons: globals holding the object's pointer (sInstance) -------------------------------------------------------
 inline constexpr uint32_t kInputManagerInstance = 0x809BD70C;     // Input::Manager*
 inline constexpr uint32_t kRacedataInstance = 0x809BD728;         // Racedata*
@@ -91,6 +103,17 @@ inline constexpr uint32_t kThpPlayerStop = 0x80551658;           // THP::PlayerS
 inline constexpr uint32_t kThpPlayerGetVideoInfo = 0x80551D38;   // THP::PlayerGetVideoInfo
 inline constexpr uint32_t kOsSendMessage = 0x801A735C;           // OS::SendMessage
 inline constexpr uint32_t kOsReceiveMessage = 0x801A7424;        // OS::ReceiveMessage
+
+// --- OS / SDK globals in the game's data (os_internal.h) -------------------------------------------------------------------
+inline constexpr uint32_t kOsDefaultThreadContext = 0x80347498;     // the default thread's OSThread
+inline constexpr uint32_t kOsThreadQueueArray = 0x803477B0;         // the run queues (0x100 bytes)
+inline constexpr uint32_t kOsIdleThreadContext = 0x803478B0;        // the idle thread's OSThread
+inline constexpr uint32_t kOsSwitchThreadCallbackPtr = 0x80385AE0;  // SwitchThreadCallback
+inline constexpr uint32_t kOsAlarmQueue = 0x803868A0;               // AlarmQueue
+inline constexpr uint32_t kOsInterruptHandlerTablePtr = 0x803868F8; // __OSInterruptHandler table pointer
+inline constexpr uint32_t kOsSchedulerDisableCount = 0x80386918;    // OSDisableScheduler nesting count
+inline constexpr uint32_t kOsReschedCounter = 0x8038691C;           // Reschedule counter
+inline constexpr uint32_t kOsReschedPending = 0x80386920;           // RunQueueHint / reschedule pending
 
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
