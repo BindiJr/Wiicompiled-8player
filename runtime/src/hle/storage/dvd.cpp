@@ -4,6 +4,7 @@
 #include "hle/dvd_contract.h"
 #include "hle/runtime_parse_helpers.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 
 // Defined in hle/gx/gx_objects.cpp. DVD reads are DMA-class writes to guest
 // RAM: the game brackets them with DCInvalidateRange (not a flush), so the GX
@@ -736,8 +737,8 @@ static void BuildAndPublishRuntimeFst() {
         Memory::Write8(fstAddress + static_cast<uint32_t>(i), image.bytes[i]);
     }
 
-    Memory::Write32(0x80000038u, fstAddress);
-    Memory::Write32(0x8000003Cu, static_cast<uint32_t>(image.bytes.size()));
+    Memory::Write32(mkw::addr::kOsFstStart, fstAddress);
+    Memory::Write32(mkw::addr::kOsFstSize, static_cast<uint32_t>(image.bytes.size()));
 
     RT_LOG(RT_TAG_DVD) << "published " << image.entries.size() << " FST entries ("
               << image.bytes.size() << " bytes) at 0x" << std::hex << fstAddress
@@ -780,7 +781,7 @@ extern "C" const char* DVDResolveHostPathForTest(const char* dvdPath)
 
 static void InitDvdWaitingQueues()
 {
-    const uint32_t kQueueBase = MKW_GADDR(80343230);
+    const uint32_t kQueueBase = MKW_ADDR(kDvdCommandQueue);
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t queue = kQueueBase + (i * 8);
         Memory::Write32(queue + 0, queue);
@@ -794,12 +795,12 @@ static void CompleteDvdCancelState()
 
     // These are the SDK DVD globals used by DVDCancelAll/__DVDPrepareReset.
     // The actual drive work is HLE'd, so complete pending cancel/reset waits.
-    Memory::Write32(MKW_GADDR(80386664), 0); // Canceling
-    Memory::Write32(MKW_GADDR(80386668), 0); // ResumeFromHere
-    Memory::Write32(MKW_GADDR(80386670), 0); // PausingFlag
-    Memory::Write32(MKW_GADDR(8038667C), 1); // CancelAllSync complete
-    Memory::Write32(MKW_GADDR(803866A8), 1); // PrepareReset complete
-    Memory::Write32(MKW_GADDR(803866F0), 0); // executing command block
+    Memory::Write32(MKW_ADDR(kDvdCanceling), 0); // Canceling
+    Memory::Write32(MKW_ADDR(kDvdResumeFromHere), 0); // ResumeFromHere
+    Memory::Write32(MKW_ADDR(kDvdPausingFlag), 0); // PausingFlag
+    Memory::Write32(MKW_ADDR(kDvdCancelAllSyncDone), 1); // CancelAllSync complete
+    Memory::Write32(MKW_ADDR(kDvdPrepareResetDone), 1); // PrepareReset complete
+    Memory::Write32(MKW_ADDR(kDvdExecutingBlock), 0); // executing command block
 }
 
 // 0x8015EA1C -> DVDInit
@@ -819,14 +820,14 @@ extern "C" void DVDInit_8015EA1C()
 
     // 1. Initialize Global Flags (Emulate OS state)
     // These addresses are standard OS globals for DVD context
-    Memory::Write8(MKW_GADDR(80386724), 1);   // Contexts initialized
-    Memory::Write8(MKW_GADDR(80386725), 1);   // LowInit called
-    Memory::Write32(MKW_GADDR(80386720), 0);  // Current context index
-    Memory::Write8(MKW_GADDR(803866a0), 1);   // DVDInit called flag
+    Memory::Write8(MKW_ADDR(kDvdContextsInitialized), 1);   // Contexts initialized
+    Memory::Write8(MKW_ADDR(kDvdLowInitCalled), 1);   // LowInit called
+    Memory::Write32(MKW_ADDR(kDvdCurrentContextIndex), 0);  // Current context index
+    Memory::Write8(MKW_ADDR(kDvdInitCalled), 1);   // DVDInit called flag
     CompleteDvdCancelState();
 
     // 2. Initialize DVD Context structures (prevent crashes in callbacks)
-    const uint32_t kContextBase = MKW_GADDR(803434e0);
+    const uint32_t kContextBase = MKW_ADDR(kDvdContexts);
     constexpr uint32_t kMagicValue = 0xFEEBDAED;
     for (int i = 0; i < 4; i++) {
         uint32_t ctx = kContextBase + i * 0x20;
@@ -836,7 +837,7 @@ extern "C" void DVDInit_8015EA1C()
 
     // 3. Set Low Memory Globals (The "Magic" Identification)
     // This tells the game "Yes, I am Mario Kart Wii"
-    uint32_t diskHeader = 0x80000000;
+    uint32_t diskHeader = mkw::addr::kOsDiscGameCode; // the disc id at the start of MEM1
     Memory::Write32(diskHeader + 0x00, CurrentDiscGameCode());
     Memory::Write16(diskHeader + 0x04, 0x3031);     // '01' (Maker)
     Memory::Write8(diskHeader + 0x06, 0x01);        // Disk #1
@@ -878,7 +879,7 @@ extern "C" void DVDInit_8015EA1C()
     BuildAndPublishRuntimeFst();
 
     // Initialize the translated DVD filesystem so it can use the published FST.
-    const uint32_t kDvdFsInitAddress = MKW_GADDR(8015DF1C);
+    const uint32_t kDvdFsInitAddress = MKW_ADDR(kDvdFsInit);
     if (TranslatedFunctionRegistry::FindByAddressPtr(kDvdFsInitAddress)) {
         InvokeIndirectCpu(kDvdFsInitAddress, &GetPersistentCpuContext());
     }
