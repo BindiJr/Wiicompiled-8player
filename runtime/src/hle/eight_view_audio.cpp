@@ -28,6 +28,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 #include "runtime_log.h"
 
 #include <algorithm>
@@ -203,7 +204,7 @@ static_assert(kBankSize <= kFaders, "an ambience shadow needs a fader slot per s
 constexpr uint32_t kFaderSize = 28;
 constexpr uint32_t kFaderValue = 20;
 constexpr uint32_t kSoundPan = 168;
-const uint32_t kRaceRsarPlayer = MKW_GADDR(809C2850); // its +20 (u8) set: paused, ambiences untouched
+const uint32_t kRaceRsarPlayer = MKW_ADDR(kRaceRsarPlayerInstance); // its +20 (u8) set: paused, ambiences untouched
 uint32_t g_ambienceMgr = 0;
 std::array<uint32_t, kExtraBanks> g_ambienceShadows{}; // bank b + 1's copy of the manager
 // The manager holding a screen's faders: the game's for screens 0-3, its bank's shadow after that.
@@ -433,8 +434,8 @@ extern "C" void RaceMgr_UpdateLocalPlayerParams_80711514(CpuContext* ctx) {
     if (EightViewScreenCount() <= kNativeLocals || !IsRam(raceMgr)) {
         return;
     }
-    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t racedata = Memory::Read32(MKW_ADDR(kRacedataInstance));
+    const uint32_t raceinfo = Memory::Read32(MKW_ADDR(kRaceinfoInstance));
     const uint32_t players = IsRam(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
     if (!IsRam(racedata) || !IsRam(players)) {
         return;
@@ -485,7 +486,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80711514, RaceMgr_UpdateLocalPlayerParams_80711514,
 // afterwards by grid column over all 8 screens, as for the other per-player sounds.
 namespace {
 std::array<uint8_t, kMaxScreens - kNativeLocals> g_itemFlags{}; // screens 4-11
-const uint32_t kItemSound = MKW_GADDR(809C283C);         // the item sound (BasicSound*), pan at +168
+const uint32_t kItemSound = MKW_ADDR(kItemSoundInstance); // the item sound (BasicSound*), pan at +168
 void ResetItemSound() { g_itemFlags = {}; }
 } // namespace
 
@@ -509,8 +510,8 @@ extern "C" void RaceRsarPlayer_RequestItemSound_80715648(CpuContext* ctx) {
         return; // a TV screen's CPU: no roulette sound, like any CPU
     }
     // The game's own conditions, for this screen.
-    const uint32_t racedata = Memory::Read32(MKW_GADDR(809BD728));
-    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    const uint32_t racedata = Memory::Read32(MKW_ADDR(kRacedataInstance));
+    const uint32_t raceinfo = Memory::Read32(MKW_ADDR(kRaceinfoInstance));
     const uint32_t players = IsRam(raceinfo) ? Memory::Read32(raceinfo + 0xC) : 0;
     if (!IsRam(rsar) || Memory::Read32(rsar + 16) == 68 || !IsRam(racedata) ||
         Memory::Read32(racedata + 0xB74) == 1 || !IsRam(players)) {

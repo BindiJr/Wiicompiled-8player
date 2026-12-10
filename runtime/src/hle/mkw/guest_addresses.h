@@ -75,6 +75,8 @@ inline constexpr uint32_t kKartObjectManagerInstance = 0x809C18F8; // KartObject
 inline constexpr uint32_t kRaceCameraMgrInstance = 0x809C19B8;    // RaceCameraMgr*
 inline constexpr uint32_t kSectionMgrInstance = 0x809C1E38;       // SectionMgr*
 inline constexpr uint32_t kItemManagerInstance = 0x809C3618;      // Item::ItemManager*
+inline constexpr uint32_t kItemSoundInstance = 0x809C283C;        // the item sound (BasicSound*), pan at +168
+inline constexpr uint32_t kRaceRsarPlayerInstance = 0x809C2850;   // the race sound player; its +20 (u8) set: paused
 inline constexpr uint32_t kRacerVoiceTableInstance = 0x809C4740;  // the racers' voice table (+16364 + racer * 4)
 
 // --- Objects at a fixed address ------------------------------------------------------------------------------------------
@@ -128,6 +130,9 @@ inline constexpr uint32_t kOsReschedCounter = 0x8038691C;           // Reschedul
 inline constexpr uint32_t kOsReschedPending = 0x80386920;           // RunQueueHint / reschedule pending
 inline constexpr uint32_t kOsPowerHandlerActive = 0x80386940;   // power event handler registered
 inline constexpr uint32_t kOsPowerCallbackPtr = 0x80386948;     // the registered power callback
+inline constexpr uint32_t kStmInitialized = 0x80386934;         // STM initialized
+inline constexpr uint32_t kStmImmediateHandle = 0x80386938;     // /dev/stm/immediate handle
+inline constexpr uint32_t kStmEventHookHandle = 0x8038693C;     // /dev/stm/eventhook handle
 inline constexpr uint32_t kOsSchedulerInitFlag = 0x80347130;    // non-zero once the scheduler globals are set up
 inline constexpr uint32_t kOsThreadAttrSource = 0x80385AA8;      // the thread attribute block OSCreateThread copies
 
@@ -159,8 +164,8 @@ inline constexpr uint32_t kIpcBufferHi = 0x803867F0;         // IPC buffer windo
 // --- AX / DSP globals and callbacks (ax_internal.h) ------------------------------------------------------------------------
 inline constexpr uint32_t kAxDspInitCallback = 0x80126948;    // __AXDSPInitCallback
 inline constexpr uint32_t kAxDspResumeCallback = 0x80126954;  // __AXDSPResumeCallback
-inline constexpr uint32_t kAxDspDoneCallback = 0x801269A8;    // the AX task's done callback (MAP.txt calls it __AXDSPRequestCallback)
-inline constexpr uint32_t kAxDspRequestCallback = 0x801269B8; // the AX task's request callback (unnamed in MAP.txt)
+inline constexpr uint32_t kAxDspDoneCallback = 0x801269A8;    // __AXDSPDoneCallback: done flag = 1, OSWakeupThread (MAP.txt mislabels it __AXDSPRequestCallback)
+inline constexpr uint32_t kAxDspRequestCallback = 0x801269B8; // __AXDSPRequestCallback: an empty function (blr); unnamed in MAP.txt
 inline constexpr uint32_t kAxIramMmem = 0x8027F820;           // AX microcode IRAM image
 inline constexpr uint32_t kAxDspTask = 0x802F81A0;            // the AX DSP task
 inline constexpr uint32_t kAxDramMmem = 0x802F8200;           // AX microcode DRAM image
@@ -178,6 +183,22 @@ inline constexpr uint32_t kAiCallbackStackSwitch = 0x8038647C; // AI callback st
 inline constexpr uint32_t kAiDmaCallback = 0x80386480;         // AI DMA callback
 inline constexpr uint32_t kAxPb = 0x80386590;                  // __AXPB (the voice parameter blocks)
 inline constexpr uint32_t kAxMaxVoices = 0x8038659C;           // __AXMaxVoices
+
+// --- AX output DSP setup (ax_mix.cpp: __AXOutInitDSP's values and flags) ---------------------------------------------------
+inline constexpr uint32_t kAxOutDspInitVector = 0x80385800;   // u16 DSP init vector
+inline constexpr uint32_t kAxOutDspResumeVector = 0x80385802; // u16 DSP resume vector
+inline constexpr uint32_t kAxOutUcodeLength = 0x80385804;     // u16 microcode length
+inline constexpr uint32_t kAxOutDspDone = 0x80386524;         // __AXDSPDoneFlag (done callback sets it)
+inline constexpr uint32_t kAxOutDspInitialized = 0x80386528;  // __AXDSPInitFlag
+
+// --- AX effects constants (ax_effects.cpp: .sdata2 floats the reverb loads through r2) -------------------------------------
+inline constexpr uint32_t kAxfxOne = 0x80388588;             // f32 1.0
+inline constexpr uint32_t kAxfxReverbSendScale = 0x8038858C; // f32 0.6 send pre-scale
+
+// --- SC (system config) data (sc.cpp) --------------------------------------------------------------------------------------
+inline constexpr uint32_t kScProductAreaTable = 0x8029CEB0;       // SCGetProductArea's area names
+inline constexpr uint32_t kScProductGameRegionTable = 0x8029CEF8; // SCGetProductGameRegion's region names
+inline constexpr uint32_t kScProductCode = 0x803869E0;            // the six-byte CODE value SC stores
 
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
