@@ -19,7 +19,9 @@
 //      to a non-function address hooks the wrong code there.
 //   2. A raw 0x80xxxxxx / 0x81xxxxxx literal whose PAL identity differs in another region is a
 //      region-specific constant used as is: it must go through MKW_GADDR / GuestRegion::Translate /
-//      GuestRegion::Is, or be listed in kRawAllowed with the reason it is region-independent.
+//      GuestRegion::Is, or be listed in kRawAllowed with the reason it is region-independent. The
+//      named-address table (runtime/src/hle/mkw/guest_addresses.h) holds PAL identities on purpose; each of
+//      its rows must instead convert to NTSC-U and NTSC-J.
 //   3. A comment that pairs a PAL and a USA address ("PAL 0x... USA 0x...", "USA 0x... (PAL 0x...)")
 //      agrees with the conversion, so the notes people copy from stay right.
 //
@@ -56,11 +58,6 @@ struct RawAllowed {
     const char* why;
 };
 const RawAllowed kRawAllowed[] = {
-    {"deterministic_clock.cpp", 0x807DC048u, "PAL identity used only as a hash seed"},
-    {"deterministic_clock.cpp", 0x800C99B0u, "PAL identity used only as a hash seed"},
-    {"deterministic_clock.cpp", 0x800C9B00u, "PAL identity used only as a hash seed"},
-    {"deterministic_clock.cpp", 0x800CA520u, "PAL identity used only as a hash seed"},
-    {"deterministic_clock.cpp", 0x800CA660u, "PAL identity used only as a hash seed"},
     {"reconnect.part.h", 0x808C5E10u, "USA vtable, compared only when GuestRegion::Current() is NtscU (D8)"},
     {"gx_dl.cpp", 0x80808081u, "a division magic number, not an address"},
     {"detail_culling.part.h", 0x805B8E70u, "template identity of the hook (unused); the call uses MKW_GUEST_NEXT"},
@@ -181,7 +178,7 @@ struct Maps {
     std::set<uint32_t> pal, ntscU, ntscJ;
 };
 
-uint32_t g_codeAddresses = 0, g_rawLiterals = 0, g_commentPairs = 0;
+uint32_t g_codeAddresses = 0, g_rawLiterals = 0, g_commentPairs = 0, g_tableRows = 0;
 std::set<std::pair<std::string, uint32_t>> g_rawAllowedSeen;
 
 void CheckCodeAddress(const std::string& where, uint32_t pal, const Maps& maps) {
@@ -237,6 +234,19 @@ void CheckFile(const fs::path& path, const std::string& rel, const Maps& maps) {
         for (std::sregex_iterator it(line.begin(), line.end(), raw), end; it != end; ++it) {
             const uint32_t value = ParseHex((*it)[1].str());
             if (!RegionDependent(value)) {
+                continue;
+            }
+            // The named-address table (docs/8-player/40-backlog.md Q5) is where PAL identities live on purpose: code
+            // reads them through MKW_ADDR (converted where used), or as a PAL-only value such as
+            // deterministic_clock.cpp's hash seeds. Each row must convert to NTSC-U and NTSC-J.
+            if (EndsWith(rel, "hle/mkw/guest_addresses.h")) {
+                ++g_tableRows;
+                for (const Id region : {Id::NtscU, Id::NtscJ}) {
+                    if (!GuestRegion::Map(value, region).found) {
+                        Fail(where, "named address 0x" + Hex(value) + " has no " +
+                                        (region == Id::NtscU ? "NTSC-U" : "NTSC-J") + " counterpart in guest_versions.inc");
+                    }
+                }
                 continue;
             }
             ++g_rawLiterals;
@@ -309,9 +319,10 @@ int main(int argc, char** argv) {
     }
 
     std::printf("region address test: %u files; %u hook/call addresses checked against PAL, NTSC-U and NTSC-J "
-                "(%zu / %zu / %zu function starts); %u region-specific raw literals; %u PAL/USA comment pairs\n",
+                "(%zu / %zu / %zu function starts); %u region-specific raw literals; %u named-address table rows; "
+                "%u PAL/USA comment pairs\n",
                 files, g_codeAddresses, maps.pal.size(), maps.ntscU.size(), maps.ntscJ.size(), g_rawLiterals,
-                g_commentPairs);
+                g_tableRows, g_commentPairs);
     for (const Failure& f : g_failures) {
         std::printf("FAIL %s: %s\n", f.where.c_str(), f.what.c_str());
     }
