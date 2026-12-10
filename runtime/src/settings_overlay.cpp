@@ -1692,6 +1692,35 @@ void DrawEightPlayerSettings() {
         "players falls back to the game's 4-screen battle.",
         "MKW_EIGHT_VIEW_BATTLE");
     {
+        // Race HUD size (doc 40 H1): one factor on the item, lap and place sizes at 6-12 screens; applies at once.
+        static const uint32_t kSizes[] = {85, 100, 120, 140};
+        const char* sizeEnv = EnvSwitches::Get("MKW_HUD_SIZE");
+        const bool sizeLocked = sizeEnv != nullptr && *sizeEnv != 0;
+        const uint32_t size = RuntimeConfigFile::EightPlayerHudSize();
+        char sizeLabel[16];
+        std::snprintf(sizeLabel, sizeof(sizeLabel), "%u%%", size);
+        ImGui::BeginDisabled(sizeLocked);
+        ImGui::SetNextItemWidth(140.0f);
+        if (ImGui::BeginCombo("Race HUD size", sizeLabel)) {
+            for (const uint32_t s : kSizes) {
+                char label[16];
+                std::snprintf(label, sizeof(label), "%u%%", s);
+                if (ImGui::Selectable(label, s == size)) {
+                    RuntimeConfigFile::SetEightPlayerHudSize(s);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+        ImGui::TextDisabled("The item box, lap and place at 6-12 screens; a size that does not fit a screen is "
+                            "shrunk to fit. 100%% is the default size.");
+        if (sizeLocked) {
+            ImGui::TextDisabled("Set for this run by MKW_HUD_SIZE=%s (not saved).", sizeEnv);
+        }
+        ImGui::PopTextWrapPos();
+    }
+    {
         // Solo testing and its player: the boxes show what is in effect. While MKW_SOLO_TESTING or
         // MKW_SOLO_PLAYER sets it for this run they are locked, so a run's override is never saved to
         // Config.toml (conductor, Dec 5, 2026). Unchecking turns solo off at once on the menus (the pads read
