@@ -456,8 +456,23 @@ the 3x3 cells; reported to the conductor (graphics).
   pads 9-12 (extra pads 5-8), as players 5-8 are by pads 5-8. Without a pick (`MKW_TWELVE_VIEW` alone) all eight.
 - **Connect page:** players 9-12's boxes are ordinary extras: they join with their pads (press A), in their
   colours. Their grid icon shows player 8's (the indicator font has 8 grid glyphs; writing 12 overran the font).
-- **Pick pages: not yet.** Players 9-12 race with the CPU's character and vehicle; the character, vehicle and drift
-  pages still have players 1-8 (step b2: a second menu model bank).
+- **Pick pages (step b2):** players 1-8 pick on the shared pages as in an 8-player game, then players 9-N pick in a
+  round of their own on the same three pages (the older "round" way of `eight_view_picks.cpp`: bank 1 = players 9-N
+  on SectionPad slots 0-3, driven by pads 9-N; the menu count is N - 8). It starts from the shared drift select's
+  way on, also when players 5-8 finish after players 1-4 (the held call). Their picks are kept after players 5-8's
+  and written into racers 9-N at every race setup. While the round runs, players 5-8's tags, figures and boxes are
+  hidden. `MKW_TWELVE_NO_PICKS` skips the round (players 9-N then race the CPUs' picks).
+  Open: the round's cursors have players 1-4's colours, not 9-12's; the course page after it shows players 1-8's
+  karts only; team VS with 9-12 players has no round yet (they race the CPUs' picks).
+- **No CPU with a player's character (B21):** the check that re-picks a CPU with a player's character ran only
+  when players 5-8 finished picking; a CPU re-rolled after that kept it. It now also runs at every race setup
+  (Racedata::InitRace) over players 1-N with picks (1-12 after the round), with a last-resort swap to a free
+  character of the same weight class, and logs the verdict (`cpu picks: race setup: ...`). Check case CPUPICK
+  plants a clash (`MKW_TEST_CPU_CLASH`); SOLO and SOLO12 expect the verdict.
+- **FINISH! too low on the left (B22):** not reproduced. Headless races at 6, 8 and 12 screens show it at the
+  vertical centre of every cell; the user thinks it may have been another resolution. The control's root sits at
+  the screen centre (0, 0) in every quadrant's layout and the picture is offset from it, so it lands centred only
+  through the quadrant-to-cell mapping; the HUD layout rule (doc 73, H2) should place it from the cell centre.
 
-**Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, pads 9-12
-drive racers 9-12) PASS.
+**Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, players 9-12
+pick in their round, pads 9-12 drive racers 9-12 with those picks, no CPU with a player's character) PASS.
