@@ -1118,6 +1118,10 @@ inline uint32_t WindowHeight(uint32_t fallback) {
 }
 
 inline float ResolutionMultiplier(float fallback = 1.0f) {
+    // MKW_TEST_RESOLUTION=<multiplier> (testing: high-resolution captures with clean settings)
+    if (const char* v = std::getenv("MKW_TEST_RESOLUTION"); v != nullptr && std::atof(v) > 0.0) {
+        return static_cast<float>(std::atof(v));
+    }
     return std::max(0.0f, Get().resolutionMultiplier.value_or(fallback));
 }
 
