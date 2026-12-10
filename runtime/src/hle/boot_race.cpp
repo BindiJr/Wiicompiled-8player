@@ -76,9 +76,17 @@ int g_battle = -1;            // --race-battle=balloon|coin: 0 Balloon Battle, 1
 
 // The section the boot races in: 1-player VS, or MKW_BOOT_SECTION (hex), a developer override for
 // the multiplayer sections.
+// MKW_MENU_BOOT (boot_menu.cpp) boots the multiplayer menus, section 0x54, and walks them from there.
+namespace BootMenu {
+bool Requested(); // boot_menu.cpp
+}
+constexpr uint32_t kSectionMultiplayerMenus = 0x54;
 uint32_t BootSection() {
     static const uint32_t section = [] {
         const char* text = EnvSwitches::Get("MKW_BOOT_SECTION");
+        if (BootMenu::Requested()) {
+            return kSectionMultiplayerMenus;
+        }
         return text != nullptr ? static_cast<uint32_t>(std::strtoul(text, nullptr, 16)) : kSectionP1Vs;
     }();
     return section;
@@ -345,7 +353,9 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
             g_battle < 0 ? "VS" : g_battle == 0 ? "Balloon Battle" : "Coin Runners", g_localPlayers, *g_course,
             !g_cpuDriven ? "" : g_humanFirst ? " (racer 1 on the controller, the rest CPU driven)" : " (CPU driven)");
     const uint32_t section = BootSection();
-    if (EnvSwitches::Get("MKW_BOOT_SECTION") != nullptr) {
+    if (BootMenu::Requested()) {
+        RT_LOGF("boot-race", "menu boot (MKW_MENU_BOOT): the multiplayer menus, section 0x%02X%c", section, 10);
+    } else if (EnvSwitches::Get("MKW_BOOT_SECTION") != nullptr) {
         RT_LOGF("boot-race", "boot section overridden to 0x%02X%s\n", section,
                 g_battle < 0 && BootTeams() ? " (team VS: teams on, racers alternate blue/red; 0x23 is 4-player VS)"
                                             : "");
