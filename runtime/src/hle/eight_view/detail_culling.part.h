@@ -556,8 +556,24 @@ void LogCullingFrustums(uint32_t manager) {
         }
         return out;
     };
-    for (uint32_t slot = 0; slot < mkw::ClipInfo::kScreenSlots; ++slot) {
-        RT_LOGF("eight-view", "cameralog: frustum %u:%s%c", slot, floats(manager + 0x1C + slot * 96u, 24).c_str(), 10);
+    RT_LOGF("eight-view", "cameralog: manager %08X words:%s%c", manager, [&] {
+        std::string out;
+        char buf[16];
+        for (uint32_t i = 0; i < 16; ++i) {
+            std::snprintf(buf, sizeof(buf), " %08X", Memory::Read32(manager + i * 4u));
+            out += buf;
+        }
+        return out;
+    }().c_str(), 10);
+    // The frustum table: a pointer among the manager's first words (96 bytes a screen: six planes of 4 floats).
+    for (const uint32_t at : {0x1Cu, 0x20u, 0x24u, 0x14u}) {
+        const uint32_t table = Memory::Read32(manager + at);
+        if (!IsGuestPointer(table) || table == Memory::Read32(manager + 0x10)) {
+            continue;
+        }
+        for (uint32_t slot = 0; slot < mkw::ClipInfo::kScreenSlots; ++slot) {
+            RT_LOGF("eight-view", "cameralog: +%02X frustum %u:%s%c", at, slot, floats(table + slot * 96u, 24).c_str(), 10);
+        }
     }
     const uint32_t list = MKW_GADDR(809C1868);
     const uint32_t count = Memory::Read32(list + 4);

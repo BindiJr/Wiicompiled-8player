@@ -852,7 +852,10 @@ void ApplyRaceCamera() {
     const uint32_t screens = g_state.active ? g_state.screens : cols * rows;
     const float reference = MkwWidescreenInUse() ? 16.0f / 9.0f : 4.0f / 3.0f;
     const float window = std::max(SurfaceAspectNow(), reference); // below the reference: Vert+, width as at it
-    const float cell = window * static_cast<float>(rows) / static_cast<float>(cols);
+    // In canvas units: the game's 16:9 canvas is 832 x 456, 2.6% wider than the 16:9 picture it is shown as, and
+    // each camera projects with its cell's canvas width / height (GameScreen +8 / +12), so that is the view's shape.
+    constexpr float kCanvasStretch = 832.0f / (456.0f * 16.0f / 9.0f);
+    const float cell = window * kCanvasStretch * static_cast<float>(rows) / static_cast<float>(cols);
     const float deg = 3.14159265f / 180.0f;
     const float baseTan = std::tan(kCameraBaseFov * 0.5f * deg);
     float scale = 1.0f; // on tan(vertical / 2)
