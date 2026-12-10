@@ -17,6 +17,10 @@
 #include <stdexcept>
 #include <string>
 
+namespace BootMenu {
+bool Requested(); // boot_menu.cpp: MKW_MENU_BOOT
+} // namespace BootMenu
+
 namespace {
 
 constexpr std::string_view kOption = "--race";
@@ -77,9 +81,6 @@ int g_battle = -1;            // --race-battle=balloon|coin: 0 Balloon Battle, 1
 // The section the boot races in: 1-player VS, or MKW_BOOT_SECTION (hex), a developer override for
 // the multiplayer sections.
 // MKW_MENU_BOOT (boot_menu.cpp) boots the multiplayer menus, section 0x54, and walks them from there.
-namespace BootMenu {
-bool Requested(); // boot_menu.cpp
-}
 constexpr uint32_t kSectionMultiplayerMenus = 0x54;
 uint32_t BootSection() {
     static const uint32_t section = [] {
