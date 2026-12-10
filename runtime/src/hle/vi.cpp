@@ -164,8 +164,28 @@ const uint32_t kEggSSystemAddr = MKW_GADDR(80386F60);
 // presents sit near a refresh edge frames alternate between 3 and 5 refreshes (Dec 3, 2026 trace).
 // Locked, every frame is exactly N refreshes. The game runs 0.02% slower or faster with it, far below
 // anything that can be noticed; the window moving to another display is followed (RefreshDisplayLock).
+// Test switch MKW_TEST_FAST=N (2-16; headless pass/fail runs only, never timing runs): retraces come N times
+// as often, so the game runs as fast as the PC allows, up to N times real time. The game's own logic still
+// runs once per retrace, so a race plays the same (Test-SimDiff); only host-clock waits (menus' OSTime
+// timers, audio) stay real time. The display lock is off with it.
+uint32_t FastTestFactor() {
+    static const uint32_t s_factor = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_FAST");
+        const long n = v != nullptr ? std::strtol(v, nullptr, 10) : 0;
+        const uint32_t f = n >= 2 && n <= 16 ? static_cast<uint32_t>(n) : 1u;
+        if (f > 1) {
+            RT_LOGF("vi", "test: retraces %u times as often (MKW_TEST_FAST)%c", f, 10);
+        }
+        return f;
+    }();
+    return s_factor;
+}
+
 std::chrono::nanoseconds IntervalForFormat(uint32_t tvFormat) {
     const double nominalHz = tvFormat == 1 ? 50.0 : 60.0;
+    if (FastTestFactor() > 1) {
+        return std::chrono::nanoseconds(std::llround(1e9 / nominalHz / FastTestFactor()));
+    }
     static const bool s_lock = [] {
         const char* v = EnvSwitches::Get("MKW_VI_DISPLAY_LOCK");
         return v == nullptr || *v == '\0' || std::strcmp(v, "0") != 0;

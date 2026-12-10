@@ -472,14 +472,18 @@ extern "C" void DrawPathLightMap_DrawImpl_802218ec(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x802218EC, DrawPathLightMap_DrawImpl_802218ec, "DrawPathLightMap_DrawImpl_802218ec");
 
 // EGG::LightTexture::CopyFromEFB (PAL 0x8022E410, USA 0x8022E08C). Keyed by the LightTexture (r3).
+// The copy is also marked for aurora as a light map (gx_bloom.cpp, night readability).
+void GxBloomMarkLightmapCopy(bool inside);
 extern "C" void LightTexture_CopyFromEFB_8022e410(CpuContext* ctx) {
+    GxBloomMarkLightmapCopy(true);
     Study& st = g_studies[3];
     if (!Enabled() || GxWorker::OnWorker() || st.depth != 0) {
         MKW_GUEST_NEXT(8022E410)(ctx);
-        return;
+    } else {
+        const Key key{ctx->gpr[3], 0, 0, 0, 0};
+        Studied(st, key, ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8022E410)(c); });
     }
-    const Key key{ctx->gpr[3], 0, 0, 0, 0};
-    Studied(st, key, ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8022E410)(c); });
+    GxBloomMarkLightmapCopy(false);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8022E410, LightTexture_CopyFromEFB_8022e410, "LightTexture_CopyFromEFB_8022e410");
 
