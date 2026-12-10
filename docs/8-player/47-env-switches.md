@@ -87,7 +87,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | --- | --- |
 | setting | 10 |
 | kill | 22 |
-| opt-in | 7 |
+| opt-in | 8 |
 | test | 42 |
 | diagnostic | 31 |
 
@@ -125,6 +125,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_GX_VTX_SHADOW_FAST` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:274` |
 | `MKW_GX_VTX_SHADOW_INLINE` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:392` |
 | `MKW_HUD_GROUP_NATIVE` | kill |  | `runtime/src/hle/hud_control_group.cpp:37` |
+| `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/detail_culling.part.h` (doc 70) |
 | `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
 | `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
