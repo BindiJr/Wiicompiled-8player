@@ -1049,10 +1049,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x806F0AD8, RouteHolder_Init_806f0ad8, "RouteHolder_I
 
 // B35 (doc 40): Moonview Highway with 8-12 screens broke the race heap (heap check at 8 and 9 screens: the next
 // block's header overwritten with u32 1s) and then crashed in ScnGroup::G3dProc at 10-12. A course object class
-// (vtable PAL 0x808CD128, unnamed) keeps one u32 per screen at +0x74, room for 4 screens in its 0x84 bytes, and
-// is written for every race screen. Its factory (PAL 0x807851A4) allocates it with operator new(0x84) (PAL
-// 0x80229A48, called at 0x807851F0): while the factory runs in a race of more than 4 screens, that allocation is
-// made 0x74 + 4 * 12 bytes and the 8 extra slots are zeroed, as the constructor zeroes the first 4.
+// (vtable USA 0x808CD128, unnamed) keeps one u32 per screen at +0x74, room for 4 screens in its 0x84 bytes, and is
+// written for every race screen. Its factory (USA 0x807851A4, PAL 0x8078E1B0) allocates it with operator new(0x84)
+// (USA 0x80229A48, PAL 0x80229DCC): while the factory runs in a race of more than 4 screens, that allocation is made
+// 0x74 + 4 * 12 bytes and the 8 extra slots are zeroed, as the constructor (USA 0x80784DF8) zeroes the first 4.
 namespace {
 constexpr uint32_t kPerScreenObjSize = 0x84;
 constexpr uint32_t kPerScreenObjSlots = 0x74;
@@ -1060,37 +1060,21 @@ constexpr uint32_t kPerScreenObjGrown = kPerScreenObjSlots + 4u * kMaxScreens; /
 bool g_perScreenObjArmed = false; // inside the factory: its first operator new(0x84) is grown
 uint32_t g_perScreenObjGrown = 0;
 }
-extern "C" void PerScreenObj_Create_807851a4(CpuContext* ctx) {
-    static uint32_t s_calls = 0;
-    if (s_calls++ < 4) {
-        RT_LOGF("eight-view", "per-screen course object (B35): factory call %u, lr %08X, screens %u%c", s_calls, ctx->lr, g_state.screens, 10);
-    }
+extern "C" void PerScreenObj_Create_8078e1b0(CpuContext* ctx) {
     const mkw::ScopedValue<bool> armed(g_perScreenObjArmed, g_state.active && g_state.screens > kNativeLocals);
-    MKW_GUEST_NEXT(807851A4)(ctx);
+    MKW_GUEST_NEXT(8078E1B0)(ctx);
 }
-// Its constructor (PAL 0x80784DF8, this r3): logged, to see which path builds the instances.
-extern "C" void PerScreenObj_Ct_80784df8(CpuContext* ctx) {
-    const uint32_t self = ctx->gpr[3];
-    const uint32_t lr = ctx->lr;
-    MKW_GUEST_NEXT(80784DF8)(ctx);
-    static uint32_t s_calls = 0;
-    if (s_calls++ < 8) {
-        RT_LOGF("eight-view", "per-screen course object (B35): constructed at %08X from lr %08X (heap block size %08X, vtable %08X)%c", self, lr,
-                Memory::Contains(self - 0x10, 0x10) ? Memory::Read32(self - 0x10 + 4) : 0u, Memory::Read32(self), 10);
-    }
-}
-REGISTER_NATIVE_WRAPPER_AS(0x80784DF8, PerScreenObj_Ct_80784df8, "PerScreenObj_Ct_80784df8");
-REGISTER_NATIVE_WRAPPER_AS(0x807851A4, PerScreenObj_Create_807851a4, "PerScreenObj_Create_807851a4");
+REGISTER_NATIVE_WRAPPER_AS(0x8078E1B0, PerScreenObj_Create_8078e1b0, "PerScreenObj_Create_8078e1b0");
 
-// operator new(size) (PAL 0x80229A48): unchanged except for the object above.
-extern "C" void OperatorNew_80229a48(CpuContext* ctx) {
+// operator new(size) (USA 0x80229A48, PAL 0x80229DCC): unchanged except for the object above.
+extern "C" void OperatorNew_80229dcc(CpuContext* ctx) {
     if (!g_perScreenObjArmed || ctx->gpr[3] != kPerScreenObjSize) {
-        MKW_GUEST_NEXT(80229A48)(ctx);
+        MKW_GUEST_NEXT(80229DCC)(ctx);
         return;
     }
     g_perScreenObjArmed = false;
     ctx->gpr[3] = kPerScreenObjGrown;
-    MKW_GUEST_NEXT(80229A48)(ctx);
+    MKW_GUEST_NEXT(80229DCC)(ctx);
     const uint32_t obj = ctx->gpr[3];
     if (obj != 0 && Memory::Contains(obj, kPerScreenObjGrown)) {
         for (uint32_t off = kPerScreenObjSize; off < kPerScreenObjGrown; off += 4) {
@@ -1102,7 +1086,7 @@ extern "C" void OperatorNew_80229a48(CpuContext* ctx) {
         }
     }
 }
-REGISTER_NATIVE_WRAPPER_AS(0x80229A48, OperatorNew_80229a48, "OperatorNew_80229a48");
+REGISTER_NATIVE_WRAPPER_AS(0x80229DCC, OperatorNew_80229dcc, "OperatorNew_80229dcc");
 
 // operator new[] (USA 0x80229A6C, PAL 0x80229DF0): unchanged except for the route array above.
 extern "C" void OperatorNewArray_80229df0(CpuContext* ctx) {
