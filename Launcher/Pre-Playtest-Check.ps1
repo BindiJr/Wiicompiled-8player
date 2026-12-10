@@ -239,11 +239,16 @@ Write-Host "  copies and logs: $(Get-TestRunRoot)"
 $queue = New-Object System.Collections.Queue
 foreach ($c in $cases) { $queue.Enqueue($c) }
 $running = New-Object System.Collections.ArrayList
+$waited = 0.0 # seconds with no case running, waiting for a slot (other games, a timing run)
 try {
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
         if ($queue.Count -gt 0 -and $running.Count -lt $Parallel) {
             # With nothing running, wait for a slot; with a case running, only try (its game must be watched).
-            $slot = if ($running.Count -eq 0) { Enter-TestSlot -Kind PassFail } else { Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet }
+            if ($running.Count -eq 0) {
+                $w0 = Get-Date
+                $slot = Enter-TestSlot -Kind PassFail
+                $waited += ((Get-Date) - $w0).TotalSeconds
+            } else { $slot = Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet }
             if ($slot) {
                 $case = $queue.Dequeue()
                 try { [void]$running.Add((Start-Case $case $slot)) }
@@ -268,5 +273,7 @@ $results = @($results | Sort-Object { [array]::IndexOf($order, $_.Case) })
 $failed = @($results | Where-Object { -not $_.Ok })
 if ($Parallel -gt 1) { Write-Host ("  " + (($results | ForEach-Object { "$($_.Case) $(if ($_.Ok) { 'pass' } else { 'FAIL' })" }) -join ', ')) }
 if ($ResultFile) { ConvertTo-Json -InputObject @($results) -Depth 4 | Set-Content -LiteralPath $ResultFile -Encoding UTF8 }
-Write-Host ("{0} of {1} passed in {2:N1} min" -f ($results.Count - $failed.Count), $results.Count, ((Get-Date) - $started).TotalMinutes)
+$total = ((Get-Date) - $started).TotalMinutes
+Write-Host ("{0} of {1} passed in {2:N1} min{3}" -f ($results.Count - $failed.Count), $results.Count, $total,
+    $(if ($waited -ge 5) { " ({0:N1} min of it waiting for a test slot, {1:N1} min running)" -f ($waited / 60), ($total - $waited / 60) } else { '' }))
 exit $(if ($failed.Count -eq 0) { 0 } else { 1 })
