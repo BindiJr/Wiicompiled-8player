@@ -145,6 +145,21 @@ inline constexpr uint32_t kIsfsHeapHandle = 0x80386784;      // ISFS heap handle
 inline constexpr uint32_t kIpcBufferLo = 0x803867EC;         // IPC buffer window, low
 inline constexpr uint32_t kIpcBufferHi = 0x803867F0;         // IPC buffer window, high
 
+// --- AX / DSP globals and callbacks (ax_internal.h) ------------------------------------------------------------------------
+inline constexpr uint32_t kAxDspInitCallback = 0x80126948;    // __AXDSPInitCallback
+inline constexpr uint32_t kAxDspResumeCallback = 0x80126954;  // __AXDSPResumeCallback
+inline constexpr uint32_t kAxDspDoneCallback = 0x801269A8;    // the AX task's done callback (MAP.txt calls it __AXDSPRequestCallback)
+inline constexpr uint32_t kAxDspRequestCallback = 0x801269B8; // the AX task's request callback (unnamed in MAP.txt)
+inline constexpr uint32_t kAxIramMmem = 0x8027F820;           // AX microcode IRAM image
+inline constexpr uint32_t kAxDspTask = 0x802F81A0;            // the AX DSP task
+inline constexpr uint32_t kAxDramMmem = 0x802F8200;           // AX microcode DRAM image
+inline constexpr uint32_t kDspInitialized = 0x80386608;       // DSP initialized flag
+inline constexpr uint32_t kDspAssertPending = 0x80386610;     // DSP assert (rude) task pending
+inline constexpr uint32_t kDspAssertTask = 0x80386614;        // DSP assert (rude) task
+inline constexpr uint32_t kDspCurrentTask = 0x8038661C;       // DSP current task
+inline constexpr uint32_t kDspFirstTask = 0x80386620;         // DSP first task
+inline constexpr uint32_t kDspRunningTask = 0x80386624;       // DSP running task
+
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
 inline constexpr uint32_t kMiiHeadsModelInit = 0x807DC048;  // MiiHeadsModel::Init
