@@ -12,6 +12,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_addresses.h"
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
@@ -495,7 +496,6 @@ void RunMemDiffProbe(int32_t stage) {
 // MKW_RACE_TRACE repeat seconds 11-20 exactly, and the race then carries on live.
 namespace {
 
-constexpr uint32_t kArenaLow = 0x80000030; // OS globals: MEM1 arena low, the end of the program's static data
 
 struct Rewind {
     int mode = 0; // 0 off, 1 all, 2 heaps
@@ -521,9 +521,9 @@ Rewind& RewindState() {
 // Guest ranges the rewind must not touch: [begin, end).
 std::vector<std::pair<uint32_t, uint32_t>> ExcludedRanges(int mode) {
     std::vector<std::pair<uint32_t, uint32_t>> out;
-    out.emplace_back(0x80000000u, 0x80004000u); // OS low memory and globals
+    out.emplace_back(MKW_ADDR(kOsLowMemory), MKW_ADDR(kOsGlobalsEnd)); // OS low memory and globals
     if (mode == 2) {
-        out.emplace_back(0x80004000u, Memory::Read32(kArenaLow)); // the program's static data
+        out.emplace_back(MKW_ADDR(kOsGlobalsEnd), Memory::Read32(MKW_ADDR(kOsArenaLow))); // the program's static data
     }
     mkw::os::Thread thread = mkw::os::Thread::First();
     for (int guard = 0; thread && guard < 64; ++guard) {

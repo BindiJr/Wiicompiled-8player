@@ -27,6 +27,7 @@
 #pragma once
 
 #include "guest_abi/guest_region.h"
+#include "guest_addresses.h" // (same folder: mkw/)
 #include "memory.h"
 
 #include <cassert>
@@ -397,7 +398,7 @@ public:
 
     // Global Racedata* at PAL 0x809BD728 (eight_view_mode.cpp kRacedataPtr, boot_race.cpp).
     // community name: Racedata::sInstance.
-    static uint32_t InstanceAddress() { return MKW_GADDR(809BD728); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kRacedataInstance); }
     static Racedata Get() { return FromGlobalPointer<Racedata>(InstanceAddress()); }
 
     RaceScenario Race() const noexcept { return RaceScenario(Embedded(kRaceScenarioOffset)); }
@@ -428,7 +429,7 @@ public:
     GuestRef<uint32_t> Team(uint32_t player) const noexcept { return Field<uint32_t>(372 + player * 4); }
 
     static SectionParams Get() {
-        const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1E38)); // (SectionMgr::Get().Params(), below)
+        const uint32_t mgr = Memory::Read32(MKW_ADDR(kSectionMgrInstance)); // (SectionMgr::Get().Params(), below)
         return SectionParams(IsGuestPointer(mgr) ? Memory::Read32(mgr + 0x98) : 0);
     }
 };
@@ -453,7 +454,7 @@ public:
 class SectionMgr : public GuestObject {
 public:
     using GuestObject::GuestObject;
-    static uint32_t InstanceAddress() { return MKW_GADDR(809C1E38); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kSectionMgrInstance); }
     static SectionMgr Get() { return FromGlobalPointer<SectionMgr>(InstanceAddress()); }
 
     mkw::Section Section() const { return mkw::Section(PointerAt(0x0)); }
@@ -523,7 +524,7 @@ public:
 
     // Global Raceinfo* at PAL 0x809BD730 (eight_view_mode.cpp, boot_race.cpp).
     // community name: Raceinfo::sInstance.
-    static uint32_t InstanceAddress() { return MKW_GADDR(809BD730); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kRaceinfoInstance); }
     static Raceinfo Get() { return FromGlobalPointer<Raceinfo>(InstanceAddress()); }
 
     // RaceinfoPlayer*[12] array pointer (eight_view_mode.cpp, boot_race.cpp "raceinfo + 0xC").
@@ -610,7 +611,7 @@ public:
 
     // The game's table of racers' voices: [PAL 0x809C4740] + 16364 + racer * 4.
     static CharacterActor ForRacer(uint32_t racer) {
-        const uint32_t base = Memory::Read32(MKW_GADDR(809C4740));
+        const uint32_t base = Memory::Read32(MKW_ADDR(kRacerVoiceTableInstance));
         if (!IsGuestPointer(base)) {
             return CharacterActor();
         }
@@ -758,7 +759,7 @@ public:
     using GuestObject::GuestObject;
 
     // Global KartObjectManager* at PAL 0x809C18F8 (eight_view_mode.cpp kKartObjectManager).
-    static uint32_t InstanceAddress() { return MKW_GADDR(809C18F8); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kKartObjectManagerInstance); }
     static KartObjectManager Get() { return FromGlobalPointer<KartObjectManager>(InstanceAddress()); }
 
     // KartObject*[] at +0x20 (eight_view_mode.cpp kKartObjectManager comment / KartFlagsAddress).
@@ -818,7 +819,7 @@ public:
 class CameraList : public GuestObject {
 public:
     using GuestObject::GuestObject;
-    static CameraList Get() { return CameraList(MKW_GADDR(809C1868)); }
+    static CameraList Get() { return CameraList(MKW_ADDR(kCameraList)); }
     GuestRef<uint32_t> Count() const noexcept { return Field<uint32_t>(0x4); } // kCameraListCount
     GuestRef<uint32_t> Array() const noexcept { return Field<uint32_t>(0x8); } // kCameraListArray
 };
@@ -837,7 +838,7 @@ public:
 class RaceCameraMgr : public GuestObject {
 public:
     using GuestObject::GuestObject;
-    static uint32_t InstanceAddress() { return MKW_GADDR(809C19B8); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kRaceCameraMgrInstance); }
     static RaceCameraMgr Get() { return FromGlobalPointer<RaceCameraMgr>(InstanceAddress()); }
     uint32_t CameraArray() const { return PointerAt(0x18); }
     RaceCamera Camera(uint32_t screen) const {
@@ -853,7 +854,7 @@ public:
 // u32 copy of the race screen count written by ScnMgr::InitScn (USA 0x808B0540). No entry of its
 // own in guest_versions.inc, so it is found 0x30 below the GameScreen vtable (PAL 0x808B4C20)
 // (eight_view_mode.cpp kGlobalScreenCount). ClipInfoMgr_Update checks it before trusting it.
-inline GuestRef<uint32_t> GlobalScreenCount() { return GuestRef<uint32_t>(MKW_GADDR(808B4C20) - 0x30u); }
+inline GuestRef<uint32_t> GlobalScreenCount() { return GuestRef<uint32_t>(MKW_ADDR(kGameScreenVtable) - 0x30u); }
 
 // ---------------------------------------------------------------------------------------------
 // Models and screens
@@ -1114,7 +1115,7 @@ public:
     static constexpr uint32_t kWiiControllerSize = 2336;
 
     // Global Input::Manager* at PAL 0x809BD70C (eight_view_mode.cpp AiHolderFor, boot_race.cpp).
-    static uint32_t InstanceAddress() { return MKW_GADDR(809BD70C); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kInputManagerInstance); }
     static Manager Get() { return FromGlobalPointer<Manager>(InstanceAddress()); }
 
     // RealControllerHolder[4] at +4, one per channel 0-3.
@@ -1264,7 +1265,7 @@ class Manager : public GuestObject {
 public:
     using GuestObject::GuestObject;
     static constexpr uint32_t kHolderCount = 15;
-    static uint32_t InstanceAddress() { return MKW_GADDR(809C3618); }
+    static uint32_t InstanceAddress() { return MKW_ADDR(kItemManagerInstance); }
     static Manager Get() { return FromGlobalPointer<Manager>(InstanceAddress()); }
     // ObjHolder[15] at +72.
     ObjHolder Holder(uint32_t index) const noexcept {
@@ -1293,7 +1294,7 @@ class Thread : public GuestObject {
 public:
     using GuestObject::GuestObject;
     static constexpr uint32_t kSize = 0x318;
-    static Thread First() { return FromGlobalPointer<Thread>(0x800000DCu); }
+    static Thread First() { return FromGlobalPointer<Thread>(MKW_ADDR(kOsThreadListHead)); }
     Thread Next() const { return Thread(PointerAt(0x2FC)); }
     GuestRef<uint32_t> StackTop() const noexcept { return Field<uint32_t>(0x304); }
     GuestRef<uint32_t> StackEnd() const noexcept { return Field<uint32_t>(0x308); }

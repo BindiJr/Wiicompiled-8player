@@ -5,6 +5,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "mkw/guest_addresses.h"
 #include "mkw/guest_types.h"
 #include "runtime_log.h"
 
@@ -232,7 +233,7 @@ bool AttachesController() { return g_course.has_value() && (!g_cpuDriven || g_hu
 
 // Attaches GameCube port 1 to holder 0 the way ConnectController does, if it is not attached.
 void AttachFirstGcnController(CpuContext* ctx) {
-    const uint32_t inputMgr = Memory::Read32(MKW_GADDR(809BD70C));
+    const uint32_t inputMgr = Memory::Read32(MKW_ADDR(kInputManagerInstance));
     if (!IsRam(inputMgr)) {
         return;
     }
@@ -335,7 +336,7 @@ extern "C" void ArgumentParser_Parse_805b9344(CpuContext* ctx) {
     SetUpMenuScenario(*g_course);
 
     if (!g_cpuDriven || g_humanFirst) {
-        const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
+        const uint32_t sectionMgr = Memory::Read32(MKW_ADDR(kSectionMgrInstance));
         if (sectionMgr == 0) {
             throw std::runtime_error("--race: SectionMgr instance is not set at SectionMgr::Init");
         }
@@ -394,7 +395,7 @@ extern "C" void RacedataScenario_InitScreens_8052f4e8(CpuContext* ctx) {
     // The multiplayer menus record the local player count in the global context (+0x124). The
     // race name balloons read it: with more than one local player a human racer is labelled with
     // its character's name, otherwise with its Mii's name. A direct boot has no Miis, so set it.
-    const uint32_t sectionMgr = Memory::Read32(MKW_GADDR(809C1E38));
+    const uint32_t sectionMgr = Memory::Read32(MKW_ADDR(kSectionMgrInstance));
     const uint32_t globalContext = sectionMgr != 0 ? Memory::Read32(sectionMgr + kGlobalContextOffset) : 0;
     if (globalContext != 0 && g_localPlayers > 1) {
         Memory::Write32(globalContext + kGlobalContextLocalPlayers, g_localPlayers);
