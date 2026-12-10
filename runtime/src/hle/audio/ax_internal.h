@@ -6,6 +6,7 @@
 #include "isa/big_endian.h"
 #include "guest_abi/guest_region.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 
 #include <algorithm>
 #include <array>
@@ -32,21 +33,21 @@ constexpr uint32_t kMailReset = kTaskMailToDsp | 0x0002u;
 constexpr size_t kResamplingCoefficientCount = 0x800;
 constexpr uint32_t kMailContinue = kTaskMailToDsp | 0x0003u;
 constexpr uint32_t kAxSamplesPerFrame = 96u;
-const uint32_t kAxDspTaskAddr = MKW_GADDR(802F81A0);
-const uint32_t kDspInitializedAddr = MKW_GADDR(80386608);
-const uint32_t kDspAssertPendingAddr = MKW_GADDR(80386610);
-const uint32_t kDspAssertTaskAddr = MKW_GADDR(80386614);
-const uint32_t kDspCurrentTaskAddr = MKW_GADDR(8038661C);
-const uint32_t kDspFirstTaskAddr = MKW_GADDR(80386620);
-const uint32_t kDspRunningTaskAddr = MKW_GADDR(80386624);
-const uint32_t kAxIramMmemAddr = MKW_GADDR(8027F820);
-const uint32_t kAxDramMmemAddr = MKW_GADDR(802F8200);
+const uint32_t kAxDspTaskAddr = MKW_ADDR(kAxDspTask);
+const uint32_t kDspInitializedAddr = MKW_ADDR(kDspInitialized);
+const uint32_t kDspAssertPendingAddr = MKW_ADDR(kDspAssertPending);
+const uint32_t kDspAssertTaskAddr = MKW_ADDR(kDspAssertTask);
+const uint32_t kDspCurrentTaskAddr = MKW_ADDR(kDspCurrentTask);
+const uint32_t kDspFirstTaskAddr = MKW_ADDR(kDspFirstTask);
+const uint32_t kDspRunningTaskAddr = MKW_ADDR(kDspRunningTask);
+const uint32_t kAxIramMmemAddr = MKW_ADDR(kAxIramMmem);
+const uint32_t kAxDramMmemAddr = MKW_ADDR(kAxDramMmem);
 constexpr uint32_t kAxDramLength = 64u;
 constexpr uint32_t kAxDramDspAddr = 3282u;
-const uint32_t kAxInitCallback = MKW_GADDR(80126948);
-const uint32_t kAxResumeCallback = MKW_GADDR(80126954);
-const uint32_t kAxDoneCallback = MKW_GADDR(801269A8);
-const uint32_t kAxRequestCallback = MKW_GADDR(801269B8);
+const uint32_t kAxInitCallback = MKW_ADDR(kAxDspInitCallback);
+const uint32_t kAxResumeCallback = MKW_ADDR(kAxDspResumeCallback);
+const uint32_t kAxDoneCallback = MKW_ADDR(kAxDspDoneCallback);
+const uint32_t kAxRequestCallback = MKW_ADDR(kAxDspRequestCallback);
 
 extern uint32_t g_axTaskPtr;
 
