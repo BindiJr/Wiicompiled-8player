@@ -160,6 +160,14 @@ inline constexpr uint32_t kDspCurrentTask = 0x8038661C;       // DSP current tas
 inline constexpr uint32_t kDspFirstTask = 0x80386620;         // DSP first task
 inline constexpr uint32_t kDspRunningTask = 0x80386624;       // DSP running task
 
+// --- AI / AX globals (audio.cpp) -------------------------------------------------------------------------------------------
+inline constexpr uint32_t kAiInitialized = 0x80386448;         // AI initialized flag
+inline constexpr uint32_t kAiCallbackBusy = 0x8038644C;        // AI DMA callback running
+inline constexpr uint32_t kAiCallbackStackSwitch = 0x8038647C; // AI callback stack switch
+inline constexpr uint32_t kAiDmaCallback = 0x80386480;         // AI DMA callback
+inline constexpr uint32_t kAxPb = 0x80386590;                  // __AXPB (the voice parameter blocks)
+inline constexpr uint32_t kAxMaxVoices = 0x8038659C;           // __AXMaxVoices
+
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
 inline constexpr uint32_t kMiiHeadsModelInit = 0x807DC048;  // MiiHeadsModel::Init
