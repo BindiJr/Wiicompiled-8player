@@ -142,7 +142,7 @@ $cases = @(
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('\[menu-boot\] rules: cpu .* -> 3', '\[menu-boot\] course picked',
                   'race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
-                  'assigned screens 4-7 to spectated racers') }
+                  'assigned screens 4-7 to spectat' <# another thread's log line can land inside it #>) }
     # The same as a 12-player game: players 9-12 join and pick in their own round, and with no CPUs the race is the
     # 12 players on 12 screens.
     @{ Name = 'NOCPU12'; Env = $race + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
