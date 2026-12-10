@@ -137,17 +137,25 @@ if (-not [string]::IsNullOrWhiteSpace($RetroRewindPackageDirectory) -and
 # Which translator: an explicit -Translator, else one published from translator\ source (the workspace's own,
 # or -TranslatorSource), else the toolkit's bundled one. The translate steps' provenance records the binary,
 # so a different translator re-runs translation by itself.
-function Get-MkwTranslatorSourceSha256([string]$Root) {
-    <# One hash over every source file the CLI is built from (relative path and bytes), tests and outputs left out. #>
+function Get-MkwTranslatorSourceSha256([string[]]$Roots) {
+    <#
+    One hash over every source file the CLI is built from (root name, relative path and bytes), tests and
+    outputs left out: translator\ and the one project outside it the CLI references
+    (Launcher\WiiCompiled.Setup.Common, which a workspace carries at the same relative place).
+    #>
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $buffer = New-Object IO.MemoryStream
+    try {
+    foreach ($Root in $Roots) {
+    if (-not (Test-Path -LiteralPath $Root)) { continue }
+    $label = [Text.Encoding]::UTF8.GetBytes("root $(Split-Path -Leaf $Root)`n")
+    $buffer.Write($label, 0, $label.Length)
     $files = Get-ChildItem -LiteralPath $Root -Recurse -File |
         Where-Object {
             $rel = $_.FullName.Substring($Root.Length).TrimStart('\')
             $rel -notmatch '(^|\\)(bin|obj|tests|TestResults)(\\|$)' -and
             $_.Extension -in @('.cs', '.csproj', '.sln', '.props', '.targets', '.json', '.resx', '.editorconfig')
         } | Sort-Object { $_.FullName.Substring($Root.Length).ToLowerInvariant() }
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $buffer = New-Object IO.MemoryStream
         foreach ($f in $files) {
             $rel = [Text.Encoding]::UTF8.GetBytes($f.FullName.Substring($Root.Length).TrimStart('\').ToLowerInvariant().Replace('\', '/') + "`n")
             $buffer.Write($rel, 0, $rel.Length)
@@ -156,6 +164,7 @@ function Get-MkwTranslatorSourceSha256([string]$Root) {
             $buffer.Write($len, 0, $len.Length)
             $buffer.Write($bytes, 0, $bytes.Length)
         }
+    }
         return ([BitConverter]::ToString($sha.ComputeHash($buffer.ToArray())) -replace '-', '').ToLowerInvariant()
     } finally { $sha.Dispose() }
 }
@@ -170,7 +179,11 @@ if (-not [string]::IsNullOrWhiteSpace($Translator)) {
     $translatorOrigin = 'override (-Translator)'
 } elseif (-not [string]::IsNullOrWhiteSpace($TranslatorSource)) {
     $TranslatorSource = [IO.Path]::GetFullPath($TranslatorSource).TrimEnd('\')
-    $translatorSourceSha = Get-MkwTranslatorSourceSha256 $TranslatorSource
+    $setupCommon = Join-Path (Split-Path -Parent $TranslatorSource) 'Launcher\WiiCompiled.Setup.Common'
+    if (-not (Test-Path -LiteralPath (Join-Path $setupCommon 'WiiCompiled.Setup.Common.csproj') -PathType Leaf)) {
+        throw "The translator CLI references $setupCommon, which is missing: mirror Launcher\WiiCompiled.Setup.Common beside translator\."
+    }
+    $translatorSourceSha = Get-MkwTranslatorSourceSha256 @($TranslatorSource, $setupCommon)
     $translatorBuild = Join-Path $Workspace ('translator-build\' + $translatorSourceSha.Substring(0, 16))
     $translator = Join-Path $translatorBuild 'Translator.Cli.exe'
     if (Test-Path -LiteralPath $translator -PathType Leaf) {
