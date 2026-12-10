@@ -45,7 +45,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 if ($DryRun) {
-    $Pairs = 1; $BenchSeconds = 40; $TrainSeconds = 25
+    $Pairs = 1; $BenchSeconds = 40; $TrainSeconds = 75   # the game writes its profile every 1,800 frames (vi.cpp): 25 s wrote none
     if ($Scenarios.Count -eq 0) { $Scenarios = @('8p-60') }
 }
 $programs = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled'
