@@ -494,3 +494,20 @@ model loads use and give bank 2 a MEM2 heap there, or free about 200 KB of MEM1 
 The divider's column edges and the stereo pan by column read the grid table for any column count. The TV tower's
 board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
 players 9-12 pick in a round of their own on players 1-4's places.
+
+### The 12-player leftovers (Dec 10, 2026, `w/twelve-left`)
+
+- **(a) The round's colours:** while players 9-N's pick round runs, the menus' player colour table (PAL 0x80895CC0,
+  24 bytes a player: colour A, B and the single colour S, s16 RGBA; the select pages colour players 1-4's boxes and
+  cursors from it) holds players 9-N's colours in its entries 1-4; the table is put back when the round ends
+  (finished, backed out, or a section exit).
+- **(b) The course page with players 9-12's karts: not done.** Their pictures need a third menu model bank (kart
+  records, archive loaders in holders 8-11, driver slots and 4 more render textures); `menu_models.part.h` is written
+  for one extra bank (its static_assert says so). Memory is not the limit (the scene's MEM2 heap has ~151 MB free;
+  four more karts need ~4.4 MB). A refactor of that file to N banks, best done with local test runs.
+- **(c) Team VS:** players 9-N's round also runs in team VS (from the shared drift select, before the team page;
+  the team page then places them as before). Check case TEAM12.
+- **(d) Results and settings:** players 9-12's result rows already get their colours (`RecolourResultRow` covers
+  every colour slot up to 12); solo testing's "Drive as player" goes to 12. The F10 controller rows already list 12.
+- Found on the second PC: its save has VS "CPU: None", so SOLO12 there needs `w/no-cpu-vs` c5610365 (fills racers
+  9-12 from their picks) to get 12 screens; with main's fill, racers 9-12 stay empty and the race has 8.
