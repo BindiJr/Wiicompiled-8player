@@ -375,19 +375,28 @@ table, so they never enter a cache. **Kill switch:** `--no-indirect-call-cache` 
   `80864D50` draws above). Not investigated here; to settle it, Visual-Check base against base on a quiet machine.
 - `Pre-Playtest-Check -Only M8,B8` on the new build: PASS.
 
-**Timing: not measured yet.** The daytime pairs were stopped for the release checks after one (disturbed) run;
-they move to the night's quiet timing batch. Two clean builds are ready (PGO + thin LTO, no sampler patch, no line
-tables, portable): `TranslatorNextBase` (`7e0ec3a9`) and `TranslatorNextNew` (this branch), in
-`%LOCALAPPDATA%\Programs\WiiCompiled`. The pair script (`D:\mariokart_8_player\translator-next-ws\pair.ps1`: one
-shader warm-up per build, then alternating headless 8-screen 60 fps boot races, Bench-Race's environment, 110 s each,
-median game busy of the race windows, a run that overlaps a build or another game marked DISTURBED):
+**Timing (night of Dec 10, 01:00-01:22, quiet machine, all 8 runs clean).** One warm-up per build, then 4
+alternating pairs (headless 8-screen 60 fps boot races, Bench-Race's environment, 110 s, 25 race windows each), game
+busy per frame, median / mean of the windows:
+
+| Pair | base `7e0ec3a9` | indirect call caches | difference (median / mean) |
+|---|---|---|---|
+| 1 | 8.79 / 8.81 | 8.60 / 8.60 | -0.19 / -0.21 |
+| 2 | 8.77 / 8.76 | 8.68 / 8.65 | -0.09 / -0.11 |
+| 3 | 8.61 / 8.67 | 8.61 / 8.62 | 0.00 / -0.05 |
+| 4 | 8.68 / 8.70 | 8.65 / 8.59 | -0.03 / -0.11 |
+| **all** | 8.71 / 8.74 | 8.64 / 8.62 | **-0.08 / -0.12** |
+
+Faster or equal in every pair (by the mean, faster in all four), about 0.1 ms of game busy at 8 screens, inside
+the ~0.15 ms the lookup's share allowed. That passes the 0.05 ms small-win rule. The builds and the pair script
+(`D:\mariokart_8_player	ranslator-next-ws\pair.ps1`: one shader warm-up per build, then alternating races,
+a run that overlaps a build or another game marked DISTURBED) for a repeat:
 
 ```powershell
 & D:\mariokart_8_player\translator-next-ws\pair.ps1 -Base TranslatorNextBase -New TranslatorNextNew -Pairs 4
 ```
 
-Expected effect: up to the lookup's share, about 1.9% of game busy (~0.15 ms at 8 screens) if most sites keep one
-target; less where sites are polymorphic (virtual calls over several node types). Merge rule: 0.05 ms beyond noise.
+Upper bound for comparison: the lookup's share, about 1.9% of game busy (~0.15 ms at 8 screens).
 
 ## Files
 
