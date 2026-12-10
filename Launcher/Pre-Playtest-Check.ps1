@@ -95,16 +95,6 @@ $t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
 foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
 $t += 900; foreach ($k in 0..7) { $ev += "${t}:A"; $t += 150 }
 $soloScript = $ev -join ','
-# The same as SOLO in team VS (TEAM12): on the Solo / Team Race page DOWN to Team Race and A; the rest as in SOLO
-# 200 reads later, then A's for the team page (players 1-4 confirm; the others are solo testing's stand-ins).
-$ev = @(); $t = 1500; $ev += "${t}:A"
-foreach ($k in 0..1) { $t += 250; $ev += "${t}:A" }
-$t += 700; $ev += "${t}:DOWN"; $t += 200; $ev += "${t}:A" # (as NOCPU: the page needs ~700 reads; earlier, DOWN picked Battle)
-$t += 250; $ev += "${t}:A"
-$t += 300; $ev += "${t}:A"; $t += 200; $ev += "${t}:A"
-foreach ($p in 0..2) { $t += 800; $ev += "${t}:A"; $t += 100; $ev += "${t}:A" }
-$t += 900; foreach ($k in 0..13) { $ev += "${t}:A"; $t += 250 }
-$teamScript = $ev -join ','
 
 # Screens = the N in "race screens 4 -> N"; Expect / Forbid = extra log lines (regex).
 $cases = @(
@@ -159,12 +149,13 @@ $cases = @(
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick with players 1-8 on the shared pages (M13; MKW_TWELVE_PICK_ROUND=1 for the old round of their
     # own), and drive racers 9-12 with those picks on pads 9-12 (docs/8-player/66 section 10).
-    # SOLO12 in team VS: all 12 pick on the shared pages, then the team page.
-    @{ Name = 'TEAM12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
-                                         MKW_EXP_PAD1_SCRIPT = $teamScript }
-       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
-       Expect = @('menu: solo testing: player 12 joins', 'picks: player 12: character .* \(shared pages\)',
-                  'picks: racers 5-12 get players 5-12''s picks') }
+    # SOLO12 in team VS, on the menu boot (MKW_MENU_RULES mode=teams: Team Race on the Solo / Team Race page; the team
+    # page confirmed with A): all 12 pick on the shared pages, then the team page. Its timed script put the DOWN on
+    # Battle on a slow boot.
+    @{ Name = 'TEAM12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'mode=teams'; MKW_TEST_MENU_PLAYERS = '12' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
+       Expect = @('\[menu-boot\] page 114: A \(Team Race\)', 'menu: solo testing: player 12 joins',
+                  'picks: player 12: character .* \(shared pages\)', 'picks: racers 5-12 get players 5-12''s picks') }
     @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
