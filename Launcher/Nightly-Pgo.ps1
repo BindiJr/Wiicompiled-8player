@@ -22,7 +22,7 @@
 #
 # Scheduling (doc 40 P13): a Windows scheduled task, e.g. daily at 01:15, "Run only when user is logged on" (the game
 # needs the desktop session), action:
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\mariokart_8_player\Wiicompiled\Launcher\Nightly-Pgo.ps1
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\mariokart_8_player\Wiicompiled\Launcher\Nightly-Pgo.ps1 -StopBy 09:00
 # The conductor asks the user before creating it.
 [CmdletBinding()]
 param(
@@ -40,7 +40,9 @@ param(
     [int]$TrainSeconds = 110,
     [string[]]$Scenarios = @(),
     # One short training race and one short timing pair: checks every step without the night's cost.
-    [switch]$DryRun
+    [switch]$DryRun,
+    # No new step starts after this time (e.g. 09:00, when the user may play); the run ends with a FAILED line saying so.
+    [Nullable[datetime]]$StopBy = $null
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
@@ -56,6 +58,10 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $resultFile = Join-Path $OutRoot 'RESULT.txt'
 Start-Transcript -LiteralPath (Join-Path $out 'nightly.log') | Out-Null
 $step = 'start'
+
+function Assert-Time([string]$next) {
+    if ($StopBy -and (Get-Date) -ge $StopBy) { throw "out of time: it is past $($StopBy.ToString('HH:mm')) (-StopBy), so $next did not start" }
+}
 
 function Write-Result([string]$text) {
     $line = "Nightly PGO $stamp$(if ($DryRun) { ' (dry run)' }): $text"
@@ -107,12 +113,14 @@ try {
 
     # 2. OLD: the shipped profile.
     $step = 'old build'
+    Assert-Time $step
     $t = Get-Date
     & $buildPlaytest @common -Target 'NightlyPgoOld'
     if (-not (Test-Built 'NightlyPgoOld' $t)) { throw 'release build with the shipped profile failed' }
 
     # 3. Training, into a candidate folder only.
     $step = 'training'
+    Assert-Time $step
     $profileDir = Join-Path $out 'profile'
     $train = @{ Workspace = $Workspace; Toolkit = $Toolkit; Project = $Project; TrainSeconds = $TrainSeconds
                 TrainDir = (Join-Path $programs 'NightlyPgoTrain'); OutDir = $profileDir }
@@ -124,6 +132,7 @@ try {
     # 4. NEW: the candidate profile. (LocalBuild names the unpacked profile by its hash, so every compile line changes
     # and the compiler cache can't hand back an object built with the old one.)
     $step = 'new build'
+    Assert-Time $step
     $override = @{ "runtime/pgo/$Project.profdata.gz" = $gz; "runtime/pgo/$Project.json" = (Join-Path $profileDir "$Project.json") }
     $t = Get-Date
     & $buildPlaytest @common -Target 'NightlyPgoNew' -Override $override
@@ -131,11 +140,13 @@ try {
 
     # 4b. The new build still races: M8 and B8 (pass/fail, before the timing).
     $step = 'M8 + B8'
+    Assert-Time $step
     & (Join-Path $SourceDir 'Launcher\Pre-Playtest-Check.ps1') -ExeDir (Join-Path $programs 'NightlyPgoNew') -Only M8,B8
     if ($LASTEXITCODE -ne 0) { throw 'M8 or B8 failed on the new build' }
 
     # 5. Timing pairs, alone on the PC.
     $step = 'timing'
+    Assert-Time $step
     . (Join-Path $SourceDir 'Launcher\Test-Slot.ps1')
     $slot = Enter-TestSlot -Kind Timing
     if (-not $slot) { throw 'no timing slot' }
