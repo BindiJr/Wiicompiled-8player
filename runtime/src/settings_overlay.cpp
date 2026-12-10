@@ -1728,7 +1728,7 @@ void DrawEightPlayerSettings() {
         "players falls back to the game's 4-screen battle.",
         "MKW_EIGHT_VIEW_BATTLE");
     {
-        // Race HUD size (doc 40 H1): one factor on the item, lap and place sizes at 6-12 screens; applies at once.
+        // Race HUD size (doc 40 H1): one factor on the item, lap and place sizes at every player count; applies at once.
         static const uint32_t kSizes[] = {85, 100, 120, 140};
         const char* sizeEnv = EnvSwitches::Get("MKW_HUD_SIZE");
         const bool sizeLocked = sizeEnv != nullptr && *sizeEnv != 0;
@@ -1749,7 +1749,7 @@ void DrawEightPlayerSettings() {
         }
         ImGui::EndDisabled();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("The item box, lap and place at 6-12 screens; a size that does not fit a screen is "
+        ImGui::TextDisabled("The item box, lap and place, at any player count; at 6-12 screens a size that does not fit is "
                             "shrunk to fit. 100%% is the default size.");
         if (sizeLocked) {
             ImGui::TextDisabled("Set for this run by MKW_HUD_SIZE=%s (not saved).", sizeEnv);

@@ -639,6 +639,7 @@ extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
     LogRaceEndSettings("race scene exit");
     ClearResultRows();
     Deactivate("race scene exit");
+    ClearHud14(); // hud.part.h: the 1-4 player HUD's controls go with the race
     // The race heap is torn down by OnExit, so pointers into it are dropped first. (State that the
     // teardown itself still needs, the spectator Lakitu holder and the 8-warning ItemWarningMgr, is
     // released by their destructor hooks.)
