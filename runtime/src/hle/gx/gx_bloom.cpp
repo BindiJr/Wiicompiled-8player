@@ -122,6 +122,13 @@ const bool s_racerLightAtStart = [] {
 }();
 } // namespace
 
+// G7: EGG::LightTexture::Draw (the light map being drawn from the course's lights) is marked with bloom phase 0x11,
+// so aurora can adjust the light set's key light there (racer key light). Called by the LightTexture::Draw wrapper.
+void GxBloomMarkLightTextureDraw(bool inside) {
+    constexpr uint32_t kPhaseLightTextureDraw = 0x11u;
+    SendPhase(inside ? kPhaseLightTextureDraw : kPhaseNone);
+}
+
 void GxBloomMarkLightmapCopy(bool inside) {
     static const bool applied = [] {
         GxApplyRacerLight(RuntimeConfigFile::RacerLight(kDefaultRacerLight));
