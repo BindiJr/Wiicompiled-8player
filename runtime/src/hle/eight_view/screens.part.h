@@ -156,13 +156,16 @@ int ColumnSide(uint32_t screen) {
     }
     return col < cols / 2 ? -1 : 1;
 }
-// Stereo pan by column, as the per-player sounds are placed: 4x2 -1, -0.4, +0.4, +1; 3x2 -1, 0, +1.
+// Stereo pan by column, as the per-player sounds are placed: 4 columns -1, -0.4, +0.4, +1 (the inner two kept
+// nearer the middle than an even spread); otherwise evenly from -1 to +1 (3 columns: -1, 0, +1).
 float ColumnPan(uint32_t screen) {
-    if (GridColumns() == 3) {
-        return static_cast<float>(ColumnSide(screen));
+    const uint32_t cols = GridColumns();
+    const uint32_t col = GridColumn(screen);
+    if (cols == 4) {
+        static constexpr float kPan4[4] = {-1.0f, -0.4f, 0.4f, 1.0f};
+        return kPan4[col & 3u];
     }
-    static constexpr float kPan4[4] = {-1.0f, -0.4f, 0.4f, 1.0f};
-    return kPan4[GridColumn(screen) & 3u];
+    return cols > 1 ? -1.0f + 2.0f * static_cast<float>(col) / static_cast<float>(cols - 1) : 0.0f;
 }
 
 // The first TV screen (screens from it to the last are TV screens), or 0xFF when there is none.
@@ -491,11 +494,14 @@ void AwardsRacersLocal(); // below
 // Racedata::InitRace copies the menu scenario into the race scenario; the race is set up from
 // that copy, so this is the last point before RaceScene loads anything.
 void EightViewPicksBeforeInitRace(CpuContext* ctx, uint32_t racedata); // eight_view_picks.cpp
+void EightViewCpuPicksAfterInitRace(uint32_t racedata);                 // eight_view_cpu_picks.cpp
 extern "C" void Racedata_InitRace_805302c4(CpuContext* ctx) {
     // Players 5-8's character, vehicle (eight_view_picks.cpp) into the menu scenario before it is copied.
-    EightViewPicksBeforeInitRace(ctx, ctx->gpr[3]);
+    const uint32_t racedata = ctx->gpr[3];
+    EightViewPicksBeforeInitRace(ctx, racedata);
     Deactivate("new race");
     MKW_GUEST_NEXT(805302C4)(ctx);
+    EightViewCpuPicksAfterInitRace(racedata); // (logs a CPU with a player's character in the race's copy)
     AwardsRacersLocal();
     if (Enabled()) {
         Activate();

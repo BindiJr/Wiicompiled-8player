@@ -148,6 +148,7 @@ void WithHudLocalsRaised(bool build, Fn&& fn) {
 }
 
 bool g_hudLogNow = false; // MKW_EIGHT_VIEW_HUDLOG: log this frame's placements
+void DumpPaneTree(uint32_t pane, int depth); // below
 
 // Rect (layout units, y up) and the cells: screens.part.h.
 
@@ -168,6 +169,20 @@ void PlaceInCell(uint32_t pane, const Rect& quad, const Rect& cell, float k) {
     Pane(pane).TransY().Set(ny);
     Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * k);
     Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * k);
+}
+
+// The countdown and FINISH! (count_*): centred in the cell at any window shape. The game moves the control from
+// (0, 0) to its quadrant's spot when it shows: x the quadrant's middle, y a fixed +-114 units, the quadrant's middle
+// only on a 16:9 canvas (456 high). On a taller canvas (a 4:3 window: 608) PlaceInCell read 114 as near an edge, and
+// FINISH! sat low in the cells using a top quadrant's layout (columns 1-2 of 4x2) and high in the others (B22, user
+// Dec 9, 2026). Left at (0, 0), not shown yet, it stays as PlaceInCell put it.
+void CentreCountInCell(uint32_t pane, const std::string& name, const Rect& quad, const Rect& cell, float fromX, float fromY,
+                       float k) {
+    if (name.rfind("count", 0) != 0 || (fromX == 0.0f && fromY == 0.0f)) {
+        return;
+    }
+    Pane(pane).TransX().Set(cell.x + cell.w / 2.0f + (fromX - (quad.x + quad.w / 2.0f)) * k);
+    Pane(pane).TransY().Set(cell.top - cell.h / 2.0f);
 }
 
 void ScaleAboutOrigin(uint32_t pane, float k) {
@@ -552,8 +567,24 @@ void DrawSharedHud(CpuContext* ctx) {
             const uint32_t owner = static_cast<uint32_t>(c.owner);
             const Rect q = quadrant(QuadrantOf(owner));
             const Rect cl = cell(owner);
+            const float fromX = Pane(pane).TransX().Get(), fromY = Pane(pane).TransY().Get();
             PlaceInCell(pane, q, cl, CellScale());
+            CentreCountInCell(pane, c.name, q, cl, fromX, fromY, CellScale());
             PlaceOuterEdge(pane, c.name, cl, owner);
+            // (MKW_EIGHT_VIEW_HUDLOG: the countdown / FINISH control's placement, once per slot at the countdown and
+            // once after the finish, with its panes.)
+            static uint32_t s_countLogged = 0, s_finishLogged = 0;
+            const mkw::Raceinfo raceinfo = mkw::Raceinfo::Get();
+            const bool finished = raceinfo.Valid() && raceinfo.RaceStage().Get() >= 4;
+            uint32_t& logged = finished ? s_finishLogged : s_countLogged;
+            if (c.name.rfind("count", 0) == 0 && owner < 32 && (logged & (1u << owner)) == 0 &&
+                EnvSwitches::Get("MKW_EIGHT_VIEW_HUDLOG") != nullptr) {
+                logged |= 1u << owner;
+                DumpPaneTree(pane, 1);
+                RT_LOGF("eight-view", "hud: %s slot %u: quadrant x %.1f top %.1f w %.1f h %.1f, from %.1f %.1f -> %.1f %.1f "
+                        "(cell x %.1f top %.1f w %.1f h %.1f)%c", c.name.c_str(), owner, q.x, q.top, q.w, q.h, fromX, fromY,
+                        Pane(pane).TransX().Get(), Pane(pane).TransY().Get(), cl.x, cl.top, cl.w, cl.h, 10);
+            }
             // Compact grids (8 and 12 screens, doc 71 option C): the lap counter shows "1/3" without the word
             // LAP (race_null's "lap_text", the widest thing in the cell), the digits a little smaller so the place
             // stays the biggest thing in the cell (user, Dec 9, 2026: 1.3x felt too large next to the place), and
@@ -717,6 +748,7 @@ void DrawSharedHud(CpuContext* ctx) {
                 Pane(pane).ScaleX().Set(sv.v[2]);
                 Pane(pane).ScaleY().Set(sv.v[3]);
                 PlaceInCell(pane, quadrant(static_cast<uint32_t>(from)), cell(screen), CellScale());
+                CentreCountInCell(pane, c.name, quadrant(static_cast<uint32_t>(from)), cell(screen), sv.v[0], sv.v[1], CellScale());
                 PlaceOuterEdge(pane, c.name, cell(screen), screen);
                 any = true;
             }
