@@ -65,6 +65,12 @@ struct FrameRow {
     uint64_t skippedSlots = 0;  // total generated frames dropped so far
     uint64_t lateSealDrops = 0; // total frames sealed without their generated frames
     uint64_t slotReductions = 0;
+    float longestMapMs = 0.0f;  // aurora: longest staging buffer map since the previous frame began
+    float longestWaitMs = 0.0f; // aurora: longest wait of the frame producer for a frame slot / mapped staging buffer
+    uint32_t videoUsedMiB = 0;  // aurora (DXGI, once a second): video memory use / budget, system (GPU-visible) too
+    uint32_t videoBudgetMiB = 0;
+    uint32_t systemUsedMiB = 0;
+    uint32_t systemBudgetMiB = 0;
 };
 
 struct EventRow {
@@ -155,16 +161,18 @@ void Dump(Recorder& r) {
     std::fprintf(f, "# level: 0 = not a split-screen race, 60 = native 60, 61 = 30 interpolated to 60, 30 = plain 30\n");
     std::fprintf(f, "section,ms_before_press,interval_ms,work_ms,end_frame_ms,slack_ms,retraces_elapsed,retraces_per_frame,"
                     "missed,in_race,eight_view_in_race,level,auto,interpolation_fps,msaa,presented_fps,generated_fps,draw_calls,uniform_bytes,"
-                    "queued_pipelines,skipped_draws_total,skipped_slots_total,late_seal_drops_total,slot_reductions_total\n");
+                    "queued_pipelines,skipped_draws_total,skipped_slots_total,late_seal_drops_total,slot_reductions_total,"
+                    "longest_map_ms,longest_wait_ms,video_used_mib,video_budget_mib,system_used_mib,system_budget_mib\n");
     const size_t frames = r.frameCount < kFrames ? r.frameCount : kFrames;
     for (size_t i = r.frameCount - frames; i < r.frameCount; ++i) {
         const FrameRow& x = r.frames[i % kFrames];
-        std::fprintf(f, "frame,%.1f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu\n",
+        std::fprintf(f, "frame,%.1f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu,%.2f,%.2f,%u,%u,%u,%u\n",
                      dumpAt - x.atMs, x.intervalMs, x.workMs, x.endFrameMs, x.slackMs, x.retracesElapsed,
                      x.retracesPerFrame, x.missed, x.inRace, x.eightViewInRace, x.level, x.levelAuto, x.interpolationFps, x.msaa,
                      x.presented, x.generated, x.drawCalls, x.uniformBytes, x.queuedPipelines, x.skippedDraws,
                      static_cast<unsigned long long>(x.skippedSlots), static_cast<unsigned long long>(x.lateSealDrops),
-                     static_cast<unsigned long long>(x.slotReductions));
+                     static_cast<unsigned long long>(x.slotReductions), x.longestMapMs, x.longestWaitMs, x.videoUsedMiB,
+                     x.videoBudgetMiB, x.systemUsedMiB, x.systemBudgetMiB);
     }
     std::fprintf(f, "section,ms_before_press,text\n");
     const size_t events = r.eventCount < kEvents ? r.eventCount : kEvents;
@@ -257,6 +265,12 @@ void GlitchRecorderFrame(float workMs, float slackMs, uint32_t retracesElapsed, 
         x.generated = stats->interpolatedFrameCount;
         x.drawCalls = stats->drawCallCount;
         x.uniformBytes = stats->lastUniformSize;
+        x.longestMapMs = static_cast<float>(stats->longestMapUs) / 1000.0f;
+        x.longestWaitMs = static_cast<float>(stats->longestProducerWaitUs) / 1000.0f;
+        x.videoUsedMiB = stats->videoMemoryUsageMiB;
+        x.videoBudgetMiB = stats->videoMemoryBudgetMiB;
+        x.systemUsedMiB = stats->systemMemoryUsageMiB;
+        x.systemBudgetMiB = stats->systemMemoryBudgetMiB;
     }
     x.queuedPipelines = aurora_get_queued_pipeline_count();
     x.skippedDraws = aurora_get_skipped_draw_count();
