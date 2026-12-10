@@ -24,9 +24,15 @@ $ErrorActionPreference = 'Continue'
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
 $ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=20')
+# Scripts go to Mark as files: Windows' SSH shell cuts command lines at about 8,000 characters (an -EncodedCommand
+# of the build step was truncated: "Missing closing '}'").
 function Remote([string]$script) {
-    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    & ssh @ssh $HostAddr "powershell -NoProfile -EncodedCommand $enc 2>`$null"
+    $local = Join-Path $env:TEMP "rb-$Name-$PID-$([guid]::NewGuid().ToString('N').Substring(0,8)).ps1"
+    [IO.File]::WriteAllText($local, $script, (New-Object Text.UTF8Encoding $true))
+    $remoteFile = "C:/mkw/sync/$(Split-Path $local -Leaf)"
+    & scp @ssh $local "${HostAddr}:$remoteFile" 2>&1 | Out-Null
+    Remove-Item $local -Force
+    & ssh @ssh $HostAddr "powershell -NoProfile -ExecutionPolicy Bypass -File $($remoteFile.Replace('/','\')) 2>`$null; Remove-Item $($remoteFile.Replace('/','\')) -ErrorAction SilentlyContinue"
 }
 $start = Get-Date
 $main = git -C $R rev-parse HEAD
@@ -88,9 +94,13 @@ if (-not ($out -contains 'BUILT')) { "RESULT: FAILED on Mark ($([int]((Get-Date)
 if (-not $Only) { "RESULT: built $($main.Substring(0,8)) on Mark as C:\mkw\test\$Name in $([int]((Get-Date) - $start).TotalMinutes) min"; exit 0 }
 
 # 3. checks in one of Mark's two slots (same as Remote-Check.ps1)
+# The check scripts' clean environment keeps only MKW_CHECK_SWITCHES, so the playtest switches, this shell's
+# MKW_CHECK_SWITCHES and -Env all travel in it (as Remote-Check.ps1 does).
+$base = if ($env:MKW_CHECK_SWITCHES) { $env:MKW_CHECK_SWITCHES } else { 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1' }
+$pairs = @($base) + @($Env.Keys | Where-Object { $_ -ne 'MKW_CHECK_SWITCHES' } | ForEach-Object { "$_=$($Env[$_])" })
+if ($Env.ContainsKey('MKW_CHECK_SWITCHES')) { $pairs = @($Env['MKW_CHECK_SWITCHES']) + $pairs[1..($pairs.Count)] }
 $jobEnv = @{} + $Env
-if ($env:MKW_CHECK_SWITCHES -and -not $jobEnv.ContainsKey('MKW_CHECK_SWITCHES')) { $jobEnv['MKW_CHECK_SWITCHES'] = $env:MKW_CHECK_SWITCHES }
-if (-not $jobEnv.ContainsKey('MKW_CHECK_SWITCHES')) { $jobEnv['MKW_CHECK_SWITCHES'] = 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1' }
+$jobEnv['MKW_CHECK_SWITCHES'] = ($pairs | Where-Object { $_ }) -join ','
 $job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
 $res = Remote @"
 `$job = '$($job -replace "'", "''")' | ConvertFrom-Json
