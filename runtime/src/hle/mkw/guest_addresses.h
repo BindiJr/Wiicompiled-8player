@@ -189,6 +189,10 @@ inline constexpr uint32_t kAxOutUcodeLength = 0x80385804;     // u16 microcode l
 inline constexpr uint32_t kAxOutDspDone = 0x80386524;         // __AXDSPDoneFlag (done callback sets it)
 inline constexpr uint32_t kAxOutDspInitialized = 0x80386528;  // __AXDSPInitFlag
 
+// --- AX effects constants (ax_effects.cpp: .sdata2 floats the reverb loads through r2) -------------------------------------
+inline constexpr uint32_t kAxfxOne = 0x80388588;             // f32 1.0
+inline constexpr uint32_t kAxfxReverbSendScale = 0x8038858C; // f32 0.6 send pre-scale
+
 // --- Game functions used as values (not called) --------------------------------------------------------------------------
 // deterministic_clock.cpp: each salts the clock of the function it stands for with its PAL address.
 inline constexpr uint32_t kMiiHeadsModelInit = 0x807DC048;  // MiiHeadsModel::Init
