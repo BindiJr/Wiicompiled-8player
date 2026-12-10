@@ -151,6 +151,7 @@ bool g_hudLogNow = false; // MKW_EIGHT_VIEW_HUDLOG: log this frame's placements
 void DumpPaneTree(uint32_t pane, int depth); // below
 struct HudControl;
 bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Rect& cell, float baseScale); // hud_layout.part.h
+void NoteMapForSolver(uint32_t ctrl, float x, float y, float scale, float mapScale, float mapY);             // hud_layout.part.h
 
 // Rect (layout units, y up) and the cells: screens.part.h.
 
@@ -516,6 +517,7 @@ void DrawSharedHud(CpuContext* ctx) {
                  Pane(pane).ScaleX().Get(), Pane(pane).ScaleY().Get()}};
         saved.push_back(s);
         if (isMap) {
+            NoteMapForSolver(c.ctrl, s.v[0], s.v[1], s.v[3], mapScale, mapY); // hud_layout.part.h: the solver's obstacle
             moveMap(pane);
             // Like the rank and lap, the map slides in by animating its "race_null" child (parked
             // 360 units down before the countdown). Shrunk with the map, that parked spot was
@@ -638,8 +640,8 @@ void DrawSharedHud(CpuContext* ctx) {
                     Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * kLapDigitsGrow);
                 }
             }
-            // MKW_EIGHT_VIEW_HUD_SOLVER=1 (hud_layout.part.h, doc 73 step 2): the place, lap and item window of a compact
-            // grid placed by their measured boxes instead.
+            // The place, lap and item window of a compact grid (8-12 screens) are placed by their measured boxes instead
+            // (hud_layout.part.h, doc 73; MKW_EIGHT_VIEW_HUD_SOLVER=0 keeps the placement above).
             ApplyHudSolver(pane, c, owner, cl, s.v[2]);
             // The rank, lap and item window slide in and out by animating their "race_null"
             // child (parked 360 units up before the countdown, and for an empty item window).
