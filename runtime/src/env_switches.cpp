@@ -31,6 +31,7 @@ struct Entry {
 constexpr Entry kSwitches[] = {
     {"MKW_AUDIO_STATS", Tier::Diagnostic},
     {"MKW_AX_PB_PREFETCH", Tier::Kill},
+    {"MKW_BLOOM_STRENGTH", Tier::Test},
     {"MKW_BLOOM_TRACE", Tier::Diagnostic},
     {"MKW_BOOT_SECTION", Tier::Test},
     {"MKW_CAPTURE_DIR", Tier::Diagnostic},
@@ -147,6 +148,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_TEST_PADS", Tier::Test},
     {"MKW_TEST_PAD_DROP", Tier::Test},
     {"MKW_TEST_PAD_START", Tier::Test},
+    {"MKW_TEST_RESOLUTION", Tier::Test},
     {"MKW_TEST_ROUND_FROM_CHARS", Tier::Test},
     {"MKW_TEST_SIMPLE", Tier::Test},
     {"MKW_TEST_SIMPLE_RESETUP", Tier::Test},
