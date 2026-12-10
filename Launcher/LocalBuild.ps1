@@ -647,6 +647,14 @@ try {
         if ($compilerCacheExe) {
             [IO.File]::WriteAllText($configureIdentityFile, $configureIdentity)
         }
+        # The cache settings above live only in this process. A later ninja-only rebuild of this folder
+        # (Build-Playtest's fast path) loads them from here, or every compile would miss the cache.
+        $compilerCacheEnvFile = Join-Path $build 'compiler-cache-env.json'
+        if ($compilerCacheExe) {
+            $compilerCacheEnv | ConvertTo-Json | Set-Content -LiteralPath $compilerCacheEnvFile -Encoding UTF8
+        } elseif (Test-Path -LiteralPath $compilerCacheEnvFile) {
+            Remove-Item -LiteralPath $compilerCacheEnvFile -Force
+        }
         if ($shippedFlagsCurrent -and -not [string]::IsNullOrWhiteSpace($NativeToolchainFingerprint)) {
             [ordered]@{
                 SchemaVersion = 2

@@ -38,7 +38,23 @@ New-Item -ItemType Directory -Force $Ws, $Out | Out-Null
 # robocopy keeps the source timestamps: a file edited before the last build's objects were written would
 # then look older than its object and ninja would skip it (a stale build, Dec 6, 2026). So every file
 # robocopy copies gets "now" as its time (/FP lists the full paths of the files it copied).
+# Files whose bytes already match get their source time back first, so robocopy skips them: every copy
+# carries "now", which differs from the source, and robocopy then recopied and touched (so recompiled) the
+# whole tree on every run. A matching file keeps a time no newer than its build, so ninja leaves it alone.
 function Copy-Touched([string]$from, [string]$to, [string[]]$extra) {
+    $listed = & robocopy $from $to /MIR @extra /L /FP /NS /NC /NDL /NJH /NJS /NP
+    foreach ($l in $listed) {
+        $p = $l.Trim()
+        if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $src = Get-Item -LiteralPath $p
+        $dest = $to + $p.Substring($from.Length)
+        if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { continue }
+        $d = Get-Item -LiteralPath $dest
+        if ($d.Length -eq $src.Length -and
+            (Get-FileHash -LiteralPath $dest).Hash -eq (Get-FileHash -LiteralPath $p).Hash) {
+            $d.LastWriteTimeUtc = $src.LastWriteTimeUtc
+        }
+    }
     $lines = & robocopy $from $to /MIR @extra /FP /NS /NC /NDL /NJH /NJS /NP
     $now = Get-Date; $n = 0
     foreach ($l in $lines) {
@@ -79,6 +95,11 @@ $lastMode = if (Test-Path $modeFile) { (Get-Content $modeFile -Raw).Trim() } els
 $fast = (-not $Full) -and ($lastMode -eq $mode) -and (Test-Path $hookFile) -and (Test-Path "$Ws\native-build\build.ninja") -and ((Get-Content $hookFile -Raw).Trim() -eq $hooks.Trim())
 $ErrorActionPreference = 'Continue'
 if ($fast) {
+    $cacheEnvFile = "$Ws\native-build\compiler-cache-env.json"
+    if (Test-Path $cacheEnvFile) {
+        (Get-Content $cacheEnvFile -Raw | ConvertFrom-Json).PSObject.Properties |
+            ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $_.Value, 'Process') }
+    }
     & (Join-Path $Toolkit 'Ninja\ninja.exe') -C "$Ws\native-build" WiiCompiled.exe *> "$Ws\playtest-ninja.log"
     $code = $LASTEXITCODE
     "fast build (no new hooks): ninja exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
@@ -103,5 +124,8 @@ while (Get-Process WiiCompiled -ErrorAction SilentlyContinue | Where-Object { $_
     if ((Get-Date) -gt $deadline) { "$Target in use"; exit 1 }
     Start-Sleep 15
 }
+# The folder must exist first: copying a directory to a missing destination makes the destination
+# that directory (wii_bootstrap's files landed at the top of a new target, and the game found no bootstrap).
+New-Item -ItemType Directory -Force $M | Out-Null
 Get-ChildItem $Out | Copy-Item -Destination $M -Recurse -Force
 "$Target updated"
