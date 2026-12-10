@@ -208,8 +208,9 @@ function Exit-TestSlot($Slot) {
 #                choices of the user's); -KeepSettings copies the whole Config.toml instead
 #   NAND         copied from the settings folder (the save, so the menus open as they do for the user)
 #   Cache        dawn_cache.db (+ its -wal) from -ShaderCacheFrom, a warm folder (default MergePlay), so the first
-#                race does not compile every shader; read only there
-# The settings folder is <ExeDir>\UserData when it has a Config.toml, else MergePlay\UserData.
+#                race does not compile every shader; read only there. Without one there, the settings folder's Cache.
+# The settings folder is the first with a Config.toml of: <ExeDir>\UserData, %LOCALAPPDATA%\WiiCompiled8P (the
+# installed game's, e.g. on the second PC, whose test copies have no UserData), MergePlay\UserData.
 # Returns the copy's folder, under -Root (default TestRuns\<script start>-<pid>).
 function New-TestCopy {
     param(
@@ -233,7 +234,9 @@ function New-TestCopy {
 
     if (-not $SettingsFrom) {
         $own = Join-Path $ExeDir 'UserData'
-        $SettingsFrom = if (Test-Path -LiteralPath (Join-Path $own 'Config.toml')) { $own } else { Join-Path $script:TestSlotRoot 'MergePlay\UserData' }
+        $SettingsFrom = @($own, (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P'), (Join-Path $script:TestSlotRoot 'MergePlay\UserData')) |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Config.toml') } | Select-Object -First 1
+        if (-not $SettingsFrom) { throw "No Config.toml for the disc folder in $own, WiiCompiled8P or MergePlay" }
     }
     $user = Join-Path $dir 'UserData'
     New-Item -ItemType Directory -Force -Path (Join-Path $user 'Cache') | Out-Null
@@ -251,8 +254,9 @@ function New-TestCopy {
         if ($LASTEXITCODE -ge 8) { throw "Copying $nand failed (robocopy $LASTEXITCODE)" }
     }
     if ($ShaderCacheFrom) {
-        $cache = Join-Path $ShaderCacheFrom 'UserData\Cache'
-        if (-not (Test-Path -LiteralPath (Join-Path $cache 'dawn_cache.db'))) { $cache = Join-Path $ShaderCacheFrom 'Cache' }
+        $cache = @((Join-Path $ShaderCacheFrom 'UserData\Cache'), (Join-Path $ShaderCacheFrom 'Cache'), (Join-Path $SettingsFrom 'Cache')) |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'dawn_cache.db') } | Select-Object -First 1
+        if (-not $cache) { $cache = Join-Path $ShaderCacheFrom 'Cache' }
         foreach ($f in @('dawn_cache.db', 'dawn_cache.db-wal')) {
             $src = Join-Path $cache $f
             if (Test-Path -LiteralPath $src) {
