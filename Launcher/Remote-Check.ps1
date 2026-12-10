@@ -12,6 +12,7 @@ param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
     [string[]]$Only = @('M8'),
     [hashtable]$Env = @{},
+    [string]$EnvPairs = '',                           # the same as text, 'NAME=value,NAME2=value' (survives powershell -File)
     [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [string]$Name = '',                                # test folder name on Mark (default: the local folder's name)
     [string]$Fetch = '',                               # a folder on Mark to copy back afterwards (e.g. captures)
@@ -20,6 +21,7 @@ param(
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 30
 )
+foreach ($pair in ($EnvPairs -split ',' | Where-Object { $_ -match '=' })) { $kv = $pair -split '=', 2; $Env[$kv[0].Trim()] = $kv[1].Trim() }
 $ErrorActionPreference = 'Continue'
 $ExeDir = (Resolve-Path $ExeDir).Path
 if (-not (Test-Path (Join-Path $ExeDir 'WiiCompiled.exe'))) { "RESULT: FAILED (no WiiCompiled.exe in $ExeDir)"; exit 1 }

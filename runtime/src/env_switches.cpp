@@ -118,6 +118,8 @@ constexpr Entry kSwitches[] = {
     {"MKW_MENU_BOOT", Tier::Test},
     {"MKW_MENU_RULES", Tier::Test},
     {"MKW_MODS_DIR", Tier::OptIn},
+    {"MKW_PAD_HEALTH", Tier::Diagnostic},
+    {"MKW_PAD_WIRELESS_FRIENDLY", Tier::OptIn},
     {"MKW_PERF_SAMPLE", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_DELAY", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_FOCUS", Tier::Diagnostic},
@@ -173,6 +175,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_TWELVE_VIEW", Tier::Test},
     {"MKW_UNLOCK_ALL", Tier::Setting},
     {"MKW_VIEW_CHECK", Tier::Diagnostic},
+    {"MKW_VIEW_MATRIX_BATCH", Tier::OptIn},
     {"MKW_VI_DISPLAY_LOCK", Tier::Kill},
 };
 
