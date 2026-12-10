@@ -142,6 +142,40 @@ uint32_t ModelHeapHolder(uint32_t i) {
     return IsGuestPointer(holder) ? holder : 0;
 }
 
+// For one call: the current heap, model heap holder 0's heap and its g3d allocator all the scene's MEM2 heap
+// (mem2 0: nothing changes); put back when the scope ends.
+struct Mem2ModelScope {
+    CpuContext* ctx;
+    uint32_t mem2, previousHeap = 0, holder = 0, heap = 0, allocator = 0;
+    Mem2ModelScope(CpuContext* c, uint32_t m) : ctx(c), mem2(m) {
+        if (mem2 == 0) {
+            return;
+        }
+        previousHeap = BecomeCurrentHeap(ctx, mem2);
+        holder = ModelHeapHolder(0);
+        if (holder != 0) {
+            heap = Memory::Read32(holder + kModelHeapHolderOffset);
+            allocator = Memory::Read32(holder + kModelAllocatorOffset);
+            Memory::Write32(holder + kModelHeapHolderOffset, mem2);
+            if (const uint32_t a = Mem2ModelAllocator(ctx, mem2); a != 0) {
+                Memory::Write32(holder + kModelAllocatorOffset, a);
+            }
+        }
+    }
+    ~Mem2ModelScope() {
+        if (mem2 == 0) {
+            return;
+        }
+        if (holder != 0) {
+            Memory::Write32(holder + kModelHeapHolderOffset, heap);
+            Memory::Write32(holder + kModelAllocatorOffset, allocator);
+        }
+        BecomeCurrentHeap(ctx, previousHeap);
+    }
+    Mem2ModelScope(const Mem2ModelScope&) = delete;
+    Mem2ModelScope& operator=(const Mem2ModelScope&) = delete;
+};
+
 void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     const uint32_t scenario = RaceScenario();
     if (!HudForSpectators() || !g_state.assigned || scenario == 0) {
@@ -228,25 +262,10 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
                 copy.PlayerPointer(i).Set(0);
             }
             copy.Count().Set(0);
-            const uint32_t previousHeap = mem2 != 0 ? BecomeCurrentHeap(ctx, mem2) : 0;
-            const uint32_t modelHolder = mem2 != 0 ? ModelHeapHolder(0) : 0;
-            const uint32_t modelHeap = modelHolder != 0 ? Memory::Read32(modelHolder + kModelHeapHolderOffset) : 0;
-            const uint32_t modelAllocator = modelHolder != 0 ? Memory::Read32(modelHolder + kModelAllocatorOffset) : 0;
-            const uint32_t mem2Allocator = modelHolder != 0 ? Mem2ModelAllocator(ctx, mem2) : 0;
-            if (modelHolder != 0) {
-                Memory::Write32(modelHolder + kModelHeapHolderOffset, mem2);
-                if (mem2Allocator != 0) {
-                    Memory::Write32(modelHolder + kModelAllocatorOffset, mem2Allocator);
-                }
-            }
-            ctx->gpr[3] = holder;
-            MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
-            if (modelHolder != 0) {
-                Memory::Write32(modelHolder + kModelHeapHolderOffset, modelHeap);
-                Memory::Write32(modelHolder + kModelAllocatorOffset, modelAllocator);
-            }
-            if (mem2 != 0) {
-                BecomeCurrentHeap(ctx, previousHeap);
+            {
+                const Mem2ModelScope inMem2(ctx, mem2);
+                ctx->gpr[3] = holder;
+                MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
             }
             for (uint32_t i = 0; shift != 0 && i < std::min(copy.Count().Get(), mkw::lakitu::Manager::kMaxPlayers); ++i) {
                 const mkw::lakitu::Player lakitu(copy.PlayerPointer(i).Get());
@@ -327,13 +346,29 @@ void AlsoOnHolder(CpuContext* ctx, void (*next)(CpuContext*)) {
 // bound to the translated function, so a CreatePlayers hook would not see it).
 extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
+    g_mem2ModelAllocator = 0; // (made in a race scene's heap: the last race's is gone)
+    g_mem2ModelAllocatorHeap = 0;
     // A spectator on screen 3 (3 local players) has a slot of its own in the game's manager (room for
     // four), so the game makes its Lakitu there: its kart counts as local for the call.
-    WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
+    // With more than 8 screens the race heap can be short even for the game's own four Lakitus (a 12-screen battle
+    // crashed there, B24): then they are built in the scene's MEM2 heap too.
+    uint32_t mem2 = 0;
+    constexpr uint32_t kOwnLakitusBytes = 700u * 1024u; // a bank of 4 took ~590 KB
+    if (g_state.active && g_state.screens > kBankedScreens && HeapFreeBytes(ctx, manager) < kOwnLakitusBytes) {
+        uint32_t mem2Free = 0;
+        mem2 = SceneMem2Heap(ctx, &mem2Free);
+        if (mem2Free < kOwnLakitusBytes) {
+            mem2 = 0;
+        }
+        RT_LOGF("eight-view", "Lakitu: the game's own built in the MEM2 heap (race heap %u KB free)%s%c", HeapFreeBytes(ctx, manager) / 1024,
+                mem2 != 0 ? "" : ": no MEM2 heap with room", 10);
+    }
+    {
+        const Mem2ModelScope inMem2(ctx, mem2);
+        WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
+    }
     g_lakituManager = 0;
     g_lakituHolders = {};
-    g_mem2ModelAllocator = 0; // (made in the race scene's heap, gone with the last race)
-    g_mem2ModelAllocatorHeap = 0;
     g_spectatorLakituModels.clear();
     g_spectatorLakituShadows.clear();
     if (!g_state.active) {
