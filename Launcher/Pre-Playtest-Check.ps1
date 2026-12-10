@@ -185,6 +185,12 @@ $cases = @(
     @{ Name = 'MBCONFIRM'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12'; MKW_CAPTURE_DIR = 'captures' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
        Until = 'menu: confirm page captured'; Expect = @('menu: connect screen with 12 boxes') }
+    # The reconnect window over the connect page (M14 follow-up): virtual pad 2 joins as player 2, then is unplugged
+    # (MKW_TEST_PADS OFF) and plugged back; pictures with MKW_CAPTURE_DIR (frames 2700-3300).
+    @{ Name = 'RECONNECT2'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '8'; MKW_CAPTURE_FRAMES = '2700,2900,3100,3300'
+                                     MKW_TEST_PADS = '1600:2:A,1700:2:A,1800:2:A,1900:2:A,2000:2:A,2100:2:A,2400:2:OFF,3600:2:ON' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = 'frame-003300'; Expect = @('menu-boot\] reached connect') }
     @{ Name = 'MBCHARS'; Env = @{ MKW_MENU_BOOT = 'characters'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
        Until = '\[menu-boot\] reached characters'; Expect = @('menu: solo testing: player 8 joins') }

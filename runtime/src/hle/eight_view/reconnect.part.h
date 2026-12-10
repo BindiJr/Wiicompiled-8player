@@ -84,7 +84,7 @@ void RestoreSwappedGlyph() {
     g = {};
 }
 
-void ShowGridOnGlyph(uint32_t sheets, uint32_t glyph, uint32_t player) {
+[[maybe_unused]] void ShowGridOnGlyph(uint32_t sheets, uint32_t glyph, uint32_t player) {
     SwappedGlyph& g = g_swappedGlyph;
     if (g.sheets != sheets || g.glyph != glyph) {
         RestoreSwappedGlyph();
@@ -238,7 +238,7 @@ bool ReconnectGridsWanted() {
     return true; // (M14: every player's reconnect window shows their light-pattern icon, 1-4 players too)
 }
 } // namespace
-void EightViewSetTwelveGridIcon(CpuContext* ctx, uint32_t control, uint32_t player); // eight_view_menu.cpp
+void EightViewSetReconnectGridIcon(CpuContext* ctx, uint32_t control, uint32_t player); // eight_view_menu.cpp
 namespace {
 void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
     if (!ReconnectGridsWanted() || !IsGuestPointer(page)) {
@@ -285,26 +285,10 @@ void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
             }
             g_patchedFonts.emplace_back(file, sheets);
         }
-        if (slot == kBorrowedSlot && player >= kEightLocals) {
-            // A pad 9-12: no id of theirs has a bar; their grid is set as on the connect boxes (menu_connect.part.h).
-            EightViewSetTwelveGridIcon(ctx, control, player);
-        }
-        if (slot < kBorrowedSlot) {
-            // The glyph the game picks (message 9502, escape 0x14): colour set 0xF108 + 8 * slot, bar
-            // 0-3 for a Wii Remote on channel 0-3 (id & 0xFF0 = 0x110..0x410), 4-7 for a GameCube
-            // controller (0x120..0x420); the font's code table maps 0xF108 + n to glyph 3 + n.
-            const uint32_t type = id & 0xF0u;
-            const uint32_t channel = ((id >> 8) & 0xFu) - 1u;
-            if ((type != 0x10u && type != 0x20u) || channel > 3) {
-                return;
-            }
-            const uint32_t bar = (type == 0x20u ? 4u : 0u) + channel;
-            ShowGridOnGlyph(sheets, 3u + 8u * slot + bar, player);
-            if (g_swappedGlyph.page != page) {
-                g_swappedGlyph.page = page;
-                g_swappedGlyph.pageSeenActive = false;
-            }
-        }
+        // Every player's icon is set as on the connect boxes (menu_connect.part.h): the game then picks one of our icon
+        // glyphs. (Players 1-4's used to be copied over the bar glyph the game picks, but that glyph had already been
+        // drawn on earlier pages and the window kept showing the old round bar: user playtest, Dec 10, 2026.)
+        EightViewSetReconnectGridIcon(ctx, control, player);
         break;
     }
     static bool s_logged = false;
