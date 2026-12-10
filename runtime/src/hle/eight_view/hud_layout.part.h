@@ -214,7 +214,9 @@ void MeasureHudControls() {
 }
 } // namespace
 namespace {
-// ---- Step 2: the per-cell solver (docs/8-player/73 sections 3-4), behind MKW_EIGHT_VIEW_HUD_SOLVER=1 ----------------
+// ---- The per-cell solver (docs/8-player/73 sections 3-4): on for the compact grids; MKW_EIGHT_VIEW_HUD_SOLVER=0 ----
+// brings back the old placement (PlaceOuterEdge and the compact-lap block, which still place the 6-screen grid and
+// battle).
 // The compact grids (8 screens and up): the place, lap ("1/3") and item window are placed by their measured boxes,
 // not their root panes. Sizes as today (the grid table's element scale; the lap at 0.85 of it, the user's Dec 9
 // call), times each control's own 4-player scale. One margin from every cell edge, the divider's and the screen's
@@ -273,7 +275,7 @@ void NoteMapForSolver(uint32_t ctrl, float x, float y, float scale, float mapSca
 bool HudSolverOn() {
     static const bool on = [] {
         const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUD_SOLVER");
-        return v != nullptr && std::strcmp(v, "0") != 0;
+        return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return on && RaceGrid().compact;
 }
