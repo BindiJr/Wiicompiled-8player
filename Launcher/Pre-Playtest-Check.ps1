@@ -47,7 +47,14 @@ param(
     # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
     [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'),
     # writes each case's result (name, ok, seconds, log, why) here as JSON
-    [string]$ResultFile = ''
+    [string]$ResultFile = '',
+    # MKW_TEST_FAST: the game's retraces this many times as often (pass/fail only; 1 = real time, the default).
+    # Off by default: 8- and 12-screen races already run below 60 fps headless, so it saved little (M8 62 -> 45 s,
+    # M12 43 -> 46 s on Mark, Dec 10, 2026) and B8 took 183 s instead of 45 s (doc 40, T6).
+    [ValidateRange(1, 16)][int]$Fast = 1,
+    # Copies render small and plain: a 1280x720 window, resolution x1, MSAA off, per-pixel lighting off. Off by default:
+    # it saved no time on Mark (doc 40, T6), and the default settings keep MSAA and lighting covered.
+    [switch]$SmallRender
 )
 
 $ErrorActionPreference = 'Stop'
@@ -222,9 +229,14 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
     $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    if ($SmallRender -and -not $KeepSettings) {
+        Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = 1280`n" +
+            "window_height = 720`nresolution_multiplier = 1`nmsaa = 1`nper_pixel_lighting = false`n")
+    }
     $caseEnv = @{}
     foreach ($k in $case.Env.Keys) { $caseEnv[$k] = [string]$case.Env[$k] }
     foreach ($k in $switches.Keys) { $caseEnv[$k] = $switches[$k] }
+    if ($Fast -gt 1 -and -not $caseEnv.ContainsKey('MKW_TEST_FAST')) { $caseEnv['MKW_TEST_FAST'] = "$Fast" }
     $t0 = Get-Date
     $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
     $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }
