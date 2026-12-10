@@ -163,8 +163,42 @@ bool AllDriftsPicked() {
     return true;
 }
 
-// Players 1-8's drift boxes and pictures: the vehicle select's two columns. The picture control (at
-// 0,0; its model_null pane at the player's spot) moves with its box.
+// A drift row with Modern and Classic side by side (more than 8 players, M13: the user's pick, Dec 10, 2026), at the
+// window's edge: the kart outermost, then the two buttons. Sizes at scale 1 in layout units, from the captures: a
+// button 152 x 72 (the box's two sit at local y +-35), a kart picture 85 wide, 121 out from its box and 19 below.
+void LayOutDriftRowSideBySide(uint32_t box, uint32_t model, const Place& base, bool left, float ny, float pitch) {
+    constexpr float kButtonW = 152.0f, kButtonH = 72.0f, kKartW = 85.0f, kPictureOutX = 121.0f, kPictureDownY = 19.0f;
+    constexpr float kMargin = 10.0f, kGap = 6.0f;
+    const float k = std::min(0.55f, pitch * 0.85f / kButtonH);
+    const float edge = MenuLayerHalfWidth() - kMargin;
+    const float dir = left ? 1.0f : -1.0f; // inward from the edge
+    const float kartX = dir * -(edge - k * kKartW / 2.0f);
+    const float firstX = kartX + dir * (k * kKartW / 2.0f + kGap + k * kButtonW / 2.0f); // the button next to the kart
+    const float secondX = firstX + dir * (k * kButtonW + kGap);
+    // Modern (child 0) then Classic (child 1), left to right in both columns.
+    const float modernX = left ? firstX : secondX, classicX = left ? secondX : firstX;
+    if (IsGuestPointer(box)) {
+        SetPos(box, (modernX + classicX) / 2.0f, ny, k * base.sx, k * base.sy);
+        PlaceChildren(box);
+        const uint32_t group = box + 104, controls = Memory::Read32(group), n = Memory::Read32(group + 16);
+        for (uint32_t c = 0; IsGuestPointer(controls) && c < n && c < 2; ++c) {
+            const uint32_t child = Memory::Read32(controls + c * 4);
+            if (IsGuestPointer(child)) {
+                Memory::WriteFloat32(child + 28, c == 0 ? modernX : classicX);
+                Memory::WriteFloat32(child + 32, ny);
+                PlaceChildren(child);
+            }
+        }
+    }
+    if (IsGuestPointer(model)) {
+        // The picture shows at control + k * (box place + its offset from the box): the control so it lands at kartX, ny.
+        const float offX = left ? -kPictureOutX : kPictureOutX;
+        SetPos(model, kartX - k * (base.x + offX), ny - k * (base.y - kPictureDownY), k, k);
+    }
+}
+
+// Players 1-N's drift boxes and pictures: the vehicle select's two columns (side by side past 8 players). The picture
+// control (at 0,0; its model_null pane at the player's spot) moves with its box.
 void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
     (void)ctx;
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
@@ -173,6 +207,7 @@ void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f;
     const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
+    const bool sideBySide = players > kEightLocals;
     const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
     const uint32_t models = Memory::Read32(page + kDriftPageModels);
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
@@ -184,11 +219,15 @@ void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
         const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * t.kartColumnStep;
         const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
+        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
+        if (sideBySide) {
+            LayOutDriftRowSideBySide(box, model, base, p % 2 == 0, ny + 20.0f, pitch);
+            continue;
+        }
         if (IsGuestPointer(box)) {
             SetPos(box, nx, ny, k * base.sx, k * base.sy);
             PlaceChildren(box);
         }
-        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
         if (IsGuestPointer(model)) {
             SetPos(model, nx - k * base.x, ny - k * base.y, k, k);
         }
