@@ -16,7 +16,7 @@ param(
     [string]$Name = '',                                # test folder name on Mark (default: the local folder's name)
     [string]$Fetch = '',                               # a folder on Mark to copy back afterwards (e.g. captures)
     [string]$FetchTo = '',
-    [string]$HostAddr = 'mason@192.168.68.81',
+    [string]$HostAddr = 'mason@Mark'                  # by name: its DHCP address changes (.81 -> .59, Dec 10),
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 30
 )
