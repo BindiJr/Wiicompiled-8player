@@ -78,6 +78,13 @@ void PipelinePopInLogTick() noexcept; // hle/pipeline_popin_log.cpp (audit T4)
 
 const char* SplitScreenFrameRateLabel(); // split_screen_experiment.cpp
 
+// Controller connection health (input/pad_health.cpp).
+std::vector<std::string> PAD_HLE_HealthLines();
+void PAD_HLE_SetHealthMeasuring(bool on);
+bool PAD_HLE_HealthMeasuring();
+void PAD_HLE_SetWirelessFriendly(bool on);
+bool PAD_HLE_WirelessFriendly();
+
 namespace settings_overlay {
 namespace {
 
@@ -630,6 +637,33 @@ std::string WiiRemoteLabel(const Wiimote::SlotInfo& info) {
         label += " + " + info.extension;
     }
     return label;
+}
+
+// Controller connection health (input/pad_health.cpp, doc 40 C1): per pad, its report rate, longest gap,
+// lag spikes and drops over the last 10 s, while measuring; and the wireless-friendly rumble switch.
+void DrawConnectionHealth() {
+    if (!ImGui::CollapsingHeader("Controller connection")) {
+        return;
+    }
+    ImGui::Indent();
+    bool measuring = PAD_HLE_HealthMeasuring();
+    if (ImGui::Checkbox("Measure each controller's connection", &measuring)) {
+        PAD_HLE_SetHealthMeasuring(measuring);
+    }
+    bool friendly = PAD_HLE_WirelessFriendly();
+    if (ImGui::Checkbox("Wireless-friendly rumble (fewer rumble messages)", &friendly)) {
+        PAD_HLE_SetWirelessFriendly(friendly);
+    }
+    if (measuring) {
+        const std::vector<std::string> lines = PAD_HLE_HealthLines();
+        if (lines.empty()) {
+            ImGui::TextDisabled("First numbers after 10 seconds.");
+        }
+        for (const std::string& line : lines) {
+            ImGui::TextUnformatted(line.c_str());
+        }
+    }
+    ImGui::Unindent();
 }
 
 // Pairing, the console's Wii Remote settings and the driver switch; applies to every remote.
@@ -1583,6 +1617,7 @@ void DrawControllerSettings() {
     DrawWiiRemoteSetup();
     DrawRumbleSettings();
     DrawDirectInputSetting();
+    DrawConnectionHealth();
 }
 
 void DrawAudioSettings() {
