@@ -6,10 +6,16 @@
 #   .\Launcher\Build-Playtest.ps1                  # ninja only when no hook was added since the last full build
 #   .\Launcher\Build-Playtest.ps1 -Full            # full LocalBuild (needed after a new REGISTER_NATIVE_* hook)
 #   .\Launcher\Build-Playtest.ps1 -Target PushCheck -Exclude runtime/src/foo.cpp
+#   .\Launcher\Build-Playtest.ps1 -Release        # PGO + thin LTO: for timing runs, or MergePlay when the conductor asks
+#
+# Builds are dev builds by default (LocalBuild -Dev: PGO, no thin LTO), so a one-line change rebuilds in
+# seconds instead of waiting on the ~72 s ThinLTO link (doc 40, T4). Switching mode in a workspace runs a
+# full LocalBuild once (new compile flags; the compiler cache keeps both modes' objects).
 #
 # Moved here from the conductor's scratchpad (combined_build.ps1) on Dec 9, 2026 (doc 40, Q1).
 param(
     [switch]$Full,
+    [switch]$Release,                                  # PGO + thin LTO instead of the default dev build
     [string]$Target = 'MergePlay',                     # folder under %LOCALAPPDATA%\Programs\WiiCompiled
     [string]$Workspace = 'D:\mariokart_8_player\mkw-merge-ws',
     [string]$OutDir = 'D:\mariokart_8_player\mkw-playtest-out',
@@ -66,7 +72,11 @@ $start = Get-Date
 $hooks = (Get-ChildItem "$Ws\runtime\src" -Recurse -Include *.cpp, *.h | Select-String -Pattern 'REGISTER_NATIVE_\w+\(0x[0-9A-Fa-f]+' -AllMatches |
           ForEach-Object { $_.Matches } | ForEach-Object { $_.Value } | Sort-Object -Unique) -join "`n"
 $hookFile = "$Ws\last-full-build-hooks.txt"
-$fast = (-not $Full) -and (Test-Path $hookFile) -and (Test-Path "$Ws\native-build\build.ninja") -and ((Get-Content $hookFile -Raw).Trim() -eq $hooks.Trim())
+$mode = if ($Release) { 'release' } else { 'dev' }
+$modeFile = "$Ws\last-full-build-mode.txt"
+$lastMode = if (Test-Path $modeFile) { (Get-Content $modeFile -Raw).Trim() } else { 'release' }   # older workspaces were release
+"build mode: $mode"
+$fast = (-not $Full) -and ($lastMode -eq $mode) -and (Test-Path $hookFile) -and (Test-Path "$Ws\native-build\build.ninja") -and ((Get-Content $hookFile -Raw).Trim() -eq $hooks.Trim())
 $ErrorActionPreference = 'Continue'
 if ($fast) {
     & (Join-Path $Toolkit 'Ninja\ninja.exe') -C "$Ws\native-build" WiiCompiled.exe *> "$Ws\playtest-ninja.log"
@@ -79,11 +89,11 @@ if ($fast) {
     }
 } else {
     "toolkit: $Toolkit"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File "$Ws\LocalBuild.ps1" -Workspace $Ws -Toolkit $Toolkit -Profile base -OutputDirectory $Out *> "$Ws\playtest-localbuild.log"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$Ws\LocalBuild.ps1" -Workspace $Ws -Toolkit $Toolkit -Profile base -OutputDirectory $Out $(if ($Release) { '-Release' } else { '-Dev' }) *> "$Ws\playtest-localbuild.log"
     $code = $LASTEXITCODE
     "full LocalBuild exit $code after $([int]((Get-Date) - $start).TotalMinutes) min"
     Get-Content "$Ws\playtest-localbuild.log" | Select-String 'error:|FAILED' | Select-Object -First 12 | ForEach-Object { $_.Line }
-    if ($code -eq 0) { Set-Content $hookFile $hooks }
+    if ($code -eq 0) { Set-Content $hookFile $hooks; Set-Content $modeFile $mode }
 }
 if ($code -ne 0) { exit 1 }
 
