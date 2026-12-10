@@ -31,6 +31,7 @@ struct Entry {
 constexpr Entry kSwitches[] = {
     {"MKW_AUDIO_STATS", Tier::Diagnostic},
     {"MKW_AX_PB_PREFETCH", Tier::Kill},
+    {"MKW_BLOOM_TRACE", Tier::Test},
     {"MKW_BOOT_SECTION", Tier::Test},
     {"MKW_CAPTURE_DIR", Tier::Diagnostic},
     {"MKW_CAPTURE_DRIFT_PAGE", Tier::Diagnostic},
