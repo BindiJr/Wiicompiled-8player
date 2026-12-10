@@ -121,6 +121,9 @@ $cases = @(
     @{ Name = 'M3';   Env = $race + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
     @{ Name = 'B6';   Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
+    # A 9-12 player pick in battle: 8 screens, players 9-12 sit out (B24: the race heap ran out at 12 screens).
+    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 8
+       Expect = @('twelve: a battle with 12 players has 8 screens') }
     @{ Name = 'B8';   Env = $race + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
     # Coin Runners, 8 screens (the coin manager capped to 4 screens; build #13 ran out of heap while the race
