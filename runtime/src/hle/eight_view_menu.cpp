@@ -119,7 +119,37 @@ std::array<bool, kExtraLocals> g_extrasRegistered{};
 uint32_t g_padControlVtable = 0; // PadControl's vtable, to know reconnect windows
 bool g_buildingConnect = false;
 
+// A 9-12 player game where players 9-N pick on the shared character, vehicle and drift pages with players 1-8 (M13,
+// Dec 10, 2026; user: two columns of six). MKW_TWELVE_PICK_ROUND=1: their separate round after players 1-8's, as before.
+} // namespace
+bool EightViewMenuTwelveShared() {
+    static const bool s_round = EnvSwitches::Get("MKW_TWELVE_PICK_ROUND") != nullptr;
+    const uint32_t twelve = EightViewMenuTwelvePlayers();
+    return !s_round && twelve > kEightLocals && twelve <= kMaxLocals;
+}
+namespace {
+} // namespace
+extern "C" void AuroraGetSurfaceSize(uint32_t* width, uint32_t* height); // aurora GXAurora.h
+namespace {
+// The menu layer's half width in layout units: 304 at 16:9 (and narrower), growing with a wider window (608 at 32:9).
+float MenuLayerHalfWidth() {
+    uint32_t w = 0, h = 0;
+    AuroraGetSurfaceSize(&w, &h);
+    const float aspect = w != 0 && h != 0 ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
+    return 304.0f * std::max(1.0f, aspect / (16.0f / 9.0f));
+}
+// How far the side columns of the 12-player pick pages move out on a window wider than 16:9 (M13: at the window's
+// edges); 0 with 8 players or fewer (their pages stay in the centred 16:9 frame).
+uint32_t ExtraPlayers(); // below
+float SideColumnsOut() {
+    return ExtraPlayers() > kEightLocals - kNativeLocals ? MenuLayerHalfWidth() - 304.0f : 0.0f;
+}
+
+// The extra players on the menu pages: players 5-N (5-8, or 5-12 with EightViewMenuTwelveShared).
 uint32_t ExtraPlayers() {
+    if (EightViewMenuTwelveShared()) {
+        return EightViewMenuTwelvePlayers() - kNativeLocals;
+    }
     const uint32_t players = EightViewMenuPlayers();
     return players > kNativeLocals && players <= kMaxLocals ? players - kNativeLocals : 0;
 }
