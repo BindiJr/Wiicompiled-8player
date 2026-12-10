@@ -82,7 +82,41 @@ constexpr GridShape kGrids[] = {
     {kNineScreens, 3, 3, 0.66f, 0.45f, 0.50f, 0.65f, 0.0f, true},          // 3x3 (9 players): cells 16:9
     {kTenScreens, 4, 3, 0.62f, 0.45f, 0.50f, 0.65f, 0.0f, true, kRows3232}, // 3-2-3-2 (10 players, MKW_TWELVE_TEN=3232)
 };
+// Window shape (docs/8-player/74-aspect-ratios.md sections 2 and 7): on a 32:9-class window (wider than 2.9:1) the
+// 4x3 and 3x3 cells pass 2.4 wide, so 9-10 players race in 5x2 (one TV screen at 9) and 11-12 in 6x2 (one at 11):
+// cells 1.42 and 1.19 at 32:9. Their columns are listed so the dividers are drawn line by line (DrawGridDividers).
+// Taken at race setup and kept for the race (cameras, banks and TV screens are per screen); a window dragged wider
+// mid-race keeps its grid. MKW_EIGHT_VIEW_WIDE_GRIDS=0 keeps the 16:9 grids at every shape.
+constexpr uint8_t kRows5x2[5] = {2, 2, 2, 2, 2};
+constexpr uint8_t kRows6x2[6] = {2, 2, 2, 2, 2, 2};
+constexpr GridShape kWideGrids[] = {
+    {kTenScreens, 5, 2, 0.85f, 0.55f, 0.55f, 0.70f, 0.0f, true, kRows5x2}, // 32:9, 9-10 players: cells 1.42
+    {kMaxScreens, 6, 2, 0.80f, 0.55f, 0.55f, 0.70f, 0.0f, true, kRows6x2}, // 32:9, 11-12 players: cells 1.19
+};
+constexpr float kWideGridAspect = 2.9f;
+extern "C" void AuroraGetSurfaceSize(uint32_t* width, uint32_t* height); // aurora GXAurora.h
+// The window's shape (width / height) as the game's canvas follows it (16:9 when unknown).
+float SurfaceAspectNow() {
+    uint32_t w = 0, h = 0;
+    AuroraGetSurfaceSize(&w, &h);
+    return w != 0 && h != 0 ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
+}
+bool WideGrids() {
+    static const bool s_off = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_WIDE_GRIDS");
+        return v != nullptr && std::strcmp(v, "0") == 0;
+    }();
+    static bool s_kept = false;
+    return RaceSetting(s_kept, !s_off && SurfaceAspectNow() > kWideGridAspect);
+}
 const GridShape* GridFor(uint32_t screens) {
+    if (WideGrids()) {
+        for (const GridShape& g : kWideGrids) {
+            if (g.screens == screens) {
+                return &g;
+            }
+        }
+    }
     for (const GridShape& g : kGrids) {
         if (g.screens == screens) {
             return &g;
@@ -324,6 +358,9 @@ uint32_t TwelveGridScreens(uint32_t players) {
         const char* v = EnvSwitches::Get("MKW_TWELVE_TEN");
         return v != nullptr && std::strcmp(v, "3232") == 0;
     }();
+    if (WideGrids()) {
+        return players <= kTenScreens ? kTenScreens : kMaxScreens; // 5x2 or 6x2 (doc 74)
+    }
     if (players <= kNineScreens) {
         return kNineScreens;
     }
@@ -573,7 +610,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x80530864, Racedata_InitAwards_80530864, "Racedata_I
 void LogRaceEndSettings(const char* when);
 void ClearResultRows();
 void EightViewHeapCheckAtExit(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK)
+bool g_inRaceScene = false; // between RaceScene::OnEnter and OnExit (any race, 8-view or not)
+void ResetDivider();         // divider.part.h
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
+    g_inRaceScene = false;
     EightViewHeapCheckAtExit(ctx); // before anything here drops the race's managers
     LogRaceEndSettings("race scene exit");
     ClearResultRows();
@@ -709,8 +749,161 @@ bool SpectatorDistance(uint32_t md, uint32_t screen, uint32_t& addr, uint32_t& v
 // LoadBones, Kart::Part::CreateModelDirectors) and pick hi-detail data that RaceScene::OnEnter only
 // loaded for local humans. Build the spectated CPUs as the screenless CPUs they were loaded as, and
 // give them their screens back afterwards; cameras follow hudPlayerIds, not this field.
+// ---- The race camera per cell (docs/8-player/74-aspect-ratios.md sections 3 and 10) ---------------------------
+// The chase camera's numbers come from Race/Common.szs kartCameraParam.bin: 36 tuples of (vertical field of view,
+// distance, height, aim height), read by the game when it builds karts and cameras. The vertical view is fixed (55
+// degrees at rest), so with Hor+ a cell's horizontal view follows its shape: 50 degrees across in a 4x2 cell at
+// 16:9, 123 in a 1-player 32:9 window. Before the race builds its karts the table is scaled for this race's cells,
+// from a copy of the original kept here (the archive can outlive a race), so the game's own camera code does
+// everything else (speed widening, the projection, the culling frustum):
+//   - every race: at most 110 degrees across (wider cells are cropped top and bottom instead of smeared);
+//   - 5-12 screens: at least 64 degrees across (the 21:9 4x2 cell's view: tall cells see the track's curve), and
+//     the camera 1.35x higher at 8-12 screens, 1.2x at 6, aim point unchanged (pitched down: more road ahead).
+// MKW_EIGHT_VIEW_CAMERA = full (default) / fov (only the field of view) / off (the game's numbers).
+// Below 16:9 the canvas widens the vertical view itself (Vert+), so the horizontal one is the 16:9 cell's.
+bool MkwWidescreenInUse(); // dynamic_aspect.cpp: the 16:9 / 4:3 setting in use
+namespace {
+constexpr uint32_t kCameraFloats = 144; // 36 tuples x (fov, distance, height, aim)
+constexpr float kCameraBaseFov = 55.0f;
+constexpr float kCameraMinAcross = 64.0f;
+constexpr float kCameraMaxAcross = 110.0f;
+struct CameraTable {
+    uint32_t addr = 0;
+    std::array<float, kCameraFloats> original{};
+    std::array<float, kCameraFloats> written{};
+};
+std::vector<CameraTable> g_cameraTables;
+
+int CameraMode() { // 0 off, 1 field of view only, 2 full
+    static const int s_mode = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_CAMERA");
+        if (v != nullptr && (std::strcmp(v, "off") == 0 || std::strcmp(v, "0") == 0)) {
+            return 0;
+        }
+        return v != nullptr && std::strcmp(v, "fov") == 0 ? 1 : 2;
+    }();
+    return s_mode;
+}
+
+bool TableMatches(uint32_t addr, const std::array<float, kCameraFloats>& values) {
+    if (!Memory::Contains(addr, kCameraFloats * 4u)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < kCameraFloats; ++i) {
+        if (Memory::ReadFloat32(addr + i * 4u) != values[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Finds the loaded table(s) by the original first tuple (65, 540, 350, 165), big-endian, in MEM1 and the first
+// 64 MB of MEM2. Tables written in an earlier race are recognised by what was written.
+void FindCameraTables() {
+    g_cameraTables.erase(std::remove_if(g_cameraTables.begin(), g_cameraTables.end(),
+                                        [](const CameraTable& t) {
+                                            return !TableMatches(t.addr, t.written) && !TableMatches(t.addr, t.original);
+                                        }),
+                         g_cameraTables.end());
+    static constexpr uint8_t kSig[16] = {0x42, 0x82, 0x00, 0x00, 0x44, 0x07, 0x00, 0x00,
+                                         0x43, 0xAF, 0x00, 0x00, 0x43, 0x25, 0x00, 0x00};
+    const std::pair<uint32_t, uint32_t> regions[] = {{0x80000000u, 24u << 20}, {0x90000000u, 64u << 20}};
+    for (const auto& [base, size] : regions) {
+        const uint8_t* host = Memory::GetPointer(base, size);
+        if (host == nullptr) {
+            continue;
+        }
+        const uint8_t* end = host + size;
+        for (const uint8_t* p = host; (p = std::search(p, end, std::begin(kSig), std::end(kSig))) != end; p += 4) {
+            const uint32_t addr = base + static_cast<uint32_t>(p - host);
+            if ((addr & 3u) != 0 || !Memory::Contains(addr, kCameraFloats * 4u)) {
+                continue;
+            }
+            const bool known = std::any_of(g_cameraTables.begin(), g_cameraTables.end(),
+                                           [&](const CameraTable& t) { return t.addr == addr; });
+            if (known) {
+                continue;
+            }
+            CameraTable t;
+            t.addr = addr;
+            for (uint32_t i = 0; i < kCameraFloats; ++i) {
+                t.original[i] = Memory::ReadFloat32(addr + i * 4u);
+            }
+            // Plausible: every tuple a field of view 20-90, distance and heights positive.
+            bool ok = true;
+            for (uint32_t i = 0; i < kCameraFloats && ok; i += 4) {
+                ok = t.original[i] > 20.0f && t.original[i] < 90.0f && t.original[i + 1] > 0.0f && t.original[i + 2] > 0.0f;
+            }
+            if (ok) {
+                t.written = t.original;
+                g_cameraTables.push_back(t);
+            }
+        }
+    }
+}
+
+// This race's cells: columns and rows, the game's own layouts below 5 screens.
+std::pair<uint32_t, uint32_t> RaceCellGrid() {
+    if (g_state.active && GridFor(g_state.screens) != nullptr) {
+        const GridShape& g = RaceGrid();
+        return {g.columns, g.rows};
+    }
+    const uint32_t scenario = RaceScenario();
+    const uint32_t locals = scenario != 0 ? mkw::RaceScenario(scenario).LocalCount().Get() : 1u;
+    if (locals <= 1) {
+        return {1u, 1u};
+    }
+    return locals == 2 ? std::pair<uint32_t, uint32_t>{1u, 2u} : std::pair<uint32_t, uint32_t>{2u, 2u};
+}
+
+void ApplyRaceCamera() {
+    FindCameraTables();
+    if (g_cameraTables.empty()) {
+        static bool s_warned = false;
+        if (!s_warned) {
+            s_warned = true;
+            RT_LOGF("eight-view", "camera: kartCameraParam table not found in memory; the game's camera is used%c", 10);
+        }
+        return;
+    }
+    const int mode = CameraMode();
+    const auto [cols, rows] = RaceCellGrid();
+    const uint32_t screens = g_state.active ? g_state.screens : cols * rows;
+    const float reference = MkwWidescreenInUse() ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const float window = std::max(SurfaceAspectNow(), reference); // below the reference: Vert+, width as at it
+    // In canvas units: the game's 16:9 canvas is 832 x 456, 2.6% wider than the 16:9 picture it is shown as, and
+    // each camera projects with its cell's canvas width / height (GameScreen +8 / +12), so that is the view's shape.
+    constexpr float kCanvasStretch = 832.0f / (456.0f * 16.0f / 9.0f);
+    const float cell = window * kCanvasStretch * static_cast<float>(rows) / static_cast<float>(cols);
+    const float deg = 3.14159265f / 180.0f;
+    const float baseTan = std::tan(kCameraBaseFov * 0.5f * deg);
+    float scale = 1.0f; // on tan(vertical / 2)
+    if (mode >= 1) {
+        const float most = std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell);
+        const float least = screens > kNativeLocals ? std::tan(kCameraMinAcross * 0.5f * deg) / (baseTan * cell) : 0.0f;
+        scale = std::min(std::max(1.0f, least), most);
+    }
+    const float height = mode >= 2 && screens > kSixScreens ? 1.35f : mode >= 2 && screens > kNativeLocals ? 1.2f : 1.0f;
+    for (CameraTable& t : g_cameraTables) {
+        for (uint32_t i = 0; i < kCameraFloats; i += 4) {
+            t.written[i] = 2.0f * std::atan(std::tan(t.original[i] * 0.5f * deg) * scale) / deg;
+            t.written[i + 1] = t.original[i + 1];
+            t.written[i + 2] = t.original[i + 2] * height;
+            t.written[i + 3] = t.original[i + 3];
+        }
+        for (uint32_t i = 0; i < kCameraFloats; ++i) {
+            Memory::WriteFloat32(t.addr + i * 4u, t.written[i]);
+        }
+    }
+    const float across = 2.0f * std::atan(baseTan * scale * cell) / deg;
+    RT_LOGF("eight-view", "camera: %ux%u cells %.2f wide, %u screens: vertical %.1f -> %.1f, across %.1f, height x%.2f (%s, %zu table%s)%c",
+            cols, rows, cell, screens, kCameraBaseFov, 2.0f * std::atan(baseTan * scale) / deg, across, height,
+            mode == 0 ? "off" : mode == 1 ? "fov" : "full", g_cameraTables.size(), g_cameraTables.size() == 1 ? "" : "s", 10);
+}
+} // namespace
 void AllocateDistanceScratch(CpuContext* ctx); // per_race_state.part.h
 extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
+    ApplyRaceCamera(); // before the karts read kartCameraParam.bin
     ClearHiddenDriverModels();
     const uint32_t scenario = RaceScenario();
     if (!g_state.active || scenario == 0) {
@@ -738,6 +931,10 @@ extern "C" void Kart_Manager_ct_8058fb2c(CpuContext* ctx) {
 // treats them like screen owners (via the camera link, not just racer+0x5), so load their
 // archives as a local racer's. Native screen count for the rest of the LOD choice.
 extern "C" void RaceScene_OnEnter_80553c50(CpuContext* ctx) {
+    g_inRaceScene = true;
+    if (!g_state.active) {
+        ResetDivider(); // the 1-4 player race's own divider is looked up again (wide windows, divider.part.h)
+    }
     const uint32_t scenario = RaceScenario();
     if (!g_state.active || scenario == 0) {
         MKW_GUEST_NEXT(80553C50)(ctx);
