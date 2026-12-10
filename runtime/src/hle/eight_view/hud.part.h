@@ -97,6 +97,37 @@ std::array<float, kTowerRows> g_towerFade{};
 float TowerSlot(uint32_t i) { return i < kTowerRows ? g_towerSlot[i] : 0.0f; }
 float TowerFade(uint32_t i) { return i < kTowerRows ? g_towerFade[i] : 1.0f; }
 
+// ---- HUD size at 1-4 players (doc 40 H1) ------------------------------------------------------
+// Outside 8-view the game places each player's place, lap and item window in that player's screen. The HUD size
+// setting scales each of them about the corner of its screen it is designed against (the item window the top,
+// place and lap the bottom; left or right by which half it sits in) while the HUD page draws, and puts them back
+// after. The controls are recorded as the page builds them, through the same hooks as 8-view's (tv_tower_rows.part.h,
+// recording only: nothing the game builds is changed). At 100% nothing is touched.
+bool g_hud14Build = false;
+uint32_t g_hud14Page = 0;
+std::vector<HudControl> g_hud14Controls;
+struct Hud14Saved {
+    uint32_t pane;
+    float x, y, sx, sy;
+};
+std::vector<Hud14Saved> g_hud14Saved;
+void ClearHud14() {
+    g_hud14Build = false;
+    g_hud14Page = 0;
+    g_hud14Controls.clear();
+    g_hud14Saved.clear();
+}
+// The region of the shared layer slot `slot`'s controls are laid out in, at the game's 1-4 screen count.
+Rect Hud14Region(uint32_t slot, uint32_t screens, float halfW, float halfH) {
+    if (screens <= 1) {
+        return {-halfW, halfH, 2.0f * halfW, 2.0f * halfH};
+    }
+    if (screens == 2) {
+        return {-halfW, slot == 0 ? halfH : 0.0f, 2.0f * halfW, halfH};
+    }
+    return {(slot & 1u) ? 0.0f : -halfW, slot < 2 ? halfH : 0.0f, halfW, halfH};
+}
+
 bool g_hudBuild = false;
 uint32_t g_hudBuildLocals = 0;
 int32_t g_hudBuildSlot = -1; // slot of the per-player control group being built
@@ -197,6 +228,44 @@ void CentreCountInCell(uint32_t pane, const std::string& name, const Rect& quad,
     }
     Pane(pane).TransX().Set(cell.x + cell.w / 2.0f + (fromX - (quad.x + quad.w / 2.0f)) * k);
     Pane(pane).TransY().Set(cell.top - cell.h / 2.0f);
+}
+
+// Scales the 1-4 player HUD (above) by k for one draw of the HUD page; RestoreHud14 puts it back.
+void ScaleHud14(float k, uint32_t screens) {
+    g_hud14Saved.clear();
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 416.0f;
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
+    for (const HudControl& c : g_hud14Controls) {
+        if (c.owner < 0 || static_cast<uint32_t>(c.owner) >= screens ||
+            !(c.name.rfind("CtrlRaceRankNum", 0) == 0 || c.name.rfind("CtrlRaceLap", 0) == 0 ||
+              c.name.rfind("CtrlRaceItemWindow", 0) == 0)) {
+            continue;
+        }
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
+        if (!IsGuestPointer(pane)) {
+            continue;
+        }
+        const Pane p(pane);
+        const Hud14Saved saved{pane, p.TransX().Get(), p.TransY().Get(), p.ScaleX().Get(), p.ScaleY().Get()};
+        g_hud14Saved.push_back(saved);
+        const Rect r = Hud14Region(static_cast<uint32_t>(c.owner), screens, halfW, halfH);
+        const float ax = saved.x < r.x + r.w / 2.0f ? r.x : r.x + r.w;
+        const float ay = r.top - saved.y < r.h / 2.0f ? r.top : r.top - r.h;
+        p.TransX().Set(ax + (saved.x - ax) * k);
+        p.TransY().Set(ay + (saved.y - ay) * k);
+        p.ScaleX().Set(saved.sx * k);
+        p.ScaleY().Set(saved.sy * k);
+    }
+}
+void RestoreHud14() {
+    for (const Hud14Saved& s : g_hud14Saved) {
+        const Pane p(s.pane);
+        p.TransX().Set(s.x);
+        p.TransY().Set(s.y);
+        p.ScaleX().Set(s.sx);
+        p.ScaleY().Set(s.sy);
+    }
+    g_hud14Saved.clear();
 }
 
 void ScaleAboutOrigin(uint32_t pane, float k) {

@@ -633,12 +633,16 @@ void ClearResultRows();
 void EightViewHeapCheckAtExit(CpuContext* ctx); // heap_check.part.h (MKW_GUEST_HEAP_CHECK)
 bool g_inRaceScene = false; // between RaceScene::OnEnter and OnExit (any race, 8-view or not)
 void ResetDivider();         // divider.part.h
+namespace {
+void ClearHud14(); // hud.part.h
+}
 extern "C" void RaceScene_OnExit_805549b0(CpuContext* ctx) {
     g_inRaceScene = false;
     EightViewHeapCheckAtExit(ctx); // before anything here drops the race's managers
     LogRaceEndSettings("race scene exit");
     ClearResultRows();
     Deactivate("race scene exit");
+    ClearHud14(); // hud.part.h: the 1-4 player HUD's controls go with the race
     // The race heap is torn down by OnExit, so pointers into it are dropped first. (State that the
     // teardown itself still needs, the spectator Lakitu holder and the 8-warning ItemWarningMgr, is
     // released by their destructor hooks.)
