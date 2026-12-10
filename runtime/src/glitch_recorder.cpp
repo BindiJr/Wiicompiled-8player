@@ -1,7 +1,7 @@
 // Glitch recorder (B36): a flight recorder for "something flickered just now" playtest reports.
 //
 // Always on (MKW_GLITCH_RECORDER=0 turns it off; a number above 1 also dumps once at that drawn frame, for tests). Every drawn game frame adds one row to a ring of the last
-// 600 frames (10 s at 60 fps, 20 s at 30): frame times, the split-screen frame rate level and the interpolation
+// 1800 frames (30 s at 60 fps, a minute at 30): frame times, the split-screen frame rate level and the interpolation
 // state, and aurora's counters. Level switches, scene changes and setting changes go to a second small ring of
 // events with their reason. F7 writes both rings, plus aurora's own history of the last presents (real and
 // generated frames, with their waits), to UserData\Logs\glitch-<date>-<time>.csv and logs one line.
@@ -23,6 +23,7 @@
 
 #include <SDL3/SDL_keyboard.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdarg>
@@ -78,7 +79,7 @@ struct EventRow {
     char text[160] = {};
 };
 
-constexpr size_t kFrames = 600;
+constexpr size_t kFrames = 1800; // 30 s at 60 fps, a minute at 30 (about 200 KB)
 constexpr size_t kEvents = 64;
 
 struct Recorder {
@@ -95,6 +96,15 @@ struct Recorder {
     uint8_t lastInRace = 0xFF;
     uint8_t lastRetraces = 0;
     uint32_t dumps = 0;
+    // Dark-frame detection (below)
+    uint64_t darkCheckedNanos = 0; // presents up to here were looked at
+    float meanBrightness = -1.0f;  // running mean of the presents that were not dark
+    uint32_t darkRun = 0;          // dark presents in a row so far
+    uint64_t darkStartNanos = 0;
+    uint8_t darkGenerated = 0, darkBlack = 0, darkFallback = 0;
+    float darkLowest = 0.0f;
+    double lastAutoDumpMs = -1e9;
+    uint32_t autoDumps = 0;
 };
 
 bool Enabled() {
@@ -133,7 +143,7 @@ uint8_t LevelCode(const char* label, uint8_t& isAuto) {
     return text.find("native 60") != std::string::npos ? 60 : 30;
 }
 
-void Dump(Recorder& r) {
+void Dump(Recorder& r, const char* why = "F7") {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
 #if defined(_WIN32)
@@ -152,12 +162,12 @@ void Dump(Recorder& r) {
     const std::filesystem::path path = dir / name;
     std::FILE* f = std::fopen(path.string().c_str(), "w");
     if (f == nullptr) {
-        RT_LOGF("glitch", "F7: could not write %s%c", path.string().c_str(), 10);
+        RT_LOGF("glitch", "%s: could not write %s%c", why, path.string().c_str(), 10);
         return;
     }
     const double dumpAt = NowMs(r);
-    std::fprintf(f, "# glitch recorder, F7 pressed %.0f ms after the game started; times below are ms before that press\n",
-                 dumpAt);
+    std::fprintf(f, "# glitch recorder, %s: written %.0f ms after the game started; times below are ms before that (\"press\")\n",
+                 why, dumpAt);
     std::fprintf(f, "# level: 0 = not a split-screen race, 60 = native 60, 61 = 30 interpolated to 60, 30 = plain 30\n");
     std::fprintf(f, "section,ms_before_press,interval_ms,work_ms,end_frame_ms,slack_ms,retraces_elapsed,retraces_per_frame,"
                     "missed,in_race,eight_view_in_race,level,auto,interpolation_fps,msaa,presented_fps,generated_fps,draw_calls,uniform_bytes,"
@@ -185,12 +195,15 @@ void Dump(Recorder& r) {
     const uint32_t presents = aurora_get_present_history(s_presents.data(), static_cast<uint32_t>(s_presents.size()));
     const uint64_t pressNanos = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
-    std::fprintf(f, "section,ms_before_press,interval_ms,wait_ms,late_ms,slack_ms,wake_late_ms,generated,duplicated\n");
+    // brightness: mean of the presented image, 0-255 (-1 not known); vi_black: the game had the screen blanked.
+    std::fprintf(f, "section,ms_before_press,interval_ms,wait_ms,late_ms,slack_ms,wake_late_ms,generated,duplicated,"
+                    "vi_black,efb_fallback,brightness\n");
     for (uint32_t i = 0; i < presents; ++i) {
         const AuroraPresentSample& p = s_presents[i];
-        std::fprintf(f, "present,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u\n",
+        std::fprintf(f, "present,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%.1f\n",
                      (static_cast<double>(pressNanos) - static_cast<double>(p.presentedAtNanos)) / 1e6, p.intervalMs,
-                     p.waitMs, p.lateMs, p.slackMs, p.wakeLateMs, p.interpolated, p.duplicated);
+                     p.waitMs, p.lateMs, p.slackMs, p.wakeLateMs, p.interpolated, p.duplicated, p.viBlack,
+                     p.efbFallback, p.brightness);
     }
     // aurora's graphics events (swapchain/surface, render targets made again, uniform resizes, device lost).
     static std::array<AuroraGfxEvent, 64> s_gfxEvents;
@@ -213,11 +226,78 @@ void Dump(Recorder& r) {
     }
     std::fclose(f);
     ++r.dumps;
-    RT_LOGF("glitch", "F7: wrote %s (%zu frames, %zu events, %u presents, %u gfx events, %u bloom cells)%c", path.string().c_str(), frames, events,
+    RT_LOGF("glitch", "%s: wrote %s (%zu frames, %zu events, %u presents, %u gfx events, %u bloom cells)%c", why, path.string().c_str(), frames, events,
             presents, gfxEvents, cells, 10);
     char note[96];
-    std::snprintf(note, sizeof(note), "F7 pressed (dump %u)", r.dumps);
+    std::snprintf(note, sizeof(note), "%s (dump %u)", why, r.dumps);
     AddEvent(r, note);
+}
+
+// Dark-frame detection: aurora samples the brightness of every presented image (real or generated, 0-255;
+// it arrives a frame or two after the present). A present far darker than the ones before it (under 5% of
+// their running mean, which must itself be above 16) starts a dark run. A short run, up to 15 presents and
+// 300 ms, between normal pictures is what a black flash looks like: it is logged and the recorder dumps itself
+// (at most once in 10 s, 12 times a run). A longer one is a loading screen or a fade and only gets an event.
+// So does a short one in which no frame was drawn at all (no display copy: the game was between scenes, the
+// boot and every scene change show a few of those) or the game itself had the screen blanked.
+// MKW_GLITCH_DARK_FRAMES=0 turns the detection off.
+void CheckDarkFrames(Recorder& r, const FrameRow& x) {
+    static const bool s_on = [] {
+        const char* v = EnvSwitches::Get("MKW_GLITCH_DARK_FRAMES");
+        return v == nullptr || v[0] != '0';
+    }();
+    if (!s_on) {
+        return;
+    }
+    std::array<AuroraPresentSample, 32> recent;
+    const uint32_t count = aurora_get_present_history(recent.data(), static_cast<uint32_t>(recent.size()));
+    // The newest few may still wait for their brightness.
+    for (uint32_t i = 0; i + 6 < count; ++i) {
+        const AuroraPresentSample& p = recent[i];
+        if (p.presentedAtNanos <= r.darkCheckedNanos) {
+            continue;
+        }
+        r.darkCheckedNanos = p.presentedAtNanos;
+        if (p.brightness < 0.0f) {
+            continue; // not sampled
+        }
+        const bool dark = r.meanBrightness > 16.0f && p.brightness < 0.05f * r.meanBrightness;
+        if (dark) {
+            if (r.darkRun++ == 0) {
+                r.darkStartNanos = p.presentedAtNanos;
+                r.darkGenerated = r.darkBlack = r.darkFallback = 0;
+                r.darkLowest = p.brightness;
+            }
+            r.darkGenerated += p.interpolated;
+            r.darkBlack |= p.viBlack;
+            r.darkFallback |= p.efbFallback;
+            r.darkLowest = std::min(r.darkLowest, p.brightness);
+            continue;
+        }
+        if (r.darkRun != 0) {
+            const double ms = static_cast<double>(p.presentedAtNanos - r.darkStartNanos) / 1e6;
+            const bool sceneChange = r.darkFallback != 0 || r.darkBlack != 0;
+            const bool flash = r.darkRun <= 15 && ms <= 300.0 && !sceneChange;
+            char text[160];
+            std::snprintf(text, sizeof(text),
+                          "%s: %u present(s), %.0f ms, brightness %.1f against %.0f before (%u generated%s%s), level %u, %s",
+                          flash ? "dark frame" : sceneChange ? "screen dark (no frame drawn)" : "screen dark", r.darkRun, ms, r.darkLowest, r.meanBrightness,
+                          r.darkGenerated, r.darkBlack ? ", the game had the screen blanked" : "",
+                          r.darkFallback ? ", no display copy" : "", x.level, x.inRace ? "in a race" : "menus");
+            AddEvent(r, text);
+            if (flash) {
+                RT_LOGF("glitch", "%s%c", text, 10);
+                const double nowMs = NowMs(r);
+                if (nowMs - r.lastAutoDumpMs > 10000.0 && r.autoDumps < 12) {
+                    r.lastAutoDumpMs = nowMs;
+                    ++r.autoDumps;
+                    Dump(r, "dark frame");
+                }
+            }
+            r.darkRun = 0;
+        }
+        r.meanBrightness = r.meanBrightness < 0.0f ? p.brightness : r.meanBrightness * 0.95f + p.brightness * 0.05f;
+    }
 }
 } // namespace
 
@@ -306,6 +386,8 @@ void GlitchRecorderFrame(float workMs, float slackMs, uint32_t retracesElapsed, 
         }
         r.lastRetraces = x.retracesPerFrame;
     }
+
+    CheckDarkFrames(r, x);
 
     // F7, on its press (read here so no other file needs a key handler).
     int keys = 0;

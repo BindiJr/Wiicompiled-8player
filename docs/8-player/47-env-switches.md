@@ -86,7 +86,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | Tier | Count |
 | --- | --- |
 | setting | 10 |
-| kill | 24 |
+| kill | 25 |
 | opt-in | 8 |
 | test | 42 |
 | diagnostic | 31 |
@@ -119,7 +119,8 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_TV_TOWER` | kill |  | `runtime/src/hle/eight_view/tv_tower_rows.part.h:47` |
 | `MKW_FRAME_INTERPOLATION` | setting |  | `runtime/src/settings_overlay.cpp:117` |
 | `MKW_FRAMERATE_SWITCH_AT_FRAME_END` | kill |  | `runtime/src/hle/split_screen_experiment.cpp` (0 = a 60 <-> 30 switch is made right after the race step again, B36) |
-| `MKW_GLITCH_RECORDER` | kill |  | `runtime/src/glitch_recorder.cpp:86` (0 = no flight recorder; F7 dumps the last 600 frames to `UserData\Logs\glitch-<date>-<time>.csv`) |
+| `MKW_GLITCH_DARK_FRAMES` | kill |  | `runtime/src/glitch_recorder.cpp` (0 = no dark-frame detection: a short black flash is logged as "[glitch] dark frame" and the recorder dumps itself) |
+| `MKW_GLITCH_RECORDER` | kill |  | `runtime/src/glitch_recorder.cpp:86` (0 = no flight recorder; F7 dumps the last 1800 frames to `UserData\Logs\glitch-<date>-<time>.csv`) |
 | `MKW_GX_FIFO_FAST` | kill |  | `runtime/src/hle/gx/gx_stubs.cpp:34` |
 | `MKW_GX_LAYOUT_HASH` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:554` |
 | `MKW_GX_VTX_SHADOW` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:25` |
