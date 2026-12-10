@@ -159,8 +159,8 @@ inline constexpr uint32_t kIpcBufferHi = 0x803867F0;         // IPC buffer windo
 // --- AX / DSP globals and callbacks (ax_internal.h) ------------------------------------------------------------------------
 inline constexpr uint32_t kAxDspInitCallback = 0x80126948;    // __AXDSPInitCallback
 inline constexpr uint32_t kAxDspResumeCallback = 0x80126954;  // __AXDSPResumeCallback
-inline constexpr uint32_t kAxDspDoneCallback = 0x801269A8;    // the AX task's done callback (MAP.txt calls it __AXDSPRequestCallback)
-inline constexpr uint32_t kAxDspRequestCallback = 0x801269B8; // the AX task's request callback (unnamed in MAP.txt)
+inline constexpr uint32_t kAxDspDoneCallback = 0x801269A8;    // __AXDSPDoneCallback: done flag = 1, OSWakeupThread (MAP.txt mislabels it __AXDSPRequestCallback)
+inline constexpr uint32_t kAxDspRequestCallback = 0x801269B8; // __AXDSPRequestCallback: an empty function (blr); unnamed in MAP.txt
 inline constexpr uint32_t kAxIramMmem = 0x8027F820;           // AX microcode IRAM image
 inline constexpr uint32_t kAxDspTask = 0x802F81A0;            // the AX DSP task
 inline constexpr uint32_t kAxDramMmem = 0x802F8200;           // AX microcode DRAM image
