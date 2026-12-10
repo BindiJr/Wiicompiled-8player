@@ -136,7 +136,7 @@ function Enter-TestSlot {
 
     $timing = Get-TestSlotMutex 'Timing'
     if (-not (Wait-TestSlotMutex $timing 0)) {
-        & $say 'timing' 'a timing run holds or waits for the PC'
+        & $say 'timing' 'a timing run holds or waits for the PC (or another check is taking a slot)'
         if (-not (Wait-TestSlotMutex $timing (& $left))) { $timing.Dispose(); return $null }
     }
     # This thread holds Timing now: no timing run can start or begin waiting until it is released.
