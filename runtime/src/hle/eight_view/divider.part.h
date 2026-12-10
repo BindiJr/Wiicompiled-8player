@@ -293,6 +293,30 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
         Memory::WriteFloat32(root + kPaneTrans + 4, ry);
         Memory::WriteFloat32(root + kPaneScale, sv.v[2] * k);
         Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * k);
+        // Test switch MKW_TEST_ALERT_MEASURE=1 (B37): each time an alert comes up in a pass (a player layer), one
+        // line with its final size and place against the layer (the cell): icon centre, half size (the chase_icon
+        // box is 102.4 units), its share of the cell's height, and PASS when it is inside the cell and takes at most
+        // kAlertMaxShare of the cell's height (8 screens: 0.27).
+        static const bool s_measure = EnvSwitches::Get("MKW_TEST_ALERT_MEASURE") != nullptr;
+        if (s_measure && halfW > 0.0f && halfH > 0.0f) {
+            static std::array<bool, 64> s_shown{};
+            const bool shown = Memory::Read8(c.ctrl + 0x80) == 0;
+            bool& was = s_shown[pass % s_shown.size()];
+            if (shown && !was) {
+                constexpr float kIconHalf = 51.2f;
+                constexpr float kAlertMaxShare = 0.28f;
+                const float half = kIconHalf * sv.v[2] * k;
+                const float cx = rx + ix * k;
+                const float cy = ry + iy * k;
+                const bool inside = std::fabs(cx) + half <= halfW + 0.5f && std::fabs(cy) + half <= halfH + 0.5f;
+                const float share = half / halfH;
+                RT_LOGF("eight-view", "alert check: %s screens %u pass %u: icon (%.1f, %.1f) half %.1f in cell %.1f x %.1f, "
+                        "height share %.2f, scale %.3f%s%c", inside && share <= kAlertMaxShare ? "PASS" : "FAIL",
+                        g_state.screens, pass, cx, cy, half, halfW * 2, halfH * 2, share, k,
+                        inside ? "" : " (outside the cell)", 10);
+            }
+            was = shown;
+        }
         static const bool s_alertLog = EnvSwitches::Get("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
         if (g_hudLogNow || s_alertLog) {
             static uint32_t n = 0;

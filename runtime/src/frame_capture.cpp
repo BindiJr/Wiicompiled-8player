@@ -61,8 +61,36 @@ CaptureState* State() {
 }
 } // namespace
 
+namespace {
+// A burst (FrameCaptureBurst): every `every`-th race step for `left` more steps, named <tag>-step-NNNNNN.bmp.
+struct Burst {
+    std::string tag;
+    uint32_t left = 0, every = 1, steps = 0, due = 0;
+} g_burst;
+uint32_t g_raceStepsAll = 0; // race steps since the game started, with or without MKW_CAPTURE_STEPS
+} // namespace
+
+// An event-triggered capture (B37: the frames after a POW goes off): when MKW_CAPTURE_DIR is set, every `every`-th
+// race step of the next `steps` is saved as <tag>-step-NNNNNN.bmp. A new burst replaces a running one.
+void FrameCaptureBurst(const char* tag, uint32_t steps, uint32_t every) {
+    const char* dir = EnvSwitches::Get("MKW_CAPTURE_DIR");
+    if (dir == nullptr || *dir == 0 || steps == 0) {
+        return;
+    }
+    g_burst = Burst{tag, steps, every != 0 ? every : 1u, 0, 0};
+    RT_LOGF("perf", "frame capture: burst '%s' from race step %u, every %u step(s) for %u%c", tag, g_raceStepsAll + 1,
+            g_burst.every, steps, 10);
+}
+
 // split_screen_experiment.cpp, after each RaceScene::OnCalc.
 void FrameCaptureRaceStep() {
+    ++g_raceStepsAll;
+    if (g_burst.left > 0) {
+        --g_burst.left;
+        if (g_burst.steps++ % g_burst.every == 0) {
+            g_burst.due = g_raceStepsAll;
+        }
+    }
     CaptureState* state = State();
     if (state == nullptr) {
         return;
@@ -124,6 +152,14 @@ void FrameCaptureBeforeEndFrame() {
         char frameName[32];
         std::snprintf(frameName, sizeof(frameName), "frame-%06u.bmp", s_frame);
         aurora_capture_next_frame((base / frameName).string().c_str());
+        return;
+    }
+    if (g_burst.due != 0) {
+        const char* dir = EnvSwitches::Get("MKW_CAPTURE_DIR");
+        char burstName[96];
+        std::snprintf(burstName, sizeof(burstName), "%s-step-%06u.bmp", g_burst.tag.c_str(), g_burst.due);
+        aurora_capture_next_frame((std::filesystem::path(dir != nullptr ? dir : "captures") / burstName).string().c_str());
+        g_burst.due = 0;
         return;
     }
     CaptureState* state = State();
