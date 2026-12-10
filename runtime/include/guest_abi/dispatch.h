@@ -653,3 +653,67 @@ inline void InvokeIndirectCpu(uint32_t target, CpuContext* ctx) {
     }
     InvokeIndirectCpuSlow(target, cpu);
 }
+
+// Indirect call site inline cache (translator option, on unless --no-indirect-call-cache; doc 50).
+// Each generated bctrl/bctr site owns one of these as a function-local static (constant-initialized,
+// no guard). It remembers the last record the site dispatched through the unguarded fast path, so a
+// site that keeps calling the same target skips the shared hash table (FindRawByAddressPtr, a slot
+// load that misses cache for a 13,000-site program). Exactness: the raw dispatch table is built
+// once in Finalize and never changes after it, and records are immutable, so a cached record is
+// exactly what the table lookup would return for its address; only records that passed the
+// unguarded checks are stored, and a hit runs the same steps as TryDispatchUnguardedRawCpuTarget.
+struct IndirectCallSiteCache {
+    std::atomic<const RawDispatchRecord*> record{nullptr};
+};
+
+MKW_PPC_NO_INLINE inline void InvokeIndirectCpuFill(uint32_t target, CpuContext* ctx, IndirectCallSiteCache& site) {
+    CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+    const RawDispatchRecord* record = TranslatedFunctionRegistry::FindRawByAddressPtr(target);
+    if (record != nullptr && record->entry != nullptr && !record->preserveNonvolatileGprs &&
+        record->nonvolatileFprWriteMask == 0) {
+        site.record.store(record, std::memory_order_release);
+    }
+    if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {
+        return;
+    }
+    InvokeIndirectCpuSlow(target, cpu);
+}
+
+MKW_PPC_FORCE_INLINE void InvokeIndirectCpuCached(uint32_t target, CpuContext* ctx, IndirectCallSiteCache& site) {
+    const RawDispatchRecord* record = site.record.load(std::memory_order_acquire);
+    if (record != nullptr && record->address == target && ctx != nullptr) [[likely]] {
+        const uint32_t currentExecution = RecompMod::g_currentTranslatedExecutionAddress;
+        if (TryGetCpuContext() == ctx) [[likely]] {
+            RecompMod::ScopedTranslatedExecutionAddress translatedExecution(record->address, currentExecution);
+            record->entry(ctx);
+            return;
+        }
+    }
+    InvokeIndirectCpuFill(target, ctx, site);
+}
+
+MKW_PPC_NO_INLINE inline void InvokeIndirectJumpFill(uint32_t target, CpuContext* ctx, IndirectCallSiteCache& site) {
+    CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+    const RawDispatchRecord* record = TranslatedFunctionRegistry::FindRawByAddressPtr(target);
+    if (record != nullptr && record->entry != nullptr && !record->preserveNonvolatileGprs &&
+        record->nonvolatileFprWriteMask == 0) {
+        site.record.store(record, std::memory_order_release);
+    }
+    if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {
+        return;
+    }
+    InvokeIndirectJumpSlow(target, cpu);
+}
+
+MKW_PPC_FORCE_INLINE void InvokeIndirectJumpCached(uint32_t target, CpuContext* ctx, IndirectCallSiteCache& site) {
+    const RawDispatchRecord* record = site.record.load(std::memory_order_acquire);
+    if (record != nullptr && record->address == target && ctx != nullptr) [[likely]] {
+        const uint32_t currentExecution = RecompMod::g_currentTranslatedExecutionAddress;
+        if (TryGetCpuContext() == ctx) [[likely]] {
+            RecompMod::ScopedTranslatedExecutionAddress translatedExecution(record->address, currentExecution);
+            record->entry(ctx);
+            return;
+        }
+    }
+    InvokeIndirectJumpFill(target, ctx, site);
+}

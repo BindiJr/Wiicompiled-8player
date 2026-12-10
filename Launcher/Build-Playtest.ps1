@@ -70,6 +70,9 @@ function Copy-Touched([string]$from, [string]$to, [string[]]$extra) {
 "runtime source: $RuntimeSource"; Copy-Touched "$RuntimeSource\runtime" "$Ws\runtime" @('/XF', 'native-index.json')
 "aurora source: $AuroraSource"; Copy-Touched $AuroraSource "$Ws\aurora-main" @('/XD', '.git', '/XF', '.git')
 Copy-Touched "$R\projects" "$Ws\projects" @()
+# The translator source: LocalBuild publishes Translator.Cli.exe from it (cached by a hash of the source; doc 40, U1).
+robocopy "$R\translator" "$Ws\translator" /MIR /XD bin obj TestResults /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy "$R\Launcher\WiiCompiled.Setup.Common" "$Ws\Launcher\WiiCompiled.Setup.Common" /MIR /XD bin obj /NFL /NDL /NJH /NJS /NP | Out-Null
 Copy-Item "$R\Launcher\LocalBuild.ps1", "$R\Launcher\NativeBuildFlags.ps1" $Ws -Force
 "snapshot of the working tree taken $(Get-Date -Format HH:mm)"
 git -C $R rev-parse --short HEAD
@@ -128,5 +131,14 @@ while (Get-Process WiiCompiled -ErrorAction SilentlyContinue | Where-Object { $_
 # The folder must exist first: copying a directory to a missing destination makes the destination
 # that directory (wii_bootstrap's files landed at the top of a new target, and the game found no bootstrap).
 New-Item -ItemType Directory -Force $M | Out-Null
+# A fast (ninja) build's output only has the exe; a new target folder then lacked the game's DLLs and Windows
+# showed "libpng16.dll was not found" popups (Dec 10). Seed a target without them from MergePlay's program files.
+if (-not (Test-Path (Join-Path $M 'libpng16.dll'))) {
+    $seed = Join-Path $P 'MergePlay'
+    if (Test-Path (Join-Path $seed 'libpng16.dll')) {
+        robocopy $seed $M /E /XD UserData Logs /XF portable.txt WiiCompiled.exe /NFL /NDL /NJH /NJS /NP | Out-Null
+        "seeded $Target's program files from MergePlay"
+    }
+}
 Get-ChildItem $Out | Copy-Item -Destination $M -Recurse -Force
 "$Target updated"

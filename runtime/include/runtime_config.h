@@ -59,7 +59,7 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> bloomStrength;    // [video] bloom_strength: percent of the game's bloom, 0, 50 or 100 (doc 57)
     std::optional<bool> bloomSoftThreshold;   // [video] bloom_soft_threshold: soft-knee bloom threshold (doc 57)
     std::optional<bool> bloomModernBlur;      // [video] bloom_modern_blur: multi-step bloom blur (doc 57)
-    std::optional<uint32_t> racerLight;       // [video] racer_light: 0 game's own, 1 soft, 2 crisp, 3 both (doc 57, night readability)
+    std::optional<uint32_t> racerLight;       // [video] racer_light: bits 1 soft, 2 crisp, 4 bloom leaves racers out; 0 game's own, default 5 (doc 57)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -74,6 +74,7 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
     std::optional<bool> eightPlayerSoloTesting;      // solo_testing: CPUs play players 2-8 (one person tests)
     std::optional<uint32_t> eightPlayerSoloPlayer;   // solo_player: with solo testing, race as player 1-12
+    std::optional<uint32_t> eightPlayerHudSize;      // hud_size: race HUD size in percent, 85/100/120/140 (doc 40 H1)
     std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
@@ -177,6 +178,11 @@ inline std::string Trim(std::string_view text) {
         --end;
     }
     return std::string(text.substr(begin, end - begin));
+}
+
+// The race HUD sizes the F10 menu offers ([eight_player] hud_size).
+inline bool IsSupportedHudSize(uint32_t value) {
+    return value == 85u || value == 100u || value == 120u || value == 140u;
 }
 
 inline bool IsSupportedResolutionMultiplier(float value) {
@@ -556,7 +562,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.bloomSoftThreshold = FindConfigValue<bool>(document, "video", "bloom_soft_threshold");
     config.bloomModernBlur = FindConfigValue<bool>(document, "video", "bloom_modern_blur");
-    if (auto value = FindConfigUint(document, "video", "racer_light"); value && *value <= 3u) {
+    if (auto value = FindConfigUint(document, "video", "racer_light"); value && *value <= 7u) {
         config.racerLight = *value;
     }
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
@@ -569,6 +575,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.eightPlayerSoloTesting = FindConfigValue<bool>(document, "eight_player", "solo_testing");
     if (auto value = FindConfigUint(document, "eight_player", "solo_player"); value && *value >= 1u && *value <= 12u) {
         config.eightPlayerSoloPlayer = *value;
+    }
+    if (auto value = FindConfigUint(document, "eight_player", "hud_size"); value && IsSupportedHudSize(*value)) {
+        config.eightPlayerHudSize = *value;
     }
     config.unlockAll = FindConfigValue<bool>(document, "game", "unlock_all");
     config.debugOverlay = FindConfigValue<bool>(document, "video", "debug_overlay");
@@ -850,7 +859,7 @@ inline bool SetBloomModernBlur(bool value) {
 }
 
 inline bool SetRacerLight(uint32_t style) {
-    if (style > 3u) {
+    if (style > 7u) {
         return false;
     }
     Mutable().racerLight = style;
@@ -905,6 +914,14 @@ inline bool SetEightPlayerSixScreen(bool value) {
 inline bool SetEightPlayerBattle(bool value) {
     Mutable().eightPlayerBattle = value;
     return WriteSetting("eight_player", "battle", value ? "true" : "false");
+}
+
+inline bool SetEightPlayerHudSize(uint32_t value) {
+    if (!IsSupportedHudSize(value)) {
+        return false;
+    }
+    Mutable().eightPlayerHudSize = value;
+    return WriteSetting("eight_player", "hud_size", std::to_string(value));
 }
 
 inline bool SetEightPlayerSoloPlayer(uint32_t value) {
@@ -1311,7 +1328,7 @@ inline bool BloomModernBlur(bool fallback = false) {
     return Get().bloomModernBlur.value_or(fallback);
 }
 
-inline uint32_t RacerLight(uint32_t fallback = 0u) {
+inline uint32_t RacerLight(uint32_t fallback = 5u) {
     return Get().racerLight.value_or(fallback);
 }
 
@@ -1353,6 +1370,10 @@ inline bool EightPlayerSixScreen(bool fallback = true) {
 }
 inline bool EightPlayerBattle(bool fallback = true) {
     return Get().eightPlayerBattle.value_or(fallback);
+}
+// The race HUD size in percent ([eight_player] hud_size, doc 40 H1): 100 is the game's own size.
+inline uint32_t EightPlayerHudSize(uint32_t fallback = 100) {
+    return Get().eightPlayerHudSize.value_or(fallback);
 }
 inline uint32_t EightPlayerSoloPlayer(uint32_t fallback = 1) {
     return Get().eightPlayerSoloPlayer.value_or(fallback);

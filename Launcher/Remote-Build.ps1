@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Name,
     [string[]]$Only = @(),
     [hashtable]$Env = @{},
+    [string]$EnvPairs = '',                           # the same as text, 'NAME=value,NAME2=value' (survives powershell -File)
     [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [switch]$Full,                                     # force a full LocalBuild (new hooks); the default lets LocalBuild decide
     [string]$Fetch = '', [string]$FetchTo = '',
@@ -21,11 +22,12 @@ param(
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 60
 )
+foreach ($pair in ($EnvPairs -split ',' | Where-Object { $_ -match '=' })) { $kv = $pair -split '=', 2; $Env[$kv[0].Trim()] = $kv[1].Trim() }
 $ErrorActionPreference = 'Continue'
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
 # OpenSSH doesn't always resolve the LAN name; Windows does. Look the name up here and connect by address.
-if ($HostAddr -match '^([^@]+)@([^.:]+)$') { try { $ip = ([Net.Dns]::GetHostAddresses($Matches[2]) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1).IPAddressToString; if ($ip) { $HostAddr = "$($Matches[1])@$ip" } } catch { } }
+if ($HostAddr -match '^([^@]+)@([^.:]+)$') { try { $ip = ([Net.Dns]::GetHostAddresses($Matches[2]) | Where-Object { $_.AddressFamily -eq 'InterNetwork' -and $_.IPAddressToString -notlike '169.254.*' } | Sort-Object { if ($_.IPAddressToString -like '192.168.*') { 0 } else { 1 } } | Select-Object -First 1).IPAddressToString; if ($ip) { $HostAddr = "$($Matches[1])@$ip" } } catch { } }
 $ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=20')
 # Scripts go to Mark as files: Windows' SSH shell cuts command lines at about 8,000 characters (an -EncodedCommand
 # of the build step was truncated: "Missing closing '}'").
@@ -71,11 +73,11 @@ try {
   git -C `$C cat-file -e '$main^{commit}' 2>`$null; if (`$LASTEXITCODE) { 'RESULT: FAILED (main commit $main not on Mark)'; exit 1 }
   git -C "`$C\aurora-main" cat-file -e '$aur^{commit}' 2>`$null; if (`$LASTEXITCODE) { 'RESULT: FAILED (aurora commit $aur not on Mark)'; exit 1 }
   if (Test-Path `$X) { Remove-Item `$X -Recurse -Force }; New-Item -ItemType Directory -Force "`$X\aurora-main", `$W, `$O | Out-Null
-  git -C `$C archive --format=tar -o "`$X\main.tar" '$main' runtime projects Launcher
+  git -C `$C archive --format=tar -o "`$X\main.tar" '$main' runtime projects Launcher translator
   git -C "`$C\aurora-main" archive --format=tar -o "`$X\aurora.tar" '$aur'
   tar -xf "`$X\main.tar" -C `$X; tar -xf "`$X\aurora.tar" -C "`$X\aurora-main"; Remove-Item "`$X\*.tar"
   foreach (`$d in 'Assets','Dependencies','generated') { if (-not (Test-Path "`$W\`$d")) { cmd /c mklink /J "`$W\`$d" "C:\mkw\ws\`$d" | Out-Null } }
-  foreach (`$d in 'runtime','projects','aurora-main') {
+  foreach (`$d in 'runtime','projects','aurora-main','translator','Launcher\WiiCompiled.Setup.Common') {
     `$lines = & robocopy "`$X\`$d" "`$W\`$d" /MIR /FP /NS /NC /NDL /NJH /NJS /NP
     `$now = Get-Date; foreach (`$l in `$lines) { `$p = `$l.Trim(); if (`$p -and (Test-Path -LiteralPath `$p -PathType Leaf)) { `$dest = "`$W\`$d" + `$p.Substring("`$X\`$d".Length); if (Test-Path -LiteralPath `$dest) { (Get-Item -LiteralPath `$dest).LastWriteTime = `$now } } }
   }

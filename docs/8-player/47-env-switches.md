@@ -86,8 +86,8 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | Tier | Count |
 | --- | --- |
 | setting | 10 |
-| kill | 22 |
-| opt-in | 7 |
+| kill | 23 |
+| opt-in | 8 |
 | test | 42 |
 | diagnostic | 31 |
 
@@ -99,6 +99,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_PADS` | test | yes | `runtime/src/hle/eight_view/pads.part.h:61` |
 | `MKW_EIGHT_VIEW_SIX` | setting |  | `runtime/src/settings_overlay.cpp:1597` |
 | `MKW_FRAMERATE` | setting | yes | `runtime/src/hle/split_screen_experiment.cpp:103` |
+| `MKW_HUD_SIZE` | setting |  | `runtime/src/hle/eight_view/hud.part.h` |
 | `MKW_PROCESS_PRIORITY` | setting |  | `runtime/src/main.cpp:166` |
 | `MKW_SOLO_PLAYER` | setting |  | `runtime/src/settings_overlay.cpp:1634` |
 | `MKW_SOLO_TESTING` | setting | yes | `runtime/src/settings_overlay.cpp:1607` |
@@ -117,6 +118,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_TV_DIRECTOR` | kill |  | `runtime/src/hle/eight_view/tv_director.part.h:23` |
 | `MKW_EIGHT_VIEW_TV_TOWER` | kill |  | `runtime/src/hle/eight_view/tv_tower_rows.part.h:47` |
 | `MKW_FRAME_INTERPOLATION` | setting |  | `runtime/src/settings_overlay.cpp:117` |
+| `MKW_GLITCH_RECORDER` | kill |  | `runtime/src/glitch_recorder.cpp:86` (0 = no flight recorder; F7 dumps the last 600 frames to `UserData\Logs\glitch-<date>-<time>.csv`) |
 | `MKW_GX_FIFO_FAST` | kill |  | `runtime/src/hle/gx/gx_stubs.cpp:34` |
 | `MKW_GX_LAYOUT_HASH` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:554` |
 | `MKW_GX_VTX_SHADOW` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:25` |
@@ -125,6 +127,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_GX_VTX_SHADOW_FAST` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:274` |
 | `MKW_GX_VTX_SHADOW_INLINE` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:392` |
 | `MKW_HUD_GROUP_NATIVE` | kill |  | `runtime/src/hle/hud_control_group.cpp:37` |
+| `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/detail_culling.part.h` (doc 70) |
 | `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
 | `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
@@ -132,6 +135,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_LOD_KART_FAR` | opt-in |  | `runtime/src/hle/lod_study.cpp:337` |
 | `MKW_LOD_SCALE` | opt-in |  | `runtime/src/hle/lod_study.cpp:75` |
 | `MKW_LOD_SCALE_CULL` | opt-in |  | `runtime/src/hle/lod_study.cpp:90` |
+| `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
 | `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |
 | `MKW_EIGHT_VIEW_PADS_CPU` | test | yes | `runtime/src/hle/eight_view/pads.part.h:78` |
@@ -196,6 +200,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_GUEST_HEAP_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/heap_check.part.h:38` |
 | `MKW_LOD_STUDY` | diagnostic |  | `runtime/src/hle/lod_study.cpp:62` |
 | `MKW_LOD_STUDY_DIR` | diagnostic |  | `runtime/src/hle/lod_study.cpp:98` |
+| `MKW_PAD_HEALTH` | diagnostic |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_PERF_SAMPLE` | diagnostic |  | `runtime/src/perf_sampler.cpp:78` |
 | `MKW_PERF_SAMPLE_DELAY` | diagnostic |  | `runtime/src/perf_sampler.cpp:446` |
 | `MKW_PERF_SAMPLE_FOCUS` | diagnostic |  | `runtime/src/perf_sampler.cpp:273` |

@@ -228,8 +228,34 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F0440, ControlManipulator_GetHudSlotIdColor_805f
 // pane (+0x190) is placed at the threat's projected position, and its scale is driven by the
 // pop/pulse animation, so the alert is shrunk at draw time through its root pane instead: scaled
 // by kItemAlertScale and shifted so the icon stays where the game put it.
-constexpr float kItemAlertScale = 0.6f;
-constexpr float kItemAlertMargin = 40.0f; // half an alert icon, in the alert's own units
+constexpr float kItemAlertScale = 0.6f; // at 8 screens (4x2), where it was set
+constexpr float kItemAlertMargin = 51.2f; // half an alert icon, in the alert's own units (its box is 102.4; 40 left
+                                          // the icon 4-7 units over the cell's side, B37 measurements)
+// The alert follows its layout's HUD like the place, lap and item window do (B37, Dec 10, 2026). The player layer is
+// as wide as a 4x2 cell at every grid, so at 3 rows (9-12 screens) an alert of 8 screens' size took ~30% of the
+// shorter cell's height and covered the lap counter. It shrinks with the grid's element size (0.62-0.66 of 4P size
+// against 4x2's 0.72) and the cell height (2 rows against the grid's), and the HUD size setting (85-140%) scales it
+// too. The grid part is never above 1, so 6 and 8 screens (and the 2-row 32:9 grids) are as before at 100%.
+float ItemAlertScale() {
+    // Kill switch MKW_EIGHT_VIEW_ALERT_SCALE=0: the fixed size from before (0.6 at every grid and HUD size).
+    static const bool s_fixed = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_ALERT_SCALE");
+        return v != nullptr && v[0] == '0';
+    }();
+    if (s_fixed) {
+        return kItemAlertScale;
+    }
+    float at8 = 0.0f;
+    for (const GridShape& g : kGrids) {
+        if (g.screens == kBankedScreens) {
+            at8 = g.element;
+        }
+    }
+    const uint32_t rows = GridRows();
+    const float height = rows > 2 ? 2.0f / static_cast<float>(rows) : 1.0f;
+    const float grid = at8 > 0.0f ? std::min(1.0f, ElementScale() / at8) * height : 1.0f;
+    return kItemAlertScale * grid * HudSizeFactor();
+}
 
 void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
     const uint32_t pass = ctx->gpr[4];
@@ -238,6 +264,7 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
         float v[4];
     };
     std::vector<Saved> saved;
+    const float alertScale = ItemAlertScale();
     for (const HudControl& c : g_hudControls) {
         if (c.name.rfind("chase_icon", 0) != 0 || Memory::Read32(c.ctrl + kCtrlPass) != pass) {
             continue;
@@ -251,7 +278,7 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
                  {Memory::ReadFloat32(root + kPaneTrans), Memory::ReadFloat32(root + kPaneTrans + 4),
                   Memory::ReadFloat32(root + kPaneScale), Memory::ReadFloat32(root + kPaneScale + 4)}};
         saved.push_back(sv);
-        const float k = kItemAlertScale;
+        const float k = alertScale;
         const float ix = Memory::ReadFloat32(icon + kPaneTrans) * sv.v[2];
         const float iy = Memory::ReadFloat32(icon + kPaneTrans + 4) * sv.v[3];
         float rx = sv.v[0] + (1.0f - k) * ix;
@@ -275,6 +302,30 @@ void DrawPlayerLayerWithSmallAlerts(CpuContext* ctx) {
         Memory::WriteFloat32(root + kPaneTrans + 4, ry);
         Memory::WriteFloat32(root + kPaneScale, sv.v[2] * k);
         Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * k);
+        // Test switch MKW_TEST_ALERT_MEASURE=1 (B37): each time an alert comes up in a pass (a player layer), one
+        // line with its final size and place against the layer (the cell): icon centre, half size (the chase_icon
+        // box is 102.4 units), its share of the cell's height, and PASS when it is inside the cell and takes at most
+        // kAlertMaxShare of the cell's height (8 screens: 0.27).
+        static const bool s_measure = EnvSwitches::Get("MKW_TEST_ALERT_MEASURE") != nullptr;
+        if (s_measure && halfW > 0.0f && halfH > 0.0f) {
+            static std::array<bool, 64> s_shown{};
+            const bool shown = Memory::Read8(c.ctrl + 0x80) == 0;
+            bool& was = s_shown[pass % s_shown.size()];
+            if (shown && !was) {
+                constexpr float kIconHalf = 51.2f;
+                constexpr float kAlertMaxShare = 0.28f;
+                const float half = kIconHalf * sv.v[2] * k;
+                const float cx = rx + ix * k;
+                const float cy = ry + iy * k;
+                const bool inside = std::fabs(cx) + half <= halfW + 0.5f && std::fabs(cy) + half <= halfH + 0.5f;
+                const float share = half / halfH;
+                RT_LOGF("eight-view", "alert check: %s screens %u pass %u: icon (%.1f, %.1f) half %.1f in cell %.1f x %.1f, "
+                        "height share %.2f, scale %.3f%s%c", inside && share <= kAlertMaxShare ? "PASS" : "FAIL",
+                        g_state.screens, pass, cx, cy, half, halfW * 2, halfH * 2, share, k,
+                        inside ? "" : " (outside the cell)", 10);
+            }
+            was = shown;
+        }
         static const bool s_alertLog = EnvSwitches::Get("MKW_EIGHT_VIEW_ALERTLOG") != nullptr;
         if (g_hudLogNow || s_alertLog) {
             static uint32_t n = 0;
@@ -321,6 +372,18 @@ bool WidenGameDivider(CpuContext* ctx) {
 }
 
 extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
+    // 1-4 players: the HUD size setting (hud.part.h). Not in 8-view (g_hudPage), not at 100%.
+    if (g_hudPage == 0 && g_hud14Page != 0 && ctx->gpr[3] == g_hud14Page && g_inRaceScene) {
+        const float k = HudSizeFactor();
+        const uint32_t scenario = RaceScenario();
+        const uint32_t screens = scenario != 0 ? mkw::RaceScenario(scenario).ScreenCount().Get() : 0u;
+        if (k != 1.0f && screens >= 1 && screens <= kNativeLocals) {
+            ScaleHud14(k, screens);
+            MKW_GUEST_NEXT(8060235C)(ctx);
+            RestoreHud14();
+            return;
+        }
+    }
     if (!g_drawingSharedHud && g_hudPage != 0 && ctx->gpr[3] == g_hudPage) {
         DrawPlayerLayerWithSmallAlerts(ctx);
         return;

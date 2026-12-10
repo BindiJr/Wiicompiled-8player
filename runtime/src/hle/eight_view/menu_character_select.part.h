@@ -103,10 +103,11 @@ void BuildExtraModels(CpuContext* ctx, uint32_t page) {
         MKW_GUEST_FUNC(8060246C)(ctx); // Page::AddControl
         ctx->gpr[3] = control;
         ctx->gpr[4] = g_names.modelName;
-        ctx->gpr[5] = i; // placed as player 1+i's (its layout variant), moved below
+        const uint32_t slot = i % kNativeLocals; // (player 5+i: bank 1 for 5-8, bank 2 for 9-12)
+        ctx->gpr[5] = slot; // placed as player 1+slot's (its layout variant), moved below
         MKW_GUEST_NEXT(805F32DC)(ctx); // DriverModelControl::Load
-        Memory::Write8(control + kDriverModelSlot, static_cast<uint8_t>(i)); // slot i of players 5-8's manager
-        const uint32_t above = models + i * kDriverModelSize; // player 1+i's
+        Memory::Write8(control + kDriverModelSlot, static_cast<uint8_t>(slot)); // slot of its bank's manager
+        const uint32_t above = models + slot * kDriverModelSize; // player 1+slot's
         const float x0 = Memory::ReadFloat32(above + kControlPos);
         const float y = Memory::ReadFloat32(above + kControlPos + 4);
         const float scale = ModelPairLook().scale;
@@ -119,6 +120,16 @@ void BuildExtraModels(CpuContext* ctx, uint32_t page) {
     RT_LOGF("eight-view", "menu: models for players 5-%u%c", kNativeLocals + extras, 10);
 }
 
+// The model bank calls go to (menu_models.part.h, below: BankScope): players 9-12's are bank 2.
+uint32_t SelectModelBank(uint32_t bank); // returns the previous one
+struct ModelBankScope {
+    uint32_t previous;
+    explicit ModelBankScope(uint32_t bank) : previous(SelectModelBank(bank)) {}
+    ~ModelBankScope() { SelectModelBank(previous); }
+    ModelBankScope(const ModelBankScope&) = delete;
+    ModelBankScope& operator=(const ModelBankScope&) = delete;
+};
+
 void SetModel(CpuContext* ctx, uint32_t i, uint32_t character) {
     const uint32_t control = g_names.model[i];
     if (!IsGuestPointer(control) || g_names.modelCharacter[i] == static_cast<int32_t>(character)) {
@@ -128,9 +139,12 @@ void SetModel(CpuContext* ctx, uint32_t i, uint32_t character) {
     const CpuContext saved = *ctx;
     ctx->gpr[3] = control;
     ctx->gpr[4] = character;
-    EightViewMenuModelsB(true); // the request goes to players 5-8's model manager
-    MKW_GUEST_FUNC(805F3494)(ctx); // DriverModelControl::RequestModel
-    EightViewMenuModelsB(false);
+    {
+        const ModelBankScope bank(i / kNativeLocals);
+        EightViewMenuModelsB(true); // the request goes to the player's model bank
+        MKW_GUEST_FUNC(805F3494)(ctx); // DriverModelControl::RequestModel
+        EightViewMenuModelsB(false);
+    }
     *ctx = saved;
     Memory::Write8(control + 128, 0); // as the game does after a request
 }
@@ -280,7 +294,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     const Place& right = g_layout.baseTag[1];
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         EightViewRow row;
-        if (!EightViewColumnRow(players, p, left.x, right.x, row)) {
+        if (!EightViewColumnRow(players, p, left.x - SideColumnsOut(), right.x + SideColumnsOut(), row)) {
             continue;
         }
         const uint32_t tag = TagControl(page, p);
@@ -477,14 +491,16 @@ void SwitchExtraModel(CpuContext* ctx, uint32_t i, uint32_t state) {
     if (EnvSwitches::Get("MKW_TEST_NO_POSE") != nullptr) {
         return;
     }
+    const ModelBankScope bank(i / kNativeLocals);
+    const uint32_t slot = i % kNativeLocals;
     EightViewMenuModelsB(true);
     const uint32_t mgr = Memory::Read32(MKW_GADDR(809C1988));
     const uint32_t drivers = IsGuestPointer(mgr) ? Memory::Read32(mgr + 20) : 0;
-    const uint32_t model = IsGuestPointer(drivers) ? Memory::Read32(drivers + 24 + i * 12) : 0;
+    const uint32_t model = IsGuestPointer(drivers) ? Memory::Read32(drivers + 24 + slot * 12) : 0;
     if (IsGuestPointer(model)) {
         const CpuContext saved = *ctx;
         ctx->gpr[3] = model;
-        ctx->gpr[4] = i;
+        ctx->gpr[4] = slot;
         ctx->gpr[5] = state;
         MKW_GUEST_FUNC(8082FB78)(ctx); // MenuDriverModel::SwitchState
         *ctx = saved;

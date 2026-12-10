@@ -538,6 +538,10 @@ void ClearCulledFlags(uint32_t pool, uint32_t used) {
 std::vector<uint8_t> g_slot0Unculled;
 std::vector<uint8_t> g_itemClip; // per ClipInfo: 1 when it belongs to an item object
 
+// Culling with each cell's real view (B28): per ClipInfo, bit s = outside screen s's view (ComputeViewOutside).
+std::vector<uint16_t> g_viewOutside; // per ClipInfo: bit s set = outside screen s's real view
+bool g_viewOutsideValid = false;
+uint32_t g_cullViewFrames = 0;
 // MKW_EIGHT_VIEW_CAMERALOG=1 (docs/8-player/74 section 10, culling vs the cell): once, at the 600th Update, the four
 // frustum slots as the previous Update left them (manager +0x1C, 96 bytes each) and the first cameras of the camera
 // list (PAL 0x809C1868: +4 count, +8 array), as floats, to compare the culling volume with each cell's view.
@@ -575,68 +579,6 @@ void LogCullingFrustums(uint32_t manager) {
             RT_LOGF("eight-view", "cameralog: +%02X frustum %u:%s%c", at, slot, floats(table + slot * 96u, 24).c_str(), 10);
         }
     }
-    // Objects inside the game's frustum (planes A, C, E, F: left, right, top, bottom, inward normals; the game's
-    // own culled flag) against inside the view itself plus 10% (built from the same axes, half-angles
-    // atan(1.1 tan(fovy / 2) x aspect) and atan(1.1 tan(fovy / 2))), for frustum slot 0 and its camera.
-    {
-        const uint32_t table = Memory::Read32(manager + 0x1C);
-        const uint32_t pool = mkw::ClipInfoMgr(manager).Pool().Get();
-        const uint32_t used = mkw::ClipInfoMgr(manager).Used().Get();
-        const uint32_t camList = MKW_GADDR(809C1868);
-        const uint32_t cam0 = Memory::Read32(Memory::Read32(camList + 8));
-        if (IsGuestPointer(table) && IsGuestPointer(pool) && IsGuestPointer(cam0) && used <= mkw::ClipInfoMgr::kAssumedMaxEntries) {
-            float f[22];
-            for (uint32_t i = 0; i < 22; ++i) {
-                f[i] = Memory::ReadFloat32(table + i * 4u);
-            }
-            const auto v = [&](uint32_t k) { return std::array<float, 3>{f[4 + k * 3], f[5 + k * 3], f[6 + k * 3]}; };
-            const auto add = [](std::array<float, 3> a, std::array<float, 3> b, float k) {
-                return std::array<float, 3>{a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k};
-            };
-            const auto norm = [](std::array<float, 3> a) {
-                const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-                return l > 0.0f ? std::array<float, 3>{a[0] / l, a[1] / l, a[2] / l} : a;
-            };
-            const auto dot = [](std::array<float, 3> a, std::array<float, 3> b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-            const std::array<float, 3> A = v(0), C = v(2), E = v(4), F = v(5);
-            const std::array<float, 3> fwd = norm(add(add(A, C, 1.0f), add(E, F, 1.0f), 1.0f));
-            const std::array<float, 3> right = norm(add(A, C, -1.0f));
-            const std::array<float, 3> up = norm(add(E, F, -1.0f));
-            const float fovy = Memory::ReadFloat32(cam0 + 16) * 3.14159265f / 180.0f;
-            const float aspect = Memory::ReadFloat32(cam0 + 8) / std::max(1.0f, Memory::ReadFloat32(cam0 + 12));
-            const float th = std::atan(1.1f * std::tan(fovy * 0.5f) * aspect), tv = std::atan(1.1f * std::tan(fovy * 0.5f));
-            const auto plane = [&](float a, const std::array<float, 3>& axis, float sign) {
-                return norm(std::array<float, 3>{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign,
-                                                 fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
-                                                 fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
-            };
-            const std::array<std::array<float, 3>, 4> planes = {plane(th, right, 1.0f), plane(th, right, -1.0f),
-                                                                plane(tv, up, 1.0f), plane(tv, up, -1.0f)};
-            const std::array<float, 3> eye{f[0], f[1], f[2]};
-            uint32_t inGame = 0, inView = 0, notCulled = 0, counted = 0;
-            for (uint32_t i = 0; i < used; ++i) {
-                const mkw::ClipInfo clip = ClipAt(pool, i);
-                const uint32_t posPtr = clip.PositionPointer();
-                if (!IsGuestPointer(posPtr)) {
-                    continue;
-                }
-                ++counted;
-                const std::array<float, 3> d{Memory::ReadFloat32(posPtr) - eye[0], Memory::ReadFloat32(posPtr + 4) - eye[1],
-                                             Memory::ReadFloat32(posPtr + 8) - eye[2]};
-                const float r = Memory::ReadFloat32(clip.Address() + 4);
-                const bool g = dot(A, d) >= -r && dot(C, d) >= -r && dot(E, d) >= -r && dot(F, d) >= -r;
-                bool t = true;
-                for (const auto& pl : planes) {
-                    t = t && dot(pl, d) >= -r;
-                }
-                inGame += g;
-                inView += t;
-                notCulled += (clip.ScreenFlags(0).Get() & mkw::ClipInfo::kFlagCulled) == 0;
-            }
-            RT_LOGF("eight-view", "cameralog: screen 0 objects %u: inside the game's frustum %u, not culled (game's flag) %u, inside the view +10%% %u (fovy %.1f, aspect %.2f)%c",
-                    counted, inGame, notCulled, inView, fovy * 180.0f / 3.14159265f, aspect, 10);
-        }
-    }
     const uint32_t list = MKW_GADDR(809C1868);
     const uint32_t count = Memory::Read32(list + 4);
     const uint32_t array = Memory::Read32(list + 8);
@@ -648,9 +590,98 @@ void LogCullingFrustums(uint32_t manager) {
     }
 }
 
+// ---- Culling with each cell's real view (doc 40 B28, docs/8-player/74 section 11) -------------------------------
+// The game's frustum (ClipInfoMgr +0x1C, 96 bytes a screen slot: eye, near, then six inward unit normals; A, C, E, F
+// are left, right, top, bottom) is built with tan(fovy) where the view uses tan(fovy / 2): twice the view's angle
+// each way, so at 8-12 screens 30-70% of what a cell keeps is off its view. The game's culled flags also decide
+// which objects it updates (about 40 places skip work for an object culled on all four slots: shadows, effects), so
+// they are left exactly as the game sets them. Instead, each screen's real view (+10% in tan, plus the object's
+// radius) is computed here from the same frustum axes and the screen's camera (fovy +16, canvas width / height +8 /
+// +12, and the Vert+ scale at 0x80386F24), and only the per-screen draw decision
+// (SetDisableDrawScnOptionsFromClipInfo) is handed "culled" for an object outside it: drawing only.
+// MKW_EIGHT_VIEW_CULL_VIEW=1 turns it on (default off until timed); MKW_EIGHT_VIEW_CAMERALOG=1 counts without it.
+bool CullViewOn() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_CULL_VIEW");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+bool CullViewCount() {
+    static const bool on = EnvSwitches::Get("MKW_EIGHT_VIEW_CAMERALOG") != nullptr;
+    return on || CullViewOn();
+}
+uint64_t g_cullViewDrawn = 0, g_cullViewRemoved = 0; // model-screen draws the game would make / that left the view
+
+// One extra ClipInfoMgr::Update pass per bank of 4 screens, before the game's own, with each camera's field of view
+// narrowed so the game's frustum (tan(fovy), twice the view) becomes the real view + 10%: fovy' = atan(1.1 tan(fovy / 2)
+// x vertPlus) and the canvas height scaled by vertPlus so the horizontal half-angle stays atan(1.1 tan(fovy / 2) x
+// width / height) (vertPlus: the Vert+ scale below 16:9). The culled flags it leaves are recorded per screen; the game's
+// own passes that follow overwrite every flag, distance and frustum, so nothing of this pass reaches the game.
+void ComputeViewOutside(CpuContext* ctx, uint32_t manager, uint32_t cameras, uint32_t cameraCount) {
+    const mkw::ClipInfoMgr clipMgr(manager);
+    const mkw::CameraList cameraList = mkw::CameraList::Get();
+    const float vertPlus = std::max(1.0f, Memory::ReadFloat32(MKW_GADDR(80386F24)));
+    const float deg = 3.14159265f / 180.0f;
+    for (uint32_t first = 0; first < g_state.screens && first < kMaxScreens; first += mkw::ClipInfo::kScreenSlots) {
+        const uint32_t count = std::min<uint32_t>(g_state.screens - first, mkw::ClipInfo::kScreenSlots);
+        if (first + count > cameraCount) {
+            return;
+        }
+        struct SavedCamera {
+            uint32_t camera;
+            float fovy, height;
+        };
+        std::array<SavedCamera, mkw::ClipInfo::kScreenSlots> saved{};
+        for (uint32_t s = 0; s < count; ++s) {
+            const uint32_t camera = Memory::Read32(cameras + (first + s) * 4u);
+            if (!IsGuestPointer(camera)) {
+                return;
+            }
+            const float fovy = Memory::ReadFloat32(camera + 16), height = Memory::ReadFloat32(camera + 12);
+            saved[s] = {camera, fovy, height};
+            const float narrowed = std::atan(1.1f * std::tan(fovy * 0.5f * deg) * vertPlus) / deg;
+            Memory::WriteFloat32(camera + 16, narrowed);
+            Memory::WriteFloat32(camera + 12, height * vertPlus);
+        }
+        {
+            const mkw::ScopedGuestWrite<uint32_t> shifted(cameraList.Array(), cameras + first * 4u);
+            const mkw::ScopedGuestWrite<uint32_t> screensNow(mkw::GlobalScreenCount(), count);
+            ctx->gpr[3] = manager;
+            MKW_GUEST_NEXT(80787774)(ctx);
+        }
+        for (uint32_t s = 0; s < count; ++s) {
+            Memory::WriteFloat32(saved[s].camera + 16, saved[s].fovy);
+            Memory::WriteFloat32(saved[s].camera + 12, saved[s].height);
+        }
+        const uint32_t pool = clipMgr.Pool().Get();
+        const uint32_t used = std::min(clipMgr.Used().Get(), mkw::ClipInfoMgr::kAssumedMaxEntries);
+        if (g_viewOutside.size() != used) {
+            g_viewOutside.assign(used, 0);
+        }
+        for (uint32_t i = 0; i < used; ++i) {
+            const mkw::ClipInfo clip = ClipAt(pool, i);
+            for (uint32_t s = 0; s < count; ++s) {
+                const uint16_t bit = static_cast<uint16_t>(1u << (first + s));
+                const bool outside = (clip.ScreenFlags(s).Get() & mkw::ClipInfo::kFlagCulled) != 0;
+                g_viewOutside[i] = static_cast<uint16_t>(outside ? (g_viewOutside[i] | bit) : (g_viewOutside[i] & ~bit));
+            }
+        }
+    }
+    ctx->gpr[3] = manager;
+    g_viewOutsideValid = true;
+}
+
 extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     LogCullingFrustums(ctx->gpr[3]);
     g_spectatorClipValid = false;
+    g_viewOutsideValid = false;
+    if (CullViewCount() && ++g_cullViewFrames % 600 == 0 && g_cullViewDrawn != 0) {
+        RT_LOGF("eight-view", "cull view (%s): last 600 frames, %llu model draws per frame by the game's culling, %llu (%.0f%%) outside their cell's view%c",
+                CullViewOn() ? "on: not drawn" : "off: counted only", static_cast<unsigned long long>(g_cullViewDrawn / 600),
+                static_cast<unsigned long long>(g_cullViewRemoved / 600), 100.0 * static_cast<double>(g_cullViewRemoved) / static_cast<double>(g_cullViewDrawn), 10);
+        g_cullViewDrawn = g_cullViewRemoved = 0;
+    }
     if (!g_state.active || g_state.screens <= kNativeLocals) {
         MKW_GUEST_NEXT(80787774)(ctx);
         return;
@@ -674,6 +705,9 @@ extern "C" void ClipInfoMgr_Update_80787774(CpuContext* ctx) {
     const bool spectatorPass = !CullingDisabled() && cameras != 0 && cameraCount >= g_state.screens;
     // Both Update calls see a count of 4; the real count is put back after the second.
     mkw::ScopedGuestWrite<uint32_t> fourScreens(mkw::GlobalScreenCount(), kNativeLocals);
+    if (CullViewCount() && spectatorPass) {
+        ComputeViewOutside(ctx, manager, cameras, cameraCount); // first: the game's passes below overwrite all it leaves
+    }
 
     if (spectatorPass) {
         // One pass per bank: screens 4-7, then (12 screens) 8-11.
@@ -1071,6 +1105,22 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         ctx->gpr[4] = requested;
     }
     const uint32_t screen = ctx->gpr[4];
+    // B28: outside this screen's real view (drawing only; the game's flags, which feed updates, are not changed).
+    bool viewOut = false;
+    if (g_viewOutsideValid && g_state.active && screen < 16) {
+        const int32_t vi = SpectatorClipIndex(ctx->gpr[3]);
+        if (vi >= 0 && static_cast<size_t>(vi) < g_viewOutside.size()) {
+            const uint8_t gameFlag = screen < kNativeLocals ? ModelClip(ctx->gpr[3]).ScreenFlags(screen).Get()
+                                                            : g_spectatorClip[static_cast<size_t>(vi)][screen - kNativeLocals];
+            if ((gameFlag & mkw::ClipInfo::kFlagCulled) == 0) {
+                ++g_cullViewDrawn;
+                if ((g_viewOutside[static_cast<size_t>(vi)] >> screen) & 1u) {
+                    ++g_cullViewRemoved;
+                    viewOut = CullViewOn();
+                }
+            }
+        }
+    }
     if (g_state.active && screen == 0 && !g_slot0Unculled.empty()) {
         const int32_t index = SpectatorClipIndex(ctx->gpr[3]);
         if (index >= 0 && static_cast<size_t>(index) < g_slot0Unculled.size() && g_slot0Unculled[static_cast<size_t>(index)]) {
@@ -1081,6 +1131,12 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         }
     }
     if (!g_state.active || screen < kNativeLocals) {
+        if (viewOut) {
+            const mkw::GuestRef<uint8_t> own = ModelClip(ctx->gpr[3]).ScreenFlags(screen);
+            const mkw::ScopedGuestWrite<uint8_t> culled(own, static_cast<uint8_t>(own.Get() | mkw::ClipInfo::kFlagCulled));
+            MKW_GUEST_NEXT(8055D554)(ctx);
+            return;
+        }
         MKW_GUEST_NEXT(8055D554)(ctx);
         return;
     }
@@ -1121,8 +1177,9 @@ extern "C" void ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554(CpuC
         MKW_GUEST_NEXT(8055D554)(ctx);
         return;
     }
-    const mkw::ScopedGuestWrite<uint8_t> spectatorFlags(ModelClip(ctx->gpr[3]).ScreenFlags(slot),
-                                                        g_spectatorClip[index][screen - kNativeLocals]);
+    const mkw::ScopedGuestWrite<uint8_t> spectatorFlags(
+        ModelClip(ctx->gpr[3]).ScreenFlags(slot),
+        static_cast<uint8_t>(g_spectatorClip[index][screen - kNativeLocals] | (viewOut ? mkw::ClipInfo::kFlagCulled : 0u)));
     MKW_GUEST_NEXT(8055D554)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8055D554, ModelDirector_SetDisableDrawScnOptionsFromClipInfo_8055d554,
@@ -1615,6 +1672,67 @@ bool InRoot(uint32_t scn, uint32_t root) {
     return false;
 }
 
+// MKW_VIEW_MATRIX_BATCH (docs/8-player/70-view-matrix-batch.md): the check's model list for all screens in one
+// pass. The loop below used to walk every ScnMgr's two ModelDirector lists (linked lists, a few hundred to a few
+// thousand directors, two EGG::ScnMdlEx pointers each) once per screen, to find the couple of dozen models that
+// screen draws: 8 walks a frame, most of the check's 0.2 ms. The lists do not change between the screens of a
+// frame, so with the switch on the first screen of a frame walks them once and keeps (director, sub, ScnObj);
+// the other screens read only each ScnObj's flags. What is done per model is the same code either way.
+// 1 = on; check = walk every screen as before and compare the kept list with it (any difference is counted and
+// logged); unset or 0 = off.
+enum class ViewBatchMode { Off, On, Check };
+ViewBatchMode GetViewBatchMode() {
+    static const ViewBatchMode mode = [] {
+        const char* v = EnvSwitches::Get("MKW_VIEW_MATRIX_BATCH");
+        if (v != nullptr && std::strcmp(v, "1") == 0) {
+            RT_LOGF("view-check", "model list: one walk a frame for all screens (MKW_VIEW_MATRIX_BATCH=1)%c", 10);
+            return ViewBatchMode::On;
+        }
+        if (v != nullptr && std::strcmp(v, "check") == 0) {
+            RT_LOGF("view-check", "model list: one walk a frame, compared with a walk per screen (MKW_VIEW_MATRIX_BATCH=check)%c", 10);
+            return ViewBatchMode::Check;
+        }
+        return ViewBatchMode::Off;
+    }();
+    return mode;
+}
+struct ViewModel {
+    uint32_t md = 0;  // ModelDirector
+    uint32_t scn = 0; // nw4r::g3d::ScnObj
+    uint32_t sub = 0; // 0/1: which of the director's two models
+};
+std::vector<ViewModel> g_viewModels; // this frame's list (MKW_VIEW_MATRIX_BATCH)
+struct ViewBatchStats {
+    uint64_t screens = 0;    // screen checks compared (check mode)
+    uint64_t models = 0;     // list entries compared
+    uint64_t mismatches = 0; // screens whose walk differed from the kept list
+    uint32_t logged = 0;
+};
+ViewBatchStats g_viewBatch;
+
+// Every model of the race's ScnMgrs, in list order: f(director, sub, ScnObj).
+template <typename F>
+void ForEachViewModel(F&& f) {
+    for (size_t mgrIndex = 0; mgrIndex < g_viewScnMgrs.size() * 2; ++mgrIndex) {
+        const uint32_t scnMgr = g_viewScnMgrs[mgrIndex / 2];
+        const uint32_t list = scnMgr + (mgrIndex % 2 == 0 ? 88u : 100u);
+        const uint32_t link = Memory::Read16(list + 10);
+        uint32_t md = Memory::Read32(list);
+        for (uint32_t k = 0; IsGuestPointer(md) && k < 4096; ++k, md = Memory::Read32(md + link + 4)) {
+            uint32_t previous = 0;
+            for (uint32_t sub = 0; sub < 2; ++sub) {
+                const uint32_t egg = Memory::Read32(md + 20 + sub * 4);
+                const uint32_t scn = IsGuestPointer(egg) ? Memory::Read32(egg) : 0;
+                if (!IsGuestPointer(scn) || scn == previous) {
+                    continue;
+                }
+                previous = scn;
+                f(md, sub, scn);
+            }
+        }
+    }
+}
+
 void ViewCheckAfterCalcView(CpuContext* ctx) {
     const int32_t index = ScreenBeingDrawn();
     if (index < 0 || index >= static_cast<int32_t>(kMaxScreens) || !IsGuestPointer(g_viewRoot)) {
@@ -1640,32 +1758,26 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
     g_screenCamera[static_cast<size_t>(index)] = camera;
     g_screenCameraValid[static_cast<size_t>(index)] = true;
     ++g_viewCheck.screens;
+    const ViewBatchMode batch = GetViewBatchMode();
     if (index <= g_lastViewScreen) {
         ++g_viewFrame; // screens are drawn in order: a lower one starts the next frame
         if (g_ringUse.size() > 16384) {
             g_ringUse.clear(); // models of past races
         }
+        if (batch != ViewBatchMode::Off) {
+            g_viewModels.clear(); // the frame's one walk
+            ForEachViewModel([](uint32_t md, uint32_t sub, uint32_t scn) { g_viewModels.push_back({md, scn, sub}); });
+        }
     }
     g_lastViewScreen = index;
     uint32_t drawn = 0; // drawn models checked, for the first line below
 
-    for (size_t mgrIndex = 0; mgrIndex < g_viewScnMgrs.size() * 2; ++mgrIndex) {
-        const uint32_t scnMgr = g_viewScnMgrs[mgrIndex / 2];
-        const uint32_t list = scnMgr + (mgrIndex % 2 == 0 ? 88u : 100u);
-        const uint32_t link = Memory::Read16(list + 10);
-        uint32_t md = Memory::Read32(list);
-        for (uint32_t k = 0; IsGuestPointer(md) && k < 4096; ++k, md = Memory::Read32(md + link + 4)) {
-            uint32_t previous = 0;
-            for (uint32_t sub = 0; sub < 2; ++sub) {
-                const uint32_t egg = Memory::Read32(md + 20 + sub * 4);
-                const uint32_t scn = IsGuestPointer(egg) ? Memory::Read32(egg) : 0;
-                if (!IsGuestPointer(scn) || scn == previous) {
-                    continue;
-                }
-                previous = scn;
+    const auto checkModel = [&](const uint32_t md, const uint32_t sub, const uint32_t scn) {
+        {
+            {
                 const uint32_t flags = Memory::Read32(scn + kScnObjFlags);
                 if ((flags & kScnObjGatherOff) != 0 || (flags & kScnObjDrawOff) == kScnObjDrawOff || !InRoot(scn, root)) {
-                    continue; // not drawn on this screen
+                    return; // not drawn on this screen
                 }
                 ++drawn;
                 if (const uint32_t ring = ViewRingSize(scn); ring != 0) {
@@ -1702,7 +1814,7 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
                     reach = std::max(reach, std::fabs(expected.m[i][3]));
                 }
                 if (posErr <= 1.0f + 1e-4f * reach && rotErr <= 1e-3f) {
-                    continue;
+                    return;
                 }
                 // Whose camera the view was made with: the screen whose camera x world is nearest (the
                 // model may have moved since, so within a frame's travel).
@@ -1752,6 +1864,40 @@ void ViewCheckAfterCalcView(CpuContext* ctx) {
                             flags, posErr, rotErr, otherScreens ? "screen" : "no screen's camera, closest", from + 1,
                             fromPos, fixed ? "; given this screen's view" : "", 10);
                 }
+            }
+        }
+    };
+    if (batch == ViewBatchMode::On) {
+        for (size_t i = 0; i < g_viewModels.size(); ++i) {
+            const ViewModel m = g_viewModels[i];
+            checkModel(m.md, m.sub, m.scn);
+        }
+    } else {
+        size_t at = 0;
+        bool same = true;
+        ForEachViewModel([&](uint32_t md, uint32_t sub, uint32_t scn) {
+            if (batch == ViewBatchMode::Check) {
+                same = same && at < g_viewModels.size() && g_viewModels[at].md == md && g_viewModels[at].sub == sub &&
+                       g_viewModels[at].scn == scn;
+                ++at;
+            }
+            checkModel(md, sub, scn);
+        });
+        if (batch == ViewBatchMode::Check) {
+            ++g_viewBatch.screens;
+            g_viewBatch.models += at;
+            if (!same || at != g_viewModels.size()) {
+                ++g_viewBatch.mismatches;
+                if (g_viewBatch.logged < 20) {
+                    ++g_viewBatch.logged;
+                    RT_LOGF("view-check", "MKW_VIEW_MATRIX_BATCH check: screen %d: the walk gave %zu models, the frame's list has %zu%s%c",
+                            index + 1, at, g_viewModels.size(), same ? "" : " (different entries)", 10);
+                }
+            }
+            if (g_viewBatch.screens % 4800 == 0) {
+                RT_LOGF("view-check", "MKW_VIEW_MATRIX_BATCH check: %llu screen checks, %llu list entries compared, %llu mismatches%c",
+                        static_cast<unsigned long long>(g_viewBatch.screens), static_cast<unsigned long long>(g_viewBatch.models),
+                        static_cast<unsigned long long>(g_viewBatch.mismatches), 10);
             }
         }
     }

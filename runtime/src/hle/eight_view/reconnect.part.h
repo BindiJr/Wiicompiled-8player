@@ -24,6 +24,13 @@ constexpr uint32_t kIndicatorPlayer1 = 3; // glyphs 3-6: player 1's (orange) Wii
 constexpr uint32_t kIndicatorGrid = 35;   // glyphs 35-42 (codes 0xF128-0xF12F): the grids of players 1-8
 constexpr uint16_t kIndicatorGridCode = 0xF128;
 constexpr uint32_t kBarTop = 18;          // the bar's first row in its cell; the bar is 31 rows
+// Players 9-12's grids (a 9-12 player game): in four bars our controller rules never show (player N is always on port
+// N): player 1's set's GameCube lights 2-4 and player 2's set's GameCube light 1 (codes 0xF10D-0xF10F, 0xF114). Not
+// glyphs 3-6, the grids' source bars. menu_connect.part.h kTwelveGridIcons picks them (SectionPad slot 0 or 1 for the call).
+constexpr std::array<uint32_t, 4> kTwelveGridGlyphs = {8, 9, 10, 15};
+uint32_t GridGlyph(uint32_t player) {
+    return player < kEightLocals ? kIndicatorGrid + player : kTwelveGridGlyphs[(player - kEightLocals) % 4];
+}
 
 struct Texel {
     float r, g, b, a;
@@ -77,7 +84,7 @@ void ShowGridOnGlyph(uint32_t sheets, uint32_t glyph, uint32_t player) {
             }
         }
     }
-    CopyGlyph(sheets, kIndicatorGrid + player, glyph);
+    CopyGlyph(sheets, GridGlyph(player), glyph);
 }
 
 uint32_t TexelAddress(uint32_t sheets, uint32_t glyph, uint32_t x, uint32_t y) {
@@ -127,9 +134,10 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
     }
     // A 9-12 player game or a 12-screen race: 4x3 grids (rows of players 1-4, 5-8, 9-12), else 4x2.
     const uint32_t rows = TwelveColoursWanted() ? 3u : 2u;
-    // 8 glyphs (codes 0xF128-0xF12F): players 1-8's grids. Players 9-12 have none of their own yet (their icons
-    // show player 8's, menu_connect.part.h GridIconId); writing 12 ran past the set into the font's data.
-    for (uint32_t player = 0; player < kEightLocals; ++player) {
+    // 8 glyphs (codes 0xF128-0xF12F): players 1-8's grids; with three rows players 9-12's too, in four spare bars of
+    // player 1's set (GridGlyph). (The bars read above are all read before any is written.)
+    const uint32_t grids = rows == 3 ? kMaxLocals : kEightLocals;
+    for (uint32_t player = 0; player < grids; ++player) {
         const uint32_t playerRow = player / kNativeLocals;
         for (uint32_t y = 0; y < kFontCellH; ++y) {
             // Two rows: rows 0-23 are the bar's rows 1-24 (top line and cells), rows 24-49 its rows 5-30
@@ -155,7 +163,7 @@ void MakeIndicatorGrids(CpuContext* /*ctx*/, uint32_t sheets) {
                 if (sat >= 0.15f && !light) {
                     t.r = t.g = t.b = std::max({t.r, t.g, t.b});
                 }
-                WriteTexel(sheets, kIndicatorGrid + player, x, y, t);
+                WriteTexel(sheets, GridGlyph(player), x, y, t);
             }
         }
     }
@@ -207,6 +215,9 @@ namespace {
 bool ReconnectGridsWanted() {
     return g_state.active ? g_state.screens > kNativeLocals : EightViewMenuPlayers() > kNativeLocals;
 }
+} // namespace
+void EightViewSetTwelveGridIcon(CpuContext* ctx, uint32_t control, uint32_t player); // eight_view_menu.cpp
+namespace {
 void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
     if (!ReconnectGridsWanted() || !IsGuestPointer(page)) {
         return;
@@ -251,6 +262,10 @@ void SetReconnectIcon(CpuContext* ctx, uint32_t page) {
                 return; // not the font expected: keep the game's icon
             }
             g_patchedFonts.emplace_back(file, sheets);
+        }
+        if (slot == kBorrowedSlot && player >= kEightLocals) {
+            // A pad 9-12: no id of theirs has a bar; their grid is set as on the connect boxes (menu_connect.part.h).
+            EightViewSetTwelveGridIcon(ctx, control, player);
         }
         if (slot < kBorrowedSlot) {
             // The glyph the game picks (message 9502, escape 0x14): colour set 0xF108 + 8 * slot, bar

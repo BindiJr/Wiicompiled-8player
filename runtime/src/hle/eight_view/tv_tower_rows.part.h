@@ -353,7 +353,17 @@ REGISTER_NATIVE_WRAPPER_AS(0x80857B08, RaceHUD_GetCtrlRaceBaseCount_80857b08, "R
 
 extern "C" void RaceHUD_InitCtrlRaceBase_80857cc0(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
+    // 1-4 players: record the controls for the HUD size setting (hud.part.h), changing nothing.
+    const bool record14 = !HudForSpectators();
+    if (record14) {
+        ClearHud14();
+        g_hud14Build = true;
+    }
     WithHudLocalsRaised(true, [&] { MKW_GUEST_NEXT(80857CC0)(ctx); });
+    if (record14) {
+        g_hud14Build = false;
+        g_hud14Page = g_hud14Controls.empty() ? 0 : page;
+    }
     if (g_towerBase != 0) {
         BuildTower(ctx, page);
     }
@@ -371,6 +381,9 @@ extern "C" void Page_AddControl_8060246c(CpuContext* ctx) {
     if (g_hudBuild && ctx->gpr[5] != 0) {
         g_hudControls.push_back({ctx->gpr[5], {}, -1});
     }
+    if (g_hud14Build && ctx->gpr[5] != 0) {
+        g_hud14Controls.push_back({ctx->gpr[5], {}, -1});
+    }
     MKW_GUEST_NEXT(8060246C)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8060246C, Page_AddControl_8060246c, "Page_AddControl_8060246c");
@@ -379,6 +392,18 @@ REGISTER_NATIVE_WRAPPER_AS(0x8060246C, Page_AddControl_8060246c, "Page_AddContro
 // names a per-player control's layout variant: slots 4-7 have none of their own, so they get a
 // human slot's, and the real player count. Also records names and owning slots.
 extern "C" void snprintf_80011938(CpuContext* ctx) {
+    if (g_hud14Build && !g_hudBuild) {
+        // 1-4 players (hud.part.h): the name and slot of the control just added, nothing rewritten.
+        const std::string fmt = ReadGuestString(ctx->gpr[5]);
+        const int32_t slot = IsPerPlayerFormat(fmt) ? static_cast<int32_t>(ctx->gpr[7]) : -1;
+        const uint32_t buffer = ctx->gpr[3];
+        MKW_GUEST_NEXT(80011938)(ctx);
+        if (!g_hud14Controls.empty() && g_hud14Controls.back().name.empty()) {
+            g_hud14Controls.back().name = ReadGuestString(buffer);
+            g_hud14Controls.back().owner = slot;
+        }
+        return;
+    }
     if (!g_hudBuild) {
         MKW_GUEST_NEXT(80011938)(ctx);
         return;

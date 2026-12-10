@@ -103,6 +103,8 @@ var preferCachedInputs = enabledFlags.Contains("--prefer-cached-inputs");
 // Shadow singles (CxxLinearCodeGenerator.KnownSingleFpr.cs) are on unless the command says otherwise; a
 // command-line option rather than an environment variable so the step provenance records it.
 Translator.Core.CodeGen.CxxLinearCodeGenerator.ShadowSinglesEnabled = !enabledFlags.Contains("--no-shadow-singles");
+// Indirect call site inline caches (CxxLinearCodeGenerator.IndirectCallCache.cs), on unless the command says otherwise.
+Translator.Core.CodeGen.CxxLinearCodeGenerator.IndirectCallCacheEnabled = !enabledFlags.Contains("--no-indirect-call-cache");
 var dolFile = new Lazy<DolFile>(LoadDol);
 var relFile = new Lazy<RelFile?>(LoadRel);
 var image = new Lazy<ProgramImage>(LoadImage);
@@ -1243,25 +1245,6 @@ int RunTranslateRecursive(string? firstCommandArgument)
                 .SelectMany(static contract => contract.DirectCallTargets)
                 .Where(localGuestAbiContracts.ContainsKey)
                 .ToHashSet();
-            static int StateFreeInputValueCount(GuestAbiContract contract) =>
-                BitOperations.PopCount(contract.GprReadBeforeWriteMask) +
-                BitOperations.PopCount(contract.FprReadBeforeWriteMask | contract.FprPossibleWriteMask) +
-                ((contract.CrReadBeforeWriteMask | contract.CrPossibleWriteMask) != 0 ? 1 : 0) +
-                (contract.ReadsXerBeforeWrite || contract.MayWriteXer ? 1 : 0) +
-                (contract.ReadsCtrBeforeWrite || contract.MayWriteCtr ? 1 : 0) +
-                (contract.ReadsLrBeforeWrite || contract.MayWriteLr ? 1 : 0) +
-                (contract.ReadsFpscrBeforeWrite || contract.MayWriteFpscr ? 1 : 0) +
-                BitOperations.PopCount((uint)(contract.GqrReadBeforeWriteMask | contract.GqrPossibleWriteMask)) +
-                BitOperations.PopCount((uint)(contract.HidReadBeforeWriteMask | contract.HidPossibleWriteMask));
-            static int StateFreeOutputValueCount(GuestAbiContract contract) =>
-                BitOperations.PopCount(contract.GprPossibleWriteMask) +
-                BitOperations.PopCount(contract.FprPossibleWriteMask) +
-                (contract.CrPossibleWriteMask != 0 ? 1 : 0) +
-                (contract.MayWriteXer ? 1 : 0) + (contract.MayWriteCtr ? 1 : 0) +
-                (contract.MayWriteLr ? 1 : 0) + (contract.MayWriteFpscr ? 1 : 0) +
-                BitOperations.PopCount((uint)contract.GqrPossibleWriteMask) +
-                BitOperations.PopCount((uint)contract.HidPossibleWriteMask);
-
             GuestAbiContract PlannedStateFreeContract(uint address)
             {
                 var publicContract = guestAbiContracts[address];
@@ -1303,8 +1286,7 @@ int RunTranslateRecursive(string? firstCommandArgument)
                         !localGuestAbiContracts[address].HasFullSynchronizationFence &&
                         GuestStateLivenessAnalyzer.CanDeconstructWithoutContext(canonicalGuestFunctions[address]) &&
                         (!directlyCalledGuestFunctions.Contains(address) ||
-                         (StateFreeInputValueCount(PlannedStateFreeContract(address)) <= 4 &&
-                          StateFreeOutputValueCount(PlannedStateFreeContract(address)) <= 2)))
+                         CxxLinearCodeGenerator.StateFreeFitsRegisterBudget(PlannedStateFreeContract(address))))
                 })
                 .Where(static item => item.eligible)
                 .Select(static item => item.index)
@@ -1560,8 +1542,7 @@ int RunTranslateRecursive(string? firstCommandArgument)
                         GqrPossibleWriteMask = (byte)(publicContract.GqrPossibleWriteMask & output.Gqr),
                         HidPossibleWriteMask = (byte)(publicContract.HidPossibleWriteMask & output.Hid)
                     };
-                    if (StateFreeInputValueCount(specializedContract) > 4 ||
-                        StateFreeOutputValueCount(specializedContract) > 2 ||
+                    if (!CxxLinearCodeGenerator.StateFreeFitsRegisterBudget(specializedContract) ||
                         irInstructionCounts[target] > 96 ||
                         specializedContract == stateFreeAbiContracts[target])
                         continue;
@@ -3940,11 +3921,13 @@ static (string? Positional, CommandOption[] Options)? CommandSpec(string command
         new("--emit-build-shards", "generated/build_shards"),
         new("--native-source-dir", "path"),
         new("--native-index", "path"),
-        new("--no-shadow-singles")
+        new("--no-shadow-singles"),
+        new("--no-indirect-call-cache")
     }),
     "translate-mod" => (null, new CommandOption[]
     {
         new("--no-shadow-singles"),
+        new("--no-indirect-call-cache"),
         new("--code-pul", "path/to/Code.pul", Required: true),
         new("--base-manifest", "path", Required: true),
         new("--out", "path", Required: true),

@@ -66,9 +66,11 @@ bool EightPlayerSettingSixScreen() { return RuntimeConfigFile::EightPlayerSixScr
 bool EightPlayerSettingBattle() { return RuntimeConfigFile::EightPlayerBattle(); }
 bool EightPlayerSettingSoloTesting() { return RuntimeConfigFile::EightPlayerSoloTesting(); }
 uint32_t EightPlayerSettingSoloPlayer() { return RuntimeConfigFile::EightPlayerSoloPlayer(); }
+uint32_t EightPlayerSettingHudSize() { return RuntimeConfigFile::EightPlayerHudSize(); }
 // For hle/unlock_all.cpp, which doesn't include runtime_config.h either.
 bool GameSettingUnlockAll() { return RuntimeConfigFile::UnlockAll(); }
 void SetRaceInterpolationOverride(int mode); // settings_overlay.cpp: -1 the user's choice, 0 off, 60 at least 60
+void GlitchRecorderEvent(const char* format, ...); // glitch_recorder.cpp
 namespace {
 enum class FrameRateMode { Auto, Native60, Interp60, Plain30 };
 enum class FrameLevel { Native60, Interp60, Plain30 };
@@ -242,6 +244,7 @@ void EnterLevel(FrameLevel level, const char* reason) {
     }
     SetRaceInterpolationOverride(level == FrameLevel::Interp60 ? 60 : level == FrameLevel::Plain30 ? 0 : -1);
     RT_LOGF("exp", "frame rate: %s (%s)\n", LevelName(level), reason);
+    GlitchRecorderEvent("frame rate: %s (%s)", LevelName(level), reason);
 }
 
 double Percentile90(std::vector<double> values) {
@@ -433,6 +436,48 @@ const char* SplitScreenFrameRateLabel() {
     return label;
 }
 
+// Menu interpolation (B31, user playtest Dec 10: "running the interpolation setting on menus seems to cause
+// some weird slowdown"). The setting is race frame interpolation; outside a race scene its generated frames
+// replay the whole menu frame one to five times for 2D motion they don't interpolate. So between races it
+// is off; MKW_MENU_INTERPOLATION=1 keeps the old behaviour (testing, measurements).
+extern "C" uint32_t aurora_get_frame_interpolation_fps(); // aurora/gfx.h
+namespace {
+// A race is on while the game's Raceinfo exists (PAL 0x809BD730, as pipeline_popin_log.cpp reads it). The
+// first version used eight_view's g_inRaceScene, which went false right after a 12-screen race started
+// (user playtest log, Dec 10) and so switched the race's interpolation off.
+bool InRace() {
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    return (raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < 0x94000000u);
+}
+bool MenuInterpolationKept() {
+    static const bool s_kept = EnvSwitches::Get("MKW_MENU_INTERPOLATION") != nullptr;
+    return s_kept;
+}
+// The override for a scene that doesn't ask for 30 fps: the user's choice in races, off elsewhere.
+int SixtyFpsSceneOverride() {
+    return InRace() || MenuInterpolationKept() ? -1 : 0;
+}
+} // namespace
+
+// vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
+// SetFramerate).
+void FrameRateObserveScene() {
+    static int s_last = -1;
+    const int inRace = InRace() ? 1 : 0;
+    if (inRace == s_last) {
+        return;
+    }
+    s_last = inRace;
+    RT_LOGF("exp", "frame rate: %s, game draws every %u retrace(s), interpolation target %u\n",
+            inRace ? "race scene" : "menus", g_retracesPerFrame, aurora_get_frame_interpolation_fps());
+    GlitchRecorderEvent("frame rate: %s, game draws every %u retrace(s), interpolation target %u",
+                        inRace ? "race scene" : "menus", g_retracesPerFrame, aurora_get_frame_interpolation_fps());
+    // In a 30 fps race the frame rate controller owns the override; leaving a race always applies the menu rule.
+    if (!inRace || !g_fr.wanted30) {
+        SetRaceInterpolationOverride(SixtyFpsSceneOverride());
+    }
+}
+
 extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
     const bool is30 = ctx->gpr[4] != 0;
     g_fr.wanted30 = is30;
@@ -451,7 +496,7 @@ extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
         EnterLevel(level, mode == FrameRateMode::Auto ? "race start, auto" : "race start, set by the setting");
         ctx->gpr[4] = level == FrameLevel::Native60 ? 0u : 1u;
     } else {
-        SetRaceInterpolationOverride(-1);
+        SetRaceInterpolationOverride(SixtyFpsSceneOverride());
     }
     g_retracesPerFrame = ctx->gpr[4] != 0 ? 2u : 1u;
     MKW_GUEST_NEXT(8051AF84)(ctx);

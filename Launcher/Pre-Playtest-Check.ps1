@@ -42,6 +42,8 @@ param(
     [ValidateRange(1, 2)][int]$Parallel = 1,
     # playtest switches for every case, NAME=VALUE (override the case's own)
     [string[]]$Switch = @(),
+    # the race course for every race case (internal id, e.g. 0x04 Toad's Factory; replaces the case's own --race=)
+    [string]$Course = '',
     # copy the whole Config.toml of -ExeDir (the user's resolution, MSAA, lighting) instead of clean settings
     [switch]$KeepSettings,
     # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
@@ -66,6 +68,11 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "No WiiCompiled.exe in $ExeDir" 
 $exe = (Resolve-Path -LiteralPath $exe).Path
 if ($exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 $switches = ConvertTo-SwitchTable (@($env:MKW_CHECK_SWITCHES) + @($Switch))
+# MKW_CHECK_COURSE=<id> as a switch is the same as -Course (it reaches the second PC through MKW_CHECK_SWITCHES)
+if ($switches.ContainsKey('MKW_CHECK_COURSE')) {
+    if (-not $Course) { $Course = $switches['MKW_CHECK_COURSE'] }
+    $switches.Remove('MKW_CHECK_COURSE')
+}
 
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
@@ -140,19 +147,20 @@ $cases = @(
                   'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers',
                   'cpu picks: race setup: no CPU has a character of players 1-8') }
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
-    # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
-    # picks on pads 9-12 (docs/8-player/66 section 10).
-    # SOLO12 in team VS: players 9-12's pick round runs before the team page (docs/8-player/66 section 10).
-    # Team VS through the menus as a 12-player game, on the menu boot (MKW_MENU_RULES mode=teams: Team Race on the
-    # Solo / Team Race page; the team page confirmed with A). Its timed script put the DOWN on Battle on a slow boot.
+    # stand-ins), pick with players 1-8 on the shared pages (M13; MKW_TWELVE_PICK_ROUND=1 for the old round of their
+    # own), and drive racers 9-12 with those picks on pads 9-12 (docs/8-player/66 section 10).
+    # SOLO12 in team VS, on the menu boot (MKW_MENU_RULES mode=teams: Team Race on the Solo / Team Race page; the team
+    # page confirmed with A): all 12 pick on the shared pages, then the team page. Its timed script put the DOWN on
+    # Battle on a slow boot.
     @{ Name = 'TEAM12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'mode=teams'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
-       Expect = @('\[menu-boot\] page 114: A \(Team Race\)', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now', 'picks: racers 5-12 get players 5-12''s picks') }
+       Expect = @('\[menu-boot\] page 114: A \(Team Race\)', 'menu: solo testing: player 12 joins',
+                  'picks: player 12: character .* \(shared pages\)', 'picks: racers 5-12 get players 5-12''s picks') }
     @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
        Expect = @('menu: connect screen with 12 boxes', 'menu: solo testing: player 12 joins',
-                  'picks: players 9-12 pick now', 'picks: player 12: character', 'picks: racers 5-12 get players 5-12''s picks',
+                  'menu: character select with players 5-12 on the roster', 'picks: player 12: character .* \(shared pages\)', 'picks: racers 5-12 get players 5-12''s picks',
                   'cpu picks: race setup: no CPU has a character of players 1-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     # SOLO with the VS rules' CPU: None (user, Dec 9, 2026: no CPUs gave the 4-player split). Players 5-8's racers
@@ -173,6 +181,10 @@ $cases = @(
     @{ Name = 'MBCONNECT'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
        Until = '\[menu-boot\] reached connect'; Expect = @('menu: connect screen with 12 boxes') }
+    # B32: players 9-12's boxes lit like 1-8's on the join and confirm pages (pictures with MKW_CAPTURE_DIR)
+    @{ Name = 'MBCONFIRM'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12'; MKW_CAPTURE_DIR = 'captures' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
+       Until = 'menu: confirm page captured'; Expect = @('menu: connect screen with 12 boxes') }
     @{ Name = 'MBCHARS'; Env = @{ MKW_MENU_BOOT = 'characters'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 300
        Until = '\[menu-boot\] reached characters'; Expect = @('menu: solo testing: player 8 joins') }
@@ -197,7 +209,9 @@ if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }
 # captures into its own subfolder of MKW_CAPTURE_DIR (MKW_CAPTURE_STEPS from the switches).
 $nrLightmap = @{ OFF = @{}; FLAT = @{ AURORA_LIGHTMAP_MODE = '1' }; HALF = @{ AURORA_LIGHTMAP_MODE = '2'; AURORA_LIGHTMAP_GAIN = '0.5' }
                  NORIM = @{ AURORA_LIGHTMAP_MODE = '3' }; RIM = @{ AURORA_LIGHTMAP_MODE = '4' }; SOFT = @{ AURORA_LIGHTMAP_MODE = '5' }; SOFTER = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_LIGHTMAP_SOFT = '0.12,0.3' }
-                 PIX = @{ AURORA_LIGHTMAP_PIXEL = '1' }; PIXSOFT = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5' } }
+                 PIX = @{ AURORA_LIGHTMAP_PIXEL = '1' }; PIXSOFT = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5' }
+                 MASK = @{ AURORA_BLOOM_RACER_MASK = '1' }; PIXMASK = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_BLOOM_RACER_MASK = '1' }
+                 SOFTMASK = @{ AURORA_LIGHTMAP_MODE = '5'; AURORA_BLOOM_RACER_MASK = '1' }; PIXSOFTMASK = @{ AURORA_LIGHTMAP_PIXEL = '1'; AURORA_LIGHTMAP_MODE = '5'; AURORA_BLOOM_RACER_MASK = '1' } }
 $nrBloom = @{ GAME = @{}; NONE = @{ MKW_BLOOM_STRENGTH = '0' }; NEW = @{ AURORA_BLOOM_SOFT = '1'; AURORA_BLOOM_MODERN = '1' } }
 foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
     if ($name -notmatch '^NR(1|4|8)-([A-Z]+)-([A-Z]+)$' -or -not $nrLightmap.ContainsKey($Matches[2]) -or -not $nrBloom.ContainsKey($Matches[3])) { continue }
@@ -207,6 +221,19 @@ foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { 
     foreach ($k in $nrLightmap[$Matches[2]].Keys) { $e[$k] = $nrLightmap[$Matches[2]][$k] }
     foreach ($k in $nrBloom[$Matches[3]].Keys) { $e[$k] = $nrBloom[$Matches[3]][$k] }
     $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', '--race=0x0A')
+                 Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
+}
+# Interpolation strobe captures (B30; only when named in -Only): IS<screens>-<bloom>-<OLD|FIX>, Luigi Circuit,
+# 30 interpolated to 60 (MKW_FRAMERATE=60i), each captured step also saving the interpolated frame before it
+# (AURORA_CAPTURE_SLOTS=1, step-N-s0.bmp). OLD = interpolated frames skip the post-effect tasks as before the fix.
+foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
+    if ($name -notmatch '^IS(1|4|8)-([A-Z]+)-(OLD|FIX)$' -or -not $nrBloom.ContainsKey($Matches[2])) { continue }
+    $n = [int]$Matches[1]
+    $e = @{ MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_FRAMERATE = '60i'; AURORA_CAPTURE_SLOTS = '1'; MKW_BOOT_SECTION = $(if ($n -eq 1) { '20' } else { '27' }) }
+    if ($n -eq 8) { $e += @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' } }
+    foreach ($k in $nrBloom[$Matches[2]].Keys) { $e[$k] = $nrBloom[$Matches[2]][$k] }
+    if ($Matches[3] -eq 'OLD') { $e['AURORA_INTERP_REPLAY_TASKS'] = '0' }
+    $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu')
                  Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
 }
 if ($Only.Count -gt 0) {
@@ -251,7 +278,11 @@ function Start-Case($case, $slot) {
         New-Item -ItemType Directory -Force $caseEnv['MKW_CAPTURE_DIR'] | Out-Null
     }
     $t0 = Get-Date
-    $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
+    $caseArgs = @($case.Args)
+    if ($Course -and -not ($caseArgs -match '^--race-battle')) {
+        $caseArgs = @($caseArgs | Where-Object { $_ -notmatch '^--race=' }) + "--race=$Course"
+    }
+    $proc = Start-TestGame -Dir $dir -Arguments $caseArgs -Env $caseEnv
     $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }
     return [pscustomobject]@{
         Case = $case; Slot = $slot; Dir = $dir; Exe = (Join-Path $dir 'WiiCompiled.exe'); Proc = $proc; T0 = $t0

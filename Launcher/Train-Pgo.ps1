@@ -32,11 +32,20 @@ param(
     [int]$TrainSeconds = 110,
     [switch]$SkipGenerate,
     # stop after the instrumented build (train later with -SkipGenerate, when no game is running)
-    [switch]$GenerateOnly
+    [switch]$GenerateOnly,
+    # Another workspace and toolkit (default: $Root\BuildWorkspace, $Root\Toolkit), e.g. Nightly-Pgo.ps1's own.
+    [string]$Workspace = '',
+    [string]$Toolkit = '',
+    # Where the game is trained (default $Root\PgoTrain).
+    [string]$TrainDir = '',
+    # Write the profile only here, never into the workspace or -SourceTree (a candidate, Nightly-Pgo.ps1).
+    [string]$OutDir = '',
+    # Only these training races (names below; default all), e.g. one for a dry run.
+    [string[]]$Scenarios = @()
 )
 $ErrorActionPreference = 'Stop'
-$ws = Join-Path $Root 'BuildWorkspace'
-$toolkit = Join-Path $Root 'Toolkit'
+$ws = if ($Workspace) { $Workspace } else { Join-Path $Root 'BuildWorkspace' }
+$toolkit = if ($Toolkit) { $Toolkit } else { Join-Path $Root 'Toolkit' }
 . (Join-Path $ws 'NativeBuildFlags.ps1')
 $cmake = Join-Path $toolkit 'CMake\bin\cmake.exe'
 $bin = Join-Path $toolkit 'llvm-mingw\bin'
@@ -74,7 +83,7 @@ if (-not $SkipGenerate) {
 
 if ($GenerateOnly) { Write-Host 'PGO: instrumented build done (-GenerateOnly)'; return }
 Write-Host 'PGO: training'
-$train = Join-Path $Root 'PgoTrain'
+$train = if ($TrainDir) { $TrainDir } else { Join-Path $Root 'PgoTrain' }
 New-Item -ItemType Directory -Force -Path $train | Out-Null
 # Data files the game needs beside it come from Experiment (or Base); the exe and DLLs from the build.
 $source = @('Experiment', 'Base') | ForEach-Object { Join-Path $Root $_ } |
@@ -98,13 +107,18 @@ $eight = $play + @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_V
 $race = @('--race-players=4', '--race-cpu', '--headless')
 # The same races Build-Pgo.ps1 trained with: 8 screens at 60 fps (plain and interpolated), native 4
 # players, and 8 screens on another course.
-$scenarios = @(
+$races = @(
     @{ name = '8p-60'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-60i'; env = $eight + @{ MKW_FRAMERATE = '60i' }; args = $race },
     @{ name = '4p'; env = $play + @{ MKW_BOOT_SECTION = '27'; MKW_FRAMERATE = '60' }; args = $race },
     @{ name = '8p-course'; env = $eight + @{ MKW_FRAMERATE = '60' }; args = $race + @('--race=0x0D') }
 )
-foreach ($s in $scenarios) {
+if ($Scenarios.Count -gt 0) {
+    # (Not $scenarios: PowerShell names ignore case, so it would be the -Scenarios parameter.)
+    $races = @($races | Where-Object { $Scenarios -contains $_.name })
+    if ($races.Count -eq 0) { throw "No training race named $($Scenarios -join ', ')" }
+}
+foreach ($s in $races) {
     $vars = $s.env.Clone()
     $vars['LLVM_PROFILE_FILE'] = (Join-Path $raw "$($s.name)-%p-%m.profraw")
     $saved = @{}
@@ -150,7 +164,7 @@ $info = [ordered]@{
     TrainedUtc = [DateTime]::UtcNow.ToString('o')
     SourceCommit = "$commit"
     Compiler = "$clangVersion"
-    Scenarios = @($scenarios | ForEach-Object { $_.name })
+    Scenarios = @($races | ForEach-Object { $_.name })
     TrainSecondsEach = $TrainSeconds
     Switches = @($play.Keys | Sort-Object | ForEach-Object { "$_=$($play[$_])" })
     Sha256 = (Get-MkwFileSha256 $merged)
@@ -158,6 +172,7 @@ $info = [ordered]@{
 }
 $targets = @(Join-Path $ws 'runtime\pgo')
 if (-not [string]::IsNullOrWhiteSpace($SourceTree)) { $targets += (Join-Path $SourceTree 'runtime\pgo') }
+if ($OutDir) { $targets = @($OutDir) } # a candidate: the workspace and the source tree keep their profile
 foreach ($dir in $targets) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -LiteralPath $gz -Destination (Join-Path $dir "$Project.profdata.gz") -Force

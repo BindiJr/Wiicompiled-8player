@@ -12,6 +12,7 @@
 #include <iostream>
 
 #include "abi_bridge.h"
+#include "hle/mkw/guest_addresses.h"
 #include "memory.h"
 #include "runtime_log.h"
 
@@ -24,29 +25,29 @@ extern std::atomic<bool> g_interrupts_enabled;
 // observable state, not just bookkeeping.
 extern std::atomic<uint32_t> g_interrupt_mask;
 
-const uint32_t kInterruptHandlerTablePtrAddr = MKW_GADDR(803868f8);
-constexpr uint32_t kInterruptHandlerTableAddr = 0x80003040u;
+const uint32_t kInterruptHandlerTablePtrAddr = MKW_ADDR(kOsInterruptHandlerTablePtr);
+constexpr uint32_t kInterruptHandlerTableAddr = mkw::addr::kOsInterruptHandlerTable;
 constexpr size_t kInterruptHandlerTableBytes = 0x80u;
-constexpr uint32_t kInterruptMaskLoAddr = 0x800000c4u;
-constexpr uint32_t kInterruptMaskHiAddr = 0x800000c8u;
-constexpr uint32_t kOSPhysicalContextAddr = 0x800000c0u;
-constexpr uint32_t kOSCurrentContextAddr = 0x800000d4u;
-constexpr uint32_t kOSExceptionContextAddr = 0x800000d8u;
-constexpr uint32_t kThreadListHeadAddr = 0x800000dcu;    // First thread in thread list (for iteration)
-constexpr uint32_t kThreadListTailAddr = 0x800000e0u;    // Last added thread (tail of thread list)
-constexpr uint32_t kOSRunningContextAddr = 0x800000e4u;  // Currently running thread context
+constexpr uint32_t kInterruptMaskLoAddr = mkw::addr::kOsInterruptMaskLo;
+constexpr uint32_t kInterruptMaskHiAddr = mkw::addr::kOsInterruptMaskHi;
+constexpr uint32_t kOSPhysicalContextAddr = mkw::addr::kOsPhysicalContext;
+constexpr uint32_t kOSCurrentContextAddr = mkw::addr::kOsCurrentContext;
+constexpr uint32_t kOSExceptionContextAddr = mkw::addr::kOsExceptionContext;
+constexpr uint32_t kThreadListHeadAddr = mkw::addr::kOsThreadListHead;    // First thread in thread list (for iteration)
+constexpr uint32_t kThreadListTailAddr = mkw::addr::kOsThreadListTail;    // Last added thread (tail of thread list)
+constexpr uint32_t kOSRunningContextAddr = mkw::addr::kOsRunningContext;  // Currently running thread context
 
-const uint32_t kDefaultThreadContextAddr = MKW_GADDR(80347498);
-const uint32_t kIdleThreadContextAddr = MKW_GADDR(803478b0);
-const uint32_t kThreadQueueArrayAddr = MKW_GADDR(803477b0);
+const uint32_t kDefaultThreadContextAddr = MKW_ADDR(kOsDefaultThreadContext);
+const uint32_t kIdleThreadContextAddr = MKW_ADDR(kOsIdleThreadContext);
+const uint32_t kThreadQueueArrayAddr = MKW_ADDR(kOsThreadQueueArray);
 constexpr size_t kThreadQueueArrayBytes = 0x100u;
-const uint32_t kSwitchThreadCallbackPtrAddr = MKW_GADDR(80385ae0);
-const uint32_t kSchedulerReschedCounterAddr = MKW_GADDR(8038691c);
-const uint32_t kSchedulerPendingFlagAddr = MKW_GADDR(80386920);
+const uint32_t kSwitchThreadCallbackPtrAddr = MKW_ADDR(kOsSwitchThreadCallbackPtr);
+const uint32_t kSchedulerReschedCounterAddr = MKW_ADDR(kOsReschedCounter);
+const uint32_t kSchedulerPendingFlagAddr = MKW_ADDR(kOsReschedPending);
 // RVL OS uses this as the OSDisableScheduler/OSEnableScheduler nesting count.
 // SelectThread exits early while the count is non-zero.
-const uint32_t kSchedulerIdleFlagAddr = MKW_GADDR(80386918);
-const uint32_t kAlarmQueueAddr = MKW_GADDR(803868A0);
+const uint32_t kSchedulerIdleFlagAddr = MKW_ADDR(kOsSchedulerDisableCount);
+const uint32_t kAlarmQueueAddr = MKW_ADDR(kOsAlarmQueue);
 
 constexpr uint32_t kThreadStateOffset = 0x2C8u;
 constexpr uint32_t kThreadAttrOffset = 0x2CAu;
