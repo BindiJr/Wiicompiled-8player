@@ -218,6 +218,19 @@ foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { 
     $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', '--race=0x0A')
                  Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
 }
+# Interpolation strobe captures (B30; only when named in -Only): IS<screens>-<bloom>-<OLD|FIX>, Luigi Circuit,
+# 30 interpolated to 60 (MKW_FRAMERATE=60i), each captured step also saving the interpolated frame before it
+# (AURORA_CAPTURE_SLOTS=1, step-N-s0.bmp). OLD = interpolated frames skip the post-effect tasks as before the fix.
+foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
+    if ($name -notmatch '^IS(1|4|8)-([A-Z]+)-(OLD|FIX)$' -or -not $nrBloom.ContainsKey($Matches[2])) { continue }
+    $n = [int]$Matches[1]
+    $e = @{ MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_FRAMERATE = '60i'; AURORA_CAPTURE_SLOTS = '1'; MKW_BOOT_SECTION = $(if ($n -eq 1) { '20' } else { '27' }) }
+    if ($n -eq 8) { $e += @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' } }
+    foreach ($k in $nrBloom[$Matches[2]].Keys) { $e[$k] = $nrBloom[$Matches[2]][$k] }
+    if ($Matches[3] -eq 'OLD') { $e['AURORA_INTERP_REPLAY_TASKS'] = '0' }
+    $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu')
+                 Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
+}
 if ($Only.Count -gt 0) {
     $want = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })
     $cases = @($cases | Where-Object { $want -contains $_.Name.ToUpperInvariant() })
