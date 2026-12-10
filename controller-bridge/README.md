@@ -5,7 +5,7 @@ events over USB CDC to a PC diagnostic tool. The game integration is a later
 stage. No board is required to inspect the protocol; the live monitor requires
 the bridge and a serial port.
 
-## Wire protocol v1
+## Draft wire protocol v1
 
 USB CDC carries binary frames only. Firmware diagnostics must use a separate
 UART or be disabled; text on CDC would corrupt the stream.
@@ -27,12 +27,12 @@ discards a frame with an invalid length or CRC before resynchronizing.
 |---|---|---|
 | `0x01 HELLO` | module → PC | Protocol version `u8`, firmware version major/minor/patch `u8` each, module unique ID `u64`, max pads `u8`, local Bluetooth address `u8[6]` |
 | `0x02 PAD_UP` | module → PC | Handle `u8`, Bluetooth address `u8[6]` in Bluepad32 byte order, VID `u16`, PID `u16`, name length `u8`, UTF-8 name (0-31 bytes) |
-| `0x03 PAD_STATE` | module → PC | Handle `u8`, sequence `u16`, module timestamp in microseconds `u32`, buttons `u32`, four signed stick axes `s16` (left X/Y, right X/Y; Bluepad32 range), brake and throttle `u16` (0-1023), battery percent `u8` (`0xFF` unknown) |
+| `0x03 PAD_STATE` | module → PC | Handle `u8`, sequence `u16`, module timestamp in microseconds `u32`, buttons `u32`, four signed stick axes `s16` (left X/Y, right X/Y; see canonical ranges below), left and right triggers `u16` (0-1023), battery percent `u8` (`0xFF` unknown) |
 | `0x04 PAD_DOWN` | module → PC | Handle `u8`, reason `u8` (`0` normal, `1` link loss, `2` local capacity) |
 | `0x05 HEARTBEAT` | module → PC | Empty; sent four times per second |
 | `0x06 LINK_STATS` | module → PC | Handle `u8`, reports in previous interval `u16`, largest report gap in ms `u16`, RSSI `s8` dBm (`127` unknown) |
 | `0x81 RUMBLE` | PC → module | Handle `u8`, weak `u8`, strong `u8`, duration ms `u16` |
-| `0x82 PLAYER` | PC → module | Handle `u8`, player number `u8` (`0` off, `1-12` assigned) |
+| `0x82 PLAYER` | PC → module | Handle `u8`, player-index LED hint `u8` (`0` off, `1-12` assigned; not a game-slot assignment) |
 | `0x83 PAIRING` | PC → module | Duration seconds `u16` (`0` stops pairing) |
 | `0x84 FORGET` | PC → module | Bluetooth address `u8[6]` |
 
@@ -42,6 +42,48 @@ to a module and may be reused after `PAD_DOWN`; Bluetooth address is the stable
 controller identity. The monitor reports packet gaps but does not infer radio
 latency from the timestamp alone: Stage 1 needs a host timestamp at receipt and
 a direct-Windows-Bluetooth baseline for the same controller.
+
+### Canonical `PAD_STATE` values
+
+These values are bridge semantics, not the controller's vendor-specific report
+layout. Firmware maps Bluepad32's parsed state into them; the host maps them to
+SDL/game input.
+
+| Bit / axis | Meaning |
+|---|---|
+| Button bit 0-3 | South, East, West, North face-button positions |
+| Button bit 4-9 | Left shoulder, right shoulder, left trigger click, right trigger click, left-stick click, right-stick click |
+| Button bit 10-13 | D-pad Up, Down, Right, Left |
+| Button bit 14-17 | System, Select/Back, Start, Capture |
+| Button bit 18-31 | Reserved; send as zero in v1 |
+| Axis 0-3 | Left X, left Y, right X, right Y; signed `s16`, Bluepad32 range -512..511; negative X is left, negative Y is up |
+| Trigger 0-1 | Left trigger, right trigger; `u16`, normalized 0..1023 |
+
+Button names describe positions rather than printed letters. The firmware must
+configure Bluepad32's mapping consistently so South/East/West/North mean the
+same physical positions for every model; verify this against the Pico example
+and the game before freezing v1. A trigger at rest is zero. Axis zero is
+centered. If a controller has no second stick or triggers, report zero for
+those controls. Battery `0xFF` means unknown. Bluepad32's canonical gamepad
+structure documents stick axes as `-512..511`, pedals as `0..1023`, and
+separate button, D-pad, and miscellaneous-button fields
+([`uni_gamepad.h`](https://github.com/ricardoquesada/bluepad32/blob/main/src/components/bluepad32/include/controller/uni_gamepad.h)).
+
+`PLAYER` is a player-index hint for controller LEDs, not a player-slot
+assignment. Pairing chooses which module owns a Bluetooth bond; the game
+assigns a connected controller to an available player slot. The current frame
+set has no explicit pairing-state / command-result response: success can be
+observed as `PAD_UP`, but the host cannot yet distinguish "scan started" from
+"scan command was ignored." Resolve whether to add that status before the
+pairing UI is implemented. The host should start scanning on one selected
+module at a time. The first prototype can start pairing from the PC UI; a
+physical enclosure button needs a dedicated GPIO and a new module-to-host
+`PAIR_REQUEST` event. Pico BOOTSEL is not a normal GPIO input.
+
+One radio per board and roughly four controllers per board remain a measured
+target, not a guarantee. The product goal is four modules / sixteen radio
+connections; the game's player limit is separate and must be confirmed on the
+active WiiCompiled branch.
 
 ## Layout
 
