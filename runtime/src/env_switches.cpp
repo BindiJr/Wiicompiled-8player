@@ -47,6 +47,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_DUMP_FST", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW", Tier::Test},
     {"MKW_EIGHT_VIEW_ALERTLOG", Tier::Diagnostic},
+    {"MKW_EIGHT_VIEW_ALERT_SCALE", Tier::Kill},
     {"MKW_EIGHT_VIEW_AUDIOLOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_BATTLE", Tier::Setting},
     {"MKW_EIGHT_VIEW_CAMERA", Tier::Setting},

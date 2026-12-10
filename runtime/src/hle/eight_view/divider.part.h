@@ -236,6 +236,14 @@ constexpr float kItemAlertMargin = 40.0f; // half an alert icon, in the alert's 
 // against 4x2's 0.72) and the cell height (2 rows against the grid's), and the HUD size setting (85-140%) scales it
 // too. The grid part is never above 1, so 6 and 8 screens (and the 2-row 32:9 grids) are as before at 100%.
 float ItemAlertScale() {
+    // Kill switch MKW_EIGHT_VIEW_ALERT_SCALE=0: the fixed size from before (0.6 at every grid and HUD size).
+    static const bool s_fixed = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_ALERT_SCALE");
+        return v != nullptr && v[0] == '0';
+    }();
+    if (s_fixed) {
+        return kItemAlertScale;
+    }
     float at8 = 0.0f;
     for (const GridShape& g : kGrids) {
         if (g.screens == kBankedScreens) {
