@@ -65,7 +65,18 @@ constexpr float kPointFromSide = 88.0f;
 constexpr float kPointFromBottom = 60.0f;
 constexpr float kAddPointIn = 142.0f;
 constexpr float kAddPointUp = 45.0f;
-float ElementScale() { return RaceGrid().element; } // the grid table (screens.part.h, doc 71 option B)
+float ElementScale() { return TunedElement(); } // the grid table (screens.part.h, doc 71 option B), as F10 tunes it
+// The race HUD size setting (F10, [eight_player] hud_size; MKW_HUD_SIZE wins for a run): one factor on the item,
+// lap and place sizes the solver aims for at 6-12 screens (hud_layout.part.h); the solver still shrinks what doesn't
+// fit its cell. 100% is the sizes as before. Read each frame, so F10 changes show at once. (doc 40 H1)
+float HudSizeFactor() {
+    static const uint32_t s_env = [] {
+        const char* v = EnvSwitches::Get("MKW_HUD_SIZE");
+        const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+        return n == 85u || n == 100u || n == 120u || n == 140u ? n : 0u;
+    }();
+    return static_cast<float>(s_env != 0 ? s_env : EightPlayerSettingHudSize()) / 100.0f;
+}
 
 struct HudControl {
     uint32_t ctrl = 0;
@@ -85,6 +96,37 @@ std::array<float, kTowerRows> g_towerSlot{};
 std::array<float, kTowerRows> g_towerFade{};
 float TowerSlot(uint32_t i) { return i < kTowerRows ? g_towerSlot[i] : 0.0f; }
 float TowerFade(uint32_t i) { return i < kTowerRows ? g_towerFade[i] : 1.0f; }
+
+// ---- HUD size at 1-4 players (doc 40 H1) ------------------------------------------------------
+// Outside 8-view the game places each player's place, lap and item window in that player's screen. The HUD size
+// setting scales each of them about the corner of its screen it is designed against (the item window the top,
+// place and lap the bottom; left or right by which half it sits in) while the HUD page draws, and puts them back
+// after. The controls are recorded as the page builds them, through the same hooks as 8-view's (tv_tower_rows.part.h,
+// recording only: nothing the game builds is changed). At 100% nothing is touched.
+bool g_hud14Build = false;
+uint32_t g_hud14Page = 0;
+std::vector<HudControl> g_hud14Controls;
+struct Hud14Saved {
+    uint32_t pane;
+    float x, y, sx, sy;
+};
+std::vector<Hud14Saved> g_hud14Saved;
+void ClearHud14() {
+    g_hud14Build = false;
+    g_hud14Page = 0;
+    g_hud14Controls.clear();
+    g_hud14Saved.clear();
+}
+// The region of the shared layer slot `slot`'s controls are laid out in, at the game's 1-4 screen count.
+Rect Hud14Region(uint32_t slot, uint32_t screens, float halfW, float halfH) {
+    if (screens <= 1) {
+        return {-halfW, halfH, 2.0f * halfW, 2.0f * halfH};
+    }
+    if (screens == 2) {
+        return {-halfW, slot == 0 ? halfH : 0.0f, 2.0f * halfW, halfH};
+    }
+    return {(slot & 1u) ? 0.0f : -halfW, slot < 2 ? halfH : 0.0f, halfW, halfH};
+}
 
 bool g_hudBuild = false;
 uint32_t g_hudBuildLocals = 0;
@@ -188,6 +230,44 @@ void CentreCountInCell(uint32_t pane, const std::string& name, const Rect& quad,
     Pane(pane).TransY().Set(cell.top - cell.h / 2.0f);
 }
 
+// Scales the 1-4 player HUD (above) by k for one draw of the HUD page; RestoreHud14 puts it back.
+void ScaleHud14(float k, uint32_t screens) {
+    g_hud14Saved.clear();
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 416.0f;
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
+    for (const HudControl& c : g_hud14Controls) {
+        if (c.owner < 0 || static_cast<uint32_t>(c.owner) >= screens ||
+            !(c.name.rfind("CtrlRaceRankNum", 0) == 0 || c.name.rfind("CtrlRaceLap", 0) == 0 ||
+              c.name.rfind("CtrlRaceItemWindow", 0) == 0)) {
+            continue;
+        }
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
+        if (!IsGuestPointer(pane)) {
+            continue;
+        }
+        const Pane p(pane);
+        const Hud14Saved saved{pane, p.TransX().Get(), p.TransY().Get(), p.ScaleX().Get(), p.ScaleY().Get()};
+        g_hud14Saved.push_back(saved);
+        const Rect r = Hud14Region(static_cast<uint32_t>(c.owner), screens, halfW, halfH);
+        const float ax = saved.x < r.x + r.w / 2.0f ? r.x : r.x + r.w;
+        const float ay = r.top - saved.y < r.h / 2.0f ? r.top : r.top - r.h;
+        p.TransX().Set(ax + (saved.x - ax) * k);
+        p.TransY().Set(ay + (saved.y - ay) * k);
+        p.ScaleX().Set(saved.sx * k);
+        p.ScaleY().Set(saved.sy * k);
+    }
+}
+void RestoreHud14() {
+    for (const Hud14Saved& s : g_hud14Saved) {
+        const Pane p(s.pane);
+        p.TransX().Set(s.x);
+        p.TransY().Set(s.y);
+        p.ScaleX().Set(s.sx);
+        p.ScaleY().Set(s.sy);
+    }
+    g_hud14Saved.clear();
+}
+
 void ScaleAboutOrigin(uint32_t pane, float k) {
     const Pane p(pane);
     for (const mkw::GuestRef<float> v : {p.TransX(), p.TransY(), p.ScaleX(), p.ScaleY()}) {
@@ -282,7 +362,7 @@ void PlaceOuterEdge(uint32_t pane, const std::string& name, const Rect& cell, ui
     Pane(pane).TransX().Set(x);
     Pane(pane).TransY().Set(y);
     // PlaceInCell already scaled the pane by the cell scale; enlarge to the element scale.
-    const float grow = ElementScale() / k;
+    const float grow = ElementScale() * HudSizeFactor() / k;
     Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * grow);
     Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * grow);
 }

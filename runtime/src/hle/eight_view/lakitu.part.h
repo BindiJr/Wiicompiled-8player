@@ -71,7 +71,124 @@ uint32_t HeapFreeBytes(CpuContext* ctx, uint32_t addr) {
     return sum;
 }
 
-void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
+// The race scene's MEM2 heap (GameScene +3224, as the menus' kart heaps use, menu_models.part.h) and what it can
+// still give (EGG::Heap::getAllocatableSize, vtable +36, alignment 4); 0 when missing or locked.
+uint32_t SceneMem2Heap(CpuContext* ctx, uint32_t* allocatable) {
+    const SavedRegs regs = SaveRegisters(ctx);
+    MKW_GUEST_FUNC(8051BED0)(ctx); // GameScene::GetCurrent
+    const uint32_t scene = ctx->gpr[3];
+    uint32_t heap = IsGuestPointer(scene) ? Memory::Read32(scene + 3224) : 0;
+    if (IsGuestPointer(heap) && (Memory::Read16(heap + 28) & 1u) != 0) {
+        heap = 0; // locked (GameScene::FinalizeEnter)
+    }
+    uint32_t size = 0;
+    if (IsGuestPointer(heap)) {
+        const uint32_t fn = Memory::Read32(Memory::Read32(heap) + 36);
+        ctx->gpr[3] = heap;
+        ctx->gpr[4] = 4;
+        ctx->gpr[12] = fn;
+        ctx->ctr = fn;
+        InvokeIndirectCpu(fn, ctx);
+        size = ctx->gpr[3];
+    }
+    RestoreRegisters(ctx, regs);
+    if (allocatable != nullptr) {
+        *allocatable = size;
+    }
+    return IsGuestPointer(heap) ? heap : 0;
+}
+
+// EGG::Heap::BecomeCurrentHeap(heap) (PAL 0x80229D74): the previous current heap.
+uint32_t BecomeCurrentHeap(CpuContext* ctx, uint32_t heap) {
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = heap;
+    MKW_GUEST_FUNC(80229D74)(ctx);
+    const uint32_t previous = ctx->gpr[3];
+    RestoreRegisters(ctx, regs);
+    return previous;
+}
+
+// The model heaps: ModelDirector::LinkAnimation (USA 0x80559A6C) allocates with new(size, heap, 4), heap =
+// *(holder + 16), holder = a global pair at PAL 0x809C1850 (USA 0x809BD090) by the director's +60 (0 or 1), not the
+// current heap. So a bank built in MEM2 also has holder 0's heap pointed at the MEM2 heap for the call (L1, Dec 10).
+constexpr uint32_t kModelHeapHolderOffset = 16;
+// ... and the g3d animation objects (AnmObjChrRes / AnmObjChrBlend::Construct, through
+// ModelTransformator::LinkAnimationByName) take the holder's allocator at +24, an EGG::Allocator over its heap.
+constexpr uint32_t kModelAllocatorOffset = 24;
+constexpr uint32_t kEggAllocatorSize = 64; // EGG::Allocator is 28 bytes (MEMAllocator, vtable, heap, alignment)
+uint32_t g_mem2ModelAllocator = 0;         // an EGG::Allocator over the scene's MEM2 heap, made once per race
+uint32_t g_mem2ModelAllocatorHeap = 0;
+uint32_t Mem2ModelAllocator(CpuContext* ctx, uint32_t mem2) {
+    if (g_mem2ModelAllocator != 0 && g_mem2ModelAllocatorHeap == mem2) {
+        return g_mem2ModelAllocator;
+    }
+    const SavedRegs regs = SaveRegisters(ctx);
+    ctx->gpr[3] = kEggAllocatorSize;
+    MKW_GUEST_FUNC(80229DCC)(ctx); // operator new (the current heap: MEM2 here)
+    const uint32_t block = ctx->gpr[3];
+    if (IsGuestPointer(block)) {
+        ctx->gpr[3] = block;
+        ctx->gpr[4] = mem2;
+        ctx->gpr[5] = 32;
+        MKW_GUEST_FUNC(8020F62C)(ctx); // EGG::Allocator::__ct(allocator, heap, alignment)
+    }
+    RestoreRegisters(ctx, regs);
+    g_mem2ModelAllocator = IsGuestPointer(block) ? block : 0;
+    g_mem2ModelAllocatorHeap = g_mem2ModelAllocator != 0 ? mem2 : 0;
+    return g_mem2ModelAllocator;
+}
+uint32_t ModelHeapHolder(uint32_t i) {
+    const uint32_t holder = Memory::Read32(MKW_GADDR(809C1850) + i * 4);
+    return IsGuestPointer(holder) ? holder : 0;
+}
+
+// For one call: the current heap, model heap holder 0's heap and its g3d allocator all the scene's MEM2 heap
+// (mem2 0: nothing changes); put back when the scope ends.
+struct Mem2ModelScope {
+    CpuContext* ctx;
+    uint32_t mem2, previousHeap = 0, holder = 0, heap = 0, allocator = 0;
+    Mem2ModelScope(CpuContext* c, uint32_t m) : ctx(c), mem2(m) {
+        if (mem2 == 0) {
+            return;
+        }
+        previousHeap = BecomeCurrentHeap(ctx, mem2);
+        holder = ModelHeapHolder(0);
+        if (holder != 0) {
+            heap = Memory::Read32(holder + kModelHeapHolderOffset);
+            allocator = Memory::Read32(holder + kModelAllocatorOffset);
+            Memory::Write32(holder + kModelHeapHolderOffset, mem2);
+            if (const uint32_t a = Mem2ModelAllocator(ctx, mem2); a != 0) {
+                Memory::Write32(holder + kModelAllocatorOffset, a);
+            }
+        }
+    }
+    ~Mem2ModelScope() {
+        if (mem2 == 0) {
+            return;
+        }
+        if (holder != 0) {
+            Memory::Write32(holder + kModelHeapHolderOffset, heap);
+            Memory::Write32(holder + kModelAllocatorOffset, allocator);
+        }
+        BecomeCurrentHeap(ctx, previousHeap);
+    }
+    Mem2ModelScope(const Mem2ModelScope&) = delete;
+    Mem2ModelScope& operator=(const Mem2ModelScope&) = delete;
+};
+
+// Before each set of Lakitus is built: the race heap's free space (the manager's) and the model heaps' (B33).
+void LogLakituHeaps(CpuContext* ctx, uint32_t manager, const char* which) {
+    uint32_t model[2] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t h = ModelHeapHolder(i);
+        const uint32_t heap = h != 0 ? Memory::Read32(h + kModelHeapHolderOffset) : 0;
+        model[i] = IsGuestPointer(heap) ? HeapFreeBytes(ctx, heap) / 1024 : 0u;
+    }
+    RT_LOGF("eight-view", "Lakitu: building %s: race heap %u KB free, model heaps %u / %u KB%c", which,
+            HeapFreeBytes(ctx, manager) / 1024, model[0], model[1], 10);
+}
+
+void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager, uint32_t gameBytes) {
     const uint32_t scenario = RaceScenario();
     if (!HudForSpectators() || !g_state.assigned || scenario == 0) {
         RT_LOGF("eight-view", "Lakitu: spectator screens not ready (assigned %d); none made for them\n",
@@ -93,13 +210,30 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     // screens it has ~400 KB left, less than four more Lakitus need, and the load failed inside
     // ModelDirector::LinkAnimation (Dec 9, 2026). So a bank is only made when the heap has room for what the
     // previous bank took, plus a margin.
-    uint32_t bankBytes = 0;
+    // The first bank is measured against what the game's own four took (B33, Dec 10, 2026: on Toad's Factory with 12
+    // screens the race heap had 377 KB left for screens 5-8's, four Lakitus take ~590 KB, and the load crashed in
+    // ModelTransformator::PlayAnmNoBlend; Luigi Circuit had 822 KB).
+    uint32_t bankBytes = gameBytes;
     for (uint32_t bank = 1; bank < kBanks && bank * kBankSize < g_state.screens && !(s_noBank2 && bank > 1); ++bank) {
     const uint32_t freeBefore = HeapFreeBytes(ctx, manager);
-    if (bank > 1 && freeBefore < bankBytes + bankBytes / 4 + 64u * 1024u) {
-        RT_LOGF("eight-view", "Lakitu: none for screens %u-%u: their heap has %u KB free, the last bank took %u KB%c",
-                bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), freeBefore / 1024, bankBytes / 1024, 10);
-        break;
+    const uint32_t wanted = bankBytes + bankBytes / 4 + 64u * 1024u;
+    // A bank, when the race heap (MEM1) is short: built in the scene's MEM2 heap (L1; every bank since B33). When MEM2
+    // is short too, that bank's screens get no Lakitu (logged) rather than a crash.
+    uint32_t mem2 = 0, mem2Free = 0;
+    if (freeBefore < wanted) {
+        mem2 = SceneMem2Heap(ctx, &mem2Free);
+        for (uint32_t i = 0; i < 2; ++i) {
+            const uint32_t h = ModelHeapHolder(i);
+            const uint32_t heap = h != 0 ? Memory::Read32(h + kModelHeapHolderOffset) : 0;
+            RT_LOGF("eight-view", "Lakitu: model heap holder %u %08X heap %08X (%u KB free)%c", i, h, heap,
+                    IsGuestPointer(heap) ? HeapFreeBytes(ctx, heap) / 1024 : 0u, 10);
+        }
+        if (mem2 == 0 || mem2Free < wanted || ModelHeapHolder(0) == 0) {
+            RT_LOGF("eight-view", "Lakitu: none for screens %u-%u: their heap has %u KB free, the scene's MEM2 heap %u KB, the last "
+                    "bank took %u KB%c", bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), freeBefore / 1024,
+                    mem2Free / 1024, bankBytes / 1024, 10);
+            break;
+        }
     }
     uint32_t holder = 0;
     {
@@ -131,6 +265,7 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
             }
         }
 
+        LogLakituHeaps(ctx, manager, bank == 1 ? "screens 5-8's" : "screens 9-12's");
         const SavedRegs regs = SaveRegisters(ctx);
         ctx->gpr[3] = mkw::lakitu::Manager::kSize;
         MKW_GUEST_FUNC(80229DCC)(ctx); // operator new
@@ -144,8 +279,11 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
                 copy.PlayerPointer(i).Set(0);
             }
             copy.Count().Set(0);
-            ctx->gpr[3] = holder;
-            MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
+            {
+                const Mem2ModelScope inMem2(ctx, mem2);
+                ctx->gpr[3] = holder;
+                MKW_GUEST_NEXT(8071E480)(ctx); // CreatePlayers
+            }
             for (uint32_t i = 0; shift != 0 && i < std::min(copy.Count().Get(), mkw::lakitu::Manager::kMaxPlayers); ++i) {
                 const mkw::lakitu::Player lakitu(copy.PlayerPointer(i).Get());
                 if (lakitu.Valid()) {
@@ -162,7 +300,18 @@ void CreateSpectatorLakitus(CpuContext* ctx, uint32_t manager) {
     }
     g_lakituHolders[bank - 1] = holder;
     const uint32_t freeAfter = HeapFreeBytes(ctx, manager);
-    bankBytes = freeBefore > freeAfter ? freeBefore - freeAfter : 0u;
+    // What this bank took, for the next bank's check: from MEM2 when it was built there (MEM1 barely moves then).
+    const uint32_t mem1Bytes = freeBefore > freeAfter ? freeBefore - freeAfter : 0u;
+    uint32_t mem2Bytes = 0;
+    if (mem2 != 0) {
+        uint32_t mem2After = 0;
+        SceneMem2Heap(ctx, &mem2After);
+        mem2Bytes = mem2Free > mem2After ? mem2Free - mem2After : 0u;
+        RT_LOGF("eight-view", "Lakitu: screens %u-%u's bank built in the MEM2 heap: MEM1 %u KB -> %u KB, MEM2 %u KB -> %u KB%c",
+                bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), freeBefore / 1024, freeAfter / 1024,
+                mem2Free / 1024, mem2After / 1024, 10);
+    }
+    bankBytes = std::max(bankBytes, mem1Bytes + mem2Bytes); // (never less than an earlier bank's)
     RT_LOGF("eight-view", "Lakitu: %u made for screens %u-%u (game made %u)\n", mkw::lakitu::Manager(holder).Count().Get(),
             bank * kBankSize + 1, std::min(g_state.screens, (bank + 1) * kBankSize), mkw::lakitu::Manager(manager).Count().Get());
     }
@@ -218,9 +367,19 @@ void AlsoOnHolder(CpuContext* ctx, void (*next)(CpuContext*)) {
 // bound to the translated function, so a CreatePlayers hook would not see it).
 extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     const uint32_t manager = ctx->gpr[3];
+    g_mem2ModelAllocator = 0; // (made in a race scene's heap: the last race's is gone)
+    g_mem2ModelAllocatorHeap = 0;
     // A spectator on screen 3 (3 local players) has a slot of its own in the game's manager (room for
     // four), so the game makes its Lakitu there: its kart counts as local for the call.
+    // (A 12-screen battle, MKW_TWELVE_BATTLE=1, still crashes in the game's own Lakitu::Player::LoadGraphics with ~450 KB
+    // of the race heap free, also with them built in MEM2 (Dec 10, 2026): not memory alone; battles with a 9-12 pick
+    // stay at 8 screens, screens.part.h TwelveBattleCapped.)
+    const uint32_t gameFreeBefore = g_state.active ? HeapFreeBytes(ctx, manager) : 0u;
+    if (g_state.active) {
+        LogLakituHeaps(ctx, manager, "the game's own");
+    }
     WithSpectatorKartsLocal(0, kNativeLocals, [&] { MKW_GUEST_NEXT(8071E638)(ctx); });
+    const uint32_t gameFreeAfter = g_state.active ? HeapFreeBytes(ctx, manager) : 0u;
     g_lakituManager = 0;
     g_lakituHolders = {};
     g_spectatorLakituModels.clear();
@@ -228,7 +387,7 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     if (!g_state.active) {
         return;
     }
-    CreateSpectatorLakitus(ctx, manager);
+    CreateSpectatorLakitus(ctx, manager, gameFreeBefore > gameFreeAfter ? gameFreeBefore - gameFreeAfter : 0u);
     if (!AnyLakituHolder()) {
         return;
     }

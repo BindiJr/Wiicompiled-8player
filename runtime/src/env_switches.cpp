@@ -49,6 +49,8 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_ALERTLOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_AUDIOLOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_BATTLE", Tier::Setting},
+    {"MKW_EIGHT_VIEW_CAMERA", Tier::Setting},
+    {"MKW_EIGHT_VIEW_CAMERALOG", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_COINMATRIX", Tier::Kill},
     {"MKW_EIGHT_VIEW_CULL", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_NEAR", Tier::Kill},
@@ -74,6 +76,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_TV_GRAPHICS", Tier::OptIn},
     {"MKW_EIGHT_VIEW_TV_LIVE_SCALE", Tier::OptIn},
     {"MKW_EIGHT_VIEW_TV_TOWER", Tier::Kill},
+    {"MKW_EIGHT_VIEW_WIDE_GRIDS", Tier::Kill},
     {"MKW_EXP_BOOT_BIKES", Tier::Test},
     {"MKW_EXP_GIVE", Tier::Test},
     {"MKW_EXP_ITEM", Tier::Test},
@@ -105,13 +108,19 @@ constexpr Entry kSwitches[] = {
     {"MKW_GX_VTX_SHADOW_FAST", Tier::Kill},
     {"MKW_GX_VTX_SHADOW_INLINE", Tier::Kill},
     {"MKW_HUD_GROUP_NATIVE", Tier::Kill},
+    {"MKW_HUD_SIZE", Tier::Setting},
     {"MKW_HUMAN_PLAYERS", Tier::Test},
     {"MKW_LOD_KART_FAR", Tier::OptIn},
     {"MKW_LOD_SCALE", Tier::OptIn},
     {"MKW_LOD_SCALE_CULL", Tier::OptIn},
     {"MKW_LOD_STUDY", Tier::Diagnostic},
     {"MKW_LOD_STUDY_DIR", Tier::Diagnostic},
+    {"MKW_MENU_BOOT", Tier::Test},
+    {"MKW_MENU_INTERPOLATION", Tier::Test},
+    {"MKW_MENU_RULES", Tier::Test},
     {"MKW_MODS_DIR", Tier::OptIn},
+    {"MKW_PAD_HEALTH", Tier::Diagnostic},
+    {"MKW_PAD_WIRELESS_FRIENDLY", Tier::OptIn},
     {"MKW_PERF_SAMPLE", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_DELAY", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_FOCUS", Tier::Diagnostic},
@@ -136,6 +145,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_SOLO_TESTING", Tier::Setting},
     {"MKW_TEST_CPU_CLASH", Tier::Test},
     {"MKW_TEST_END_RACE", Tier::Test},
+    {"MKW_TEST_FAST", Tier::Test},
     {"MKW_TEST_HEAP_OVERRUN", Tier::Test},
     {"MKW_TEST_HOLD", Tier::Test},
     {"MKW_TEST_JUMP_PAGE", Tier::Test},
@@ -159,12 +169,14 @@ constexpr Entry kSwitches[] = {
     {"MKW_TEST_TRIGGER_LOG", Tier::Diagnostic},
     {"MKW_TIMEBASE_TRACE", Tier::Diagnostic},
     {"MKW_TRIGGER_CLICK", Tier::Setting},
+    {"MKW_TWELVE_BATTLE", Tier::Test},
     {"MKW_TWELVE_LAKITU", Tier::Test},
     {"MKW_TWELVE_NO_PICKS", Tier::Test},
     {"MKW_TWELVE_TEN", Tier::Test},
     {"MKW_TWELVE_VIEW", Tier::Test},
     {"MKW_UNLOCK_ALL", Tier::Setting},
     {"MKW_VIEW_CHECK", Tier::Diagnostic},
+    {"MKW_VIEW_MATRIX_BATCH", Tier::OptIn},
     {"MKW_VI_DISPLAY_LOCK", Tier::Kill},
 };
 
@@ -255,6 +267,19 @@ void Apply(bool headless) {
     for (size_t i = 1; i < sizeof(kSwitches) / sizeof(kSwitches[0]); ++i) {
         if (std::strcmp(kSwitches[i - 1].name, kSwitches[i].name) >= 0) { // Find's binary search needs this
             RT_LOGF(RT_TAG_RUNTIME, "env: switch table out of order at %s (env_switches.cpp)%c", kSwitches[i].name, 10);
+        }
+    }
+    // MKW_MENU_BOOT (boot_menu.cpp) walks the menus with port 1 alone: players 2-N are solo testing's
+    // stand-ins, so it turns solo testing on unless MKW_SOLO_TESTING is given.
+    if (const char* menu = std::getenv("MKW_MENU_BOOT"); menu != nullptr && *menu != 0) {
+        const char* solo = std::getenv("MKW_SOLO_TESTING");
+        if (solo == nullptr || *solo == 0) {
+#if defined(_WIN32)
+            _putenv_s("MKW_SOLO_TESTING", "1");
+#else
+            setenv("MKW_SOLO_TESTING", "1", 1);
+#endif
+            RT_LOGF(RT_TAG_RUNTIME, "env: MKW_SOLO_TESTING=1 (implied by MKW_MENU_BOOT)%c", 10);
         }
     }
     // Every listed switch's value from here on (Get), after the test switches were dropped.
