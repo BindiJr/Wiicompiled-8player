@@ -1740,13 +1740,11 @@ void DrawEightPlayerSettings() {
             if (ImGui::Button("Copy values")) {
                 std::string text;
                 char line[96];
-                std::snprintf(line, sizeof(line), "margin share %.3f, least margin %.1f, gap share %.3f, lap %.2f
-",
+                std::snprintf(line, sizeof(line), "margin share %.3f, least margin %.1f, gap share %.3f, lap %.2f\n",
                               t->marginShare, t->marginMin, t->gapShare, t->lapRel);
                 text += line;
                 for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
-                    std::snprintf(line, sizeof(line), "element %u screens: %.2f
-", t->gridScreens[i], t->element[i]);
+                    std::snprintf(line, sizeof(line), "element %u screens: %.2f\n", t->gridScreens[i], t->element[i]);
                     text += line;
                 }
                 ImGui::SetClipboardText(text.c_str());
