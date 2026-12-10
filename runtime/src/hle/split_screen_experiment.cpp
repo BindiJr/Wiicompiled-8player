@@ -358,6 +358,20 @@ void FollowModeChange(CpuContext* ctx) {
     ApplyPending(ctx);
 }
 
+// MKW_TEST_FRAMERATE_FLIP=N (testing, B36): every N race steps the level flips between native 60 and 30
+// interpolated to 60, as auto mode or a setting change does mid-race. Use with MKW_FRAMERATE=60 or 60i.
+void TestFlipLevel() {
+    static const uint32_t s_every = [] {
+        const char* text = EnvSwitches::Get("MKW_TEST_FRAMERATE_FLIP");
+        return text != nullptr ? static_cast<uint32_t>(std::strtoul(text, nullptr, 10)) : 0u;
+    }();
+    if (s_every == 0 || g_fr.raceSteps == 0 || g_fr.raceSteps % s_every != 0 || g_fr.pending) {
+        return;
+    }
+    std::snprintf(g_reason, sizeof(g_reason), "test flip at race step %u", g_fr.raceSteps);
+    Request(g_fr.level == FrameLevel::Native60 ? FrameLevel::Interp60 : FrameLevel::Native60);
+}
+
 void UpdateAutoFrameRate(CpuContext* ctx) {
     if (!g_fr.wanted30) {
         return;
@@ -365,6 +379,7 @@ void UpdateAutoFrameRate(CpuContext* ctx) {
     ++g_fr.raceSteps;
     ++g_fr.stepsSinceFrame;
     FollowModeChange(ctx);
+    TestFlipLevel();
     ApplyPending(ctx);
 }
 

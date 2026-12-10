@@ -97,6 +97,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EXP_WIPE_SCREEN", Tier::Test},
     {"MKW_EXTRA_PADS_FROM_PORT1", Tier::Test},
     {"MKW_FRAMERATE", Tier::Setting},
+    {"MKW_TEST_FRAMERATE_FLIP", Tier::Test},
     {"MKW_FRAME_INTERPOLATION", Tier::Setting},
     {"MKW_FRAME_TRACE", Tier::Diagnostic},
     {"MKW_GUEST_HEAP_CHECK", Tier::Diagnostic},
