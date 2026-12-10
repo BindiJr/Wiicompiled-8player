@@ -66,7 +66,16 @@ try {
     # 2. main
     $f = WriteMsg $Message
     & git @id merge --no-ff $tip -F $f 2>&1 | Select-Object -Last 1
-    if ($LASTEXITCODE -ne 0) { Fail 'main merge (conflict: resolve, commit, then rerun with -Branch HEAD to build and check)' }
+    if ($LASTEXITCODE -ne 0) {
+        # The usual conflict is only the aurora-main pointer (both sides moved it; aurora is already merged
+        # above). Settle that one on aurora's HEAD and commit; any other conflicted file still stops here.
+        $unmerged = @(git diff --name-only --diff-filter=U)
+        if ($unmerged.Count -eq 1 -and $unmerged[0] -eq 'aurora-main') {
+            git update-index --cacheinfo "160000,$(git -C $A rev-parse HEAD),aurora-main"
+            GitOk @id commit -q --no-edit | Out-Null
+            "main: aurora-main pointer conflict settled on aurora's HEAD"
+        } else { Fail 'main merge (conflict: resolve, commit, then rerun with -Branch HEAD to build and check)' }
+    }
     $aur = git -C $A rev-parse HEAD
     if (((git ls-tree HEAD aurora-main) -split '\s+')[2] -ne $aur) {
         git add aurora-main; $f = WriteMsg "Point aurora-main at $($aur.Substring(0,7)) after $Branch"
