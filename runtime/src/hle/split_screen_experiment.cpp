@@ -463,6 +463,16 @@ int SixtyFpsSceneOverride() {
 // vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
 // SetFramerate).
 void FrameRateObserveScene() {
+    // A 30 fps race whose frame-rate setting is changed in F10 to one that can reach 30 interpolated to 60 (Auto
+    // or 60i): aurora sizes the uniform staging for the copies now, while the game is paused and F10 is open,
+    // not at the first drop afterwards in the race (the race steps that pick the change up don't run while
+    // paused). Every presented frame; the hint only acts when it changes to non-zero.
+    if (g_fr.wanted30) {
+        const FrameRateMode mode = GetFrameRateMode();
+        if (mode == FrameRateMode::Auto || mode == FrameRateMode::Interp60) {
+            aurora_set_interpolation_size_hint(60u);
+        }
+    }
     static int s_last = -1;
     const int inRace = InRace() ? 1 : 0;
     if (inRace == s_last) {
