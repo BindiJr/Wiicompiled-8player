@@ -15,7 +15,8 @@
 # Each log line is one sample per screen x racer cell. A cell fails when it disagrees with the rule in at
 # least -MinBad samples and in more than -MaxBadShare of the samples where the rule applies that way
 # (a pile can lag its coin count by a frame, so one stray sample is not a failure). Exit 0 on PASS, 1 on FAIL.
-# Before a run it waits while any WiiCompiled, ninja or cmake process runs (a build, or someone playing).
+# A run takes a pass/fail test slot and runs in a fresh copy of -ExeDir with clean settings and a clean
+# environment (Test-Slot.ps1); its log stays in the copy's UserData\Logs.
 [CmdletBinding()]
 param(
     [string]$ExeDir,
@@ -30,11 +31,16 @@ param(
     # The own stack's height on screen per model unit in the 4-player reference (the "~H" of coinhud lines)
     [double]$RefStackSize = 0.0028, # measured Dec 6, 2026 (4 players, Delfino Pier)
     [double]$SizeTolerance = 0.15,
-    [double]$MaxBadShare = 0.25
+    [double]$MaxBadShare = 0.25,
+    # copy the whole Config.toml of -ExeDir instead of clean settings
+    [switch]$KeepSettings,
+    # a warm folder whose UserData\Cache\dawn_cache.db seeds the copy; '' for a cold cache
+    [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
+. (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 
 function Invoke-Run {
     $exe = Join-Path $ExeDir 'WiiCompiled.exe'
@@ -52,46 +58,33 @@ function Invoke-Run {
     }
     $runArgs = @('--headless', '--race-players=4', '--race-cpu', '--race-battle=coin')
 
-    while ($true) {
-        $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('WiiCompiled', 'ninja', 'cmake') })
-        if ($busy.Count -eq 0) { break }
-        Write-Host ("  waiting: {0} running" -f (($busy | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '))
-        Start-Sleep -Seconds 15
-    }
-    $t0 = Get-Date
-    $saved = @{}
-    foreach ($k in $envs.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, [string]$envs[$k], 'Process')
-    }
+    $slot = Enter-TestSlot -Kind PassFail
+    $proc = $null; $dir = $null
     try {
-        $proc = Start-Process -FilePath $exe -ArgumentList $runArgs -PassThru -WorkingDirectory $ExeDir -WindowStyle Hidden
-    } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
-    }
-    Write-Host "Coin matrix: $Players players, $exe (pid $($proc.Id))"
-    $roots = @((Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'), (Join-Path $ExeDir 'UserData\Logs'))
-    $sinceSecs = ([DateTimeOffset]$t0).ToUnixTimeSeconds() - 5
-    $logFile = $null; $endedAt = $null
-    $deadline = $t0.AddSeconds($Timeout)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        if (-not $logFile) {
-            foreach ($root in $roots) {
-                if (-not (Test-Path -LiteralPath $root)) { continue }
-                $hit = Get-ChildItem -LiteralPath $root -Directory -Filter "*_pid$($proc.Id)" -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -match "_(\d+)_pid$($proc.Id)$" -and [long]$Matches[1] -ge $sinceSecs } |
-                    Select-Object -First 1
-                if ($hit) { $logFile = Join-Path $hit.FullName 'console.log'; break }
+        $dir = New-TestCopy -ExeDir $ExeDir -Name "coin-matrix-$Players" -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+        $t0 = Get-Date
+        $proc = Start-TestGame -Dir $dir -Arguments $runArgs -Env $envs
+        Write-Host "Coin matrix: $Players players, $exe (pid $($proc.Id), copy $dir)"
+        $logFile = $null; $endedAt = $null
+        $deadline = $t0.AddSeconds($Timeout)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            if (-not $logFile) {
+                $hit = Find-TestRunFolder @(Join-Path $dir 'UserData\Logs') $proc.Id $t0
+                if ($hit) { $logFile = Join-Path $hit 'console.log' }
             }
+            if ($proc.HasExited) { break }
+            if (-not $endedAt -and $logFile -and (Test-Path -LiteralPath $logFile) -and
+                (Select-String -LiteralPath $logFile -SimpleMatch 'test: ending the race' -Quiet)) { $endedAt = Get-Date }
+            if ($endedAt -and ((Get-Date) - $endedAt).TotalSeconds -ge 3) { break }
         }
-        if ($proc.HasExited) { break }
-        if (-not $endedAt -and $logFile -and (Test-Path -LiteralPath $logFile) -and
-            (Select-String -LiteralPath $logFile -SimpleMatch 'test: ending the race' -Quiet)) { $endedAt = Get-Date }
-        if ($endedAt -and ((Get-Date) - $endedAt).TotalSeconds -ge 3) { break }
+        Stop-TestGame $proc
+        Start-Sleep -Seconds 2
+    } finally {
+        Stop-TestGame $proc
+        Exit-TestSlot $slot
+        Remove-TestCopyFiles $dir
     }
-    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(15000) | Out-Null }
-    Start-Sleep -Seconds 2
     if (-not $logFile -or -not (Test-Path -LiteralPath $logFile)) { throw 'No console.log found for the run.' }
     if (-not $endedAt) { Write-Host '  note: the race did not reach "test: ending the race"' -ForegroundColor Yellow }
     return $logFile

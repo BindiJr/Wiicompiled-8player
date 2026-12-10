@@ -13,7 +13,10 @@
 #   .\Launcher\Visual-Check.ps1 -OutDir C:\vc\after -Baseline C:\vc\before
 #
 # Exit code: 0 when every step matches (or no baseline was given), 1 when any differs or is missing.
-# Never point -Exe at native-build or at a build someone is playing; copy it to a test folder first.
+# The game runs in a fresh copy of -Exe's folder (Test-Slot.ps1 New-TestCopy) with clean settings and a clean
+# environment (only this script's switches and -ExtraEnv), in a pass/fail test slot. The user's settings (Auto
+# resolution, 4x MSAA, per-pixel lighting) made a build differ from itself by 0.003-0.016% of pixels (Dec 9, 2026);
+# -KeepSettings uses -Exe's own Config.toml anyway.
 [CmdletBinding()]
 param(
     [string]$Exe = '',
@@ -28,11 +31,16 @@ param(
     # extra environment for the game (e.g. @{ MKW_GX_VTX_SHADOW_DL = '0' } to check a switch)
     [hashtable]$ExtraEnv = @{},
     # a pixel counts as changed when a colour channel differs by more than this
-    [int]$Tolerance = 0
+    [int]$Tolerance = 0,
+    # copy the whole Config.toml of -Exe's folder instead of clean settings
+    [switch]$KeepSettings,
+    # a warm folder whose UserData\Cache\dawn_cache.db seeds the copy; '' for a cold cache
+    [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
+. (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 
 Add-Type -TypeDefinition @'
 using System;
@@ -95,30 +103,25 @@ if ($Exe) {
     $gameArgs = @('--race-players=4', '--race-cpu', '--headless')
     if ($Race) { $gameArgs += "--race=$Race" }
 
-    $saved = @{}
-    foreach ($k in $gameEnv.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
-        [Environment]::SetEnvironmentVariable($k, $gameEnv[$k], 'Process')
-    }
+    $slot = Enter-TestSlot -Kind PassFail
+    $proc = $null; $dir = $null; $exitedEarly = $false
     try {
-        $proc = Start-Process -FilePath $Exe -ArgumentList $gameArgs -PassThru -WorkingDirectory (Split-Path $Exe)
-    } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
-    }
-    $exitedEarly = $false
-    try {
+        $dir = New-TestCopy -ExeDir (Split-Path $Exe) -Name 'visual-check' -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+        $proc = Start-TestGame -Dir $dir -Arguments $gameArgs -Env $gameEnv
         # Boot and loading take ~20-40 s; the race runs at 60 steps per second (slower if frames are late).
         $last = [int]($Steps | Measure-Object -Maximum).Maximum
         $deadline = (Get-Date).AddSeconds(90 + 2 * $last / 60)
         $lastFile = Join-Path $OutDir ('step-{0:D6}.bmp' -f $last)
-        Write-Host "Capturing $($Steps.Count) frames into $OutDir (game pid $($proc.Id))..."
+        Write-Host "Capturing $($Steps.Count) frames into $OutDir (game pid $($proc.Id), copy $dir)..."
         while ((Get-Date) -lt $deadline -and -not $proc.HasExited -and -not (Test-Path -LiteralPath $lastFile)) {
             Start-Sleep -Seconds 2
         }
         Start-Sleep -Seconds 2 # let the last file finish writing
         $exitedEarly = $proc.HasExited
     } finally {
-        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; $proc.WaitForExit(10000) | Out-Null }
+        Stop-TestGame $proc
+        Exit-TestSlot $slot
+        Remove-TestCopyFiles $dir
     }
     $got = @(Get-ChildItem -LiteralPath $OutDir -Filter 'step-*.bmp').Count
     Write-Host ("Captured {0} of {1}{2}" -f $got, $Steps.Count, $(if ($exitedEarly) { ' (the game exited early)' } else { '' }))
