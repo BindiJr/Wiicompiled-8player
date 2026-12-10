@@ -230,10 +230,11 @@ REGISTER_NATIVE_WRAPPER_AS(0x805F0440, ControlManipulator_GetHudSlotIdColor_805f
 // by kItemAlertScale and shifted so the icon stays where the game put it.
 constexpr float kItemAlertScale = 0.6f; // at 8 screens (4x2), where it was set
 constexpr float kItemAlertMargin = 40.0f; // half an alert icon, in the alert's own units
-// The alert follows its layout's HUD like the place, lap and item window do (B37, Dec 10, 2026): at 9-12 screens it
-// shrinks with the grid's element size (0.62-0.66 of 4P size against 4x2's 0.72), and the HUD size setting (85-140%)
-// scales it too. Never larger than at 8 screens from the grid alone, so 6 and 8 screens are as before at 100%. At
-// 4x3 the alert at 8 screens' size took ~30% of a cell's height and covered the lap counter.
+// The alert follows its layout's HUD like the place, lap and item window do (B37, Dec 10, 2026). The player layer is
+// as wide as a 4x2 cell at every grid, so at 3 rows (9-12 screens) an alert of 8 screens' size took ~30% of the
+// shorter cell's height and covered the lap counter. It shrinks with the grid's element size (0.62-0.66 of 4P size
+// against 4x2's 0.72) and the cell height (2 rows against the grid's), and the HUD size setting (85-140%) scales it
+// too. The grid part is never above 1, so 6 and 8 screens (and the 2-row 32:9 grids) are as before at 100%.
 float ItemAlertScale() {
     float at8 = 0.0f;
     for (const GridShape& g : kGrids) {
@@ -241,7 +242,9 @@ float ItemAlertScale() {
             at8 = g.element;
         }
     }
-    const float grid = at8 > 0.0f ? std::min(1.0f, ElementScale() / at8) : 1.0f;
+    const uint32_t rows = GridRows();
+    const float height = rows > 2 ? 2.0f / static_cast<float>(rows) : 1.0f;
+    const float grid = at8 > 0.0f ? std::min(1.0f, ElementScale() / at8) * height : 1.0f;
     return kItemAlertScale * grid * HudSizeFactor();
 }
 

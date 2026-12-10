@@ -78,27 +78,6 @@ float HudSizeFactor() {
     return static_cast<float>(s_env != 0 ? s_env : EightPlayerSettingHudSize()) / 100.0f;
 }
 
-// The incoming-item alerts drawn in the shared layer past 8 screens (B37): 8 screens' alert relative to its cell,
-// i.e. the grid's element size against 4x2's times the cell height against 4x2's (2 rows), times the HUD size setting.
-// 1 (left as drawn) at 8 screens and below, and for the wide 32:9 grids, whose cells are as tall as 4x2's.
-float SharedAlertScale() {
-    if (g_state.screens <= kBankedScreens) {
-        return 1.0f;
-    }
-    float at8 = 0.0f;
-    for (const GridShape& g : kGrids) {
-        if (g.screens == kBankedScreens) {
-            at8 = g.element;
-        }
-    }
-    const uint32_t rows = GridRows();
-    if (at8 <= 0.0f || rows == 0) {
-        return 1.0f;
-    }
-    const float k = std::min(1.0f, ElementScale() / at8) * std::min(1.0f, 2.0f / static_cast<float>(rows));
-    return std::min(1.0f, k * HudSizeFactor());
-}
-
 struct HudControl {
     uint32_t ctrl = 0;
     std::string name;  // formatted layout variant or file name ("" if none)
@@ -884,44 +863,7 @@ void DrawSharedHud(CpuContext* ctx) {
     }
     GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
                             static_cast<uint32_t>(sh));
-    // Past 8 screens the incoming-item alerts (chase_icon, owner -1) are drawn here, in the shared layer, at their
-    // full size: at 4x3 an alert took ~30% of a cell's height and covered the lap counter (B37, Dec 10, 2026).
-    // Shrunk about the icon for this draw only, to 8 screens' size relative to the cell (ShrinkSharedAlerts).
-    struct SavedAlert {
-        uint32_t pane;
-        float v[4];
-    };
-    std::vector<SavedAlert> alerts;
-    const float alertK = SharedAlertScale();
-    if (alertK < 1.0f) {
-        for (const HudControl& c : g_hudControls) {
-            if (c.owner != -1 || c.name.rfind("chase_icon", 0) != 0 || Memory::Read32(c.ctrl + kCtrlPass) != pass) {
-                continue;
-            }
-            const uint32_t root = Memory::Read32(c.ctrl + kCtrlRootPane);
-            const uint32_t icon = Memory::Read32(c.ctrl + 0x190); // the icon pane, at the threat's projected place
-            if (!IsGuestPointer(root) || !IsGuestPointer(icon)) {
-                continue;
-            }
-            SavedAlert sv{root,
-                          {Memory::ReadFloat32(root + kPaneTrans), Memory::ReadFloat32(root + kPaneTrans + 4),
-                           Memory::ReadFloat32(root + kPaneScale), Memory::ReadFloat32(root + kPaneScale + 4)}};
-            alerts.push_back(sv);
-            const float ix = Memory::ReadFloat32(icon + kPaneTrans) * sv.v[2];
-            const float iy = Memory::ReadFloat32(icon + kPaneTrans + 4) * sv.v[3];
-            Memory::WriteFloat32(root + kPaneTrans, sv.v[0] + (1.0f - alertK) * ix);
-            Memory::WriteFloat32(root + kPaneTrans + 4, sv.v[1] + (1.0f - alertK) * iy);
-            Memory::WriteFloat32(root + kPaneScale, sv.v[2] * alertK);
-            Memory::WriteFloat32(root + kPaneScale + 4, sv.v[3] * alertK);
-        }
-    }
     drawWith(-1);
-    for (const SavedAlert& sv : alerts) {
-        Memory::WriteFloat32(sv.pane + kPaneTrans, sv.v[0]);
-        Memory::WriteFloat32(sv.pane + kPaneTrans + 4, sv.v[1]);
-        Memory::WriteFloat32(sv.pane + kPaneScale, sv.v[2]);
-        Memory::WriteFloat32(sv.pane + kPaneScale + 4, sv.v[3]);
-    }
 }
 
 bool g_drawingSharedHud = false; // inside RendererRaceUIOrtho::Draw with the 8-view HUD active
