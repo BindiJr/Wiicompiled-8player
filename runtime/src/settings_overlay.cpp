@@ -86,6 +86,8 @@ bool PAD_HLE_HealthMeasuring();
 void PAD_HLE_SetWirelessFriendly(bool on);
 bool PAD_HLE_WirelessFriendly();
 
+void GxApplyRacerLight(uint32_t style); // gx_bloom.cpp: racer light at night (the F10 video menu applies a change)
+
 namespace settings_overlay {
 namespace {
 
@@ -199,7 +201,6 @@ bool g_bloomModernBlur = [] {
 // Racer light at night ([video] racer_light, doc 57 night readability): bit 1 soft (the light maps' highlights rolled
 // off), bit 2 crisp (light-map lookups per pixel), bit 4 bloom keeps racers out. gx_bloom.cpp applies the saved
 // value at the first light map; the menu applies a change at once.
-void GxApplyRacerLight(uint32_t style); // gx_bloom.cpp
 uint32_t g_racerLight = RuntimeConfigFile::RacerLight(0u);
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
@@ -1942,7 +1943,7 @@ void DrawGraphicsSettings() {
         if (lightChanged || maskChanged) {
             g_racerLight = (racerLight == 1 ? 1u : racerLight == 2 ? 2u : 0u) | (racersOutOfBloom ? 4u : 0u);
             GX_SYNC_INLINE();
-            GxApplyRacerLight(g_racerLight);
+            ::GxApplyRacerLight(g_racerLight);
             RuntimeConfigFile::SetRacerLight(g_racerLight);
         }
         ImGui::TextDisabled("How karts and drivers are lit on night courses: Soft rolls off the brightest spots,");
