@@ -564,6 +564,7 @@ void VI_HLE_WaitForNextRetracePoll() {
 }
 
 uint32_t GameRetracesPerFrame(); // split_screen_experiment.cpp
+void FrameRateObserveScene();     // split_screen_experiment.cpp
 #if defined(MKW_PGO_GENERATE)
 // Instrumented (PGO) builds only, see runtime/cmake/PublicProducts.cmake: the profile runtime
 // writes its counts at exit, but profiling runs end with a kill, so write them every 30 s too
@@ -750,6 +751,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
             }
         }
 #endif
+        FrameRateObserveScene(); // split_screen_experiment.cpp: no interpolation between races (B31)
         aurora_set_frame_interpolation_source_fps(retracesPerFrame == 2 ? 30u : 60u);
         // Missed: more retraces than the game's own cadence (1, or 2 for 30 fps split-screen).
         timing.missedRetrace = retracesElapsed > retracesPerFrame;

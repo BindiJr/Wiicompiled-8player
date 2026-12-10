@@ -434,6 +434,37 @@ const char* SplitScreenFrameRateLabel() {
     return label;
 }
 
+// Menu interpolation (B31, user playtest Dec 10: "running the interpolation setting on menus seems to cause
+// some weird slowdown"). The setting is race frame interpolation; outside a race scene its generated frames
+// replay the whole menu frame one to five times for 2D motion they don't interpolate. So between races it
+// is off; MKW_MENU_INTERPOLATION=1 keeps the old behaviour (testing, measurements).
+extern bool g_inRaceScene; // eight_view/screens.part.h: between RaceScene::OnEnter and OnExit
+namespace {
+bool MenuInterpolationKept() {
+    static const bool s_kept = EnvSwitches::Get("MKW_MENU_INTERPOLATION") != nullptr;
+    return s_kept;
+}
+// The override for a scene that doesn't ask for 30 fps: the user's choice in races, off elsewhere.
+int SixtyFpsSceneOverride() {
+    return g_inRaceScene || MenuInterpolationKept() ? -1 : 0;
+}
+} // namespace
+
+// vi.cpp, once per presented frame: follows race scene entry and exit (OnEnter can come after the scene's
+// SetFramerate).
+void FrameRateObserveScene() {
+    static int s_last = -1;
+    const int inRace = g_inRaceScene ? 1 : 0;
+    if (inRace == s_last) {
+        return;
+    }
+    s_last = inRace;
+    // In a 30 fps race the frame rate controller owns the override; leaving a race always applies the menu rule.
+    if (!inRace || !g_fr.wanted30) {
+        SetRaceInterpolationOverride(SixtyFpsSceneOverride());
+    }
+}
+
 extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
     const bool is30 = ctx->gpr[4] != 0;
     g_fr.wanted30 = is30;
@@ -452,7 +483,7 @@ extern "C" void GameScene_SetFramerate_8051af84(CpuContext* ctx) {
         EnterLevel(level, mode == FrameRateMode::Auto ? "race start, auto" : "race start, set by the setting");
         ctx->gpr[4] = level == FrameLevel::Native60 ? 0u : 1u;
     } else {
-        SetRaceInterpolationOverride(-1);
+        SetRaceInterpolationOverride(SixtyFpsSceneOverride());
     }
     g_retracesPerFrame = ctx->gpr[4] != 0 ? 2u : 1u;
     MKW_GUEST_NEXT(8051AF84)(ctx);
