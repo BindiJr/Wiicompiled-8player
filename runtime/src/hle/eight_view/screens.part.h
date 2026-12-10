@@ -30,9 +30,28 @@ bool SixScreenSwitch() {
 // section 7): a 4-local-player race gets 12 screens in a 4x3 grid. Screens 5-8 are as in the 8-screen
 // race (pads 5-8 or spectated CPUs); screens 9-12 follow the next CPUs with chase cameras.
 // A 9-12 Players pick on the main menu turns it on too (main_menu.part.h).
+// A 9-12 player pick in battle (balloon battle and Coin Runners): the race heap (MEM1) runs out at 12 screens, and
+// the race crashed loading the game's own Lakitus (B24, Dec 10, 2026). Until there is memory for it (L1, doc 66
+// section 10), such a battle has 8 screens: players 9-12 sit it out as CPU racers (no screen, no pad).
+bool TwelveBattleCapped() {
+    static const bool s_allow = EnvSwitches::Get("MKW_TWELVE_BATTLE") != nullptr; // test: a 9-12 battle at 12 screens
+    if (EightViewMenuTwelvePlayers() <= kEightLocals || s_allow) {
+        return false;
+    }
+    const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
+    const bool battle = menu.Valid() && menu.Settings().GameMode().Get() == mkw::Settings::kGameModeBattle;
+    static bool s_logged = false;
+    if (battle && !s_logged) {
+        s_logged = true;
+        RT_LOGF("eight-view", "twelve: a battle with %u players has 8 screens; players 9-%u sit it out (race memory, B24)%c",
+                EightViewMenuTwelvePlayers(), EightViewMenuTwelvePlayers(), 10);
+    }
+    return battle;
+}
+
 bool TwelveViewSwitch() {
     static bool s_kept = false;
-    return RaceSetting(s_kept, EnvOrSetting("MKW_TWELVE_VIEW", false) || EightViewMenuTwelvePlayers() != 0);
+    return RaceSetting(s_kept, EnvOrSetting("MKW_TWELVE_VIEW", false) || (EightViewMenuTwelvePlayers() != 0 && !TwelveBattleCapped()));
 }
 
 // The race grids this mode adds, one row per screen count: the only place a count becomes a shape.

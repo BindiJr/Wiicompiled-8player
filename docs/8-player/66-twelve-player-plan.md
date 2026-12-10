@@ -495,6 +495,7 @@ The divider's column edges and the stereo pan by column read the grid table for 
 board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
 players 9-12 pick in a round of their own on players 1-4's places.
 
+<<<<<<< HEAD
 ### The 12-player leftovers (Dec 10, 2026, `w/twelve-left`)
 
 - **(a) The round's colours:** while players 9-N's pick round runs, the menus' player colour table (PAL 0x80895CC0,
@@ -511,3 +512,30 @@ players 9-12 pick in a round of their own on players 1-4's places.
   every colour slot up to 12); solo testing's "Drive as player" goes to 12. The F10 controller rows already list 12.
 - Found on the second PC: its save has VS "CPU: None", so SOLO12 there needs `w/no-cpu-vs` c5610365 (fills racers
   9-12 from their picks) to get 12 screens; with main's fill, racers 9-12 stay empty and the race has 8.
+=======
+### L1 (Lakitu for screens 9-12): two tries, not solved (Dec 10, 2026, `w/lakitu`)
+
+- `Lakitu::Player::LoadGraphics` (USA 0x8071E0D4) allocates its object with plain `new` (the current heap), binds the
+  BRRES (`ModelDirector::BindBRRES`, `LoadWithOption`) and links five animations (`ModelDirector::LinkAnimation`,
+  USA 0x80559A6C). `LinkAnimation` allocates with `new(68, heap, 4)`, heap = `*(holder + 16)`, holder = a global pair
+  at PAL 0x809C1850 (USA 0x809BD090), picked by the director's +60 (0 or 1). At 12 screens holder 0 is 810E9934
+  (heap 810E985C, MEM1) and holder 1 is null.
+- Try 1: the scene's MEM2 heap (GameScene +3224) as the current heap during bank 2's `CreatePlayers`: crash in
+  `ModelTransformator::PlayAnmNoBlend` (reads 0x524D4379, the low-memory game ID: a null result dereferenced).
+- Try 2: also holder 0's heap pointer set to the MEM2 heap for the call. `LinkAnimation`'s object now comes from MEM2
+  (0x925C9F54), but the same crash follows: something else in the animation setup fails (the g3d animation objects'
+  own allocator, or a resource lookup), not that heap. Reverted.
+- Next, with local runs: trace `ModelTransformator::LinkAnimationByName` / `Bind` (0x805515FC / 0x80553838) for the
+  null, or measure which MEM1 users at 12 screens could move (the race heap has 230-400 KB left; a bank needs ~590 KB).
+- Meanwhile the B24 guard keeps a 9-12 pick in battle at 8 screens (players 9-12 sit out; logged; check case B12).
+- **Try 3 works (Dec 10, 03:10):** the model heap holder also carries the g3d allocator at +24 (an EGG::Allocator over
+  its heap), which `LinkAnimationByName` passes to `AnmObjChrRes::Construct` / `AnmObjChrBlend::Construct`; try 2 had
+  moved only +16. With both (+16 the scene's MEM2 heap, +24 an EGG::Allocator made over it, PAL 0x8020F62C) and the
+  MEM2 heap current for bank 2's `CreatePlayers` (`Mem2ModelScope`, `lakitu.part.h`), screens 9-12 have Lakitu:
+  "screens 9-12's bank built in the MEM2 heap: MEM1 234 KB -> 234 KB, MEM2 154351 KB -> 153763 KB" (M12 on the
+  second PC, Lakitu in all 12 cells at the countdown). The race heap is untouched.
+- **12-screen battle still crashes** (test switch `MKW_TWELVE_BATTLE=1`): in the game's own `LoadGraphics` for players
+  1-4, with ~450 KB of the race heap free, and also when those four were built in MEM2 the same way. So it is not
+  memory alone (an object the crash reads is still in MEM1: another heap holder or a missing resource in battle).
+  The B24 guard stays: a 9-12 pick in battle has 8 screens.
+>>>>>>> 89dd24371c7820bca788f91e583e6cbb4e290da4
