@@ -1,0 +1,81 @@
+# Remote-Check.ps1: run pass/fail checks for a local test copy on the second PC ("Mark", doc 75 / memory
+# second-pc-mark), so test games don't queue for this PC's game slot. No build on Mark: the program folder is
+# zipped (no UserData), copied over SSH, unpacked into C:\mkw\test\<Name>, and Launcher/Pre-Playtest-Check.ps1
+# (Mark's clone) runs it in Mark's desktop session through the "MkwCheck" scheduled task (games can't open a
+# window from an SSH session). portable.txt is left out so the copy uses Mark's own settings and game files. One job at a time on Mark; a second caller waits. Pass/fail only, never timing.
+#
+#   .\Launcher\Remote-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MyTest" -Only M8,B8
+#   .\Launcher\Remote-Check.ps1 -ExeDir ... -Only M12 -Env @{ MKW_CAPTURE_STEPS = '1800'; MKW_CAPTURE_DIR = 'C:\mkw\test\cap' } -Fetch C:\mkw\test\cap -FetchTo D:\caps
+#
+# Mark's clone must have the check cases you need (the conductor syncs it). The user must be logged in on Mark.
+param(
+    [Parameter(Mandatory = $true)][string]$ExeDir,
+    [string[]]$Only = @('M8'),
+    [hashtable]$Env = @{},
+    [string]$Name = '',                                # test folder name on Mark (default: the local folder's name)
+    [string]$Fetch = '',                               # a folder on Mark to copy back afterwards (e.g. captures)
+    [string]$FetchTo = '',
+    [string]$HostAddr = 'mason@192.168.68.81',
+    [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
+    [int]$TimeoutMinutes = 30
+)
+$ErrorActionPreference = 'Continue'
+$ExeDir = (Resolve-Path $ExeDir).Path
+if (-not (Test-Path (Join-Path $ExeDir 'WiiCompiled.exe'))) { "RESULT: FAILED (no WiiCompiled.exe in $ExeDir)"; exit 1 }
+if ($ExeDir -match '\\native-build\\') { "RESULT: FAILED (copy the build to a test folder first)"; exit 1 }
+if (-not $Name) { $Name = Split-Path $ExeDir -Leaf }
+$Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
+$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30')
+function Remote([string]$script) {
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    & ssh @ssh $HostAddr "powershell -NoProfile -EncodedCommand $enc 2>`$null"
+}
+$start = Get-Date
+
+# 1. zip and copy (no UserData, no logs)
+$zip = Join-Path $env:TEMP "remote-check-$Name-$PID.zip"
+$stage = Join-Path $env:TEMP "remote-check-$Name-$PID"
+robocopy $ExeDir $stage /MIR /XD UserData Logs /XF portable.txt /NFL /NDL /NJH /NJS /NP | Out-Null
+# The caller's own check scripts go along, so cases that exist only on its branch work on Mark.
+New-Item -ItemType Directory -Force "$stage\_launcher" | Out-Null
+Copy-Item (Join-Path $PSScriptRoot '*.ps1') "$stage\_launcher" -Force
+Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+Remove-Item $stage -Recurse -Force
+& scp @ssh $zip "${HostAddr}:C:/mkw/sync/$Name.zip" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { Remove-Item $zip -Force; "RESULT: FAILED (copy to Mark)"; exit 1 }
+Remove-Item $zip -Force
+
+# 2. unpack, write the job, wait for Mark's slot, start the task, wait for the result
+$envJson = ($Env | ConvertTo-Json -Compress); if (-not $envJson) { $envJson = '{}' }
+$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $Env; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
+$remote = @"
+`$job = '$($job -replace "'", "''")' | ConvertFrom-Json
+`$lock = New-Object System.Threading.Mutex(`$false, 'Global\MkwRemoteCheck')
+try { [void]`$lock.WaitOne([TimeSpan]::FromMinutes($TimeoutMinutes)) } catch [System.Threading.AbandonedMutexException] { }
+try {
+  `$t0 = Get-Date
+  while ((Get-ScheduledTask -TaskName MkwCheck).State -eq 'Running') { if (((Get-Date)-`$t0).TotalMinutes -gt $TimeoutMinutes) { 'RESULT: FAILED (Mark busy)'; exit 1 }; Start-Sleep 5 }
+  if (Test-Path `$job.exe) { Remove-Item `$job.exe -Recurse -Force }
+  Expand-Archive 'C:\mkw\sync\$Name.zip' -DestinationPath `$job.exe -Force; Remove-Item 'C:\mkw\sync\$Name.zip' -Force
+  `$job | ConvertTo-Json -Depth 4 | Set-Content C:\mkw\test\job.json -Encoding UTF8
+  Remove-Item `$job.out -ErrorAction SilentlyContinue
+  Start-ScheduledTask -TaskName MkwCheck
+  `$t0 = Get-Date
+  while (-not ((Test-Path `$job.out) -and (Select-String -Path `$job.out -Pattern '^EXIT' -Quiet))) { if (((Get-Date)-`$t0).TotalMinutes -gt $TimeoutMinutes) { 'RESULT: FAILED (timed out on Mark)'; exit 1 }; Start-Sleep 5 }
+  Get-Content `$job.out | Select-String 'PASS|FAIL|passed|log:' | ForEach-Object { `$_.Line }
+  (Get-Content `$job.out | Select-String '^EXIT').Line
+} finally { `$lock.ReleaseMutex() }
+"@
+$out = Remote $remote
+$out
+$code = if (($out | Select-String '^EXIT 0$')) { 0 } else { 1 }
+
+# 3. fetch results back if asked
+if ($Fetch -and $FetchTo) {
+    New-Item -ItemType Directory -Force $FetchTo | Out-Null
+    & scp @ssh -r "${HostAddr}:$($Fetch.Replace('\','/'))" $FetchTo 2>&1 | Out-Null
+    "fetched $Fetch -> $FetchTo"
+}
+$verdict = if ($code -eq 0) { 'pass' } else { 'FAIL' }
+"RESULT: $verdict on Mark ($($Only -join ',')) in $([int]((Get-Date) - $start).TotalMinutes) min"
+exit $code

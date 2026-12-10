@@ -456,8 +456,41 @@ the 3x3 cells; reported to the conductor (graphics).
   pads 9-12 (extra pads 5-8), as players 5-8 are by pads 5-8. Without a pick (`MKW_TWELVE_VIEW` alone) all eight.
 - **Connect page:** players 9-12's boxes are ordinary extras: they join with their pads (press A), in their
   colours. Their grid icon shows player 8's (the indicator font has 8 grid glyphs; writing 12 overran the font).
-- **Pick pages: not yet.** Players 9-12 race with the CPU's character and vehicle; the character, vehicle and drift
-  pages still have players 1-8 (step b2: a second menu model bank).
+- **Pick pages (step b2):** players 1-8 pick on the shared pages as in an 8-player game, then players 9-N pick in a
+  round of their own on the same three pages (the older "round" way of `eight_view_picks.cpp`: bank 1 = players 9-N
+  on SectionPad slots 0-3, driven by pads 9-N; the menu count is N - 8). It starts from the shared drift select's
+  way on, also when players 5-8 finish after players 1-4 (the held call). Their picks are kept after players 5-8's
+  and written into racers 9-N at every race setup. While the round runs, players 5-8's tags, figures and boxes are
+  hidden. `MKW_TWELVE_NO_PICKS` skips the round (players 9-N then race the CPUs' picks).
+  Open: the round's cursors have players 1-4's colours, not 9-12's; the course page after it shows players 1-8's
+  karts only; team VS with 9-12 players has no round yet (they race the CPUs' picks).
+- **No CPU with a player's character (B21):** the check that re-picks a CPU with a player's character ran only
+  when players 5-8 finished picking; a CPU re-rolled after that kept it. It now also runs at every race setup
+  (Racedata::InitRace) over players 1-N with picks (1-12 after the round), with a last-resort swap to a free
+  character of the same weight class, and logs the verdict (`cpu picks: race setup: ...`). Check case CPUPICK
+  plants a clash (`MKW_TEST_CPU_CLASH`); SOLO and SOLO12 expect the verdict.
+- **FINISH! too low on the left (B22):** a window-shape bug. The game moves the countdown / FINISH! control to its
+  quadrant's middle x and a fixed y of +-114 units, the quadrant's middle only on a 16:9 canvas (456 high). On a 4:3
+  window (canvas 608 high) the quadrant-to-cell mapping read 114 as near an edge: FINISH! sat low in the cells
+  using a top quadrant's layout (columns 1-2 of 4x2) and high in the others. Fixed: the control is centred in its
+  cell from the cell's own centre (`CentreCountInCell`), checked at 4:3 and 16:9 (8 screens) and 16:9 (12), the
+  countdown too. The HUD layout rule (doc 73, H2) should place every element this way, from the cell, at any
+  resolution (user, Dec 9).
 
-**Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, pads 9-12
-drive racers 9-12) PASS.
+**Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, players 9-12
+pick in their round, pads 9-12 drive racers 9-12 with those picks, no CPU with a player's character) PASS.
+
+### Lakitu for screens 9-12 (step c): not done
+
+Bank 2's four Lakitus need about 590 KB in the race's MEM1 heap, which has about 230-400 KB left with 12 screens,
+so the bank is skipped (logged "Lakitu: none for screens 9-12"); screens 9-12 have no Lakitu at the start, after
+a fall or when reversing. Tried (Dec 9): building the bank with the scene's MEM2 heap (GameScene +3224) as the current
+heap. It crashed in Lakitu::Player::LoadGraphics -> ModelTransformator::PlayAnmNoBlend as the short MEM1 heap
+did, so LoadGraphics allocates from a fixed heap, not the current one. Next: find the heap LoadGraphics and its
+model loads use and give bank 2 a MEM2 heap there, or free about 200 KB of MEM1 elsewhere in a 12-screen race.
+
+### Leftovers (step d)
+
+The divider's column edges and the stereo pan by column read the grid table for any column count. The TV tower's
+board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
+players 9-12 pick in a round of their own on players 1-4's places.

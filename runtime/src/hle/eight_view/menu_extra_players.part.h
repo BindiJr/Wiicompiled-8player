@@ -233,6 +233,13 @@ bool UpdateHeldNext(HeldNext& held, CpuContext* ctx, bool extrasDone, const char
     ctx->gpr[4] = held.id;
     ctx->gpr[5] = held.button;
     ctx->fpr[1].d = held.delay;
+    if (held.kind != HeldKind::kWithDelay && EightViewPicksRoundFromHeld(ctx)) {
+        MKW_GUEST_NEXT(80837720)(ctx); // Menu::LoadNextPageById: a 9-12 game's players 9-N pick next
+        *ctx = saved;
+        RT_LOGF("eight-view", "menu: players 5-%u have picked their %s; players %u-%u next%c", kNativeLocals + ExtraPlayers(), what,
+                kEightLocals + 1, EightViewMenuTwelvePlayers(), 10);
+        return true;
+    }
     switch (held.kind) {
     case HeldKind::kWithDelay:
         MKW_GUEST_NEXT(8083761C)(ctx); // Menu::LoadNextPageWithDelayById, as the page asked
@@ -295,10 +302,46 @@ void SoloPicks(CpuContext* ctx, uint32_t page, bool moveFirst, ExtraPicked extra
     s_wait = 20;
 }
 
+// Solo testing in a round of its own (a 9-12 player game's players 9-N): bank 1's players pick through their stand-in
+// pads (player 5+first+i), first to last; none of them is the real controller's.
+void SoloRoundPicks(CpuContext* ctx, uint32_t page, bool moveFirst, uint32_t first, uint32_t count) {
+    static uint32_t s_page = 0, s_wait = 0;
+    static std::array<uint32_t, kNativeLocals> s_presses{};
+    if (!PAD_HLE_SoloTesting() || !IsGuestPointer(page)) {
+        return;
+    }
+    if (page != s_page) {
+        s_page = page;
+        s_wait = 30;
+        s_presses = {};
+    }
+    if (s_wait > 0) {
+        --s_wait;
+        return;
+    }
+    const uint32_t mask = GamePickedMask(ctx, page);
+    if (mask == 0xFFFFFFFFu) {
+        return;
+    }
+    for (uint32_t p = 0; p < count && p < kNativeLocals; ++p) {
+        if ((mask & (1u << p)) == 0) {
+            uint32_t& presses = s_presses[p];
+            const bool move = moveFirst && presses % 2 == 0;
+            PAD_HLE_SoloPress(kNativeLocals + first + p, move ? PAD_BUTTON_DOWN : PAD_BUTTON_A, 6);
+            ++presses;
+            s_wait = 20;
+            return;
+        }
+    }
+}
+
 // Solo testing in the game's own 2-4 player modes (no players 5-8): players 2-4 pick the same way,
-// from each select page's update.
+// from each select page's update. In a round, its players.
 void SoloPicksNoExtras(CpuContext* ctx, uint32_t page, bool moveFirst) {
-    if (ExtraPlayers() == 0) {
+    uint32_t first = 0, count = 0;
+    if (EightViewPicksRoundSlots(&first, &count)) {
+        SoloRoundPicks(ctx, page, moveFirst, first, count);
+    } else if (ExtraPlayers() == 0) {
         SoloPicks(ctx, page, moveFirst, [](uint32_t) { return true; });
     }
 }
