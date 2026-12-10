@@ -44,6 +44,7 @@ uint32_t EightViewMenuTwelvePlayers(); // main_menu.part.h: the 9-12 Players pic
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind); // eight_view_menu.cpp: the drift page's way on
 bool EightViewMenuDriftShared(uint32_t page);                    // eight_view_menu.cpp: players 5-8 on it
 void EightViewMenuHideExtrasForRound(bool hide);                  // eight_view_menu.cpp: players 5-8's, in a 9-12 round
+void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]); // eight_view_mode.cpp: player 5-12's two colours
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
 void EightViewCpuPicksAtRaceSetup(CpuContext* ctx, uint32_t racedata); // the same, at each race setup
 extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
@@ -98,6 +99,46 @@ constexpr uint32_t kPagePrev = 1004;
 constexpr uint32_t kGcnControllerSize = 176;
 constexpr uint32_t kRealHolderSize = 236;
 constexpr uint32_t kGcnChannel = 0x9C;
+
+// The menus' player colour table (PAL 0x80895CC0; UpDownControl::Update and the other select pages colour players 1-4's
+// boxes and cursors from it): per player 24 bytes, colour A, colour B and the single colour S, each s16 RGBA. A 9-12
+// player game's round for players 9-N gives entries 0..N-9 players 9-N's colours (A, B from their HUD colours, S = A
+// with the entry's own alpha) and puts the table back when the round ends.
+constexpr uint32_t kMenuColourEntry = 24;
+std::array<uint8_t, kMenuColourEntry * kNativeLocals> g_menuColoursSaved{};
+bool g_menuColoursSwapped = false;
+void SwapMenuColours(uint32_t first, uint32_t count) {
+    const uint32_t table = MKW_GADDR(80895CC0);
+    if (!g_menuColoursSwapped) {
+        for (uint32_t k = 0; k < g_menuColoursSaved.size(); ++k) {
+            g_menuColoursSaved[k] = Memory::Read8(table + k);
+        }
+        g_menuColoursSwapped = true;
+    }
+    for (uint32_t i = 0; i < count && i < kNativeLocals; ++i) {
+        int16_t a[4], b[4];
+        EightViewSlotColours(kNativeLocals + first + i, a, b);
+        const uint32_t entry = table + i * kMenuColourEntry;
+        const uint16_t alphaS = Memory::Read16(entry + 16 + 6);
+        for (uint32_t k = 0; k < 4; ++k) {
+            Memory::Write16(entry + k * 2, static_cast<uint16_t>(a[k]));
+            Memory::Write16(entry + 8 + k * 2, static_cast<uint16_t>(b[k]));
+            Memory::Write16(entry + 16 + k * 2, k < 3 ? static_cast<uint16_t>(a[k]) : alphaS);
+        }
+    }
+    RT_LOGF("eight-view", "picks: menu colours 1-%u are players %u-%u's for the round%c", count, kNativeLocals + first + 1,
+            kNativeLocals + first + count, 10);
+}
+void RestoreMenuColours() {
+    if (!g_menuColoursSwapped) {
+        return;
+    }
+    const uint32_t table = MKW_GADDR(80895CC0);
+    for (uint32_t k = 0; k < g_menuColoursSaved.size(); ++k) {
+        Memory::Write8(table + k, g_menuColoursSaved[k]);
+    }
+    g_menuColoursSwapped = false;
+}
 
 struct Round {
     bool active = false;
@@ -357,6 +398,7 @@ void StartRound(CpuContext* ctx, bool twelve) {
     g_round.active = true;
     if (twelve) {
         EightViewMenuHideExtrasForRound(true); // players 5-8's boxes and tags from the shared pages
+        SwapMenuColours(g_round.first, g_round.count); // the round's boxes and cursors in players 9-N's colours
     }
     const uint32_t from = kNativeLocals + g_round.first + 1, to = kNativeLocals + g_round.first + g_round.count;
     RT_LOGF("eight-view", "picks: players %u-%u pick now (bank 1: count %u, SectionPad slots 0-%u = pads %u-%u)%c", from, to,
@@ -369,6 +411,7 @@ void RestoreBank0(CpuContext* ctx) {
     Round& r = g_round;
     if (r.first > 0) {
         EightViewMenuHideExtrasForRound(false);
+        RestoreMenuColours();
     }
     for (uint32_t k = 0; k < r.sectionParamsBank0.size(); ++k) {
         Memory::Write8(r.sectionParams + kSpBankFirst + k, r.sectionParamsBank0[k]);
