@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import queue
 import struct
 import sys
+import threading
 import time
 from dataclasses import dataclass
 
@@ -116,53 +118,176 @@ def describe(frame: Frame) -> str:
     return f"unknown frame type=0x{frame.kind:02x} payload={p.hex()}"
 
 
-def run(port: str, baud: int) -> int:
+@dataclass
+class Controller:
+    port: str
+    module: str
+    handle: int
+    address: str
+    name: str
+    last_seen: float
+    sequence_gaps: int = 0
+    max_host_gap_ms: float = 0.0
+
+
+def _read_port(port: str, baud: int, events: queue.Queue[tuple]) -> None:
     try:
         import serial  # type: ignore[import-not-found]
     except ImportError:
-        print("Install pyserial first: python -m pip install pyserial", file=sys.stderr)
-        return 2
+        events.put(("error", port, "Install pyserial first: python -m pip install pyserial"))
+        return
 
     decoder = FrameDecoder()
-    sequences: dict[int, tuple[int, float]] = {}
-    print(f"Listening on {port} (Ctrl+C to stop)")
     try:
         with serial.Serial(port, baudrate=baud, timeout=0.05) as stream:
+            events.put(("opened", port))
             while True:
                 chunk = stream.read(512)
-                now = time.monotonic()
                 for frame in decoder.feed(chunk):
-                    line = describe(frame)
-                    if line:
-                        if frame.kind == 0x03 and len(frame.payload) == 24:
-                            handle, sequence = struct.unpack_from("<BH", frame.payload)
-                            previous = sequences.get(handle)
-                            if previous is not None:
-                                expected = (previous[0] + 1) & 0xFFFF
-                                if sequence != expected:
-                                    lost = (sequence - expected) & 0xFFFF
-                                    line += f" SEQUENCE_GAP={lost}"
-                                gap = (now - previous[1]) * 1000.0
-                                if gap > 50:
-                                    line += f" HOST_GAP={gap:.1f}ms"
-                            sequences[handle] = (sequence, now)
-                        print(line, flush=True)
+                    events.put(("frame", port, frame, time.monotonic()))
                 if decoder.bad_crc or decoder.bad_length:
-                    print(f"decoder: bad_crc={decoder.bad_crc} bad_length={decoder.bad_length}", file=sys.stderr)
+                    events.put(("decoder", port, decoder.bad_crc, decoder.bad_length))
                     decoder.bad_crc = decoder.bad_length = 0
+    except OSError as error:
+        events.put(("error", port, f"serial error: {error}"))
+
+
+def run(ports: list[str], baud: int, show_states: bool, summary_interval: float) -> int:
+    events: queue.Queue[tuple] = queue.Queue()
+    threads = [threading.Thread(target=_read_port, args=(port, baud, events), daemon=True)
+               for port in ports]
+    for thread in threads:
+        thread.start()
+
+    module_ids: dict[str, str] = {}
+    # Bluetooth address is the identity; handles are temporary and module-local.
+    controllers: dict[str, Controller] = {}
+    handles: dict[tuple[str, int], str] = {}
+    sequences: dict[tuple[str, int], tuple[int, float]] = {}
+    next_summary = time.monotonic() + summary_interval
+    print(f"Listening on {', '.join(ports)} (Ctrl+C to stop)")
+
+    def module_label(port: str) -> str:
+        return module_ids.get(port, port)
+
+    def print_summary() -> None:
+        print(f"\nConnected controllers: {len(controllers)}")
+        for controller in sorted(controllers.values(), key=lambda c: c.address):
+            age = time.monotonic() - controller.last_seen
+            print(f"  {controller.module} ({controller.port}) h={controller.handle} "
+                  f"{controller.address}  {controller.name}  "
+                  f"last_state={age:.1f}s seq_gaps={controller.sequence_gaps} "
+                  f"max_host_gap={controller.max_host_gap_ms:.1f}ms")
+        print(flush=True)
+
+    try:
+        while True:
+            try:
+                event = events.get(timeout=min(0.1, summary_interval))
+            except queue.Empty:
+                event = None
+
+            if event is not None:
+                if event[0] == "error":
+                    _, port, message = event
+                    for key in [key for key in handles if key[0] == port]:
+                        address = handles.pop(key)
+                        controller = controllers.get(address)
+                        if controller is not None and controller.port == port:
+                            controllers.pop(address, None)
+                        sequences.pop(key, None)
+                    print(f"[{port}] {message}", file=sys.stderr, flush=True)
+                elif event[0] == "opened":
+                    _, port = event
+                    print(f"[{port}] serial connected", flush=True)
+                elif event[0] == "decoder":
+                    _, port, bad_crc, bad_length = event
+                    print(f"[{module_label(port)}] decoder: bad_crc={bad_crc} bad_length={bad_length}",
+                          file=sys.stderr, flush=True)
+                else:
+                    _, port, frame, now = event
+                    line = describe(frame)
+                    if frame.kind == 0x01 and len(frame.payload) == 19:
+                        unique_id = struct.unpack_from("<Q", frame.payload, 4)[0]
+                        module_ids[port] = f"{unique_id:016X}"
+                        line += f" port={port}"
+                    elif (frame.kind == 0x02 and len(frame.payload) >= 12
+                          and len(frame.payload) == 12 + frame.payload[11]):
+                        p = frame.payload
+                        handle = p[0]
+                        address = ":".join(f"{b:02X}" for b in p[1:7])
+                        name = p[12:].decode("utf-8", errors="replace")
+                        key = (port, handle)
+                        old_address = handles.get(key)
+                        old_controller = controllers.get(old_address) if old_address else None
+                        if (old_address != address and old_controller is not None
+                                and (old_controller.port, old_controller.handle) == key):
+                            controllers.pop(old_address, None)
+                        previous = controllers.get(address)
+                        if previous is not None and previous.port != port:
+                            print(f"[{module_label(port)}/{port}] controller {address} "
+                                  f"moved from {previous.module}/{previous.port}", flush=True)
+                        controllers[address] = Controller(
+                            port, module_label(port), handle, address, name, now,
+                            sequence_gaps=previous.sequence_gaps if previous else 0,
+                            max_host_gap_ms=previous.max_host_gap_ms if previous else 0.0)
+                        handles[key] = address
+                    elif frame.kind == 0x03 and len(frame.payload) == 24:
+                        handle, sequence = struct.unpack_from("<BH", frame.payload)
+                        key = (port, handle)
+                        previous = sequences.get(key)
+                        lost = 0
+                        gap = 0.0
+                        if previous is not None:
+                            expected = (previous[0] + 1) & 0xFFFF
+                            if sequence != expected:
+                                lost = (sequence - expected) & 0xFFFF
+                                line += f" SEQUENCE_GAP={lost}"
+                            gap = (now - previous[1]) * 1000.0
+                            if gap > 50:
+                                line += f" HOST_GAP={gap:.1f}ms"
+                        address = handles.get(key)
+                        controller = controllers.get(address) if address else None
+                        if controller is not None and (controller.port, controller.handle) == key:
+                            controller.sequence_gaps += lost
+                            controller.max_host_gap_ms = max(controller.max_host_gap_ms, gap)
+                        sequences[key] = (sequence, now)
+                        if controller is not None and (controller.port, controller.handle) == key:
+                            controller.last_seen = now
+                        if not show_states:
+                            line = ""
+                    elif frame.kind == 0x04 and len(frame.payload) == 2:
+                        handle = frame.payload[0]
+                        key = (port, handle)
+                        address = handles.pop(key, None)
+                        controller = controllers.get(address) if address else None
+                        if controller is not None and (controller.port, controller.handle) == key:
+                            controllers.pop(address, None)
+                        sequences.pop(key, None)
+
+                    if line:
+                        print(f"[{module_label(port)}/{port}] {line}", flush=True)
+
+            now = time.monotonic()
+            if now >= next_summary:
+                print_summary()
+                next_summary = now + summary_interval
     except KeyboardInterrupt:
         return 0
-    except OSError as error:
-        print(f"serial error: {error}", file=sys.stderr)
-        return 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", help="serial port, such as COM5 or /dev/ttyACM0")
+    parser.add_argument("ports", nargs="+", help="one or more serial ports, such as COM5 COM6")
     parser.add_argument("--baud", type=int, default=115200)
+    parser.add_argument("--states", action="store_true",
+                        help="print every PAD_STATE frame (high-volume diagnostic output)")
+    parser.add_argument("--summary-interval", type=float, default=5.0,
+                        help="seconds between combined controller summaries (default: 5)")
     args = parser.parse_args()
-    return run(args.port, args.baud)
+    if args.summary_interval <= 0:
+        parser.error("--summary-interval must be positive")
+    return run(args.ports, args.baud, args.states, args.summary_interval)
 
 
 if __name__ == "__main__":

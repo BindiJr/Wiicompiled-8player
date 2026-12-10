@@ -73,13 +73,26 @@ Sources: [BTstack Windows WinUSB port](https://bluekitchen-gmbh.com/btstack/port
 [BTstack transport source](https://github.com/bluekitchen/btstack/blob/master/platform/windows/hci_transport_h2_winusb.c),
 [BTstack USB-path examples](https://bluekitchen-gmbh.com/btstack/ports/existing_ports/index.html#btstack-port-for-posix-systems).
 
-## PC monitor
+## Multi-module PC monitor
 
-Install `pyserial`, then run from the repository root:
+Install `pyserial`, then give the monitor every module's serial port from the
+repository root:
 
 ```powershell
-python controller-bridge/tools/bridge_monitor.py COM5
+python controller-bridge/tools/bridge_monitor.py COM5 COM6 COM7 COM8
 ```
 
+The monitor reads each port on its own thread and combines all modules into one
+controller inventory. It uses the Bluetooth address as the controller identity
+and the `(serial port, local handle)` pair only to route incoming frames, so a
+controller seen on another module is recognized as the same device. It displays
+the address, module ID, last state time, sequence gaps, and largest host-observed
+report gap. `PAD_STATE` traffic is counted but hidden by default; pass `--states`
+to print every state frame.
+Summary output defaults to once every five seconds; change it with
+`--summary-interval 2`. If a serial cable is unplugged, that port is reported
+and removed from the live inventory; restart the monitor after reconnecting it.
+
 The port defaults to 115200 baud; USB CDC ignores the UART baud rate on most
-systems. Use `--baud` only if the selected serial backend requires it.
+systems. Use `--baud` only if the selected serial backend requires it. One port
+still works as before, for example `...bridge_monitor.py COM5`.
