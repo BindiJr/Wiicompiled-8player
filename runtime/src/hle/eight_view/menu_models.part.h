@@ -366,14 +366,15 @@ void EightViewMenuModelsB(bool on) {
     Bank().in = on;
 }
 
-// The model bank of one of the character select's extra model controls (players 9-12's: bank 2), else 0.
+// The model bank of one of the character or team select's extra model controls (players 9-12's: bank 2), else 0.
+uint32_t TeamExtraModelBank(uint32_t control); // Part 4b
 uint32_t ExtraModelBank(uint32_t control) {
     for (uint32_t i = 0; i < g_names.model.size(); ++i) {
         if (g_names.model[i] != 0 && g_names.model[i] == control) {
             return i / kNativeLocals;
         }
     }
-    return 0;
+    return TeamExtraModelBank(control);
 }
 bool IsTeamExtraModel(uint32_t control); // Part 4b: players 5-8's models on the team select
 bool IsExtraModelControl(uint32_t control) {
