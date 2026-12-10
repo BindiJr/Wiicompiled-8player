@@ -28,14 +28,24 @@ uint32_t GridIconId(uint32_t player) {
     return player < 4 ? (((player + 1u) << 8) | 0x11u) : (((player - 3u) << 8) | 0x24u);
 }
 // Players 9-12's grids are in bars of players 1 and 2's sets (reconnect.part.h kTwelveGridGlyphs): the SectionPad slot
-// whose set it is and the GameCube controller id whose bar it is (player 1's lights 2-4, player 2's light 1).
+// whose set it is and the GameCube controller id whose bar it is (player 1's Wii Remote lights 2-4, player 2's GameCube light 1).
 struct GridIcon {
     uint32_t slot, id;
 };
-constexpr std::array<GridIcon, 4> kTwelveGridIcons = {{{0, 0x224}, {0, 0x324}, {0, 0x424}, {1, 0x124}}};
+// (Square icons, the default: player 1's GameCube lights 2-4; with MKW_LIGHT_ICONS=round its Wii Remote lights 2-4.)
+GridIcon TwelveGridIcon(uint32_t k) {
+    static const bool s_round = [] {
+        const char* v = EnvSwitches::Get("MKW_LIGHT_ICONS");
+        return v != nullptr && std::strcmp(v, "round") == 0;
+    }();
+    if (k % 4 == 3) {
+        return {1, 0x124};
+    }
+    return {0, ((2u + k % 4) << 8) | (s_round ? 0x11u : 0x24u)};
+}
 
 int32_t ConnectBoxPlayer(uint32_t control) {
-    if (g_connect.extras == 0 || !IsGuestPointer(g_connect.page)) {
+    if (!IsGuestPointer(g_connect.page)) { // (2-4 player games too: players 1-4's boxes get their light-pattern icon, M14)
         return -1;
     }
     for (uint32_t k = 0; k < kNativeLocals; ++k) {
@@ -85,7 +95,7 @@ void EightViewSetTwelveGridIcon(CpuContext* ctx, uint32_t control, uint32_t play
 }
 
 // Message 9502 set again on a box with player's grid: players 1-8 through slot 4 (the white set), players 9-12
-// through slot 0 or 1 (kTwelveGridIcons), whose id is theirs just for the call.
+// through slot 0 or 1 (TwelveGridIcon), whose id is theirs just for the call.
 void SetGridIcon(CpuContext* ctx, uint32_t control, uint32_t player) {
     const CpuContext saved = *ctx;
     const uint32_t info = ((ctx->gpr[1] - 0x400u) & ~0xFu);
@@ -93,7 +103,7 @@ void SetGridIcon(CpuContext* ctx, uint32_t control, uint32_t player) {
     ctx->gpr[3] = info;
     MKW_GUEST_FUNC(805CD94C)(ctx); // Text::Info::__ct
     const bool twelve = player >= kEightLocals;
-    const GridIcon icon = twelve ? kTwelveGridIcons[(player - kEightLocals) % 4] : GridIcon{EightViewPads::kBorrowedSlot, 0};
+    const GridIcon icon = twelve ? TwelveGridIcon(player - kEightLocals) : GridIcon{EightViewPads::kBorrowedSlot, 0};
     Memory::Write32(info + kTextInfoSlot, icon.slot);
     Memory::Write8(info + kTextInfoFlag, Memory::Read8(control + kPadControlFlag));
     // The escape 0x14 picks its bar from SectionPad slot <info slot>'s id while the message is set
