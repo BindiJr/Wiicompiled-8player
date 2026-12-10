@@ -12,6 +12,7 @@
 
 #include "abi_bridge.h"
 #include "memory.h"
+#include "hle/mkw/guest_addresses.h"
 #include "hle_stubs.h"
 #include "ppc_runtime.h"
 #include "recomp_mod_loader.h"
@@ -135,7 +136,7 @@ extern "C" uint32_t OS__GetConsoleType_8019f33c(uint32_t /*r4*/, uint32_t /*r5*/
                                                 uint32_t /*r7*/, uint32_t /*r8*/, uint32_t /*r31*/)
 {
     constexpr uint32_t kRetailMem2Size = 64u * 1024u * 1024u;
-    const uint32_t physicalMem2Size = Memory::Read32(0x80003118u);
+    const uint32_t physicalMem2Size = Memory::Read32(mkw::addr::kOsMem2PhysicalSize);
     const uint32_t consoleType =
         physicalMem2Size == kRetailMem2Size ? 0x00000012u : 0x10000012u;
     static std::atomic<bool> logged{false};
@@ -176,9 +177,9 @@ extern "C" uint32_t __OSInitSTM_HLE_801ab848(CpuContext* ctx)
     RT_LOG(RT_TAG_OS) << "__OSInitSTM_HLE_801ab848 called: initializing STM state" << std::endl;
 
     // STM_Initialized, /dev/stm/immediate and /dev/stm/eventhook.
-    const uint32_t kStmInitializedAddr = MKW_GADDR(80386934);
-    const uint32_t kStmImmediateHandleAddr = MKW_GADDR(80386938);
-    const uint32_t kStmEventHookHandleAddr = MKW_GADDR(8038693C);
+    const uint32_t kStmInitializedAddr = MKW_ADDR(kStmInitialized);
+    const uint32_t kStmImmediateHandleAddr = MKW_ADDR(kStmImmediateHandle);
+    const uint32_t kStmEventHookHandleAddr = MKW_ADDR(kStmEventHookHandle);
 
     try {
         // Mark STM as initialized
