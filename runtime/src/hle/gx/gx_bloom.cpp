@@ -96,7 +96,23 @@ uint32_t Strength() {
 // Light maps (night readability, doc 57): EGG::LightTexture::CopyFromEFB is marked for aurora with bloom
 // phase 0x10, so aurora knows which copies are light maps (the textures karts and drivers are lit with).
 // Called by the CopyFromEFB wrapper (draw_replay_study.cpp holds the hook).
+extern "C" void aurora_set_lightmap_mode(int mode);     // aurora bloom.cpp
+extern "C" void aurora_set_lightmap_pixel(bool enabled); // aurora bloom.cpp
+
+// Racer light ([video] racer_light, night readability): bit 0 = soft (the light maps' highlights rolled off,
+// aurora light-map mode 5), bit 1 = crisp (light-map lookups per pixel). 0 = the game's own look.
+// The settings menu calls this when the choice changes; otherwise it is applied at the first light map.
+void GxApplyRacerLight(uint32_t style) {
+    aurora_set_lightmap_mode((style & 1u) != 0 ? 5 : 0);
+    aurora_set_lightmap_pixel((style & 2u) != 0);
+}
+
 void GxBloomMarkLightmapCopy(bool inside) {
+    static const bool applied = [] {
+        GxApplyRacerLight(RuntimeConfigFile::RacerLight(0u));
+        return true;
+    }();
+    (void)applied;
     constexpr uint32_t kPhaseLightmapCopy = 0x10u;
     SendPhase(inside ? kPhaseLightmapCopy : kPhaseNone);
 }
