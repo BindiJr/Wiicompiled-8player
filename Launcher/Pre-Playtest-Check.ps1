@@ -257,6 +257,13 @@ try {
             } elseif ($slots.Count -lt $Parallel) {
                 $slot = if ($block) { Enter-TestSlot -Kind PassFail } else { Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet }
                 if ($slot) { [void]$slots.Add($slot) }
+                # Take the other slots now, before this case's copy is made: a timing run that starts meanwhile
+                # would keep them from the check until it ends.
+                while ($slot -and $slots.Count -lt $Parallel -and $queue.Count -gt $slots.Count) {
+                    $more = Enter-TestSlot -Kind PassFail -TimeoutSeconds 0 -Quiet
+                    if (-not $more) { break }
+                    [void]$slots.Add($more); $idle.Enqueue($more)
+                }
             }
             if ($block) { $waited += ((Get-Date) - $w0).TotalSeconds }
             if ($slot) {
