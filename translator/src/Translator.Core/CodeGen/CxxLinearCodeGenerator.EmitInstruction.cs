@@ -629,7 +629,7 @@ public sealed partial class CxxLinearCodeGenerator
                 {
                     var indirectTarget = ToExpression(icall.Target, types);
                     AppendFlush(sb, pad);
-                    sb.AppendLine($"{pad}InvokeIndirectCpu({indirectTarget}, ctx);");
+                    EmitIndirectCallSite(sb, pad, "InvokeIndirectCpu", indirectTarget);
                     AppendReload(sb, pad);
                     // f1 is the conventional scalar floating-point return.
                     // Do not retag the other volatile FPRs: a callee that leaves
@@ -644,7 +644,7 @@ public sealed partial class CxxLinearCodeGenerator
                     // and this frame never observes registers again, so the
                     // locals must not be written back afterwards.
                     AppendExitFlush(sb, pad);
-                    sb.AppendLine($"{pad}InvokeIndirectJump({jumpTarget}, ctx);");
+                    EmitIndirectCallSite(sb, pad, "InvokeIndirectJump", jumpTarget);
                     sb.AppendLine($"{pad}return;");
                 }
                 break;
