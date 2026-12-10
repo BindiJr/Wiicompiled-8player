@@ -575,6 +575,68 @@ void LogCullingFrustums(uint32_t manager) {
             RT_LOGF("eight-view", "cameralog: +%02X frustum %u:%s%c", at, slot, floats(table + slot * 96u, 24).c_str(), 10);
         }
     }
+    // Objects inside the game's frustum (planes A, C, E, F: left, right, top, bottom, inward normals; the game's
+    // own culled flag) against inside the view itself plus 10% (built from the same axes, half-angles
+    // atan(1.1 tan(fovy / 2) x aspect) and atan(1.1 tan(fovy / 2))), for frustum slot 0 and its camera.
+    {
+        const uint32_t table = Memory::Read32(manager + 0x1C);
+        const uint32_t pool = mkw::ClipInfoMgr(manager).Pool().Get();
+        const uint32_t used = mkw::ClipInfoMgr(manager).Used().Get();
+        const uint32_t camList = MKW_GADDR(809C1868);
+        const uint32_t cam0 = Memory::Read32(Memory::Read32(camList + 8));
+        if (IsGuestPointer(table) && IsGuestPointer(pool) && IsGuestPointer(cam0) && used <= mkw::ClipInfoMgr::kAssumedMaxEntries) {
+            float f[22];
+            for (uint32_t i = 0; i < 22; ++i) {
+                f[i] = Memory::ReadFloat32(table + i * 4u);
+            }
+            const auto v = [&](uint32_t k) { return std::array<float, 3>{f[4 + k * 3], f[5 + k * 3], f[6 + k * 3]}; };
+            const auto add = [](std::array<float, 3> a, std::array<float, 3> b, float k) {
+                return std::array<float, 3>{a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k};
+            };
+            const auto norm = [](std::array<float, 3> a) {
+                const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+                return l > 0.0f ? std::array<float, 3>{a[0] / l, a[1] / l, a[2] / l} : a;
+            };
+            const auto dot = [](std::array<float, 3> a, std::array<float, 3> b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+            const std::array<float, 3> A = v(0), C = v(2), E = v(4), F = v(5);
+            const std::array<float, 3> fwd = norm(add(add(A, C, 1.0f), add(E, F, 1.0f), 1.0f));
+            const std::array<float, 3> right = norm(add(A, C, -1.0f));
+            const std::array<float, 3> up = norm(add(E, F, -1.0f));
+            const float fovy = Memory::ReadFloat32(cam0 + 16) * 3.14159265f / 180.0f;
+            const float aspect = Memory::ReadFloat32(cam0 + 8) / std::max(1.0f, Memory::ReadFloat32(cam0 + 12));
+            const float th = std::atan(1.1f * std::tan(fovy * 0.5f) * aspect), tv = std::atan(1.1f * std::tan(fovy * 0.5f));
+            const auto plane = [&](float a, const std::array<float, 3>& axis, float sign) {
+                return norm(std::array<float, 3>{fwd[0] * std::sin(a) + axis[0] * std::cos(a) * sign,
+                                                 fwd[1] * std::sin(a) + axis[1] * std::cos(a) * sign,
+                                                 fwd[2] * std::sin(a) + axis[2] * std::cos(a) * sign});
+            };
+            const std::array<std::array<float, 3>, 4> planes = {plane(th, right, 1.0f), plane(th, right, -1.0f),
+                                                                plane(tv, up, 1.0f), plane(tv, up, -1.0f)};
+            const std::array<float, 3> eye{f[0], f[1], f[2]};
+            uint32_t inGame = 0, inView = 0, notCulled = 0, counted = 0;
+            for (uint32_t i = 0; i < used; ++i) {
+                const mkw::ClipInfo clip = ClipAt(pool, i);
+                const uint32_t posPtr = clip.PositionPointer();
+                if (!IsGuestPointer(posPtr)) {
+                    continue;
+                }
+                ++counted;
+                const std::array<float, 3> d{Memory::ReadFloat32(posPtr) - eye[0], Memory::ReadFloat32(posPtr + 4) - eye[1],
+                                             Memory::ReadFloat32(posPtr + 8) - eye[2]};
+                const float r = Memory::ReadFloat32(clip.Address() + 4);
+                const bool g = dot(A, d) >= -r && dot(C, d) >= -r && dot(E, d) >= -r && dot(F, d) >= -r;
+                bool t = true;
+                for (const auto& pl : planes) {
+                    t = t && dot(pl, d) >= -r;
+                }
+                inGame += g;
+                inView += t;
+                notCulled += (clip.ScreenFlags(0).Get() & mkw::ClipInfo::kFlagCulled) == 0;
+            }
+            RT_LOGF("eight-view", "cameralog: screen 0 objects %u: inside the game's frustum %u, not culled (game's flag) %u, inside the view +10%% %u (fovy %.1f, aspect %.2f)%c",
+                    counted, inGame, notCulled, inView, fovy * 180.0f / 3.14159265f, aspect, 10);
+        }
+    }
     const uint32_t list = MKW_GADDR(809C1868);
     const uint32_t count = Memory::Read32(list + 4);
     const uint32_t array = Memory::Read32(list + 8);
