@@ -24,9 +24,15 @@ $ErrorActionPreference = 'Continue'
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
 $ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=20')
+# Scripts go to Mark as files: Windows' SSH shell cuts command lines at about 8,000 characters (an -EncodedCommand
+# of the build step was truncated: "Missing closing '}'").
 function Remote([string]$script) {
-    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    & ssh @ssh $HostAddr "powershell -NoProfile -EncodedCommand $enc 2>`$null"
+    $local = Join-Path $env:TEMP "rb-$Name-$PID-$([guid]::NewGuid().ToString('N').Substring(0,8)).ps1"
+    [IO.File]::WriteAllText($local, $script, (New-Object Text.UTF8Encoding $true))
+    $remoteFile = "C:/mkw/sync/$(Split-Path $local -Leaf)"
+    & scp @ssh $local "${HostAddr}:$remoteFile" 2>&1 | Out-Null
+    Remove-Item $local -Force
+    & ssh @ssh $HostAddr "powershell -NoProfile -ExecutionPolicy Bypass -File $($remoteFile.Replace('/','\')) 2>`$null; Remove-Item $($remoteFile.Replace('/','\')) -ErrorAction SilentlyContinue"
 }
 $start = Get-Date
 $main = git -C $R rev-parse HEAD
