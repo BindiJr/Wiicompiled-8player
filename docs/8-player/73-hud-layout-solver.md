@@ -360,3 +360,16 @@ grid (`MKW_CAPTURE_STEPS` / `MKW_CAPTURE_DIR`, boot section 0x23), M8 / M12 / Vi
 - Open: battle and the 6-screen grid (solver off there, step 3); a round star icon seen low in two 12-screen cells
   on the second PC's capture is not explained yet [U] (the item window's in-use state, or a child moved by the
   placement); switch-over (step 4) after a playtest.
+
+### Dec 10, 2026: the layout settled
+
+The user saw layout c (the lap at the top inner side) in the game and turned it down ("looks awful ... keep the
+layout like base game ... making sure the hierarchy in that bottom corner looks right is what's important"). The
+default is now the base game's arrangement: the place stacked on the lap in the bottom outer corner (STACK first),
+by measured boxes with one margin, at 6, 8-12 screens and in battle (points on the place's anchor, +1/-1 on the
+lap's; the battle timer / team score and the minimap are obstacles, the item window moves below the timer). The
+user approved it from the captures ("Looks right"). Commit fc228d97. `MKW_EIGHT_VIEW_HUD_SOLVER=0` brings back the
+old placement (kept as the kill switch until a playtest on the event TV; then the 22 constants and `PlaceOuterEdge`
+go); `MKW_EIGHT_VIEW_HUD_LAP_TOP=1` and `MKW_EIGHT_VIEW_HUD_ROW=1` keep the tried layouts. Correction to section
+10: the variant scales (place 0.9, lap 0.6, item 1.5) are on the root at draw time (1.0 only at build); the solver
+multiplies by the live value, so the drawn sizes are today's.
