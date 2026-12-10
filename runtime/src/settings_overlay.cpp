@@ -1720,17 +1720,17 @@ void DrawEightPlayerSettings() {
         }
         ImGui::PopTextWrapPos();
 
-        // Which player the solo tester races as (with solo testing on): any of 1-8 (2-4 in a 2-4 player
-        // game, 5-8 in a 5-8 player game).
+        // Which player the solo tester races as (with solo testing on): any of 1-12 (2-4 in a 2-4 player
+        // game, 5-8 in a 5-8 player game, 5-12 in a 9-12 player game).
         ImGui::Indent();
         const char* playerEnv = EnvSwitches::Get("MKW_SOLO_PLAYER");
         const bool playerLocked = playerEnv != nullptr && *playerEnv != 0;
         ImGui::BeginDisabled(!solo || playerLocked);
-        static const uint32_t kPlayers[] = {1, 2, 3, 4, 5, 6, 7, 8};
+        static const uint32_t kPlayers[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
         const uint32_t saved = RuntimeConfigFile::EightPlayerSoloPlayer();
         const uint32_t current = playerLocked ? static_cast<uint32_t>(std::atoi(playerEnv)) : saved;
         char preview[16];
-        std::snprintf(preview, sizeof(preview), "Player %u", current >= 1 && current <= 8 ? current : 1u);
+        std::snprintf(preview, sizeof(preview), "Player %u", current >= 1 && current <= 12 ? current : 1u);
         ImGui::SetNextItemWidth(140.0f);
         if (ImGui::BeginCombo("Drive as player", preview)) {
             for (const uint32_t p : kPlayers) {
@@ -1746,7 +1746,7 @@ void DrawEightPlayerSettings() {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
         ImGui::TextDisabled("Your controller drives this player's kart in races, and the CPU drives every other "
                             "player, player 1 too. Pick one the race has (2-4 in a 2-4 player game, 5-8 in a "
-                            "5-8 player game); otherwise you drive player 1. The menus stay on your controller. "
+                            "5-8 player game, 5-12 in a 9-12 player game); otherwise you drive player 1. The menus stay on your controller. "
                             "Applies from the next race.");
         if (playerLocked) {
             ImGui::TextDisabled("Set for this run by MKW_SOLO_PLAYER=%s (not saved).", playerEnv);

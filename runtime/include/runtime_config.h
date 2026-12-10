@@ -72,7 +72,7 @@ struct RuntimeUserConfig {
     std::optional<bool> eightPlayerSixScreen;        // six_screen: 5-6 players in a 3x2 grid
     std::optional<bool> eightPlayerBattle;           // battle: Balloon Battle and Coin Runners for 5-8
     std::optional<bool> eightPlayerSoloTesting;      // solo_testing: CPUs play players 2-8 (one person tests)
-    std::optional<uint32_t> eightPlayerSoloPlayer;   // solo_player: with solo testing, race as player 1-8
+    std::optional<uint32_t> eightPlayerSoloPlayer;   // solo_player: with solo testing, race as player 1-12
     std::optional<bool> unlockAll; // [game] unlock_all: every cup, character and vehicle shows as unlocked
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
