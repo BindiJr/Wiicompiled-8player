@@ -103,11 +103,14 @@ $cases = @(
                   'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers',
                   'cpu picks: race setup: no CPU has a character of players 1-8') }
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
-    # stand-ins) and drive racers 9-12 on pads 9-12; the pick pages have players 5-8 (docs/8-player/66 section 10).
+    # stand-ins), pick in a round of their own after players 1-8's shared pages, and drive racers 9-12 with those
+    # picks on pads 9-12 (docs/8-player/66 section 10).
     @{ Name = 'SOLO12'; Env = $race + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
        Expect = @('menu: connect screen with 12 boxes', 'menu: solo testing: player 12 joins',
+                  'picks: players 9-12 pick now', 'picks: player 12: character', 'picks: racers 5-12 get players 5-12''s picks',
+                  'cpu picks: race setup: no CPU has a character of players 1-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
 )
 if ($Quick -and $Only.Count -eq 0) { $Only = @('M8', 'B8', 'C8') }

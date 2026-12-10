@@ -281,8 +281,8 @@ bool EightViewMenuGrowDriftGroup(CpuContext* ctx) {
 // 5-8 are still picking (released by UpdateDriftPlayers).
 bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind) {
     const uint32_t page = ctx->gpr[3];
-    if (ExtraPlayers() == 0 || page != g_drift.page || !IsPage(page, mkw::page::kMultiDriftSelect)) {
-        return false;
+    if (ExtraPlayers() == 0 || EightViewPicksRoundActive() || page != g_drift.page || !IsPage(page, mkw::page::kMultiDriftSelect)) {
+        return false; // (in a 9-12 player game's round, the page is players 9-N's)
     }
     if (AllDriftsPicked()) {
         RecordSharedPicks(); // players 5-8 were done first: on at once (no round: EightViewMenuDriftShared)
@@ -296,7 +296,7 @@ bool EightViewMenuHoldDriftNext(CpuContext* ctx, uint32_t kind) {
 // Whether `page` is the drift select with players 5-8 on it (shared pages): then they have no round of
 // their own after it (eight_view_picks.cpp WantsRound).
 bool EightViewMenuDriftShared(uint32_t page) {
-    return ExtraPlayers() > 0 && page != 0 && page == g_drift.page;
+    return ExtraPlayers() > 0 && page != 0 && page == g_drift.page && !EightViewPicksRoundActive();
 }
 
 // "Simple" controls (docs/8-player/42 section 0): the first button (the game's Automatic) picks the Simple
