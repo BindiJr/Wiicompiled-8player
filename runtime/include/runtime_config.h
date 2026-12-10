@@ -1344,6 +1344,10 @@ inline bool BloomModernBlur(bool fallback = false) {
 // setting keeps its racer_light choice, mapped to the nearest preset: 0 -> original, racers out of bloom -> balanced,
 // soft or crisp without it -> subtle.
 inline uint32_t NightRacerLighting(uint32_t fallback = 1u) {
+    // MKW_NIGHT_RACER_LIGHTING=0|1|2 (testing: Visual-Check of Original against the game's own look)
+    if (const char* v = std::getenv("MKW_NIGHT_RACER_LIGHTING"); v != nullptr && v[0] >= '0' && v[0] <= '2') {
+        return static_cast<uint32_t>(v[0] - '0');
+    }
     if (const auto preset = Get().nightRacerLighting) {
         return *preset;
     }
