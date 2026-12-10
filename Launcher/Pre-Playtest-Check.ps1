@@ -47,7 +47,10 @@ param(
     # a warm folder whose UserData\Cache\dawn_cache.db seeds each copy; '' for a cold cache
     [string]$ShaderCacheFrom = (Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'),
     # writes each case's result (name, ok, seconds, log, why) here as JSON
-    [string]$ResultFile = ''
+    [string]$ResultFile = '',
+    # MKW_TEST_FAST: the game's retraces this many times as often (pass/fail only; 1 = real time). The race plays
+    # the same (Test-SimDiff); MKW_TEST_END_RACE counts race seconds, so a case's race is that much shorter in wall time.
+    [ValidateRange(1, 16)][int]$Fast = 4
 )
 
 $ErrorActionPreference = 'Stop'
@@ -191,6 +194,7 @@ function Start-Case($case, $slot) {
     $caseEnv = @{}
     foreach ($k in $case.Env.Keys) { $caseEnv[$k] = [string]$case.Env[$k] }
     foreach ($k in $switches.Keys) { $caseEnv[$k] = $switches[$k] }
+    if ($Fast -gt 1 -and -not $caseEnv.ContainsKey('MKW_TEST_FAST')) { $caseEnv['MKW_TEST_FAST'] = "$Fast" }
     $t0 = Get-Date
     $proc = Start-TestGame -Dir $dir -Arguments $case.Args -Env $caseEnv
     $limit = if ($case.ContainsKey('Timeout')) { $case.Timeout } else { $CaseTimeout }
