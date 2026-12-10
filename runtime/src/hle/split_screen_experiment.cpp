@@ -438,16 +438,22 @@ const char* SplitScreenFrameRateLabel() {
 // some weird slowdown"). The setting is race frame interpolation; outside a race scene its generated frames
 // replay the whole menu frame one to five times for 2D motion they don't interpolate. So between races it
 // is off; MKW_MENU_INTERPOLATION=1 keeps the old behaviour (testing, measurements).
-extern bool g_inRaceScene; // eight_view/screens.part.h: between RaceScene::OnEnter and OnExit
 extern "C" uint32_t aurora_get_frame_interpolation_fps(); // aurora/gfx.h
 namespace {
+// A race is on while the game's Raceinfo exists (PAL 0x809BD730, as pipeline_popin_log.cpp reads it). The
+// first version used eight_view's g_inRaceScene, which went false right after a 12-screen race started
+// (user playtest log, Dec 10) and so switched the race's interpolation off.
+bool InRace() {
+    const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
+    return (raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < 0x94000000u);
+}
 bool MenuInterpolationKept() {
     static const bool s_kept = EnvSwitches::Get("MKW_MENU_INTERPOLATION") != nullptr;
     return s_kept;
 }
 // The override for a scene that doesn't ask for 30 fps: the user's choice in races, off elsewhere.
 int SixtyFpsSceneOverride() {
-    return g_inRaceScene || MenuInterpolationKept() ? -1 : 0;
+    return InRace() || MenuInterpolationKept() ? -1 : 0;
 }
 } // namespace
 
@@ -455,7 +461,7 @@ int SixtyFpsSceneOverride() {
 // SetFramerate).
 void FrameRateObserveScene() {
     static int s_last = -1;
-    const int inRace = g_inRaceScene ? 1 : 0;
+    const int inRace = InRace() ? 1 : 0;
     if (inRace == s_last) {
         return;
     }
