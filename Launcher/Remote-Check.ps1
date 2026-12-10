@@ -12,10 +12,11 @@ param(
     [Parameter(Mandatory = $true)][string]$ExeDir,
     [string[]]$Only = @('M8'),
     [hashtable]$Env = @{},
+    [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [string]$Name = '',                                # test folder name on Mark (default: the local folder's name)
     [string]$Fetch = '',                               # a folder on Mark to copy back afterwards (e.g. captures)
     [string]$FetchTo = '',
-    [string]$HostAddr = 'mason@192.168.68.81',
+    [string]$HostAddr = 'mason@Mark',                 # by name: its DHCP address changes (.81 -> .59, Dec 10)
     [string]$Key = (Join-Path $env:USERPROFILE '.ssh\id_ed25519_testpc'),
     [int]$TimeoutMinutes = 30
 )
@@ -25,7 +26,9 @@ if (-not (Test-Path (Join-Path $ExeDir 'WiiCompiled.exe'))) { "RESULT: FAILED (n
 if ($ExeDir -match '\\native-build\\') { "RESULT: FAILED (copy the build to a test folder first)"; exit 1 }
 if (-not $Name) { $Name = Split-Path $ExeDir -Leaf }
 $Name = $Name -replace '[^A-Za-z0-9_.-]', '_'
-$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30')
+# OpenSSH doesn't always resolve the LAN name; Windows does. Look the name up here and connect by address.
+if ($HostAddr -match '^([^@]+)@([^.:]+)$') { try { $ip = ([Net.Dns]::GetHostAddresses($Matches[2]) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1).IPAddressToString; if ($ip) { $HostAddr = "$($Matches[1])@$ip" } } catch { } }
+$ssh = @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ServerAliveInterval=30')
 function Remote([string]$script) {
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
     & ssh @ssh $HostAddr "powershell -NoProfile -EncodedCommand $enc 2>`$null"
@@ -51,7 +54,7 @@ Remove-Item $zip -Force
 $pairs = @(@($env:MKW_CHECK_SWITCHES) | Where-Object { $_ }) + @($Env.Keys | ForEach-Object { "$_=$($Env[$_])" })
 $jobEnv = @{} + $Env
 if ($pairs.Count -gt 0) { $jobEnv['MKW_CHECK_SWITCHES'] = $pairs -join ',' }
-$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
+$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); script = $Script; env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
 $remote = @"
 `$job = '$($job -replace "'", "''")' | ConvertFrom-Json
 # Two job slots on Mark (tasks MkwCheck1/MkwCheck2, job1/job2.json): take whichever is free, wait while both are busy.

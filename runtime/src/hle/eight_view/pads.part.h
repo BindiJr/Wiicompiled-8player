@@ -68,7 +68,7 @@ uint32_t PadSlotCount() {
     // (EightViewMenuPlayers / EightViewMenuTwelvePlayers answer both).
     const uint32_t twelve = EightViewMenuTwelvePlayers();
     if (twelve > kEightLocals) {
-        return twelve - kNativeLocals;
+        return TwelveBattleCapped() ? kMenuExtraLocals : twelve - kNativeLocals; // (battle: players 9-12 sit out, B24)
     }
     const uint32_t players = EightViewMenuPlayers();
     return players > kNativeLocals ? players - kNativeLocals : kExtraLocals;

@@ -494,3 +494,73 @@ model loads use and give bank 2 a MEM2 heap there, or free about 200 KB of MEM1 
 The divider's column edges and the stereo pan by column read the grid table for any column count. The TV tower's
 board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
 players 9-12 pick in a round of their own on players 1-4's places.
+
+### The 12-player leftovers (Dec 10, 2026, `w/twelve-left`)
+
+- **(a) The round's colours:** while players 9-N's pick round runs, the menus' player colour table (PAL 0x80895CC0,
+  24 bytes a player: colour A, B and the single colour S, s16 RGBA; the select pages colour players 1-4's boxes and
+  cursors from it) holds players 9-N's colours in its entries 1-4; the table is put back when the round ends
+  (finished, backed out, or a section exit).
+- **(b) The course page with players 9-12's karts: not done.** Their pictures need a third menu model bank (kart
+  records, archive loaders in holders 8-11, driver slots and 4 more render textures); `menu_models.part.h` is written
+  for one extra bank (its static_assert says so). Memory is not the limit (the scene's MEM2 heap has ~151 MB free;
+  four more karts need ~4.4 MB). A refactor of that file to N banks, best done with local test runs.
+- **(c) Team VS:** players 9-N's round also runs in team VS (from the shared drift select, before the team page;
+  the team page then places them as before). Check case TEAM12.
+- **(d) Results and settings:** players 9-12's result rows already get their colours (`RecolourResultRow` covers
+  every colour slot up to 12); solo testing's "Drive as player" goes to 12. The F10 controller rows already list 12.
+- Found on the second PC: its save has VS "CPU: None", so SOLO12 there needs `w/no-cpu-vs` c5610365 (fills racers
+  9-12 from their picks) to get 12 screens; with main's fill, racers 9-12 stay empty and the race has 8.
+### L1 (Lakitu for screens 9-12): two tries, not solved (Dec 10, 2026, `w/lakitu`)
+
+- `Lakitu::Player::LoadGraphics` (USA 0x8071E0D4) allocates its object with plain `new` (the current heap), binds the
+  BRRES (`ModelDirector::BindBRRES`, `LoadWithOption`) and links five animations (`ModelDirector::LinkAnimation`,
+  USA 0x80559A6C). `LinkAnimation` allocates with `new(68, heap, 4)`, heap = `*(holder + 16)`, holder = a global pair
+  at PAL 0x809C1850 (USA 0x809BD090), picked by the director's +60 (0 or 1). At 12 screens holder 0 is 810E9934
+  (heap 810E985C, MEM1) and holder 1 is null.
+- Try 1: the scene's MEM2 heap (GameScene +3224) as the current heap during bank 2's `CreatePlayers`: crash in
+  `ModelTransformator::PlayAnmNoBlend` (reads 0x524D4379, the low-memory game ID: a null result dereferenced).
+- Try 2: also holder 0's heap pointer set to the MEM2 heap for the call. `LinkAnimation`'s object now comes from MEM2
+  (0x925C9F54), but the same crash follows: something else in the animation setup fails (the g3d animation objects'
+  own allocator, or a resource lookup), not that heap. Reverted.
+- Next, with local runs: trace `ModelTransformator::LinkAnimationByName` / `Bind` (0x805515FC / 0x80553838) for the
+  null, or measure which MEM1 users at 12 screens could move (the race heap has 230-400 KB left; a bank needs ~590 KB).
+- Meanwhile the B24 guard keeps a 9-12 pick in battle at 8 screens (players 9-12 sit out; logged; check case B12).
+- **Try 3 works (Dec 10, 03:10):** the model heap holder also carries the g3d allocator at +24 (an EGG::Allocator over
+  its heap), which `LinkAnimationByName` passes to `AnmObjChrRes::Construct` / `AnmObjChrBlend::Construct`; try 2 had
+  moved only +16. With both (+16 the scene's MEM2 heap, +24 an EGG::Allocator made over it, PAL 0x8020F62C) and the
+  MEM2 heap current for bank 2's `CreatePlayers` (`Mem2ModelScope`, `lakitu.part.h`), screens 9-12 have Lakitu:
+  "screens 9-12's bank built in the MEM2 heap: MEM1 234 KB -> 234 KB, MEM2 154351 KB -> 153763 KB" (M12 on the
+  second PC, Lakitu in all 12 cells at the countdown). The race heap is untouched.
+- **12-screen battle still crashes** (test switch `MKW_TWELVE_BATTLE=1`): in the game's own `LoadGraphics` for players
+  1-4, with ~450 KB of the race heap free, and also when those four were built in MEM2 the same way. So it is not
+  memory alone (an object the crash reads is still in MEM1: another heap holder or a missing resource in battle).
+  The B24 guard stays: a 9-12 pick in battle has 8 screens.
+### (b) Players 9-12's karts on the course page: the design (Dec 10, 2026, not built)
+
+Read through on `w/course-bank`; stopped after the first box (the brief's "if the menu model code fights you,
+write it up"): it is a careful ~300-line change across five menu files, better built with local test runs.
+
+What assumes one extra bank today (`menu_models.part.h`, `menu_kart_select.part.h`, `menu_course_select.part.h`):
+- **One global bank** `g_bank` (driver slots, renderer blocks, kart records, archive loaders, heaps), swapped in by
+  `EightViewMenuModelsB(bool)` from ~15 call sites (character, kart, drift, team and course pages; the
+  `NoteModelControl` / `DriverModelControl` hooks).
+- **Textures:** `MenuModelMgr_Init` makes 4 more (`new[kMaxLocals * 4]` already holds 12 pointers, only 8 filled);
+  `RendererMenu_DrawModels` raises the model count to 8; `MenuModelMgr_Draw` maps indexes 4-7 to bank 1's slot i-4.
+- **Kart archives:** players 5-8 load into ArchiveMgr kart holders 4-7 (`LoadExtraKart`, the
+  `GetKartArchiveFile` hook adds 4; a static_assert guards going past 8); `FreeExtraKarts` unmounts 4-7. The ArchiveMgr
+  has 12 holders (the race's racers), so 8-11 are free in the menus too.
+- **Earlier picks** (`PutEarlierPicks`) refill bank 1 from players 5-8's picks after each new menu scene; players
+  9-12's picks sit after them in the store (index 4-7, `EightViewPicksForRace` already returns 8).
+
+The change:
+1. `g_bank` becomes `g_banks[kExtraBanks]` (bank 1 = players 5-8, bank 2 = players 9-12); `EightViewMenuModelsB(bool)`
+   stays as `EightViewMenuModels(1, on)`; a control's bank comes from a small table filled where the control is made.
+2. Textures 8-11 made in `MenuModelMgr_Init` for a 9-12 pick; `DrawModels` count up to 12; `Draw` index 8-11 -> bank 2.
+3. Bank 2's kart heaps (4 x 0xE1000 + a 0xC8000 buffer from the scene's MEM2 heap, ~4.4 MB; ~151 MB free), loaders
+   for holders 8-11 (the hook adds 4 x bank), `FreeExtraKarts` unmounts 8-11.
+4. `PutEarlierPicks` for bank 2 from picks 4-7 (players 9-12 only have picks after their round, so bank 2 fills when
+   the course page's scene starts).
+5. Course page: `BuildCourseModels` adds 4 more `NoteModelControl`s for players 9-12 (bank 2, slots 0-3);
+   `LayOutCoursePage` lays out 12 (6 rows a side; the row pitch already scales with the count).
+Checks: SOLO12 reaches the course page (capture its frame), M8 / SOLO unchanged (bank 2 only with a 9-12 pick).
