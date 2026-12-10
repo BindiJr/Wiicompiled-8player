@@ -25,7 +25,14 @@ says so in its brief. Anyone else in the main checkout should ask the conductor 
   finished step uncommitted.
 - **Build in your own workspace copy** (for example `D:\mariokart_8_player\<task>-ws`), not the shared
   `BuildWorkspace`. The shared one belongs to the conductor. Follow the build and test rules in memory
-  (full LocalBuild after a new dispatch hook, never run `native-build\WiiCompiled.exe`, one test game at a time).
+  (full LocalBuild after a new dispatch hook, never run `native-build\WiiCompiled.exe`).
+- **Test games: timing alone; pass/fail up to 2** (Dec 9, 2026, T2). Pass/fail checks (Pre-Playtest-Check,
+  Test-ControllerRules, Test-StaleView, Test-SimDiff, Visual-Check, Test-CoinMatrix) take a slot from
+  `Launcher/Test-Slot.ps1`: at most 2 machine-wide, each in its own fresh copy, never two games in one folder.
+  `Pre-Playtest-Check.ps1 -Parallel 2` runs two cases at once. Timing measurements (benchmarks, frame times) use
+  `Enter-TestSlot -Kind Timing` and run alone: no other game, no build. A game started outside these scripts makes
+  both kinds wait. Pass playtest switches with `-Switch` or `MKW_CHECK_SWITCHES`; any other `MKW_*`/`AURORA_*` in the
+  shell is dropped. Pass/fail checks can also go to the second PC with `Launcher\Remote-Check.ps1`.
 - Stay inside the files your brief gives you. Need one outside it? Ask the conductor first.
 - Done = the check in your brief passes. Run that check, not the full set.
 - **Fail fast.** One relevant check plus M8, then hand off. Time-box building a new test or reproduction to about
