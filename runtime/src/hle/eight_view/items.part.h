@@ -259,11 +259,13 @@ struct TestSwitchSteps {
     long thunder = 0;
     long item = 0;
     long give = 0;
+    long testPow = 0;
     bool padStartDone = false;
 };
 TestSwitchSteps g_testSwitchSteps;
 } // namespace
 
+void FrameCaptureBurst(const char* tag, uint32_t steps, uint32_t every); // frame_capture.cpp (file scope there)
 // Test switch: MKW_EXP_POW_FRAME=<n> deploys a POW from racer 1 at PowMgr update n, then every 600
 // updates (PowMgr::DeployPow, USA 0x807D9808), to check the POW blocks without waiting for one.
 extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
@@ -280,6 +282,30 @@ extern "C" void PowMgr_Update_807b22f8(CpuContext* ctx) {
         RestoreRegisters(ctx, regs);
         ctx->gpr[3] = mgr;
         RT_LOGF("eight-view", "test: POW deployed by racer 1%c", 10);
+    }
+    // Test switch MKW_TEST_POW=<update>[,<player>] (B37): one POW from that player (1-12, default 1) at PowMgr update
+    // <update> (race steps since the race's POW manager was made), the same in every run. With MKW_CAPTURE_DIR set,
+    // the next 240 race steps are captured every 6th (pow-step-NNNNNN.bmp: the warning, the fall and the hit).
+    static const std::pair<long, long> s_testPow = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_POW");
+        if (v == nullptr || *v == 0) {
+            return std::pair<long, long>{0, 0};
+        }
+        char* end = nullptr;
+        const long at = std::strtol(v, &end, 10);
+        const long player = (end != nullptr && *end == ',') ? std::strtol(end + 1, nullptr, 10) : 1L;
+        return std::pair<long, long>{at, std::clamp(player, 1L, static_cast<long>(kMaxScreens))};
+    }();
+    long& testPowFrames = g_testSwitchSteps.testPow;
+    if (s_testPow.first > 0 && ++testPowFrames == s_testPow.first) {
+        const SavedRegs regs = SaveRegisters(ctx);
+        const uint32_t mgr = ctx->gpr[3];
+        ctx->gpr[4] = static_cast<uint32_t>(s_testPow.second - 1);
+        MKW_GUEST_FUNC(807B1DB4)(ctx); // Item::PowMgr::DeployPow
+        RestoreRegisters(ctx, regs);
+        ctx->gpr[3] = mgr;
+        RT_LOGF("eight-view", "test: POW deployed by racer %ld at POW update %ld%c", s_testPow.second, s_testPow.first, 10);
+        FrameCaptureBurst("pow", 240, 6);
     }
     // Test switch: MKW_EXP_THUNDER_SCREEN=<1-8> makes the racer on that screen strike lightning
     // (Item::ObjThunder::ApplyToPlayers, USA 0x807A91C0) at update 700, then every 600 updates.
