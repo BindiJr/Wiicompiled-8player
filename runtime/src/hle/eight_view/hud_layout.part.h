@@ -226,19 +226,48 @@ namespace {
 // the item window). The cell comes from the screen interface (CellInLayer), so any grid shape and window shape
 // gets the same rule.
 enum class HudElem : uint8_t { Place, Lap, Item, kCount };
+struct LayerBox {
+    float x0, x1, y0, y1;
+};
 constexpr float kMarginShare = 0.066f, kMarginMin = 6.0f, kGapShare = 0.02f, kLapRel = 0.85f;
 constexpr float kFloorInk[3] = {11.0f, 11.0f, 20.0f}; // place, lap, item: least ink height
 constexpr float kShrinkStep = 0.97f;
 
-// MKW_EIGHT_VIEW_HUD_LAP_TOP=1 (with the solver): the lap at the top of the cell on its inner side, across from the
-// item window, and the place alone in the bottom outer corner (user, Dec 9, 2026: the place and the "1/3" side by
-// side on the bottom line make an odd hierarchy; "maybe put the lap counter at the top of the cells").
+// The lap at the top of the cell on its inner side, across from the item window, and the place alone in the bottom
+// outer corner (user, Dec 9, 2026: the place and the "1/3" side by side on the bottom line made an odd hierarchy and
+// put the place too far into the cell; the user picked this from the comparison). Where the inner top corner meets
+// the minimap (the middle cells), the lap sits beside the item window instead. MKW_EIGHT_VIEW_HUD_LAP_TOP=0: the
+// lap in the bottom outer corner with the place beside it (ROW), the first arrangement compared.
 bool HudLapTop() {
     static const bool on = [] {
         const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_HUD_LAP_TOP");
-        return v != nullptr && std::strcmp(v, "0") != 0;
+        return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return on;
+}
+
+// The minimap as an obstacle: its measured box (map_4's 220-unit course picture) where DrawSharedHud puts it
+// (shrunk about the screen centre by the grid's map scale, lifted by its mapY), its course outline taking about
+// 0.85 of the picture (doc 73 section 4, [U] per course). Noted each frame as the map is placed (hud.part.h).
+constexpr float kMapInkShare = 0.85f;
+struct MapObstacle {
+    bool valid = false;
+    LayerBox box{};
+};
+MapObstacle g_mapObstacle;
+
+// Its first frames are the intro's, parked map included; it is noted every frame, so the solver sees the race's.
+void NoteMapForSolver(uint32_t ctrl, float x, float y, float scale, float mapScale, float mapY) {
+    const MeasuredControl* m = MeasuredOf(ctrl);
+    if (m == nullptr || m->box.Empty()) {
+        g_mapObstacle.valid = false;
+        return;
+    }
+    const float s = scale * mapScale;
+    const float cx = x * mapScale + 0.5f * (m->box.x0 + m->box.x1) * s;
+    const float cy = y * mapScale + mapY + 0.5f * (m->box.y0 + m->box.y1) * s;
+    const float hw = 0.5f * m->box.W() * s * kMapInkShare, hh = 0.5f * m->box.H() * s * kMapInkShare;
+    g_mapObstacle = {true, {cx - hw, cx + hw, cy - hh, cy + hh}};
 }
 
 bool HudSolverOn() {
@@ -260,9 +289,6 @@ int ElemOf(const std::string& name) {
 // item 1.5), per HUD slot. 0 until seen.
 std::array<std::array<float, 3>, kMaxScreens> g_baseScale{};
 
-struct LayerBox {
-    float x0, x1, y0, y1;
-};
 struct SolvedElem {
     float x = 0.0f, y = 0.0f, scale = 0.0f; // the root pane's translation and scale in the layer
     LayerBox ink{};
@@ -300,16 +326,25 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         const float outerX = outerLeft ? safe.x0 : safe.x1;
         const auto P = [&](HudElem e) { return static_cast<size_t>(e); };
         const bool lapTop = HudLapTop();
-        if (box[P(HudElem::Lap)] != nullptr) {
-            const float innerX = outerLeft ? safe.x1 : safe.x0;
-            out[P(HudElem::Lap)] = lapTop ? Pin(*box[P(HudElem::Lap)], base[P(HudElem::Lap)] * size[P(HudElem::Lap)], !outerLeft,
-                                                innerX, false, safe.y1)
-                                          : Pin(*box[P(HudElem::Lap)], base[P(HudElem::Lap)] * size[P(HudElem::Lap)], outerLeft,
-                                                outerX, true, safe.y0);
-        }
         if (box[P(HudElem::Item)] != nullptr) {
             out[P(HudElem::Item)] = Pin(*box[P(HudElem::Item)], base[P(HudElem::Item)] * size[P(HudElem::Item)], outerLeft, outerX,
                                         false, safe.y1);
+        }
+        if (box[P(HudElem::Lap)] != nullptr) {
+            const float lapScale = base[P(HudElem::Lap)] * size[P(HudElem::Lap)];
+            if (lapTop) {
+                const float innerX = outerLeft ? safe.x1 : safe.x0;
+                out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], lapScale, !outerLeft, innerX, false, safe.y1);
+                if (g_mapObstacle.valid && Overlaps(out[P(HudElem::Lap)].ink, g_mapObstacle.box, gap)) {
+                    // The inner top corner is the map's: beside the item window, on the same top line.
+                    const float itemEdge = box[P(HudElem::Item)] != nullptr
+                                               ? (outerLeft ? out[P(HudElem::Item)].ink.x1 + gap : out[P(HudElem::Item)].ink.x0 - gap)
+                                               : outerX;
+                    out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], lapScale, outerLeft, itemEdge, false, safe.y1);
+                }
+            } else {
+                out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], lapScale, outerLeft, outerX, true, safe.y0);
+            }
         }
         if (box[P(HudElem::Place)] != nullptr) {
             const float s = base[P(HudElem::Place)] * size[P(HudElem::Place)];
@@ -331,7 +366,8 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         static constexpr HudElem kByPriority[3] = {HudElem::Lap, HudElem::Item, HudElem::Place}; // lowest first
         for (HudElem e : kByPriority) {
             const size_t i = static_cast<size_t>(e);
-            if (box[i] != nullptr && !Inside(out[i].ink, safe)) {
+            if (box[i] != nullptr && (!Inside(out[i].ink, safe) ||
+                                      (g_mapObstacle.valid && Overlaps(out[i].ink, g_mapObstacle.box, gap)))) {
                 return static_cast<int>(i);
             }
         }
