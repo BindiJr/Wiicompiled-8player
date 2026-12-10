@@ -340,7 +340,7 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     uint8_t* loader = g_bank.loader.data() + i * 24;
     PutBE32(loader + 12, 3); // loading
     g_bank.kartCharacter[i] = -1;
-    static_assert(kMaxLocals <= 8, "kart holder 4+i: check the ArchiveMgr has the holders before going past 8"); // 12 players: design change
+    static_assert(kMenuExtraLocals <= 4, "kart holder 4+i: check the ArchiveMgr has the holders before going past 8");
     const uint32_t holder = archives + kKartHolders + kKartHolderSize * (4 + i);
     ctx->gpr[3] = holder;
     MKW_GUEST_FUNC(8052A800)(ctx); // ArchivesHolder::HasArchives
@@ -719,6 +719,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x80849C24, MultiKartSelect_OnActivate_80849c24, "Mul
 extern "C" void MultiKartSelect_AfterControlUpdate_80849d80(CpuContext* ctx) {
     const uint32_t page = ctx->gpr[3];
     MKW_GUEST_NEXT(80849D80)(ctx);
+    KeepExtrasHiddenInRound();
     if (page == g_kart.page && page != 0 && !EightViewPicksRoundActive()) {
         LayOutKartPage(ctx, page);
         UpdateKartPlayers(ctx);

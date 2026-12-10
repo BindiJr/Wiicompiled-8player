@@ -108,7 +108,7 @@ uint32_t EightViewMenuPlayers() {
     static const uint32_t s_test = [] {
         const char* v = EnvSwitches::Get("MKW_TEST_MENU_PLAYERS");
         const uint32_t n = v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
-        return n > kMaxLocals && n <= 12u ? kMaxLocals : (n > kNativeLocals && n <= kMaxLocals ? n : 0u);
+        return n > kEightLocals && n <= kMaxLocals ? kEightLocals : (n > kNativeLocals && n <= kEightLocals ? n : 0u);
     }();
     return g_menuPlayers != 0 ? g_menuPlayers : s_test;
 }
@@ -206,6 +206,7 @@ private:
 #include "eight_view/coin_matrix.part.h"
 #include "eight_view/detail_culling.part.h"
 #include "eight_view/hud.part.h"
+#include "eight_view/hud_layout.part.h"
 #include "eight_view/coin_stacks.part.h"
 #include "eight_view/tv_tower_rows.part.h"
 #include "eight_view/divider.part.h"

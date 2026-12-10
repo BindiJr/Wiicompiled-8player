@@ -23,8 +23,10 @@ uint32_t g_slot4SavedId = 0;
 bool g_settingGridIcon = false;
 
 // The controller id whose bar in the white set is player <player>'s grid.
-static_assert(kExtraLocals <= 4, "the white set has 4 bars: players past 8 need another glyph"); // 12 players: design change
+// Players 9-12 have no bar of their own in that set: they show player 8's (the 4x3 icon of a 9-12 game is drawn
+// from the same glyph, menu_texts.part.h).
 uint32_t GridIconId(uint32_t player) {
+    player = std::min(player, kEightLocals - 1);
     return player < 4 ? (((player + 1u) << 8) | 0x11u) : (((player - 3u) << 8) | 0x24u);
 }
 

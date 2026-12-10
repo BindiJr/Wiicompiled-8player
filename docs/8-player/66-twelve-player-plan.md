@@ -414,3 +414,83 @@ same build (milestone 1: 12.6 ms without screens 9-12's HUD, listeners and ballo
 
 **Seen in passing (pre-existing, also on d45d9880 and the MergePlay exe):** in the boot test race the place of the
 two leaders (Mario, Funky Kong) is missing at race step 1500 and back by 1800; not seen in the Visual-Check race.
+
+---
+
+## 10. Milestone 3: 9-12 players (Dec 9, 2026, branch `w/twelve-m3`)
+
+### Grids per player count (step a)
+
+The user's rules (Dec 9): "9 player should be a 3 by 3 layout, 10 player should either have 2 spectator cams or a
+3 2 3 2 layout, and 11 should be 3 by 4 with spectator cam, and then 4 by 3 for 12 player... 4 should be on the
+width". The grid table (`kGrids`, `screens.part.h`) describes a grid as equal-width columns, each with its own
+number of rows (`columnRows`), so every cell, divider, scissor, HUD cell and `CalcDimensions` come from one place.
+
+| Players | Grid | TV screens | Picture (headless, step 1500) |
+|---|---|---|---|
+| 9 | 3x3, cells 16:9 | none | ![9](images/66-grid-9.png) |
+| 10 | 4x3 (default) | 2: the TV director's shot, and the best-placed racer the first isn't showing | ![10](images/66-grid-10.png) |
+| 10 | 3-2-3-2 (`MKW_TWELVE_TEN=3232`, for comparison) | none; columns of 3 and 2 cells, so cells differ in height (1:1.5) | ![10x](images/66-grid-10x.png) |
+| 11 | 4x3 | 1 | ![11](images/66-grid-11.png) |
+| 12 | 4x3 | none | (section 8) |
+
+Recommendation [I]: 4x3 with 2 TV cells for 10 (equal cells, the same size as 11 and 12); the user decides.
+3-2-3-2's dividers are drawn line by line (`DrawGridDividers`); the other grids shift the game's "+".
+
+**Found on the way:** a results row (and the TV tower's rows, filled directly) asked the row animation for "screen
+8-11" (a row has 7: players 1-4, plain, team red, team blue): crash at the end of 10-11 player races. Every fill
+now maps an out-of-range request to the bank slot, and the tower fills through the same hook.
+
+**Open [V]:** 9 players at 4x MSAA run at 27 fps: the render worker takes 21 ms a frame with the 3x3 grid only
+(6, 10, 12 screens at 60 fps with MSAA on; 3x3 at 60 fps with MSAA off, render 9 ms). An MSAA path in aurora with
+the 3x3 cells; reported to the conductor (graphics).
+
+### Players 9-12 (step b, first part)
+
+- **Counts:** `kMaxLocals` 12 (`kExtraLocals` 8). `kEightLocals` (8) names the 5-8 / 9-12 menu ranges, which used
+  `kMaxLocals` before; `kMenuExtraLocals` (4) is the pick pages' bank (players 5-8 pick, the game's 4 slots copied
+  once).
+- **Pads:** aurora `PAD_MAX_CONTROLLERS` 12 (aurora `c6e7f4e`), Switch light patterns for players 9-12 (0xA, 0xB,
+  0xE, 0xC), test pads 1-12 (`MKW_TEST_PADS`), config ports 1-12 (`<button>_10` .. `_12` keys), solo player up to 12.
+- **Race:** a 9-12 pick gives players 5-N pads (`PadSlotCount`): racers 9-12 are local from the build and driven by
+  pads 9-12 (extra pads 5-8), as players 5-8 are by pads 5-8. Without a pick (`MKW_TWELVE_VIEW` alone) all eight.
+- **Connect page:** players 9-12's boxes are ordinary extras: they join with their pads (press A), in their
+  colours. Their grid icon shows player 8's (the indicator font has 8 grid glyphs; writing 12 overran the font).
+- **Pick pages (step b2):** players 1-8 pick on the shared pages as in an 8-player game, then players 9-N pick in a
+  round of their own on the same three pages (the older "round" way of `eight_view_picks.cpp`: bank 1 = players 9-N
+  on SectionPad slots 0-3, driven by pads 9-N; the menu count is N - 8). It starts from the shared drift select's
+  way on, also when players 5-8 finish after players 1-4 (the held call). Their picks are kept after players 5-8's
+  and written into racers 9-N at every race setup. While the round runs, players 5-8's tags, figures and boxes are
+  hidden. `MKW_TWELVE_NO_PICKS` skips the round (players 9-N then race the CPUs' picks).
+  Open: the round's cursors have players 1-4's colours, not 9-12's; the course page after it shows players 1-8's
+  karts only; team VS with 9-12 players has no round yet (they race the CPUs' picks).
+- **No CPU with a player's character (B21):** the check that re-picks a CPU with a player's character ran only
+  when players 5-8 finished picking; a CPU re-rolled after that kept it. It now also runs at every race setup
+  (Racedata::InitRace) over players 1-N with picks (1-12 after the round), with a last-resort swap to a free
+  character of the same weight class, and logs the verdict (`cpu picks: race setup: ...`). Check case CPUPICK
+  plants a clash (`MKW_TEST_CPU_CLASH`); SOLO and SOLO12 expect the verdict.
+- **FINISH! too low on the left (B22):** a window-shape bug. The game moves the countdown / FINISH! control to its
+  quadrant's middle x and a fixed y of +-114 units, the quadrant's middle only on a 16:9 canvas (456 high). On a 4:3
+  window (canvas 608 high) the quadrant-to-cell mapping read 114 as near an edge: FINISH! sat low in the cells
+  using a top quadrant's layout (columns 1-2 of 4x2) and high in the others. Fixed: the control is centred in its
+  cell from the cell's own centre (`CentreCountInCell`), checked at 4:3 and 16:9 (8 screens) and 16:9 (12), the
+  countdown too. The HUD layout rule (doc 73, H2) should place every element this way, from the cell, at any
+  resolution (user, Dec 9).
+
+**Checks:** M12 (pads on racers 9-12), M9, M10, M11, SOLO12 (12 players through the menus: all 12 join, players 9-12
+pick in their round, pads 9-12 drive racers 9-12 with those picks, no CPU with a player's character) PASS.
+
+### Lakitu for screens 9-12 (step c): not done
+
+Bank 2's four Lakitus need about 590 KB in the race's MEM1 heap, which has about 230-400 KB left with 12 screens,
+so the bank is skipped (logged "Lakitu: none for screens 9-12"); screens 9-12 have no Lakitu at the start, after
+a fall or when reversing. Tried (Dec 9): building the bank with the scene's MEM2 heap (GameScene +3224) as the current
+heap. It crashed in Lakitu::Player::LoadGraphics -> ModelTransformator::PlayAnmNoBlend as the short MEM1 heap
+did, so LoadGraphics allocates from a fixed heap, not the current one. Next: find the heap LoadGraphics and its
+model loads use and give bank 2 a MEM2 heap there, or free about 200 KB of MEM1 elsewhere in a 12-screen race.
+
+### Leftovers (step d)
+
+The divider's column edges and the stereo pan by column read the grid table for any column count. The TV tower's
+board cell already came from the cell (step a). The menus' own layout (`eight_view_layout.cpp`) keeps its 8 places:
+players 9-12 pick in a round of their own on players 1-4's places.
