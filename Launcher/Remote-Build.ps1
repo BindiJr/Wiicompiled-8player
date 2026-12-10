@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Name,
     [string[]]$Only = @(),
     [hashtable]$Env = @{},
+    [string]$Script = '',                             # run this Launcher script (e.g. Test-SimDiff.ps1) with -ExeDir instead of Pre-Playtest-Check
     [switch]$Full,                                     # force a full LocalBuild (new hooks); the default lets LocalBuild decide
     [string]$Fetch = '', [string]$FetchTo = '',
     [string]$HostAddr = 'mason@192.168.68.81',
@@ -91,7 +92,7 @@ try {
 "@
 $out | Where-Object { $_ -notmatch '^BUILT$' }
 if (-not ($out -contains 'BUILT')) { "RESULT: FAILED on Mark ($([int]((Get-Date) - $start).TotalMinutes) min)"; exit 1 }
-if (-not $Only) { "RESULT: built $($main.Substring(0,8)) on Mark as C:\mkw\test\$Name in $([int]((Get-Date) - $start).TotalMinutes) min"; exit 0 }
+if (-not $Only -and -not $Script) { "RESULT: built $($main.Substring(0,8)) on Mark as C:\mkw\test\$Name in $([int]((Get-Date) - $start).TotalMinutes) min"; exit 0 }
 
 # 3. checks in one of Mark's two slots (same as Remote-Check.ps1)
 # The check scripts' clean environment keeps only MKW_CHECK_SWITCHES, so the playtest switches, this shell's
@@ -101,7 +102,7 @@ $pairs = @($base) + @($Env.Keys | Where-Object { $_ -ne 'MKW_CHECK_SWITCHES' } |
 if ($Env.ContainsKey('MKW_CHECK_SWITCHES')) { $pairs = @($Env['MKW_CHECK_SWITCHES']) + $pairs[1..($pairs.Count)] }
 $jobEnv = @{} + $Env
 $jobEnv['MKW_CHECK_SWITCHES'] = ($pairs | Where-Object { $_ }) -join ','
-$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
+$job = @{ exe = "C:\mkw\test\$Name"; only = ($Only -join ','); script = $Script; env = $jobEnv; out = "C:\mkw\test\$Name-result.txt" } | ConvertTo-Json -Compress
 $res = Remote @"
 `$job = '$($job -replace "'", "''")' | ConvertFrom-Json
 `$lock = `$null; `$slot = 0; `$t0 = Get-Date
