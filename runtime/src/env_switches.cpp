@@ -116,6 +116,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_LOD_STUDY", Tier::Diagnostic},
     {"MKW_LOD_STUDY_DIR", Tier::Diagnostic},
     {"MKW_MENU_BOOT", Tier::Test},
+    {"MKW_MENU_INTERPOLATION", Tier::Test},
     {"MKW_MENU_RULES", Tier::Test},
     {"MKW_MODS_DIR", Tier::OptIn},
     {"MKW_PAD_HEALTH", Tier::Diagnostic},
