@@ -70,6 +70,7 @@ uint32_t EightPlayerSettingHudSize() { return RuntimeConfigFile::EightPlayerHudS
 // For hle/unlock_all.cpp, which doesn't include runtime_config.h either.
 bool GameSettingUnlockAll() { return RuntimeConfigFile::UnlockAll(); }
 void SetRaceInterpolationOverride(int mode); // settings_overlay.cpp: -1 the user's choice, 0 off, 60 at least 60
+void GlitchRecorderEvent(const char* format, ...); // glitch_recorder.cpp
 namespace {
 enum class FrameRateMode { Auto, Native60, Interp60, Plain30 };
 enum class FrameLevel { Native60, Interp60, Plain30 };
@@ -243,6 +244,7 @@ void EnterLevel(FrameLevel level, const char* reason) {
     }
     SetRaceInterpolationOverride(level == FrameLevel::Interp60 ? 60 : level == FrameLevel::Plain30 ? 0 : -1);
     RT_LOGF("exp", "frame rate: %s (%s)\n", LevelName(level), reason);
+    GlitchRecorderEvent("frame rate: %s (%s)", LevelName(level), reason);
 }
 
 double Percentile90(std::vector<double> values) {
@@ -468,6 +470,8 @@ void FrameRateObserveScene() {
     s_last = inRace;
     RT_LOGF("exp", "frame rate: %s, game draws every %u retrace(s), interpolation target %u\n",
             inRace ? "race scene" : "menus", g_retracesPerFrame, aurora_get_frame_interpolation_fps());
+    GlitchRecorderEvent("frame rate: %s, game draws every %u retrace(s), interpolation target %u",
+                        inRace ? "race scene" : "menus", g_retracesPerFrame, aurora_get_frame_interpolation_fps());
     // In a 30 fps race the frame rate controller owns the override; leaving a race always applies the menu rule.
     if (!inRace || !g_fr.wanted30) {
         SetRaceInterpolationOverride(SixtyFpsSceneOverride());

@@ -574,6 +574,8 @@ extern "C" int __llvm_profile_write_file(void);
 void FrameRateObserveFrame(double workMs); // split_screen_experiment.cpp
 void FrameCaptureBeforeEndFrame();          // frame_capture.cpp
 void DrawReplayStudyEndFrame();             // draw_replay_study.cpp
+void GlitchRecorderFrame(float workMs, float slackMs, uint32_t retracesElapsed, bool missed); // glitch_recorder.cpp
+void GlitchRecorderEndFrame(float endFrameMs);
 
 namespace {
 
@@ -733,11 +735,13 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         const uint32_t retracesPerFrame = std::clamp(GameRetracesPerFrame(), 1u, 2u);
         frameRetraces = retracesPerFrame;
         // The frame's work: time since the last present minus this (game) thread's idle time.
+        float frameWorkMs = 0.0f;
         {
             static Clock::time_point s_lastPresent{};
             const auto now = Clock::now();
             if (s_lastPresent != Clock::time_point{}) {
                 const auto work = (now - s_lastPresent) - t_idleTime;
+                frameWorkMs = std::chrono::duration<float, std::milli>(work).count();
                 FrameRateObserveFrame(std::chrono::duration<double, std::milli>(work).count());
             }
             s_lastPresent = now;
@@ -758,6 +762,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         timing.retracesElapsed = retracesElapsed;
         timing.slackMs = std::chrono::duration<float, std::milli>(paceDeadline - sequenceStart).count();
         aurora_report_producer_paced(!timing.missedRetrace);
+        GlitchRecorderFrame(frameWorkMs, timing.slackMs, retracesElapsed, timing.missedRetrace); // F7 dumps it
         // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
         // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
         // since slots anchored to the current period would already be expired by seal time. Encoding
@@ -809,6 +814,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     const auto endFrameStart = Clock::now();
     EndAuroraFrame();
     timing.endFrameMs = std::chrono::duration<float, std::milli>(Clock::now() - endFrameStart).count();
+    GlitchRecorderEndFrame(timing.endFrameMs);
     timing.paced = paceThisFrame;
     if (paceThisFrame) {
         PaceToRetraceBoundary(paceDeadline);
