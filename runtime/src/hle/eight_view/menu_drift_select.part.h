@@ -202,8 +202,47 @@ void LayOutDriftRowSideBySide(uint32_t box, uint32_t model, const Place& base, b
 
 // Players 1-N's drift boxes and pictures: the vehicle select's two columns (side by side past 8 players). The picture
 // control (at 0,0; its model_null pane at the player's spot) moves with its box.
+// The drift select on the cards (EightViewCardFor): the kart in the picture box at the vehicle select's size
+// (CardKartWidth; the drift select's own kart picture is about 77 units wide), Modern over Classic in the rest
+// (the box as the game builds it: two 152 x 72 buttons, middles 70 apart).
+struct DriftCardPanes {
+    uint32_t page = 0;
+    std::array<uint32_t, kMaxLocals> pane{};
+};
+DriftCardPanes g_driftCards;
+void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
+    constexpr float kKartW = 77.0f, kButtonsW = 152.0f, kButtonsH = 142.0f;
+    if (g_driftCards.page != page) {
+        g_driftCards = {};
+        g_driftCards.page = page;
+    }
+    const uint32_t players = kNativeLocals + ExtraPlayers();
+    const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
+    const uint32_t models = Memory::Read32(page + kDriftPageModels);
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+        const Place& base = g_drift.baseBox[p % kNativeLocals];
+        EightViewCard c;
+        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c)) {
+            continue;
+        }
+        const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
+        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
+        if (IsGuestPointer(box)) {
+            const float f = std::min(c.textW / kButtonsW, c.h * 0.98f / kButtonsH);
+            SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
+            PlaceChildren(box);
+        }
+        const float k = CardKartWidth(c) / kKartW;
+        const float offX = c.left ? -kDriftPictureOutX : kDriftPictureOutX; // (before the game moves model_null)
+        PlaceCardPicture(ctx, model, g_driftCards.pane[p], c.pictureX, c.cy, k, base.x + offX, base.y - 19.0f);
+    }
+}
+
 void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
-    (void)ctx;
+    if (EightViewCardsOn()) {
+        LayOutDriftPageCards(ctx, page);
+        return;
+    }
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
     const uint32_t players = kNativeLocals + ExtraPlayers();
     const uint32_t rows = (players + 1) / 2;

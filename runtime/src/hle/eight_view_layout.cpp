@@ -14,6 +14,7 @@
 #include "eight_view_layout.h"
 #include "eight_view_counts.h"
 #include "runtime_config.h"
+#include "env_switches.h"
 #include "runtime_log.h"
 
 #include <atomic>
@@ -72,6 +73,13 @@ void ReadTuning() {
         else if (std::strcmp(key, "kart_row_lift") == 0) t.kartRowLift = value;
         else if (std::strcmp(key, "kart_grid_width") == 0) t.kartGridWidth = value;
         else if (std::strcmp(key, "kart_scale") == 0) t.kartScale = value;
+        else if (std::strcmp(key, "card_band_top") == 0) t.cardBandTop = value;
+        else if (std::strcmp(key, "card_band_bottom") == 0) t.cardBandBottom = value;
+        else if (std::strcmp(key, "card_height") == 0) t.cardHeight = value;
+        else if (std::strcmp(key, "card_edge") == 0) t.cardEdge = value;
+        else if (std::strcmp(key, "card_inner") == 0) t.cardInner = value;
+        else if (std::strcmp(key, "card_picture") == 0) t.cardPicture = value;
+        else if (std::strcmp(key, "roster_scale") == 0) t.rosterScale = value;
     }
     g_tuning = t;
     RT_LOGF("eight-view", "layout: tuning read (band %.0f..%.0f, model x%.2f, name x%.2f, gap %.0f)%c", t.bandTop,
@@ -135,5 +143,34 @@ bool EightViewColumnRow(uint32_t players, uint32_t p, float leftX, float rightX,
         out.modelScale = 1.0f;
     }
     out.modelY = out.nameY + t.modelGap * out.modelScale;
+    return true;
+}
+
+bool EightViewCardsOn() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_PICK_CARDS");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out) {
+    if (p >= players || players > kMaxLocals) {
+        return false;
+    }
+    const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
+    const uint32_t rows = (players + 1) / 2;
+    const float pitch = (t.cardBandTop - t.cardBandBottom) / static_cast<float>(rows);
+    out.left = p % 2 == 0;
+    out.h = t.cardHeight * pitch;
+    out.cy = t.cardBandTop - pitch * (static_cast<float>(p / 2) + 0.5f);
+    const float outer = halfWidth - t.cardEdge, inner = t.cardInner;
+    const float width = outer - inner;
+    const float dir = out.left ? -1.0f : 1.0f; // the outer side
+    out.pictureW = t.cardPicture * width;
+    out.pictureX = dir * (outer - out.pictureW / 2.0f);
+    constexpr float kGap = 3.0f;
+    out.textW = width - out.pictureW - 2.0f * kGap;
+    out.textX = dir * (inner + kGap + out.textW / 2.0f);
     return true;
 }

@@ -137,6 +137,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_PERF_SAMPLE_TOP", Tier::Diagnostic},
     {"MKW_PERF_SAMPLE_WINDOW", Tier::Diagnostic},
     {"MKW_PERF_STATS", Tier::Diagnostic},
+    {"MKW_PICK_CARDS", Tier::Kill},
     {"MKW_PROCESS_PRIORITY", Tier::Setting},
     {"MKW_RACE_DETERMINISTIC", Tier::Test},
     {"MKW_RACE_MEMDIFF", Tier::Diagnostic},

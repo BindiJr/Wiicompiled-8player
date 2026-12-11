@@ -292,6 +292,38 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     const EightViewLayoutTuning& tuning = EightViewLayoutTuningNow();
     const Place& left = g_layout.baseTag[0];
     const Place& right = g_layout.baseTag[1];
+    if (EightViewCardsOn()) {
+        // The cards (EightViewCardFor): the character standing in the picture box, the name tag in the rest.
+        // At the game's size a standing character is about 31 x 87 units with model_null at its middle, a
+        // name tag about 107 x 20.
+        constexpr float kFigureW = 31.0f, kFigureH = 87.0f, kTagW = 107.0f;
+        for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+            EightViewCard card;
+            if (!EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
+                continue;
+            }
+            const uint32_t tag = TagControl(page, p);
+            if (IsGuestPointer(tag)) {
+                const float f = std::min(1.0f, card.textW / kTagW);
+                SetPos(tag, card.textX, card.cy, left.sx * f, left.sy * f);
+            }
+            const uint32_t model = ModelControl(page, p);
+            if (!IsGuestPointer(model)) {
+                continue;
+            }
+            if (g_layout.modelPane[p] == 0) {
+                g_layout.modelPane[p] = ModelNullPane(ctx, model);
+            }
+            const uint32_t pane = g_layout.modelPane[p];
+            if (pane == 0) {
+                continue;
+            }
+            const float k = std::min(card.pictureW * 0.95f / kFigureW, card.h * 1.05f / kFigureH);
+            const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
+            SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
+        }
+        return;
+    }
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         EightViewRow row;
         if (!EightViewColumnRow(players, p, left.x - SideColumnsOut(), right.x + SideColumnsOut(), row)) {
@@ -423,6 +455,61 @@ bool Selectable(int32_t index) {
     const uint32_t root = Memory::Read32(button + kCtrlRootPane);
     return IsGuestPointer(root) && (Memory::Read8(root + 0xBB) & 1u) != 0;
 }
+// The cards' room (EightViewCardFor): the roster at roster_scale about its middle, each button with its own
+// parts. Its places as built are kept per page (local place and the parent's offset to its screen place) and
+// scaled from those each update, so the game's own moves of a button don't add up.
+void PlaceChildren(uint32_t control, uint32_t depth = 0); // menu_kart_select.part.h (defined there)
+void ScaleRoster(uint32_t page) {
+    if (!EightViewCardsOn() || g_chars.grid == 0 || g_chars.grid != page + kCharSelectGrid) {
+        return;
+    }
+    const uint32_t n = GridCount();
+    struct Base {
+        float x, y, sx, sy, dx, dy; // local place and scale; screen minus local (the parent's offset)
+    };
+    static uint32_t s_page = 0;
+    static std::array<Base, 64> s_base{};
+    static float s_cx = 0.0f, s_cy = 0.0f;
+    if (n == 0) {
+        return;
+    }
+    if (s_page != page) {
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t b = GridButton(static_cast<int32_t>(i));
+            Base& base = s_base[i];
+            base.x = Memory::ReadFloat32(b + kControlPos);
+            base.y = Memory::ReadFloat32(b + kControlPos + 4);
+            base.sx = Memory::ReadFloat32(b + kControlPos + 0xC);
+            base.sy = Memory::ReadFloat32(b + kControlPos + 0x10);
+            base.dx = Memory::ReadFloat32(b + kControlScreenPos) - base.x;
+            base.dy = Memory::ReadFloat32(b + kControlScreenPos + 4) - base.y;
+            minX = std::min(minX, base.x); maxX = std::max(maxX, base.x);
+            minY = std::min(minY, base.y); maxY = std::max(maxY, base.y);
+        }
+        s_cx = (minX + maxX) / 2.0f;
+        s_cy = (minY + maxY) / 2.0f;
+        s_page = page;
+        RT_LOGF("eight-view", "menu: roster of %u buttons at x%.2f about %.1f,%.1f (cards)%c", n,
+                EightViewLayoutTuningNow().rosterScale, s_cx, s_cy, 10);
+    }
+    const float rs = EightViewLayoutTuningNow().rosterScale;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t b = GridButton(static_cast<int32_t>(i));
+        const Base& base = s_base[i];
+        const float x = s_cx + (base.x - s_cx) * rs, y = s_cy + (base.y - s_cy) * rs;
+        Memory::WriteFloat32(b + kControlPos, x);
+        Memory::WriteFloat32(b + kControlPos + 4, y);
+        Memory::WriteFloat32(b + kControlPos + 0xC, base.sx * rs);
+        Memory::WriteFloat32(b + kControlPos + 0x10, base.sy * rs);
+        Memory::WriteFloat32(b + kControlScreenPos, x + base.dx);
+        Memory::WriteFloat32(b + kControlScreenPos + 4, y + base.dy);
+        Memory::WriteFloat32(b + kControlScreenPos + 0xC, base.sx * rs);
+        Memory::WriteFloat32(b + kControlScreenPos + 0x10, base.sy * rs);
+        PlaceChildren(b, 0);
+    }
+}
+
 float ButtonX(int32_t index) { return Memory::ReadFloat32(GridButton(index) + kControlScreenPos); }
 float ButtonY(int32_t index) { return Memory::ReadFloat32(GridButton(index) + kControlScreenPos + 4); }
 
@@ -963,6 +1050,7 @@ extern "C" void CharacterSelect_OnActivate_8083da78(CpuContext* ctx) {
         UnmarkExtraButtons(); // left marked from the last visit
     }
     g_chars.page = page;
+    ScaleRoster(page);
     g_chars.cursor = {};
     g_chars.next = {};
     EightViewPicksNewPass(ExtraPick::kCharacter); // everyone picks again, as players 1-4 do
@@ -977,6 +1065,7 @@ extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
     MKW_GUEST_NEXT(8083DDBC)(ctx);
     KeepExtrasHiddenInRound();
     ApplyEightLayout(ctx, page);
+    ScaleRoster(page);
     TestJumpFromCharacterSelect(ctx, page);
     if (PAD_HLE_TestPadsActive()) { // (test: the game's own players 1-4 on this page, once)
         static uint32_t s_frames = 0;

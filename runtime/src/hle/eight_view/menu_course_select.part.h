@@ -107,7 +107,15 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
             paneY = slot < 2 ? 95.0f : -60.0f;
         }
         const float y = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift;
-        SetPos(model, paneX - k * paneX, y - k * paneY, k, k);
+        EightViewCard card;
+        if (EightViewCardsOn() && EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
+            // The cards: the kart where, and as big as, it was on the drift select (its picture is the drift
+            // select's, about 77 units wide at the game's size), so the course select comes in seamlessly.
+            const float kc = CardKartWidth(card) / 77.0f;
+            SetPos(model, card.pictureX - kc * paneX, card.cy - kc * paneY, kc, kc);
+        } else {
+            SetPos(model, paneX - k * paneX, y - k * paneY, k, k);
+        }
         // ... and its final place (+76/+80, scale +88/+92), which only UIControl::SetPositionAnim works
         // out from the above, and only while a page slides in or out: the course select comes over the
         // cup select with its entrance already done (CourseSelect::BeforeEntranceAnimations), so there
