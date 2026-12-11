@@ -10,7 +10,7 @@
 #   2. wait for -TimingStart (01:00), then hold the timing slot (Test-Slot.ps1, -Kind Timing: no other game, no build);
 #   3. alternating pairs, replay off / on, the same exe, with the other two playtest options on in both
 #      (AURORA_GEOMETRY_REUSE=1, MKW_GX_DL_DIGEST=generation): Bench-Race.ps1 in batches of -PairsPerBatch, each
-#      run a headless 8-screen race of -Seconds; no batch starts after -StopBy (02:30) or once -MaxPairs are done;
+#      run a headless 8-screen race of -Seconds; no batch starts after -StopBy (02:20, so the last one ends before 02:30) or once -MaxPairs are done;
 #   4. the verdict: Perf-Guard.ps1 over every run (off = base, replay = candidate; it drops disturbed runs and slow
 #      starts and takes its threshold from the measured spread, never less than 0.05 ms), then one line in
 #      <OutRoot>\RESULT.txt by the small-speedup rule (0.05 ms or more beyond the noise, 3 or more clean pairs):
@@ -28,7 +28,7 @@ param(
     [string]$OutRoot = 'D:\mariokart_8_player\session-notes\replay-timing-dec12',
     [string]$Toolkit = '',
     [string]$TimingStart = '01:00',
-    [string]$StopBy = '02:30',
+    [string]$StopBy = '02:20',   # last batch start: a batch takes about 8 minutes and another session's runs own 02:30
     [int]$PairsPerBatch = 2,
     [int]$MaxPairs = 12,
     [int]$Seconds = 90,
