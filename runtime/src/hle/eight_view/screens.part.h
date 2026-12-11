@@ -1244,12 +1244,14 @@ extern "C" void Kart_PlaceAtBattleEndPoint_8058473c(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8058473C, Kart_PlaceAtBattleEndPoint_8058473c, "Kart_PlaceAtBattleEndPoint_8058473c");
 
 // KMP::Manager::GetHolder<MSPT> (USA 0x805146B8, PAL 0x80518B2C; index in r4, 0 past the arena's
-// count). Only changed while the placement above runs for racers 5-8. A holder's first word points
+// count). Only changed while the placement above runs for racers 5-12. A holder's first word points
 // at the raw KMP entry: position (3 floats), rotation in degrees (3 floats), id.
+// Racers 9-12 share players 1-4's points too, on the other side (it stopped at racer 8, so a 12-screen battle
+// read address 0 as a point for racer 9 at time-up: the "12-player battle crash", B24, once its Lakitus loaded).
 extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
     const uint32_t scratch = g_battleEndScratch;
     const uint32_t index = ctx->gpr[4];
-    if (scratch == 0 || index < kNativeLocals || index >= kMaxLocals) {
+    if (scratch == 0 || index < kNativeLocals || index >= kPlayerCount) {
         MKW_GUEST_NEXT(80518B2C)(ctx);
         return;
     }
@@ -1259,7 +1261,8 @@ extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
         return; // the arena has this point after all
     }
     *ctx = saved;
-    ctx->gpr[4] = index - kNativeLocals;
+    const uint32_t beside = index % kNativeLocals; // the player whose point it shares
+    ctx->gpr[4] = beside;
     MKW_GUEST_NEXT(80518B2C)(ctx);
     const uint32_t holder = ctx->gpr[3];
     const uint32_t entry = IsGuestPointer(holder) ? Memory::Read32(holder) : 0;
@@ -1273,16 +1276,17 @@ extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
         Memory::Write32(copy + o, Memory::Read32(entry + o));
     }
     const float ry = ReadGuestFloat(entry + 0x10) * 3.14159265f / 180.0f;
-    const float x = ReadGuestFloat(entry) + std::cos(ry) * kBattleEndSideways;
-    const float z = ReadGuestFloat(entry + 8) - std::sin(ry) * kBattleEndSideways;
+    const float side = index < 2 * kNativeLocals ? kBattleEndSideways : -kBattleEndSideways; // 5-8 one side, 9-12 the other
+    const float x = ReadGuestFloat(entry) + std::cos(ry) * side;
+    const float z = ReadGuestFloat(entry + 8) - std::sin(ry) * side;
     WriteGuestFloat(copy, x);
     WriteGuestFloat(copy + 8, z);
     Memory::Write32(scratch, copy);
     ctx->gpr[3] = scratch;
     static uint32_t s_logged = 0;
-    if (s_logged++ < 4) {
+    if (s_logged++ < 8) {
         RT_LOGF("eight-view", "battle end: racer %u placed beside player %u's end point (%.0f, %.0f, %.0f)%c", index + 1,
-                index - 3, x, ReadGuestFloat(entry + 4), z, 10);
+                beside + 1, x, ReadGuestFloat(entry + 4), z, 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80518B2C, KMP_GetHolderMSPT_80518b2c, "KMP_GetHolderMSPT_80518b2c");
