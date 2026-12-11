@@ -30,12 +30,16 @@ bool SixScreenSwitch() {
 // section 7): a 4-local-player race gets 12 screens in a 4x3 grid. Screens 5-8 are as in the 8-screen
 // race (pads 5-8 or spectated CPUs); screens 9-12 follow the next CPUs with chase cameras.
 // A 9-12 Players pick on the main menu turns it on too (main_menu.part.h).
-// A 9-12 player pick in battle (balloon battle and Coin Runners): the race heap (MEM1) runs out at 12 screens, and
-// the race crashed loading the game's own Lakitus (B24, Dec 10, 2026). Until there is memory for it (L1, doc 66
-// section 10), such a battle has 8 screens: players 9-12 sit it out as CPU racers (no screen, no pad).
+// A 9-12 player pick in battle (balloon battle and Coin Runners) has 12 screens since Dec 11, 2026 (user's
+// decision): the Lakitus load from MEM2 (B33), racers 9-12 have end-of-battle points and coin stacks, and both modes
+// ran clean on all 10 arenas (doc 66). Before that it was capped at 8 screens (B24): players 9-12 sat it out as CPU
+// racers (no screen, no pad). MKW_TWELVE_BATTLE=0 puts that cap back, should an arena run out of race memory.
 bool TwelveBattleCapped() {
-    static const bool s_allow = EnvSwitches::Get("MKW_TWELVE_BATTLE") != nullptr; // test: a 9-12 battle at 12 screens
-    if (EightViewMenuTwelvePlayers() <= kEightLocals || s_allow) {
+    static const bool s_capped = [] {
+        const char* v = EnvSwitches::Get("MKW_TWELVE_BATTLE");
+        return v != nullptr && v[0] == '0' && v[1] == 0;
+    }();
+    if (EightViewMenuTwelvePlayers() <= kEightLocals || !s_capped) {
         return false;
     }
     const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
@@ -43,7 +47,7 @@ bool TwelveBattleCapped() {
     static bool s_logged = false;
     if (battle && !s_logged) {
         s_logged = true;
-        RT_LOGF("eight-view", "twelve: a battle with %u players has 8 screens; players 9-%u sit it out (race memory, B24)%c",
+        RT_LOGF("eight-view", "twelve: a battle with %u players has 8 screens; players 9-%u sit it out (MKW_TWELVE_BATTLE=0)%c",
                 EightViewMenuTwelvePlayers(), EightViewMenuTwelvePlayers(), 10);
     }
     return battle;

@@ -538,6 +538,15 @@ players 9-12 pick in a round of their own on players 1-4's places.
   1-4, with ~450 KB of the race heap free, and also when those four were built in MEM2 the same way. So it is not
   memory alone (an object the crash reads is still in MEM1: another heap holder or a missing resource in battle).
   The B24 guard stays: a 9-12 pick in battle has 8 screens.
+- **12-screen battle works; the guard is off (Dec 11, 2026, user's decision, `w/battle-12`).** The Lakitu crash above
+  was already gone after the B33 change (the game's own four in MEM2 when the race heap is short); no one had run a
+  12-screen battle since. What still crashed was time-up: the end-of-battle point hook (`KMP_GetHolderMSPT`,
+  `screens.part.h`) lent points to racers 5-8 only, so racer 9 read address 0 as its point. Racers 9-12 now share
+  players 1-4's points on the other side from 5-8, and Coin Runners makes a coin stack for screens 9-12 too.
+  Balloon battle and Coin Runners both ran clean at 12 screens on all 10 arenas with the heap check on (30-40 s,
+  CPU-driven; race heap free 216-737 KB in balloon battle, lowest on arenas 0x26, 0x28 and 0x24). A 9-12 pick in
+  battle now has 12 screens; `MKW_TWELVE_BATTLE=0` puts the 8-screen cap back. Check cases B12, C12, B12CAP.
+  Not looked at: a full-length battle with real pads; the Boos (built for at most 8 local players).
 ### (b) Players 9-12's karts on the course page: the design (Dec 10, 2026, not built)
 
 Read through on `w/course-bank`; stopped after the first box (the brief's "if the menu model code fights you,

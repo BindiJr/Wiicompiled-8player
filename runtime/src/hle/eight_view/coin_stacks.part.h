@@ -36,7 +36,7 @@ constexpr uint32_t kCoinMgrStackArray = 8104; // CoinStack*[4]
 constexpr uint32_t kCoinStackViewPos = 260;   // vec3
 constexpr uint32_t kCoinStackViewPosSet = 272; // u8
 constexpr uint32_t kCoinStackScale = 236;      // vec3
-std::array<uint32_t, kExtraScreens> g_extraCoinStacks{};  // screens 4-7
+std::array<uint32_t, kMaxScreens - kNativeLocals> g_extraCoinStacks{}; // screens 4-11 (it stopped at 7: players 9-12 had a count and no stack)
 uint32_t g_extraCoinStackMgr = 0;              // the coin manager they were made for
 struct CoinStackSize {
     uint32_t stack;
@@ -141,7 +141,7 @@ extern "C" void CoinMgr_Build_8087bacc(CpuContext* ctx) {
     g_extraCoinStackMgr = mgr;
     g_extraCoinStacks = {};
     uint32_t made = 0;
-    for (uint32_t s = kNativeLocals; s < RaceTableLive().screens && s < kBankedScreens; ++s) {
+    for (uint32_t s = kNativeLocals; s < RaceTableLive().screens && s < kMaxScreens; ++s) {
         if (!RaceTableLive().Has(s, kEvHud)) {
             continue; // no HUD, no count (a TV screen)
         }
@@ -204,7 +204,7 @@ REGISTER_NATIVE_WRAPPER_AS(0x807ECFAC, CtrlRaceBattlePoint_SetPositionAnim_807ec
 extern "C" void CoinMgr_SetStackPosition_807ecf5c(CpuContext* ctx) {
     const int32_t slot = static_cast<int8_t>(ctx->gpr[4] & 0xFF);
     const uint32_t pos = ctx->gpr[5];
-    if (slot < 0 || slot >= static_cast<int32_t>(kBankedScreens) || !IsGuestPointer(pos)) {
+    if (slot < 0 || slot >= static_cast<int32_t>(kMaxScreens) || !IsGuestPointer(pos)) {
         MKW_GUEST_NEXT(807ECF5C)(ctx);
         return;
     }
