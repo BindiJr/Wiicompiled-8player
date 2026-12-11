@@ -171,12 +171,9 @@ uint32_t DirectorMdl0(uint32_t director) {
     }
     return 0;
 }
-// A standing driver's height in layout units at the game's own size on the character select, from its model's
-// bounding box (MDL0 version 11: the info's min / max at +0x74 / +0x80; y up, feet at 0). Measured against captures:
-// 0.6 layout units per model unit (Mario 144.4 -> 87, Peach 187.7 -> 114), a little more for the idle moves. 0 when
-// the model isn't there yet or has no box (Koopa Troopa's is all zeros). Kept per model: the scan is two levels of
-// pointers deep.
-constexpr float kDriverUnitsPerModelUnit = 0.62f;
+// A standing driver's height in its model's own units, from the model's bounding box (MDL0 version 11: the info's
+// min / max at +0x74 / +0x80; y up, feet at 0). 0 when the model isn't there yet or has no box (Koopa Troopa's is
+// all zeros). Kept per model: the scan is two levels of pointers deep. What it is on screen: CharacterCardScale.
 struct DriverHeightCache {
     std::array<uint32_t, 32> model{};
     std::array<float, 32> height{};
@@ -202,8 +199,8 @@ float PlayerDriverHeight(uint32_t p) {
     float height = 0.0f;
     if (IsGuestPointer(mdl) && Memory::Read32(mdl + 8) == 11) {
         const float minY = Memory::ReadFloat32(mdl + 0x4C + 0x2C), maxY = Memory::ReadFloat32(mdl + 0x4C + 0x38);
-        const float h = (maxY - std::min(minY, 0.0f)) * kDriverUnitsPerModelUnit;
-        if (h > 40.0f && h < 220.0f) {
+        const float h = maxY - std::min(minY, 0.0f);
+        if (h > 50.0f && h < 400.0f) {
             height = h;
         }
     }
@@ -211,7 +208,7 @@ float PlayerDriverHeight(uint32_t p) {
         cache.model[cache.count] = director;
         cache.height[cache.count] = height;
         ++cache.count;
-        RT_LOGF("eight-view", "cards: driver model %08X: %.1f units tall%c", director, height, 10);
+        RT_LOGF("eight-view", "cards: driver model %08X: %.1f model units tall%c", director, height, 10);
     }
     return height;
 }

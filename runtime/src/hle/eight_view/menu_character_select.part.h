@@ -298,27 +298,37 @@ int32_t CharacterOnCard(uint32_t page, uint32_t p) {
     const uint32_t model = ModelControl(page, p);
     return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
 }
-// The scale for player p's character in the card's picture box: by its own height (PlayerDriverHeight, from the
-// model's bounding box), so every character stands as tall as the box allows and none reaches into the next card.
-// The box was sized for the biggest (EightViewCardForPage, kCardCharacterW/H); a character's width is taken as the
-// same share of its height (the models' boxes are arms-out, far too wide). A model without a box (Koopa Troopa),
-// or one not loaded yet, falls back to its size class.
-float CharacterCardScale(const EightViewCard& card, uint32_t p, int32_t character) {
-    float height = PlayerDriverHeight(p);
-    if (height <= 0.0f) {
-        switch (character) {
-        case 1: case 4: case 5: case 6: case 8: case 12: case 13: case 14: // babies, Dry Bones, Toad, Toadette, Koopa
-            height = kCardSmallCharacterH;
-            break;
-        case 0: case 7: case 10: case 15: case 16: case 17: case 18: case 20: // Mario, Luigi, Yoshi, Daisy, Peach, Birdo, Diddy, Jr.
-            height = kCardMediumCharacterH;
-            break;
-        default:
-            height = kCardCharacterH;
-            break;
-        }
+// The scale for player p's character in the card's picture box, and how far its picture's anchor (model_null) goes
+// above the card's middle so the figure stands in the middle: by its own height, so every character stands as tall
+// as the box allows and none reaches into the next card (doc 85 step 4).
+// The height is the model's bounding box (PlayerDriverHeight) times what the menu shows per model unit, which
+// differs by size (the menu draws the big characters bigger): measured on the 12-player page, Dec 11, 2026:
+//   small (Baby Mario 108 -> 71, Toad 109 -> 68)       0.66 a unit, feet 0.87 of the height below model_null
+//   medium (Mario 144 -> 98 with his raised fist)       0.70,        feet 0.65
+//   big (Waluigi 236 -> 214, DK 213 -> 178, Bowser 191) 0.92,        feet 0.54
+// A model without a box (Koopa Troopa) or not loaded yet uses its size's usual height. Miis count as big.
+struct CharacterFit {
+    float scale = 1.0f, lift = 0.0f;
+};
+CharacterFit CharacterCardScale(const EightViewCard& card, uint32_t p, int32_t character) {
+    float perUnit = 0.92f, feet = 0.54f, usual = 200.0f;
+    switch (character) {
+    case 1: case 4: case 5: case 6: case 8: case 12: case 13: case 14: // babies, Dry Bones, Toad, Toadette, Koopa
+        perUnit = 0.66f, feet = 0.87f, usual = 74.0f;
+        break;
+    case 0: case 7: case 10: case 15: case 16: case 17: case 18: case 20: // Mario, Luigi, Yoshi, Daisy, Peach, Birdo, Diddy, Jr.
+        perUnit = 0.70f, feet = 0.65f, usual = 125.0f;
+        break;
+    default:
+        break;
     }
-    return EightViewFitScale(card, height * kCardCharacterW / kCardCharacterH, height);
+    const float model = PlayerDriverHeight(p);
+    const float height = model > 0.0f ? model * perUnit : usual;
+    CharacterFit fit;
+    // (4% over for the idle moves; a character is taken as at most 0.7 as wide as it is tall.)
+    fit.scale = std::min(card.innerH / (height * 1.04f), card.innerW / (height * 0.7f));
+    fit.lift = fit.scale * (feet - 0.5f) * height;
+    return fit;
 }
 
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
@@ -354,9 +364,10 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            const float k = CharacterCardScale(card, p, CharacterOnCard(page, p));
+            const CharacterFit fit = CharacterCardScale(card, p, CharacterOnCard(page, p));
+            const float k = fit.scale;
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
-            SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
+            SetPos(model, card.pictureX - k * paneX, card.cy + fit.lift - k * paneY, k, k);
         }
         return;
     }
