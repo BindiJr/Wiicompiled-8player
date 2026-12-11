@@ -45,8 +45,8 @@ and their own controller. It was built for game nights with a room full of peopl
 ## What doesn't work yet
 
 - **Grand Prix, Time Trials and online** are 1 to 4 players only.
-- **Teams with 9 to 12 players** are unfinished: there is no team select page, "Check Teams" lists only players
-  1-4, and 12-player Coin Runners shows a stray team marker.
+- **Teams with 9 to 12 players** are new and little played. One known flaw: 12-player Coin Runners can show a
+  stray team marker.
 - **Windows only.** The Linux and macOS notes further down are upstream's and have not been tried with the fork.
 - **Retro Rewind** has not been tested with the fork.
 - **GameCube adapters and Wii Remotes** have not been checked beyond 4 players.

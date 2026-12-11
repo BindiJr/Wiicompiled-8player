@@ -57,9 +57,7 @@ report.
 
 Bigger gaps are on the [front page](../../README.md#what-doesnt-work-yet). Smaller ones, with their backlog ids:
 
-- Teams at 9 to 12 players: no team select page (M16), a stray team marker in 12-player Coin Runners (M17), and
-  "Check Teams" lists only players 1-4 (M18).
-- Some vehicle names are cut off on the vehicle page on a 16:9 screen.
+- 12-player Coin Runners can show a stray team marker (M17). Teams at 9 to 12 players are new and little played.
 - Computer racers sometimes use the same character as one of players 5 and up (B21).
 - When everyone else has finished, the last player is not finished automatically if they are player 5 or higher
   (B23).
