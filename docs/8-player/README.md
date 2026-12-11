@@ -87,7 +87,7 @@ not reused or renumbered.
 | [79](79-consolidation-audit.md) | Consolidation audit | Read-only audit of size, duplication, switches, portability, build and docs, with a ranked plan; seven detailed reports in `79-consolidation-audit/` | **current** (Dec 10); plan in its section 4, backlog Q8 and Q9 |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
-reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), `images/` (screenshots used by 34, 66, 67).
+reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), no `images/` folder: game screenshots are kept out of the repo since Dec 10, 2026 (docs name the picture that was there).
 
 ## How the 8/12-player code fits together
 

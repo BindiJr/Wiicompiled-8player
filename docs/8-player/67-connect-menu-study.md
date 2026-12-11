@@ -12,8 +12,8 @@ Headless, the current MergePlay build in a private copy, `MKW_BOOT_SECTION=54`, 
 
 | | Join page | Confirm page |
 |---|---|---|
-| Base game, 4 players (`MKW_TEST_MENU_PLAYERS=4`) | ![base join](images/67-base4-join.png) | ![base confirm](images/67-base4-confirm.png) |
-| Ours, 8 players, 4 joined | ![ours join](images/67-ours8-join.png) | ![ours confirm](images/67-ours8-confirm.png) |
+| Base game, 4 players (`MKW_TEST_MENU_PLAYERS=4`) | *(picture removed from the repo: base join, `67-base4-join.png`)* | *(picture removed from the repo: base confirm, `67-base4-confirm.png`)* |
+| Ours, 8 players, 4 joined | *(picture removed from the repo: ours join, `67-ours8-join.png`)* | *(picture removed from the repo: ours confirm, `67-ours8-confirm.png`)* |
 
 ## How the base game builds it
 
@@ -23,7 +23,7 @@ Headless, the current MergePlay build in a private copy, `MKW_BOOT_SECTION=54`, 
 - The box (panes of that layout): `waku` frame 180 × 180 (texture `tt_gccon_waku`, IA8 256²: the frame's
   opaque part covers 229 of 256 pixels, so the **visible frame is ~161 units wide**), `borderline` 156 × 156
   (the striped fill), the controller picture and `text_set_p` (the player lamps / our 4 × 2 grid).
-  ![frame texture](images/67-frame-texture.png)
+  *(picture removed from the repo: frame texture, `67-frame-texture.png`)*
 - Box positions are the brctr's variants, all at scale 1:
 
   | Variant | x | y |
@@ -63,11 +63,11 @@ Rules that make boxes touch like the base game, at box scale `s`, in layout unit
 
 **A. One block (4 × 2, all touching).** Scale 0.72, steps 84.7 × 115.9, centred where the grid is now
 (x -112, y 0). Boxes are 6 % bigger than now and still clear the Wii Remote panel and the OK / Revise buttons.
-![8 block](images/67-mock8-block.png)
+*(picture removed from the repo: 8 block, `67-mock8-block.png`)*
 
 **B. Base-game columns (4 × 2, touching top to bottom only).** Scale 0.68 as now, side step 88 as now,
 top-to-bottom step 109.5. The smallest change; reads like four copies of the base game's columns.
-![8 columns](images/67-mock8-columns.png)
+*(picture removed from the repo: 8 columns, `67-mock8-columns.png`)*
 
 The study recommended A; the user chose **B** (closest to the base game as it looks in widescreen).
 
@@ -75,7 +75,7 @@ The study recommended A; the user chose **B** (closest to the base game as it lo
 
 **4 × 3 block, all touching.** Scale 0.62, steps 73.0 × 99.8, centred at (x -112, y 0). Top and bottom edges
 stay inside the header and footer bars (top frame edge ~148 units up, footer starts ~155 down).
-![12 block](images/67-mock12-block.png)
+*(picture removed from the repo: 12 block, `67-mock12-block.png`)*
 
 (Mockup: row 3 reuses players 5-8's boxes; players 9-12 need colours of their own.)
 A 6 × 2 block also fits, but only at scale 0.50: boxes 20 % smaller than 4 × 3, so 4 × 3 is better.
@@ -94,9 +94,9 @@ unchanged. Players 2-4 games don't use this grid (the game's own layout, unchang
 
 | | Join page | Confirm page |
 |---|---|---|
-| Base game, 4 players | ![base join](images/67-base4-join.png) | ![base confirm](images/67-base4-confirm.png) |
-| Before (d45d9880), 8 players | ![before join](images/67-ours8-join.png) | ![before confirm](images/67-ours8-confirm.png) |
-| After, 8 players | ![after join](images/67-cols8-join.png) | ![after confirm](images/67-cols8-confirm.png) |
+| Base game, 4 players | *(picture removed from the repo: base join, `67-base4-join.png`)* | *(picture removed from the repo: base confirm, `67-base4-confirm.png`)* |
+| Before (d45d9880), 8 players | *(picture removed from the repo: before join, `67-ours8-join.png`)* | *(picture removed from the repo: before confirm, `67-ours8-confirm.png`)* |
+| After, 8 players | *(picture removed from the repo: after join, `67-cols8-join.png`)* | *(picture removed from the repo: after confirm, `67-cols8-confirm.png`)* |
 
 Measured (full-resolution captures, 2432 × 1182): the gap between the rows went from 38 px to **11 px**: the
 frames' dark rims meet, as the base game's 16 px seam at full size (16 × 0.68 = 11). Column gaps unchanged (43 px).
@@ -132,9 +132,9 @@ bottom), column step 88 × 0.62 / 0.68 = 80.2 (`ConnectGridLook(true)`). Players
 5-8's; player 12's black box gets a light rim (black alone vanished on the screen's black). The players' grid
 icon is 4 × 3 in a 9-12 game (three rows squeezed into the font glyph's 50 rows).
 
-![12 join](images/67-twelve-join.png)
-![12 confirm](images/67-twelve-confirm.png)
-![4x3 icon](images/67-twelve-icon.png)
+*(picture removed from the repo: 12 join, `67-twelve-join.png`)*
+*(picture removed from the repo: 12 confirm, `67-twelve-confirm.png`)*
+*(picture removed from the repo: 4x3 icon, `67-twelve-icon.png`)*
 
 **Colours** (user-approved; doc [11](11-player-colours.md)): 5 purple, 6 orange (was brown), 7 teal, 8 pink (was
 silver), 9 brown, 10 lime, 11 white, 12 black. In 8- and 12-player races players 1-4's results rows take their HUD
@@ -144,11 +144,11 @@ keep only its light-to-dark shading.
 
 | | Before | After |
 |---|---|---|
-| Results, 8 players | ![](images/67-results8-before.png) | ![](images/67-results8-after.png) |
-| HUD, 8 screens | ![](images/67-hud8-before.png) | ![](images/67-hud8-after.png) |
+| Results, 8 players | *(picture removed from the repo: `67-results8-before.png`)* | *(picture removed from the repo: `67-results8-after.png`)* |
+| HUD, 8 screens | *(picture removed from the repo: `67-hud8-before.png`)* | *(picture removed from the repo: `67-hud8-after.png`)* |
 
 Character select (12-player pick, menus as 8): cursors of players 6 and 8 in orange and pink.
-![characters](images/67-characters8-colours.png)
+*(picture removed from the repo: characters, `67-characters8-colours.png`)*
 
 **Checks** (build of `w/twelve-menus` vs `7e0ec3a9`): M8 PASS, B8 PASS, Test-SimDiff PASS (on = off over 2811
 ticks); Visual-Check 4 players: 7 of 7 identical; 8 players: differences only on the minimap's player icons
