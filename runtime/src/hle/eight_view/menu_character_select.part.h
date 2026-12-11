@@ -311,12 +311,16 @@ float CharacterCardScale(const EightViewCard& card, int32_t character) {
 }
 // Once per page: players 1-4's model controls' first words that look like character ids (to find where the
 // game keeps the shown character).
-uint32_t g_charModelsLogged = 0;
+uint32_t g_charModelsPage = 0, g_charModelsCalls = 0;
 void LogCharacterModelsOnce(uint32_t page) {
-    if (g_charModelsLogged == page) {
+    if (g_charModelsPage != page) {
+        g_charModelsPage = page;
+        g_charModelsCalls = 0;
+    }
+    ++g_charModelsCalls;
+    if (g_charModelsCalls != 200 && g_charModelsCalls != 400) { // (a few seconds in: characters chosen)
         return;
     }
-    g_charModelsLogged = page;
     for (uint32_t p = 0; p < kNativeLocals; ++p) {
         const uint32_t model = ModelControl(page, p);
         if (!IsGuestPointer(model)) {
