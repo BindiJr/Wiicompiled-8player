@@ -1,6 +1,7 @@
 ﻿#include "boot_race.h"
 
 #include "abi_bridge.h"
+#include "eight_view_counts.h"
 #include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -142,11 +143,11 @@ int HumanPlayerLimit() {
 
 // Whether a racer is driven by the CPU although the game set it up as a local player.
 } // namespace
-// Whether player 1-8 is a local racer of the race being set up or run (Racedata's race scenario), for
+// Whether player 1-12 is a local racer of the race being set up or run (Racedata's race scenario), for
 // solo testing's "Drive as player" (input/pad.cpp): a player the race doesn't have falls back to 1.
 extern "C" bool EightViewRacePlayerLocal(int32_t player) {
     const mkw::Racedata racedata = mkw::Racedata::Get();
-    return player >= 1 && player <= 8 && racedata.Valid() &&
+    return player >= 1 && player <= static_cast<int32_t>(kMaxLocals) && racedata.Valid() &&
            racedata.Race().Player(static_cast<uint32_t>(player - 1)).IsLocal();
 }
 
