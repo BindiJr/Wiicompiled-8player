@@ -1,4 +1,4 @@
-# Pre-playtest check: headless 8-player cases on one build, PASS/FAIL per case.
+﻿# Pre-playtest check: headless 8-player cases on one build, PASS/FAIL per case.
 #
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MergePlay"
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Only M8,B8     # some cases only
@@ -182,6 +182,13 @@ $cases = @(
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
        Expect = @('\[menu-boot\] page 114: A \(Team Race\)', 'menu: solo testing: player 12 joins',
                   'picks: player 12: character .* \(shared pages\)', 'picks: racers 5-12 get players 5-12''s picks') }
+    # The battle menus at 12 players (M16, Dec 11, 2026): Battle on the VS / Battle page (MKW_MENU_RULES mode=battle, or
+    # mode=coin for Coin Runners), then the pilot presses A through the pages: character select, team select (players
+    # 5-12 pick red or blue), the team confirmation. Ends when players 5-12's teams are in. Pictures with
+    # MKW_CAPTURE_FRAMES / MKW_CAPTURE_DIR.
+    @{ Name = 'MBBATTLE12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mode=battle'; MKW_TEST_MENU_PLAYERS = '12' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 400; Until = "menu: players 5-12's teams .* -> racers 1-12"
+       Expect = @('\[menu-boot\] page 128: A \(Battle\)', 'menu: team boxes for players 5-12', 'menu: player 12 picks team') }
     @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
