@@ -61,6 +61,7 @@ struct RuntimeUserConfig {
     std::optional<bool> bloomModernBlur;      // [video] bloom_modern_blur: multi-step bloom blur (doc 57)
     std::optional<uint32_t> racerLight;       // [video] racer_light: bits 1 soft, 2 crisp, 4 bloom leaves racers out; 0 game's own, default 5 (doc 57)
     std::optional<uint32_t> nightRacerLighting; // [video] night_racer_lighting: 0 original, 1 balanced, 2 subtle (G7; replaces racer_light)
+    std::optional<bool> bloomRacerMask;       // [video] bloom_racer_mask: the glow leaves racers out (U3; was part of night_racer_lighting)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -569,6 +570,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     if (auto value = FindConfigUint(document, "video", "night_racer_lighting"); value && *value <= 2u) {
         config.nightRacerLighting = *value;
     }
+    config.bloomRacerMask = FindConfigValue<bool>(document, "video", "bloom_racer_mask");
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -860,6 +862,11 @@ inline bool SetBloomSoftThreshold(bool value) {
 inline bool SetBloomModernBlur(bool value) {
     Mutable().bloomModernBlur = value;
     return WriteSetting("video", "bloom_modern_blur", value ? "true" : "false");
+}
+
+inline bool SetBloomRacerMask(bool value) {
+    Mutable().bloomRacerMask = value;
+    return WriteSetting("video", "bloom_racer_mask", value ? "true" : "false");
 }
 
 inline bool SetNightRacerLighting(uint32_t preset) {
@@ -1328,15 +1335,45 @@ inline bool ShadowWallFade(bool fallback = false) {
     return Get().shadowWallFade.value_or(fallback);
 }
 
+// Glow (F10 > Picture, U3, doc 77): one choice over the bloom keys. Off = bloom_strength 0 or
+// disabled_post_processing_paths 16; Original = strength 100, no soft threshold, no modern blur; Soft = strength 50;
+// Clean = strength 100 + soft threshold + modern blur (the default since Dec 10, 2026, the user's pick).
+// MKW_GLOW=off|original|soft|clean|game (testing: game = original without the racer mask, the game's own look)
+// overrides the keys for the run and is never saved.
+enum class GlowPreset : uint32_t { Off, Original, Soft, Clean, Game };
+inline std::optional<GlowPreset> GlowOverride() {
+    static const std::optional<GlowPreset> preset = []() -> std::optional<GlowPreset> {
+        const char* v = std::getenv("MKW_GLOW");
+        if (v == nullptr) return std::nullopt;
+        const std::string_view text(v);
+        if (text == "off") return GlowPreset::Off;
+        if (text == "original") return GlowPreset::Original;
+        if (text == "soft") return GlowPreset::Soft;
+        if (text == "clean") return GlowPreset::Clean;
+        if (text == "game") return GlowPreset::Game;
+        return std::nullopt;
+    }();
+    return preset;
+}
+
 inline uint32_t BloomStrength(uint32_t fallback = 100u) {
+    if (const auto glow = GlowOverride()) {
+        return *glow == GlowPreset::Off ? 0u : *glow == GlowPreset::Soft ? 50u : 100u;
+    }
     return Get().bloomStrength.value_or(fallback);
 }
 
-inline bool BloomSoftThreshold(bool fallback = false) {
+inline bool BloomSoftThreshold(bool fallback = true) {
+    if (const auto glow = GlowOverride()) {
+        return *glow == GlowPreset::Clean;
+    }
     return Get().bloomSoftThreshold.value_or(fallback);
 }
 
-inline bool BloomModernBlur(bool fallback = false) {
+inline bool BloomModernBlur(bool fallback = true) {
+    if (const auto glow = GlowOverride()) {
+        return *glow == GlowPreset::Clean;
+    }
     return Get().bloomModernBlur.value_or(fallback);
 }
 
@@ -1353,6 +1390,28 @@ inline uint32_t NightRacerLighting(uint32_t fallback = 1u) {
     }
     if (const auto old = Get().racerLight) {
         return *old == 0u ? 0u : (*old & 4u) != 0u ? 1u : 2u;
+    }
+    return fallback;
+}
+
+// The glow leaves racers out (U3): [video] bloom_racer_mask. A config from before it keeps what its night racer
+// lighting preset did (Balanced and Subtle had the mask, Original not; an old racer_light its bit 4). On by default.
+// MKW_NIGHT_RACER_LIGHTING=0 and MKW_GLOW=game turn it off for the run (tests of the game's own look).
+inline bool BloomRacerMask(bool fallback = true) {
+    if (GlowOverride() == GlowPreset::Game) {
+        return false;
+    }
+    if (const char* v = std::getenv("MKW_NIGHT_RACER_LIGHTING"); v != nullptr && v[0] >= '0' && v[0] <= '2') {
+        return v[0] != '0';
+    }
+    if (const auto value = Get().bloomRacerMask) {
+        return *value;
+    }
+    if (const auto preset = Get().nightRacerLighting) {
+        return *preset != 0u;
+    }
+    if (const auto old = Get().racerLight) {
+        return (*old & 4u) != 0u;
     }
     return fallback;
 }
@@ -1442,7 +1501,15 @@ inline bool TextureDumps(bool fallback = false) {
     return Get().textureDumps.value_or(fallback);
 }
 
+// Bloom removed (bit 0x10, Glow Off). bloom_strength = 0 (the old "None") reads as Off too: same picture, and
+// removing the bloom saves its work (U3).
 inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
+    if (const auto glow = GlowOverride()) {
+        return *glow == GlowPreset::Off ? 0x10u : 0u;
+    }
+    if (Get().bloomStrength == 0u) {
+        return 0x10u;
+    }
     return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
 }
 

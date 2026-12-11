@@ -117,13 +117,8 @@ FrameRateMode GetFrameRateMode() {
     }
     // Called every race step: the settings are read again only when they change (audit C4), and the
     // environment is fixed once EnvSwitches::Apply has run at startup.
-    static const std::optional<bool> s_eightViewEnv = []() -> std::optional<bool> {
-        const char* text = EnvSwitches::Get("MKW_EIGHT_VIEW");
-        return text != nullptr && *text != 0 ? std::optional<bool>(std::strcmp(text, "0") != 0) : std::nullopt;
-    }();
     thread_local uint32_t s_generation = 0;
     thread_local std::optional<FrameRateMode> s_saved;
-    thread_local bool s_spectatorSetting = false;
     if (const uint32_t generation = RuntimeConfigFile::SettingsGeneration(); generation != s_generation) {
         s_generation = generation;
         s_saved.reset();
@@ -133,15 +128,12 @@ FrameRateMode GetFrameRateMode() {
                 s_saved = mode;
             }
         }
-        s_spectatorSetting = RuntimeConfigFile::EightPlayerSpectatorScreens();
     }
     if (s_saved) {
         return *s_saved;
     }
-    // 8-view races (spectator screens: MKW_EIGHT_VIEW or [eight_player] spectator_screens, or a 5-8
-    // player menu pick) default to auto.
-    const bool spectatorScreens = s_eightViewEnv.value_or(s_spectatorSetting);
-    return spectatorScreens || EightViewMenuPicked() ? FrameRateMode::Auto : FrameRateMode::Plain30;
+    // Every split-screen race defaults to auto (U3, the user's pick Dec 10, 2026; 3-4 player races were plain 30).
+    return FrameRateMode::Auto;
 }
 
 // Retraces per drawn frame the game last set (EGG display +0x8, written only by
