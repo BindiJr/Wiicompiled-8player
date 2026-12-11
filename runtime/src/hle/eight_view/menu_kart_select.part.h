@@ -592,7 +592,17 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
                 }
             }
         }
-        if (IsGuestPointer(box) && g_kartCardCalls == 60 && p >= 4 && p <= 7) { // (diagnosis: the names missing)
+        if (IsGuestPointer(box) && p >= kNativeLocals && g_kartCardCalls % 40 == 0 && g_kartCardCalls <= 320) {
+            const KartPlayer& kq = g_kart.player[p - kNativeLocals];
+            const uint32_t groups = IsGuestPointer(kq.updown) ? Memory::Read32(kq.updown + kButtonAnimGroups) : 0;
+            const uint32_t root = IsGuestPointer(kq.updown) ? Memory::Read32(kq.updown + kCtrlRootPane) : 0;
+            RT_LOGF("eight-view", "cards: call %u p%u picked %d b529 %u f124 %.2f group0 %u pane %08X box at %.1f,%.1f x%.2f%c", g_kartCardCalls,
+                    p + 1, static_cast<int>(kq.slot.picked), IsGuestPointer(kq.updown) ? Memory::Read8(kq.updown + 529) : 9u,
+                    IsGuestPointer(kq.updown) ? Memory::ReadFloat32(kq.updown + 124) : -1.0f,
+                    IsGuestPointer(groups) ? Memory::Read32(groups + 56) : 99u, IsGuestPointer(root) ? Memory::Read32(root + 0xB8) : 0u,
+                    Memory::ReadFloat32(box + 28), Memory::ReadFloat32(box + 32), Memory::ReadFloat32(box + 40), 10);
+        }
+        if (false && IsGuestPointer(box) && g_kartCardCalls == 60 && p >= 4 && p <= 7) { // (diagnosis: the names missing)
             const uint32_t controls = Memory::Read32(box + 104), n = Memory::Read32(box + 104 + 16);
             const auto paneState = [](uint32_t control) -> uint32_t {
                 const uint32_t root = Memory::Read32(control + kCtrlRootPane);
