@@ -12,6 +12,7 @@
 // reports beside the pads' input. Player lights are already written once per change (aurora pad_cache).
 
 #include "env_switches.h"
+#include "hle/input/pad_hle.h"
 #include "hle/eight_view_counts.h"
 
 #include <SDL3/SDL_gamepad.h>
@@ -26,7 +27,6 @@
 #include <string>
 #include <vector>
 
-extern "C" bool PAD_HLE_TestPadsActive(); // pad.cpp
 
 namespace {
 
@@ -105,7 +105,6 @@ void Summarize(uint64_t nowMs) {
 
 } // namespace
 
-void PAD_HLE_SetWirelessFriendly(bool on);
 
 // From PAD__Read_HLE once a frame, with every slot's status (pad.cpp).
 void PAD_HLE_HealthOnRead(const PADStatus* statuses) {

@@ -1,5 +1,7 @@
 # 59. Reusing geometry across screens and frames in aurora's FIFO processor: design (Dec 8, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Level A is built and in the game (`AURORA_GEOMETRY_REUSE` in aurora's `command_processor.cpp`); the further levels are not. "Design only, no code" below refers to the original design text.
+
 **Update, same day: level A is built as a prototype and it pays (results at the end).** The FIFO processor goes
 from 6.70 to 4.57 ms a frame at 8 screens, exact in check mode, pictures identical. The estimate table below was
 written on doc 58's first numbers; it is corrected in place.

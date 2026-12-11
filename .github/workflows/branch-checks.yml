@@ -57,6 +57,31 @@ jobs:
           ctest --test-dir build-platform --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  # The same tests on Linux (doc 79, A6): the fork is developed on Windows only, so this is how a portability
+  # break shows up. Manual for now (Actions > Branch checks > Run workflow): the fork has never been compiled on
+  # Linux, so the first runs are expected to find missing includes; make it a push check once it is green.
+  platform_tests_linux:
+    name: Host platform tests (Linux, manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive  # the GX shadow test includes aurora headers
+
+      - name: Configure without graphics dependencies or game assets
+        run: >-
+          cmake -S runtime -B build-platform -G Ninja
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          -DMKW_BUILD_PRODUCTS=OFF -DMKW_PLATFORM_TESTS_ONLY=ON
+
+      - name: Build and run host-platform tests
+        run: |
+          cmake --build build-platform --parallel 4
+          ctest --test-dir build-platform --output-on-failure
+
   translator:
     name: Translator (build + test)
     runs-on: windows-latest

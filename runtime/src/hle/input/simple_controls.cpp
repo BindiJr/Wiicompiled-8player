@@ -18,6 +18,7 @@
 // mark the port connected; with MKW_EXP_PAD_HOLD_A they drive port 1 the way a real pad does.
 
 #include "simple_controls.h"
+#include "hle/input/pad_hle.h"
 
 #include "../mkw/guest_types.h"
 #include "env_switches.h"
@@ -37,7 +38,6 @@
 #include <utility>
 #include <vector>
 
-extern "C" bool PAD_HLE_TestPadsActive();           // pad.cpp
 
 // MKW_SIMPLE_LOG: 0 off, 1 actions, 2 actions and state.
 uint32_t SimpleLogLevel() {
@@ -54,7 +54,6 @@ bool SimpleLogOn() { return SimpleLogLevel() >= 1; }
             RT_LOGF("simple", __VA_ARGS__);                                                                \
         }                                                                                                  \
     } while (0)
-bool PAD_HLE_IsGameCubePad(SDL_Gamepad* gamepad);   // trigger_feel.cpp
 
 namespace SimpleControls {
 namespace {

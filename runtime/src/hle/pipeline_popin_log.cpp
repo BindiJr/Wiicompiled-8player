@@ -22,7 +22,7 @@ void PipelinePopInLogTick() noexcept {
     // Raceinfo* (PAL 0x809BD730), stage at +0x28: 0 intro, 1 countdown, 2 race, 4 finished.
     int64_t stage = -1;
     const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    if ((raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < 0x94000000u)) {
+    if ((raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < Memory::kMem2CachedEnd)) {
         stage = Memory::Read32(raceinfo + 0x28);
     }
     // Small EFB copies (the menus' character and vehicle pictures) always wait for compiling

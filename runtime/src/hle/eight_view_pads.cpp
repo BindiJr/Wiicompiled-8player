@@ -2,6 +2,7 @@
 // (eight_view_menu.cpp, eight_view_picks.cpp) and races (eight_view_mode.cpp). See eight_view_pads.h.
 
 #include "eight_view_pads.h"
+#include "hle/input/pad_hle.h"
 
 #include "guest_abi/guest_region.h"
 #include "memory.h"
@@ -16,9 +17,6 @@
 #include <array>
 #include <unordered_map>
 
-extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp
-extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index);                // input/pad.cpp
-extern "C" bool PAD_HLE_TestPadsActive();                               // input/pad.cpp
 
 namespace EightViewPads {
 namespace {
@@ -183,7 +181,7 @@ SlotUser SlotOwner() {
 
 void SectionReset() {
     ReturnSlot(SlotUser::None, "section exit");
-    g_missing = {kMissingReads, kMissingReads, kMissingReads, kMissingReads};
+    g_missing.fill(kMissingReads); // every extra player (5-12), not only the first four
     // (A presses: the tracker keeps watching; a held A across the change isn't a new press.)
 }
 

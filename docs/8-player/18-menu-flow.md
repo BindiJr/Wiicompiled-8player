@@ -1,5 +1,7 @@
 # 18. Menu flow for 5–8 players: design (Dec 1, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Built since this was written (the 5-8 player menu flow is in the game); the "second round" part was later replaced by everyone picking together. Read as the design record.
+
 Part of the [8-player research notes](README.md). Design only, nothing built. Goal from the user:
 picking 5P–8P on the main menu should work like the game's own 2P–4P flow. The game shows one
 "connect controller" spot per player in a proper layout, lets that many controllers join, then

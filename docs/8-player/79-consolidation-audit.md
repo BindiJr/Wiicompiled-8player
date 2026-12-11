@@ -284,7 +284,7 @@ touch about a third of the lines they do now.
 | D1b | `AURORA_PIPE_IDENT` (second pipeline lookup, off by default) | Same rule |
 | D2 | **The old pick "round"** (`MKW_EIGHT_VIEW_SHARED_KARTS=0`, `MKW_TWELVE_PICK_ROUND=1`): about 500 lines | Delete once M13 (12 players pick together) is settled |
 | D3 | Seven default-on switches whose old path is still in the code (appendix d, section 2, "needs a decision") | Remove the old paths that have no check mode |
-| D4 | Screenshots of the game, and one image of another commercial game, are in the public repo whose README says no game assets | Owner's call |
+| D4 | Screenshots of the game, and one image of another commercial game, are in the public repo whose README says no game assets | **Decided Dec 10: remove and purge.** Step 1 done (merge `356c2c84`: 45 files out, links replaced). Step 2, the history purge, is prepared and not pushed: section 7 |
 | D5 | Who runs this: the steps above are worker tasks under the conductor, and groups B and C each need shared files | One consolidation worker at a time, in the gaps the conductor names |
 
 ## 6. Limits of this audit
@@ -296,3 +296,76 @@ touch about a third of the lines they do now.
   so confirm each removal with the conductor.
 - Function lengths and several counts come from scripts and can miss unusual formatting.
 - Whether the fork compiles on Linux is unknown until step A6 runs.
+
+## 7. History purge of the pictures (D4 step 2): prepared, not pushed
+
+**State (Dec 10, 2026).** A rewritten copy of the whole repository is in `D:\mariokart_8_player\purge-mirror`
+(a mirror clone, outside every checkout). In it, every branch and tag has `docs/8-player/images/` removed from
+every commit. Nothing was pushed and no checkout here was touched.
+
+How it was made (git's own `filter-branch`; no extra tool installed):
+
+```
+git clone --mirror D:\mariokart_8_player\Wiicompiled D:\mariokart_8_player\purge-mirror
+cd D:\mariokart_8_player\purge-mirror
+git filter-branch --index-filter "git rm -r -q --cached --ignore-unmatch docs/8-player/images" --tag-name-filter cat -- --branches --tags
+```
+
+Checked on the copy:
+
+| Check | Result |
+|---|---|
+| Tip of `eight-player-split-screen` (cloned at `356c2c84`, rewritten as `e5403bb5`) | same tree, byte for byte (`fd329395`): step 1 had already removed the files, so the tip's content does not change |
+| Commits on that branch | 1,005 before, 1,005 after |
+| The 50 picture blobs that ever lived under that path (23.5 MB) | none reachable from any rewritten branch or tag |
+| Paths under `docs/8-player/images` in any rewritten branch or tag | none |
+| Upstream's commits | unchanged (upstream never had the folder), so the fork still shares its history with upstream |
+| Size of a clone of the rewritten branches and tags | 20.1 MiB (the mirror with everything was 55.8 MiB; that figure also held old backup refs) |
+| Other pictures in history | only upstream's own UI art (`runtime/assets/touch`, aurora's logo) |
+
+**The copy is already stale.** The main branch has moved since the clone. The rewrite takes about a minute, so
+run the three commands above again right before pushing (delete the old `purge-mirror` first) and repeat the
+checks. No session may merge between that rerun and the push.
+
+**The push (the user runs it; forced pushes are blocked for sessions on purpose).** From `purge-mirror`, push
+these refs, which are the branches and tags that exist on `mine` today, to
+`https://github.com/BindiJr/Wiicompiled-8player.git` with git's force option:
+
+```
+refs/heads/eight-player-split-screen refs/heads/upstream-merge-dec5
+refs/tags/beta-2026-12-09 refs/tags/beta-2026-12-09b
+refs/tags/v0.9.6-8p.1 refs/tags/v0.9.6-8p.2 refs/tags/v0.9.6-8p.3 refs/tags/v0.9.6-8p.4
+```
+
+That is: `git push`, then the force flag, then the URL, then the eight refs above on one line.
+
+What it does and does not do:
+
+- It replaces those two branches and six tags on GitHub with the rewritten ones. Every fork commit after the first
+  picture was added gets a new id; the contents are otherwise the same.
+- **It cannot be undone from GitHub's side.** The backup bundles of Dec 10 (`%USERPROFILE%\mkw-backups\2026-12-10`)
+  hold the old history.
+- GitHub keeps the old commits reachable by their id (and in any fork or clone someone already made) until it
+  collects them. To have them removed for good, ask GitHub Support to run garbage collection on the repository
+  after the push. Release pages keep working: they follow the tag name.
+- aurora (`BindiJr/aurora-wiicompiled`) is not affected; it never held these files.
+
+**What every clone and worktree here needs afterwards.** The old and new histories do not merge: merging an old
+branch into the new main would bring every picture back.
+
+1. Stop all sessions. Commit or set aside every uncommitted change (two worktrees had some on Dec 10:
+   `interp-strobe`, `wt-ci-check`).
+2. The mirror rewrote every local branch under its own name, so each one has a rewritten twin. In the main
+   checkout: `git fetch D:\mariokart_8_player\purge-mirror "+refs/heads/*:refs/rewritten/*"`.
+3. Point each branch at its twin: in the main checkout and in each worktree, a hard reset to
+   `refs/rewritten/<its branch>`. The files on disk do not change apart from the pictures folder disappearing on
+   branches that still had it. The guard hook blocks hard resets for sessions, so the user runs this, or
+   re-creates the worktrees instead (remove the worktree, delete the branch, add it again from
+   `refs/rewritten/<branch>`).
+4. Worktrees on a detached commit (8 on Dec 10) have no twin: re-create them from the rewritten branch they came
+   from, or drop them.
+5. The second PC's clone (`C:\mkw\Wiicompiled`) and the event PC: clone again, or fetch and reset the same way.
+6. Delete `refs/rewritten/*`, the old `refs/original/*` and `refs/backup/*`, then `git gc --prune=now`, so the
+   old blobs leave this PC too. Keep the backup bundles until a playtest build has been made from the new history.
+7. Branches that exist only here and were never pushed (37 on Dec 10) are rewritten by the same step; nothing
+   special is needed for them.

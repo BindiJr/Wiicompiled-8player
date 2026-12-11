@@ -1,5 +1,7 @@
 # 38. One race screen table
 
+**Status, checked Dec 10, 2026 (doc 79):** Partly built: steps 0-5 are done, 6 is started, 7 and 8 are open (see the Progress section at the end; the table is `eight_view/race_table.part.h`). "Nothing here is built yet" below was true on Dec 5.
+
 Design note, Dec 5, 2026. Nothing here is built yet. Line numbers are from the working tree of Dec 5
 (`eight-player-split-screen`, uncommitted edits included); `name_balloons.part.h` was being edited while this was
 written, so its numbers may move by a few lines.

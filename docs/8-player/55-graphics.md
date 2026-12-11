@@ -3,6 +3,7 @@
 > **Rules for graphics changes: [doc 78](78-graphics-principles.md).** Extend the game's own math, keep Original
 > pixel-identical, and no new default without the course matrix (`Launcher\Look-Matrix.ps1`) and pictures the
 > user has seen.
+**Status, checked Dec 10, 2026 (doc 79):** Some of these settings are on by default now (see "Defaults since Dec 8" below, and doc 77 for the F10 menu as it is today). "Nothing here is on by default" below was true on Dec 7.
 
 The user asked for graphics improvements that keep Mario Kart Wii's look: sharper and cleaner, not new
 effects. This page checks six candidates against what aurora already does, measures what can be switched,
