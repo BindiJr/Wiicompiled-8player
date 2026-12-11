@@ -463,3 +463,25 @@ local).
 5. ~~Battle picks round~~: done on the shared pages, no round.
 6. **3×2 / TV:** check arena `CAME` shots; battle TV director.
 7. Polish: result music for 8, AI per-team count, item-frame colours.
+
+## M17: a team marker with no item (parked Dec 11, 2026, not reproduced)
+
+User report, 12-player Coin Runners, Dec 11, 2026: a red team marker (the translucent dome the game draws around a
+team's item) hanging in the air in front of player 1's kart with nothing inside it. Screenshots in the conductor's
+session notes: `pick-cards\coin12-ring-without-item.png`, `coin12-ring-zoom.png`.
+
+What is known:
+- The blue markers in the same frame are fine: each has a banana inside and is cut by the ground. The red one is a
+  full circle in the air, so its item was airborne (thrown or about to burst).
+- The log has one `arithmetic.h:627 Warning` from `nw4r::ef::Effect::SetRootMtx` under `Item::ObjBomb::OnKill` a few
+  seconds before the screenshot: a Bob-omb was being removed. The same warning is in 16 older 8-player logs of the
+  playtest build, so it is not new with 12 screens and may be harmless.
+- The mod has no code for the team markers (`items.part.h` covers POW blocks, Bloopers and ink only): the marker
+  is the game's own effect.
+- One 30-minute try: a 75 s automatic 12-player Coin Runners run (check case C12) with 40 saved frames. Nothing
+  found, but the run was on Delfino Pier, whose floor is orange; a pixel search for an orange marker can't tell
+  there.
+
+Next, if it is picked up again: a run on a course that isn't orange (Funky Stadium), with Bob-ombs forced as the
+item, a frame saved every few steps after each `ObjBomb::OnKill`; or more F12 screenshots from play, with a note
+whether a Bob-omb had just gone off and whether the marker stays put or moves.

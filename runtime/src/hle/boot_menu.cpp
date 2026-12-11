@@ -12,7 +12,9 @@
 //   MKW_MENU_BOOT=race        on through the course select into the race
 //   MKW_MENU_BOOT=results     the race (end it with MKW_TEST_END_RACE), then stops on the results
 //   MKW_MENU_RULES=cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D,mode=teams
-//   (mode=teams: Team Race instead of Solo Race; the team page is confirmed with A like any other page)
+//   (mode=teams: Team Race instead of Solo Race; the team page is confirmed with A like any other page;
+//   mode=battle / mode=coin: Battle on the VS / Battle page, then Balloon Battle / Coin Runners, for looking at the
+//   battle menus: the pilot presses A through the pages after, it doesn't know the arena pages)
 //
 // The VS rules are the license's (the save file's), as the rules page writes them: RKSYS::LicenseMgr's
 // GetCC / GetCPUDifficulty / GetVehicleType / GetCourseChoice / GetItemsType (USA 0x805425D0-0x805426C0) read
@@ -63,6 +65,7 @@ constexpr uint32_t kPageCharacterSelect = 107;
 constexpr uint32_t kPageCupSelect = 110;
 constexpr uint32_t kPageCourseSelect = 111;
 constexpr uint32_t kPageStartRace = 75;      // Pages::StartRace, after the course select: waits for A
+constexpr uint32_t kPageVsBattle = 128;      // VS / Battle
 constexpr uint32_t kPageVsModeSelect = 114;  // Solo Race / Team Race, Rules at the top right
 constexpr uint32_t kPageVsSettings = 115;    // the VS rules
 constexpr uint32_t kPageMultiKartSelect = 129;
@@ -88,6 +91,8 @@ struct Config {
     std::array<int, kRuleRows> rules{{-1, -1, -1, -1, -1}}; // -1: leave the license's
     int course = -1;
     bool teams = false; // mode=teams: Team Race on the Solo / Team Race page
+    bool battle = false; // mode=battle (Balloon Battle) or mode=coin (Coin Runners): Battle on the VS / Battle page
+    bool coin = false;
 };
 
 int RuleValue(uint32_t row, std::string_view v) {
@@ -138,6 +143,8 @@ const Config& Get() {
             const std::string_view value = item.substr(eq + 1);
             if (key == "mode") {
                 c.teams = value == "teams";
+                c.coin = value == "coin";
+                c.battle = c.coin || value == "battle";
                 continue;
             }
             if (key == "course") {
@@ -227,6 +234,8 @@ struct Pilot {
     uint32_t hold = 0;          // ticks left of the current press
     uint16_t buttons = 0;
     uint32_t sinceRelease = 0;
+    bool battlePicked = false;      // A pressed on Battle (mode=battle / mode=coin)
+    uint32_t battleModePage = 0;    // the page after it: Balloon Battle / Coin Runners
 };
 Pilot g_pilot;
 
@@ -311,6 +320,16 @@ uint16_t Tick() {
         }
         Press(kButtonA, "A (player 1 joins)");
         return 0;
+    case kPageVsBattle:
+        // Battle is the button below VS (the cursor's place on opening). The page after it is Balloon Battle /
+        // Coin Runners; it is remembered by being the first page seen after this press.
+        if (c.battle && p.presses % 2 == 0) {
+            Press(kButtonDown, "DOWN (to Battle)");
+            return 0;
+        }
+        p.battlePicked = c.battle;
+        Press(kButtonA, c.battle ? "A (Battle)" : "A (VS)");
+        return 0;
     case kPageVsModeSelect:
         if (c.target == Target::Rules && p.presses % 2 == 0) {
             Press(kButtonUp, "UP (to Rules)");
@@ -329,6 +348,13 @@ uint16_t Tick() {
         p.coursePicked = true;
         return 0;
     default:
+        if (p.battlePicked && p.battleModePage == 0) {
+            p.battleModePage = id;
+        }
+        if (c.coin && id == p.battleModePage && p.presses % 2 == 0) {
+            Press(kButtonDown, "DOWN (to Coin Runners)"); // (below Balloon Battle)
+            return 0;
+        }
         if (c.target == Target::Connect && p.joinPressed) {
             // A 2-4 player game: ports 2-4's stand-ins join within two seconds, so the confirm page can be up before
             // the second look at the join page; stop there, not press on.
