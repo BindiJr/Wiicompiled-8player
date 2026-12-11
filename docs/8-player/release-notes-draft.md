@@ -30,7 +30,7 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
 - **Race HUD size** setting (85 to 140%) under F10 > Players.
 - **Picture options**, all optional, with the game's own look as the default: smoother shading on karts and
   drivers, smooth shadows, shadows that fade with distance, glow styles, "Racers at night" to make karts easier
-  to see on dark courses, and "Texture detail: Sharp" for crisper textures at high resolution.
+  to see on dark courses, and "Texture detail: Sharp" for crisper close-up textures and less grain in gradients.
 - Controllers that drop out mid-race get a reconnect cell for players 9 to 12 too, and rumble reaches players 9
   to 12's own controllers.
 
