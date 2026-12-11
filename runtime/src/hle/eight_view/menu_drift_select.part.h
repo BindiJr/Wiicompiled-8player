@@ -166,11 +166,14 @@ bool AllDriftsPicked() {
 // A drift row with Modern and Classic side by side (more than 8 players, M13: the user's pick, Dec 10, 2026), at the
 // window's edge: the kart outermost, then the two buttons. Sizes at scale 1 in layout units, from the captures: a
 // button 152 x 72 (the box's two sit at local y +-35), a kart picture 85 wide, 121 out from its box and 19 below.
+constexpr float kDriftButtonW = 152.0f, kDriftButtonH = 72.0f, kDriftKartW = 85.0f, kDriftPictureOutX = 121.0f;
+constexpr float kDriftEdgeMargin = 10.0f;
+float DriftSideBySideScale(float pitch) { return std::min(0.55f, pitch * 0.85f / kDriftButtonH); }
 void LayOutDriftRowSideBySide(uint32_t box, uint32_t model, const Place& base, bool left, float ny, float pitch) {
-    constexpr float kButtonW = 152.0f, kButtonH = 72.0f, kKartW = 85.0f, kPictureOutX = 121.0f, kPictureDownY = 19.0f;
-    constexpr float kMargin = 10.0f, kGap = 6.0f;
-    const float k = std::min(0.55f, pitch * 0.85f / kButtonH);
-    const float edge = MenuLayerHalfWidth() - kMargin;
+    constexpr float kButtonW = kDriftButtonW, kKartW = kDriftKartW, kPictureOutX = kDriftPictureOutX, kPictureDownY = 19.0f;
+    constexpr float kMargin = kDriftEdgeMargin, kGap = 6.0f;
+    const float k = DriftSideBySideScale(pitch);
+    const float edge = 304.0f + SideColumnsOut() - kMargin; // (8 players or fewer: the centred 16:9 frame, as the other pages)
     const float dir = left ? 1.0f : -1.0f; // inward from the edge
     const float kartX = dir * -(edge - k * kKartW / 2.0f);
     const float firstX = kartX + dir * (k * kKartW / 2.0f + kGap + k * kButtonW / 2.0f); // the button next to the kart
@@ -207,7 +210,16 @@ void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f;
     const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
-    const bool sideBySide = players > kEightLocals;
+    // Side by side when that row is bigger than Modern over Classic (4+ rows: 7-12 players; until Dec 11, 2026 only
+    // past 8 players, so 7-8 players' rows were smaller than 9-12's). MKW_DRIFT_SIDE_BY_SIDE=old: past 8 only.
+    static const bool s_oldRule = [] {
+        const char* v = EnvSwitches::Get("MKW_DRIFT_SIDE_BY_SIDE");
+        return v != nullptr && std::strcmp(v, "old") == 0;
+    }();
+    const bool sideBySide = s_oldRule ? players > kEightLocals : DriftSideBySideScale(pitch) > k;
+    // Modern over Classic: the columns no further out than keeps the kart picture (121 out from its box) inside the
+    // centred 16:9 frame (at 5-6 players k = 0.65 put it 16 units past the edge, cut off).
+    const float columnX = std::min(t.kartColumnStep, 304.0f - kDriftEdgeMargin - k * (kDriftPictureOutX + kDriftKartW / 2.0f));
     const uint32_t boxes = Memory::Read32(page + kDriftPageBoxes);
     const uint32_t models = Memory::Read32(page + kDriftPageModels);
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
@@ -216,7 +228,7 @@ void LayOutDriftPage(CpuContext* ctx, uint32_t page) {
             continue;
         }
         // Two columns, each player's box and picture together as in the game's own cells.
-        const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * t.kartColumnStep;
+        const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * columnX;
         const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
         const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;

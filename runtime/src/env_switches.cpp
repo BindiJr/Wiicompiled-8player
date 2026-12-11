@@ -191,6 +191,8 @@ constexpr Entry kSwitches[] = {
     {"MKW_VIEW_MATRIX_BATCH", Tier::OptIn},
     {"MKW_VI_DISPLAY_LOCK", Tier::Kill},
     {"MKW_WIPE_TWELVE_FIX", Tier::Kill},
+    {"MKW_DRIFT_SIDE_BY_SIDE", Tier::Kill},
+    {"MKW_VEHICLE_GRID", Tier::OptIn},
 };
 
 // kSwitches is sorted by name (checked once in Apply), so this is a binary search.

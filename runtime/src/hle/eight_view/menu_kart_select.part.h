@@ -502,15 +502,48 @@ void LayOutKartPage(CpuContext* ctx, uint32_t page) {
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f; // the game's 4-player rows (boxes at 70 and -85)
-    const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
+    float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
+    // MKW_VEHICLE_GRID=1 (opt-in, Dec 11, 2026, for the user's pictures): the game's own 4-player 2x2 grid grown to
+    // C columns x R rows across the middle (players in reading order, as 1 2 / 3 4; a short last row centred), at
+    // the biggest size both ways allow: 3x2 for 5-6 players, 3x3 for 7-9, 4x3 for 10-12. About twice the side
+    // columns' size at 9-12 players.
+    static const bool s_grid = [] {
+        const char* v = EnvSwitches::Get("MKW_VEHICLE_GRID");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    constexpr float kFourPlayerCellW = 250.0f; // the game's boxes are 240 apart with arrows (+5 each side)
+    uint32_t gridCols = 0, gridRows = 0;
+    if (s_grid) {
+        const float width = 2.0f * (304.0f + SideColumnsOut()) - 2.0f * 20.0f;
+        const float height = t.bandTop - t.bandBottom;
+        float best = 0.0f;
+        for (uint32_t c = 2; c <= 4; ++c) {
+            const uint32_t r = (players + c - 1) / c;
+            const float kc = std::min({t.kartScale, height / static_cast<float>(r) / kFourPlayerPitch, width / static_cast<float>(c) / kFourPlayerCellW});
+            if (kc > best + 0.001f) {
+                best = kc;
+                gridCols = c;
+                gridRows = r;
+            }
+        }
+        k = best;
+        RT_LOGF("eight-view", "menu: vehicle grid %ux%u for %u players at %.2f of the 4-player size%c", gridCols, gridRows, players, k, 10);
+    }
     const uint32_t models = Memory::Read32(page + kKartPageModels);
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_kart.baseBox[p % kNativeLocals];
         if (!base.set) {
             continue;
         }
-        const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * (t.kartColumnStep + SideColumnsOut());
-        const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
+        float nx = (p % 2 == 0 ? -1.0f : 1.0f) * (t.kartColumnStep + SideColumnsOut());
+        float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
+        if (gridCols != 0) {
+            const uint32_t row = p / gridCols, col = p % gridCols;
+            const uint32_t inRow = std::min(gridCols, players - row * gridCols);
+            const float cellW = k * kFourPlayerCellW, rowPitch = (t.bandTop - t.bandBottom) / static_cast<float>(gridRows);
+            nx = (static_cast<float>(col) - (static_cast<float>(inRow) - 1.0f) / 2.0f) * cellW;
+            ny = t.bandTop - rowPitch * (static_cast<float>(row) + 0.5f) + t.kartRowLift - 20.0f;
+        }
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             SetPos(box, nx, ny, k * base.sx, k * base.sy);
