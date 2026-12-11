@@ -15,6 +15,27 @@
   <a href="LICENSE"><img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-2EA44F?logo=gnu&amp;logoColor=white"></a>
 </p>
 
+> [!NOTE]
+> **This is the 8-player fork ("WiiCompiled 8P").** It is [WiiCompiled](https://github.com/patchzyy/Wiicompiled)
+> with local split-screen for up to 8 players, each on their own screen, and 9 to 12 players in progress.
+> Everything below this box is upstream's README and describes the base project; where the two differ, this box wins.
+>
+> - **What it adds:** 5 to 8 player VS, Balloon Battle and Coin Runners (grids of 6, 8, 9 and 12 screens), a spare
+>   "TV" screen with a camera director when the player count leaves a cell free, menus, HUD, sound and rumble for
+>   the extra players, up to 12 controllers, and a "Modern" control scheme. 12-player races run on every course;
+>   the 12-player menus and 12-player battle are not finished.
+> - **Install:** get `WiiCompiled8P-Setup.exe` from
+>   [this repository's releases](https://github.com/BindiJr/Wiicompiled-8player/releases) and run it. It asks for
+>   your own disc image and builds the game on your PC. It installs beside an ordinary WiiCompiled and does not touch
+>   it. Wheel Wizard installs upstream, not this fork.
+> - **Platforms:** built and tested on Windows only. The Linux and macOS notes below are upstream's and have not
+>   been checked against the fork.
+> - **Docs:** [how the code fits together and which notes are current](docs/8-player/README.md),
+>   [building and testing the fork](docs/8-player/83-build-and-test.md), [open work](docs/8-player/40-backlog.md).
+> - **Relation to upstream:** the fork merges upstream regularly. The graphics layer is a fork of upstream's aurora
+>   ([BindiJr/aurora-wiicompiled](https://github.com/BindiJr/aurora-wiicompiled), branch `wiicompiled-8player`).
+>   Bugs in the 8-player parts belong here, not upstream.
+
 A native PC port of Mario Kart Wii, made with static recompilation.
 
 There's no emulator in the loop, no interpreter, no JIT, no PowerPC
