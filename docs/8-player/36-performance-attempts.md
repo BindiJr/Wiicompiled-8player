@@ -26,9 +26,9 @@ Unless noted: 8 screens at 60 fps, headless boot race on Luigi Circuit, Ryzen 9 
 | Draw replay v2 step 1: worker reads a replay's bursts from the recording (`MKW_DRAW_REPLAY_BYREF`) | experiment (inside replay, off) | Game thread −0.2 ms vs v1 (8.53 → 8.33); idle still equal to replay off | [33](33-draw-replay.md), commit de71705 |
 | Light maps once per frame instead of per screen | rejected | Exact, but only ~0.1 ms left after deferred copies (was ~0.7 ms on Dec 1) | [32](32-draw-replay-study.md) |
 | HUD shared parts drawn once | parked | HUD ~0.8 ms at 8P, mostly picture panes in ~60 layouts; no quick exact fix | [32](32-draw-replay-study.md), [28](28-wild-performance-ideas.md) |
-| LOD: keep a human's low-detail kart at any distance (fixes floating drivers, `MKW_LOD_KART_FAR=keep`) | in progress (on by default in the uncommitted `lod_study.cpp`) | ~+12 small draws per frame, ~0.1 ms: not measurable | [34](34-lod-and-distance.md) |
-| LOD: hide the driver with its kart (`MKW_LOD_KART_FAR=hide`) | in progress, switch off | ~−0.1 ms, not measurable; racer pops out at 8,000 units | [34](34-lod-and-distance.md) |
-| LOD: move detail switches out with resolution (`MKW_LOD_SCALE=k`) | in progress, switch off | One clean run inside default's range; needs a quiet-machine bench | [34](34-lod-and-distance.md) |
+| LOD: keep a human's low-detail kart at any distance (fixes floating drivers) | on (default; `MKW_LOD_KART_FAR=0` restores the game's behavior) | ~+12 small draws per frame, ~0.1 ms: not measurable | [34](34-lod-and-distance.md) |
+| LOD: hide the driver with its kart (`MKW_LOD_KART_FAR=hide`) | rejected (code removed Dec 11) | ~-0.1 ms, not measurable; racer pops out at 8,000 units | [34](34-lod-and-distance.md) |
+| LOD: move detail switches out with resolution (`MKW_LOD_SCALE=k`) | rejected (code removed Dec 11) | One clean run inside default's range; no measurable gain | [34](34-lod-and-distance.md) |
 | Distance culling on screens 5–8 | parked (visual change, needs OK) | Guess 0.5–1.5 ms | [28](28-wild-performance-ideas.md) B3, [25](25-performance-roadmap.md) 3d |
 | No bloom/DOF/lens flare or fewer particles on screens 5–8 | parked (visual) | Guess 1–2 ms (largely gone as a sync cost since deferred copies) | [17](17-performance.md), [28](28-wild-performance-ideas.md) |
 | Interlaced screens (half the cells per frame, aurora restores the rest) | parked (visual, high risk) | Up to ~3 ms | [28](28-wild-performance-ideas.md) idea 7 |
@@ -149,5 +149,5 @@ Unless noted: 8 screens at 60 fps, headless boot race on Luigi Circuit, Ryzen 9 
 
 - **aurora's FIFO processor is the last link** (6.5 ms per frame at 8P, finishing ~1.1 ms after the game thread): incremental pipeline-config rebuild and cheaper per-draw work there come first.
 - **Send fewer GX commands:** drawing is bound by command volume, not game logic. Options are distance culling or LOD on screens 5–8 (visual, needs your OK) and the native material path (option B, ceiling ~1.2–1.5 ms, weeks).
-- **Smaller open items:** commit the LOD study and bench `MKW_LOD_SCALE` on a quiet machine; bench core placement's cost on a quiet PC and the faster tick; give headless runs their own shader cache; pre-warm pipelines at race load; HUD shared parts; translator float emulation.
+- **Smaller open items:** keep the measurement-only LOD study; bench core placement's cost on a quiet PC and the faster tick; give headless runs their own shader cache; pre-warm pipelines at race load; HUD shared parts; translator float emulation.
 - **Higher frame rates:** 120 fps with MSAA 4x is limited by aurora's render thread (~102 fps).

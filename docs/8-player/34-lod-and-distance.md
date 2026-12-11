@@ -1,6 +1,6 @@
 # 34. Level of detail and distance hiding: the floating drivers
 
-Part of the [8-player research notes](README.md). Written Dec 3, 2026. **Decided Dec 3, 2026 (the user): option A, `keep`, is on by default**, in every race (8-player mode, the game's own split screen and single player); `MKW_LOD_KART_FAR=0` gives the game's own behaviour back. The other options stay switches, off by default.
+Part of the [8-player research notes](README.md). Written Dec 3, 2026. **Decided Dec 3, 2026 (the user): option A, `keep`, is on by default**, in every race (8-player mode, the game's own split screen and single player); `MKW_LOD_KART_FAR=0` gives the game's own behaviour back. The experimental `hide` and resolution-scale variants were removed Dec 11: neither showed a measurable performance gain, and `hide` made racers pop out. Their results below are historical.
 
 ## The problem
 
@@ -85,14 +85,14 @@ Sets the threshold of every `0x2200` model (a human's low-detail kart) to 100,00
 - **Cost:** about 12 more low-detail kart draws per frame at 8 screens, ~0.1 ms by the draw cost above; not measurable against the noise.
 - **Fits the game:** it's how the game treats the other 8 racers.
 
-### B. Hide the driver with its kart (`MKW_LOD_KART_FAR=hide`)
+### B. Hide the driver with its kart (`MKW_LOD_KART_FAR=hide`, removed Dec 11)
 
 After the screen checks, a racer's driver models get the "don't draw" bit on every screen where none of its kart models is drawn. True to the original ("nothing at that distance"), only consistent.
 
 - **Look:** right column above. The racer vanishes at 8,000; on a large cell that is a 10-pixel kart popping out of view, which is the visible problem in another form. A thin shadow stays (drawn by `ShadowModelsMgr`, not a model; see step 1500).
 - **Cost:** saves about the same (~0.1 ms); not measurable.
 
-### C. Move every detail switch out with the resolution (`MKW_LOD_SCALE=k`, `MKW_LOD_SCALE_CULL=0`)
+### C. Move every detail switch out with the resolution (`MKW_LOD_SCALE=k`, `MKW_LOD_SCALE_CULL=0`, removed Dec 11)
 
 Divides each screen's distance scale (frustum `+88`) by k², so every detail switch (kart full/low at 8,000, driver full/low and its animation at 4,000, the kart shadow model at 4,000) happens k times farther away. With `MKW_LOD_SCALE_CULL=0` the far limits (`ClipInfo::Init`'s distance, scaled by k too) stay where the game has them, so nothing is drawn farther than today; without it, distance culling moves out by k as well (items at 51,000 instead of 17,000 at k = 3).
 
@@ -110,14 +110,14 @@ A and C don't overlap: A removes the floating driver at every distance; C raises
 
 ## Recommendation
 
-**A (`keep`) as the default fix. Done: the user agreed on Dec 3, 2026.** Checked after the change with the trace on the 8-screen race: 0 floating drivers with no switch set, and with `MKW_LOD_KART_FAR=0` the same 56,716 as before. It is the smallest change that removes exactly what you saw, it costs about 0.1 ms, it makes human karts behave like the other 8 racers' karts already do, and the captures show nothing else changing. B is consistent too, but it turns "floating driver" into "racer vanishing at 8,000", which is just as visible on large cells. C is a separate choice about sharpness (full-detail karts and animated drivers farther out). If you want it, make it a setting scaled by the cell height (k = cell lines / 228, about 3 at 1440p, 8 screens) after a quiet-machine bench, together with A, not instead of it.
+**A (`keep`) is the default fix. Done: the user agreed on Dec 3, 2026.** Checked after the change with the trace on the 8-screen race: 0 floating drivers with no switch set, and with `MKW_LOD_KART_FAR=0` the same 56,716 as before. It is the smallest change that removes exactly what you saw, it costs about 0.1 ms, it makes human karts behave like the other 8 racers' karts already do, and the captures show nothing else changing. B and C were rejected and removed Dec 11: B makes the racer pop out at 8,000, and C showed no measurable gain in the available run.
 
-Not checked yet: the game's own 4-player mode and 1-player races with these switches (only the 8-screen boot race was run), and other courses.
+Not checked yet: the game's own 4-player mode and 1-player races with the far-kart fix (only the 8-screen boot race was run), and other courses.
 
 ## Files
 
 - `runtime/src/hle/eight_view/detail_culling.part.h`, "Far karts": the default fix (A). Hook `ScnMgr::UpdateScnRoot` (PAL `0x80562888`, reached through indirect dispatch: a build adding it needs a full `LocalBuild.ps1`); before the screen checks it raises every `0x2200` model's threshold to 100,000, and logs one `eight-view` line the first time. It applies in every race, not only in 8-player mode. `MKW_LOD_KART_FAR=0` turns it off.
-- `runtime/src/hle/lod_study.cpp`: the study and the other options, developer switches only (nothing changes unless one is set). Hooks: `ClipInfoMgr::UpdateScreenInfo` (PAL `0x8078707C`, indirect dispatch), `ClipInfo::Init` (PAL `0x80787C24`); its per-frame work runs from the `UpdateScnRoot` hook above (`LodStudyAfterScnRoot`). The trace and `hide` check 6 or 8 screens whenever 8-player mode is on (`EightViewScreenCount`), however the race was started, else the game's own screen count.
-- Switches: `MKW_LOD_STUDY=1` (dump `lod-study.csv` into `MKW_LOD_STUDY_DIR`), `MKW_LOD_STUDY=trace` (floating-driver counts in the log), `MKW_LOD_KART_FAR=keep|hide|0` (keep is the default; `0` the game's own), `MKW_LOD_SCALE=k`, `MKW_LOD_SCALE_CULL=0`.
+- `runtime/src/hle/lod_study.cpp`: the remaining study is measurement-only; it records model state when enabled. Its `ClipInfo::Init` scale hook was removed Dec 11; `ClipInfoMgr::UpdateScreenInfo` remains for the study.
+- Current switches: `MKW_LOD_STUDY=1` (dump `lod-study.csv` into `MKW_LOD_STUDY_DIR`), `MKW_LOD_STUDY=trace` (floating-driver counts in the log), and `MKW_LOD_KART_FAR=0` (restore the game's own far-kart behavior). `keep`, `hide`, `MKW_LOD_SCALE`, and `MKW_LOD_SCALE_CULL` were study configurations, not current switches.
 - Bench used: `.\Launcher\Bench-Race.ps1 -Exe <build>\WiiCompiled.exe -Runs 2 -Configs ([ordered]@{ default = @{}; keep = @{ MKW_LOD_KART_FAR = 'keep' }; hide = @{ MKW_LOD_KART_FAR = 'hide' }; scale3 = @{ MKW_LOD_SCALE = '3'; MKW_LOD_SCALE_CULL = '0' } })`. Build tested: `%LOCALAPPDATA%\Programs\WiiCompiled\LodStudy` (not deployed to Experiment).
 - Pictures (`34-*.png`, no longer in the repo): cut from `Visual-Check.ps1` captures (2432×1182 window, so cells of 608×591).
