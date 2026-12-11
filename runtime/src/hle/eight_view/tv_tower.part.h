@@ -281,6 +281,11 @@ void UpdateTvBoard(CpuContext* ctx) {
     } else if (stage == 2 || stage == 4) {
         g_tvCaptionSteps = std::min(g_tvCaptionSteps + 1, 0x7FFFFFFFu);
     }
+    // The director changes a shot's fight partner without changing its racer (a new kart closes in, the fight
+    // ends): the caption follows, without starting again. It used to keep the partner of the cut for good.
+    if (g_tvShot.racer == g_tvBoardRacer && g_tvBoardRacer >= 0) {
+        g_tvShotRival = g_tvShot.rival;
+    }
     if (g_tvBoardRacer >= 0 && g_tvBoardRacer < static_cast<int32_t>(kPlayerCount) && rowOf[g_tvBoardRacer] >= 0) {
         const int32_t shown = g_tvBoardRacer;
         const auto label = [&](int32_t racer, char* out, size_t size) {
@@ -300,7 +305,9 @@ void UpdateTvBoard(CpuContext* ctx) {
             label(rival, them, sizeof(them));
             const bool behind = mine.position > theirs.position;
             std::snprintf(g_tvTitle, sizeof(g_tvTitle), "BATTLE FOR %s", Ordinal(std::min(mine.position, theirs.position)));
-            const float gap = behind ? mine.interval : theirs.interval;
+            // A row's interval is to the kart one place ahead: it is the pair's gap only for neighbours.
+            const bool neighbours = (behind ? mine.position - theirs.position : theirs.position - mine.position) == 1;
+            const float gap = !neighbours ? -1.0f : behind ? mine.interval : theirs.interval;
             const char* verb = behind ? "CHASING" : "AHEAD OF";
             if (gap >= 0.0f) {
                 std::snprintf(g_tvSubtitle, sizeof(g_tvSubtitle), "%s %s %s  %.1fs", me, verb, them, gap);

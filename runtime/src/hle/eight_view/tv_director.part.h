@@ -73,6 +73,7 @@ int32_t g_tvLastLeader = -1;
 // the field with the shell to the leader; after it is gone the leader is held for the hit.
 constexpr uint32_t kBlueShellHop = 45;     // re-pick the kart nearest the shell at most every 0.75 s
 constexpr uint32_t kBlueShellAfter = 150;  // hold on the leader 2.5 s after the shell is gone
+constexpr uint32_t kBlueShellLinger = 30;  // the flying shell's shot ends this long after its last step (renewed each step)
 bool g_blueShellOn = false;
 int32_t g_blueShellFollow = -1;
 uint32_t g_blueShellPicked = 0;
@@ -577,7 +578,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
             }
             if (g_blueShellFollow >= 0) {
                 shellShot = {g_blueShellFollow, g_blueShellFollow, leaderNow != g_blueShellFollow ? leaderNow : -1, 0.0f, 100.0f,
-                             "BLUE SHELL"};
+                             "BLUE SHELL", kTierMust, step + kBlueShellLinger};
             }
         } else if (g_blueShellOn) {
             g_blueShellOn = false;
@@ -585,7 +586,7 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
             RecordTvEvent(kTvBlueShellHit, leaderNow, -1);
         }
         if (!flying && step < g_blueShellAfterUntil && leaderNow >= 0) {
-            shellShot = {leaderNow, leaderNow, -1, 0.0f, 100.0f, "BLUE SHELL"};
+            shellShot = {leaderNow, leaderNow, -1, 0.0f, 100.0f, "BLUE SHELL", kTierMust, g_blueShellAfterUntil};
         }
     }
     // RED SHELL: a flying red shell closing on the nearest racing kart, under 1 s from it, with a human in it (the
@@ -770,12 +771,15 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
 
     TvShot next;
     if (shellShot.racer >= 0) {
-        // The blue shell is must-show and beats everything; a new kart nearest to it is a new shot.
+        // The blue shell is must-show and beats everything; a new kart nearest to it is a new shot. The shot has an
+        // end (until), renewed while the shell flies and set to the aftermath's end after: with no end a must-show
+        // shot stayed "live" for good, and nothing but the max shot age could follow the shell.
         if (shellShot.racer != g_tvShot.racer || g_tvShot.story == nullptr || std::strcmp(g_tvShot.story, "BLUE SHELL") != 0) {
             next = shellShot;
             next.tier = kTierMust;
         } else {
             g_tvShot.rival = shellShot.rival; // same kart near the shell: keep the shot as it is
+            g_tvShot.until = shellShot.until;
             return true;
         }
     } else if (g_tvShot.racer < 0) {
