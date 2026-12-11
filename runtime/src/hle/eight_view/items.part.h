@@ -250,6 +250,112 @@ extern "C" void Item_GessoMgr_CreateInstance_807a8f04(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x807A8F04, Item_GessoMgr_CreateInstance_807a8f04, "Item_GessoMgr_CreateInstance_807a8f04");
 
+// ---- Blooper ink: the same share of the cell as in the base game ---------------------------------
+// The ink over a player's view is drawn by Effects::Player::UpdateInkEffect (USA 0x8069B868), once per racer per
+// frame, with five emitters (Effects::Player +684..+700). Their size is picked from the race's screen count:
+// nothing for 1 screen, a vector scale of (0.75, 0.75) for 2 (Effects::Player +2760), and for 3 or more one
+// float constant given to each emitter (its vtable +108): entry +44 of the function's constant table (USA
+// 0x80898FD0, loaded into r31 by the function's first instructions). The blot's size follows the width of the
+// racer's viewport only, so in a cell narrower for its height than the 4-player quadrant (4x2: half as wide) it
+// covers less of the cell, about half the height the base game's does (captures, Dec 11, 2026; the size does not
+// change with the camera's field of view). For the call that constant is multiplied by
+// sqrt(quadrant shape / cell shape), so the blot covers the same share of the cell's area as in a 4-player race:
+// 1.41 in the 4x2 grid, 1.22 in 3x2, 1.15 in 4x3, 1 in 3x3 (whatever the window's shape: it cancels).
+// MKW_EIGHT_VIEW_INK_SCALE=0 turns it off; a number sets the factor for every cell (tuning).
+namespace {
+constexpr uint32_t kInkPlayerRacer = 302; // u8: the racer of an Effects::Player
+constexpr uint32_t kInkTableScale = 44;   // float in the function's constant table: the emitters' scale at 3+ screens
+constexpr float kInkScaleMax = 1.6f;      // the blot is about 0.6 of the cell's width: never wider than the cell
+
+float InkScaleOverride() { // < 0: by the cell (default); 0: off; else the factor for every cell
+    static const float s_value = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_INK_SCALE");
+        if (v == nullptr || *v == 0) {
+            return -1.0f;
+        }
+        const float f = std::strtof(v, nullptr);
+        return f >= 0.0f && f <= 4.0f ? f : -1.0f;
+    }();
+    return s_value;
+}
+
+// The factor for the racer's screen; 1 when nothing is to change.
+float InkScaleFor(uint32_t racer) {
+    const float fixed = InkScaleOverride();
+    if (fixed == 0.0f || !g_state.active || g_state.screens <= kNativeLocals || g_hudHalfW <= 0.0f || g_hudHalfH <= 0.0f) {
+        return 1.0f;
+    }
+    const int32_t screen = EightViewScreenOfRacer(racer);
+    if (screen < 0 || static_cast<uint32_t>(screen) >= g_state.screens) {
+        return 1.0f;
+    }
+    if (fixed > 0.0f) {
+        return fixed;
+    }
+    const Rect cell = CellInLayer(static_cast<uint32_t>(screen), g_hudHalfW, g_hudHalfH);
+    if (cell.w <= 0.0f || cell.h <= 0.0f) {
+        return 1.0f;
+    }
+    // quadrant shape / cell shape, both as width / height in the layer's units.
+    const float ratio = (cell.h * g_hudHalfW) / (cell.w * g_hudHalfH);
+    return std::clamp(std::sqrt(ratio), 1.0f / kInkScaleMax, kInkScaleMax);
+}
+
+// The address of the 3+ screen scale constant, read from the function's own "lis r31 / addi r31" pair (so it is
+// right in every region); 0 when the code doesn't look as expected or the value isn't a plausible scale.
+uint32_t InkScaleConstant() {
+    static uint32_t s_address = 0;
+    static bool s_looked = false;
+    if (s_looked) {
+        return s_address;
+    }
+    s_looked = true;
+    const uint32_t entry = MKW_GADDR(8069FCF0);
+    uint32_t high = 0, table = 0;
+    bool haveHigh = false;
+    for (uint32_t i = 0; i < 16 && table == 0; ++i) {
+        const uint32_t op = Memory::Read32(entry + i * 4);
+        if ((op & 0xFFFF0000u) == 0x3FE00000u) { // lis r31, high
+            high = (op & 0xFFFFu) << 16;
+            haveHigh = true;
+        } else if (haveHigh && (op & 0xFFFF0000u) == 0x3BFF0000u) { // addi r31, r31, low
+            table = high + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(op & 0xFFFFu)));
+        }
+    }
+    const uint32_t address = table != 0 ? table + kInkTableScale : 0u;
+    const float value = Memory::Contains(address, 4) ? Memory::ReadFloat32(address) : 0.0f;
+    if (address != 0 && value > 0.05f && value < 20.0f) {
+        s_address = address;
+        RT_LOGF("eight-view", "ink: the 3+ screen scale constant is %.3f at %08X%c", value, address, 10);
+    } else {
+        RT_LOGF("eight-view", "ink: scale constant not found (table %08X, value %.3f): ink left as the game sizes it%c", table,
+                value, 10);
+    }
+    return s_address;
+}
+} // namespace
+
+extern "C" void Effects_Player_UpdateInkEffect_8069fcf0(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3];
+    const float k = IsGuestPointer(self) ? InkScaleFor(Memory::Read8(self + kInkPlayerRacer)) : 1.0f;
+    const uint32_t constant = k != 1.0f ? InkScaleConstant() : 0u;
+    if (constant == 0) {
+        MKW_GUEST_NEXT(8069FCF0)(ctx);
+        return;
+    }
+    const float game = Memory::ReadFloat32(constant);
+    Memory::WriteFloat32(constant, game * k);
+    MKW_GUEST_NEXT(8069FCF0)(ctx);
+    Memory::WriteFloat32(constant, game);
+    static uint32_t s_logged = 0;
+    if (s_logged < 3) {
+        ++s_logged;
+        RT_LOGF("eight-view", "ink: racer %u's blot scaled %.2f for its cell (%.3f -> %.3f)%c",
+                Memory::Read8(self + kInkPlayerRacer) + 1u, k, game, game * k, 10);
+    }
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8069FCF0, Effects_Player_UpdateInkEffect_8069fcf0, "Effects_Player_UpdateInkEffect_8069fcf0");
+
 // The test switches' step counters below and in race_input.part.h, cleared at each race exit
 // (ResetPerRaceState): "at update n" means n updates into each race, not only the first race of the run
 // (audit D10).

@@ -62,6 +62,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_HUD_LAP_TOP", Tier::Test},
     {"MKW_EIGHT_VIEW_HUD_ROW", Tier::Test},
     {"MKW_EIGHT_VIEW_HUD_SOLVER", Tier::Test},
+    {"MKW_EIGHT_VIEW_INK_SCALE", Tier::Kill},
     {"MKW_EIGHT_VIEW_ITEM_PARITY", Tier::Kill},
     {"MKW_EIGHT_VIEW_ITEM_SOUND_BANK", Tier::Kill},
     {"MKW_EIGHT_VIEW_LAKITULOG", Tier::Diagnostic},
