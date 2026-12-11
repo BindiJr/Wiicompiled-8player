@@ -14,12 +14,16 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 if (-not $Runs) {
+    # L3 round 2: side by side with its HUD, divider and minimap; the two 21:9 Luigi runs again; and the game's
+    # top/bottom race with the per-cell camera rule off, to see whether the 110-degree cap touches it.
     foreach ($course in '0x08', '0x06', '0x0A') {
         foreach ($shape in '1920x1080', '1680x720') {
-            $Runs += "$course-$shape-tb|$shape|$course|2|21|"
-            $Runs += "$course-$shape-lr|$shape|$course|2|21|MKW_TWO_PLAYER_VERTICAL=1"
+            $Runs += "r2-$course-$shape-lr|$shape|$course|2|21|MKW_TWO_PLAYER_VERTICAL=1"
         }
     }
+    $Runs += 'r2-0x08-1680x720-tb|1680x720|0x08|2|21|'
+    $Runs += 'r2-0x06-1920x1080-tb-camoff|1920x1080|0x06|2|21|MKW_EIGHT_VIEW_CAMERA=off'
+    $Runs += 'r2-0x06-1920x1080-tb|1920x1080|0x06|2|21|'
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $summary = Join-Path $OutDir 'runs.txt'
@@ -45,7 +49,7 @@ resolution_multiplier = 1
         foreach ($pair in ($extra -split ';' | Where-Object { $_ -match '=' })) { $k, $v = $pair -split '=', 2; $envs[$k.Trim()] = $v.Trim() }
         $proc = Start-TestGame -Dir $copy -Arguments @('--headless', '--race-cpu', "--race-players=$players", "--race=$course") -Env $envs
         $file = Join-Path $dir ('step-{0:D6}.bmp' -f $Step)
-        $deadline = (Get-Date).AddSeconds(150 + $Step / 60)
+        $deadline = (Get-Date).AddSeconds(300 + $Step / 60)
         while ((Get-Date) -lt $deadline -and -not $proc.HasExited -and -not (Test-Path $file)) { Start-Sleep 2 }
         $got = Test-Path $file
         if ($got -and -not $proc.HasExited) { Start-Sleep $ExtraSeconds }
