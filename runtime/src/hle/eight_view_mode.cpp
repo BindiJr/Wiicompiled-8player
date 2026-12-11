@@ -8,6 +8,7 @@
 // players; see the docs for the evidence behind each one, and 09-audit.md for what is still open.
 
 #include "abi_bridge.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "eight_view_pads.h"
 #include "eight_view_hud_tune.h"

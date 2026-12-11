@@ -1,4 +1,5 @@
 #include "settings_overlay.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "gx_worker.h"
 #include "audio_backend.h"
@@ -57,11 +58,7 @@
 
 #include <dolphin/pad.h>
 
-extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
-extern "C" void PAD_HLE_StopExtraMotors(); // players 5-8's pads (pad.cpp)
 // The face button playing GC A/B/X/Y on this pad, by printed label (pad.cpp).
-SDL_GamepadButton PAD_HLE_LabelFaceButton(SDL_Gamepad* gamepad, uint16_t padButton); // hle/input/pad.cpp
-bool PAD_HLE_IsGameCubePad(SDL_Gamepad* gamepad); // GameCube adapter / NSO GameCube pad (hle/input/trigger_feel.cpp)
 #include <dolphin/vi.h>
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
@@ -81,10 +78,6 @@ const char* SplitScreenFrameRateLabel(); // split_screen_experiment.cpp
 
 // Controller connection health (input/pad_health.cpp).
 std::vector<std::string> PAD_HLE_HealthLines();
-void PAD_HLE_SetHealthMeasuring(bool on);
-bool PAD_HLE_HealthMeasuring();
-void PAD_HLE_SetWirelessFriendly(bool on);
-bool PAD_HLE_WirelessFriendly();
 
 void GxApplyNightRacerLighting(uint32_t preset); // gx_bloom.cpp: night racer lighting (the F10 video menu applies a change)
 void GxApplyBloomRacerMask(bool enabled);        // gx_bloom.cpp: the glow leaves racers out (F10 > Picture > Advanced)
@@ -1722,9 +1715,6 @@ void DrawAudioSettings() {
     ImGui::TreePop();
 }
 
-extern "C" bool PAD_HLE_SoloTesting();    // hle/input/pad.cpp: solo testing as in effect this run
-extern "C" bool PAD_HLE_SoloTestingSetting(); // hle/input/pad.cpp: as set now (a race keeps its own)
-extern "C" bool PAD_HLE_TestPadsActive(); // hle/input/pad.cpp: MKW_TEST_PADS virtual controllers
 
 // Hint lines under a control: greyed, wrapped at the menu's width.
 void Hint(const char* text) {

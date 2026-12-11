@@ -3,6 +3,7 @@
 // here (forced screen counts, drawing each screen twice) is history in docs/8-player/05.
 
 #include "abi_bridge.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -555,7 +556,6 @@ uint32_t GameRetracesPerFrame() {
 }
 
 void EightViewRaceTick(CpuContext* ctx); // eight_view_mode.cpp
-extern "C" void PAD_HLE_NoteRaceTick(); // input/pad.cpp
 void FrameCaptureRaceStep();               // frame_capture.cpp
 void KartFlagsProbeStep();                 // kart_flags_probe.cpp (MKW_EXP_KART_FLAGS)
 
