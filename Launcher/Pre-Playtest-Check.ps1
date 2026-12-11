@@ -235,7 +235,20 @@ foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { 
     $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', '--race=0x0A')
                  Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
 }
-# Interpolation strobe captures (B30; only when named in -Only): IS<screens>-<bloom>-<OLD|FIX>, Luigi Circuit,
+# Course matrix captures (doc 78; only when named in -Only): CM<screens>-<course>, deterministic, screens 1 / 8 / 12,
+# the current defaults unless the switches say otherwise (MKW_GLOW, MKW_NIGHT_RACER_LIGHTING, ...). course: DK (DK
+# Summit), MOON (Moonview Highway, night), MALL (Coconut Mall), DAISY (Daisy Circuit, dusk), LUIGI (Luigi Circuit).
+# Each case captures into its own subfolder of MKW_CAPTURE_DIR.
+$cmCourse = @{ DK = '0x06'; MOON = '0x0A'; MALL = '0x05'; DAISY = '0x09'; LUIGI = '0x08' }
+foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
+    if ($name -notmatch '^CM(1|8|12)-([A-Z]+)$' -or -not $cmCourse.ContainsKey($Matches[2])) { continue }
+    $n = [int]$Matches[1]
+    $e = @{ MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_RACE_DETERMINISTIC = '1'; MKW_FRAMERATE = '60'; MKW_BOOT_SECTION = $(if ($n -eq 1) { '20' } else { '27' }) }
+    if ($n -ge 8) { $e += @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' } }
+    if ($n -eq 12) { $e['MKW_TWELVE_VIEW'] = '1' }
+    $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', "--race=$($cmCourse[$Matches[2]])")
+                 Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 150 }
+}# Interpolation strobe captures (B30; only when named in -Only): IS<screens>-<bloom>-<OLD|FIX>, Luigi Circuit,
 # 30 interpolated to 60 (MKW_FRAMERATE=60i), each captured step also saving the interpolated frame before it
 # (AURORA_CAPTURE_SLOTS=1, step-N-s0.bmp). OLD = interpolated frames skip the post-effect tasks as before the fix.
 foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
