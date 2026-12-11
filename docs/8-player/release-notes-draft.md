@@ -1,6 +1,6 @@
 # Release notes, draft for the next release
 
-**Draft, not published.** Written Dec 11, 2026 against `eight-player-split-screen` at `f439fc0`. It covers
+**Draft, not published.** Written Dec 11, 2026 against `eight-player-split-screen` at `0021545`. It covers
 everything since the last published release, v0.9.6-8p.4 (Dec 8, 2026). Proposed version: **0.9.7-8p.1** (the
 fork's first release on upstream 0.9.7).
 
@@ -29,8 +29,8 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
   default for every split-screen race, not only 5 players and up.
 - **Race HUD size** setting (85 to 140%) under F10 > Players.
 - **Picture options**, all optional, with the game's own look as the default: smoother shading on karts and
-  drivers, smooth shadows, shadows that fade with distance, glow styles, and "Racers at night" to make karts
-  easier to see on dark courses.
+  drivers, smooth shadows, shadows that fade with distance, glow styles, "Racers at night" to make karts easier
+  to see on dark courses, and "Texture detail: Sharp" for crisper textures at high resolution.
 - Controllers that drop out mid-race get a reconnect cell for players 9 to 12 too, and rumble reaches players 9
   to 12's own controllers.
 
