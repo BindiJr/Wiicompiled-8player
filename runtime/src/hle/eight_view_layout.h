@@ -27,7 +27,7 @@ struct EightViewLayoutTuning {
     float cardInnerDrift = 20.0f;   // the drift select's buttons reach in to here (no roster there)
     float cardInnerVehicle = 138.0f; // the vehicle select's name reaches in to here. Nearer the middle some players'
                                      // names are cut off by a clip rectangle (about 120-145 from the middle at 12
-                                     // players; cause not found, doc 81), so it stays at the roster's edge for now.
+                                     // players; cause not found, doc 85), so it stays at the roster's edge for now.
     float cardPicture = 0.4f;       // the picture box's share of the card (outer end); the rest is text / buttons
     float rosterScale = 0.75f;      // the character select's roster against the game's (room for the cards)
 };
@@ -52,7 +52,7 @@ void EightViewCardReachIn(EightViewCard& c, float inner);
 float EightViewCardInnerDrift();
 float EightViewCardInnerVehicle();
 bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
-// Fit to the cell (docs/8-player/81-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
+// Fit to the cell (docs/8-player/85-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
 // largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's
 // picture box, the same factor both ways: min(innerW / w, innerH / h).
 float EightViewFitScale(const EightViewCard& c, float w, float h);
