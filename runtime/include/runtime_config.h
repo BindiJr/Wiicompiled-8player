@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -54,6 +55,7 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> msaa;             // [video] msaa: 1 (off), 2, 4 or 8 samples; applies at start
     std::optional<bool> perPixelLighting;     // [video] per_pixel_lighting: the game's lights per pixel (next start)
     std::optional<bool> shadowSoftEdges;      // [video] shadow_soft_edges: soften the edges of the game's shadows (doc 55)
+    std::optional<bool> textureDetailSharp;   // [video] texture_detail: "original" or "sharp" (doc 82)
     std::optional<bool> shadowFade;           // [video] shadow_fade: kart shadows fade out instead of popping (doc 55)
     std::optional<bool> shadowWallFade;       // [video] shadow_wall_fade: shadows fade on walls (doc 55)
     std::optional<uint32_t> bloomStrength;    // [video] bloom_strength: percent of the game's bloom, 0, 50 or 100 (doc 57)
@@ -557,6 +559,13 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.forceAnisotropy = FindConfigValue<bool>(document, "video", "force_anisotropy");
     config.perPixelLighting = FindConfigValue<bool>(document, "video", "per_pixel_lighting");
     config.shadowSoftEdges = FindConfigValue<bool>(document, "video", "shadow_soft_edges");
+    if (auto value = FindConfigValue<std::string>(document, "video", "texture_detail")) {
+        if (*value == "sharp" || *value == "original") {
+            config.textureDetailSharp = *value == "sharp";
+        } else {
+            std::cerr << "[runtime] Unknown video.texture_detail=\"" << *value << "\", using original" << std::endl;
+        }
+    }
     config.shadowFade = FindConfigValue<bool>(document, "video", "shadow_fade");
     config.shadowWallFade = FindConfigValue<bool>(document, "video", "shadow_wall_fade");
     if (auto value = FindConfigUint(document, "video", "bloom_strength"); value && *value <= 100u) {
@@ -888,6 +897,11 @@ inline bool SetRacerLight(uint32_t style) {
 inline bool SetShadowFade(bool value) {
     Mutable().shadowFade = value;
     return WriteSetting("video", "shadow_fade", value ? "true" : "false");
+}
+
+inline bool SetTextureDetailSharp(bool value) {
+    Mutable().textureDetailSharp = value;
+    return WriteSetting("video", "texture_detail", value ? "\"sharp\"" : "\"original\"");
 }
 
 inline bool SetShadowSoftEdges(bool value) {
@@ -1423,6 +1437,20 @@ inline uint32_t RacerLight(uint32_t fallback = 5u) {
 
 inline bool ShadowFade(bool fallback = false) {
     return Get().shadowFade.value_or(fallback);
+}
+
+// Texture detail (doc 82): Sharp = sharper magnification of 3D textures and deband on decode. MKW_TEXTURE_DETAIL=
+// original|sharp overrides the setting (testing).
+inline bool TextureDetailSharp(bool fallback = false) {
+    if (const char* v = std::getenv("MKW_TEXTURE_DETAIL"); v != nullptr) {
+        if (std::strcmp(v, "sharp") == 0) {
+            return true;
+        }
+        if (std::strcmp(v, "original") == 0) {
+            return false;
+        }
+    }
+    return Get().textureDetailSharp.value_or(fallback);
 }
 
 inline bool ShadowSoftEdges(bool fallback = false) {

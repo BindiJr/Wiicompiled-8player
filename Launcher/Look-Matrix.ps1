@@ -172,6 +172,8 @@ if (-not $CompareOnly) {
     $ExeDir = (Resolve-Path -LiteralPath $ExeDir).Path
     # MKW_LOOK_BASE=self (over Remote-Build): the main side is the candidate build itself, with the base switches/config.
     if (-not $BaseDir -and $env:MKW_LOOK_BASE -eq 'self') { $BaseDir = $ExeDir }
+    # MKW_LOOK_BASE=<folder>: that build as the main side (e.g. C:\mkw\test\<name> from Remote-Build of a main checkout).
+    if (-not $BaseDir -and $env:MKW_LOOK_BASE -and $env:MKW_LOOK_BASE -ne 'self' -and (Test-Path -LiteralPath (Join-Path $env:MKW_LOOK_BASE 'WiiCompiled.exe'))) { $BaseDir = $env:MKW_LOOK_BASE }
     if (-not $BaseDir) {
         $BaseDir = @((Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'), 'C:\mkw\test\main') |
             Where-Object { Test-Path -LiteralPath (Join-Path $_ 'WiiCompiled.exe') } | Select-Object -First 1
