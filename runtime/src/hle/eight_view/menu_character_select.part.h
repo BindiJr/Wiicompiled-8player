@@ -284,14 +284,10 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
-// The character a card's figure shows (-1 unknown): from its model control (+380; read from a 12-player run's log:
-// 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser). Players 5-12's controls are the same class. (Not
-// g_names.modelCharacter: at 8 players that held where their cursors started, not who they picked.)
-constexpr uint32_t kDriverModelCharacter = 380;
-int32_t CharacterOnCard(uint32_t page, uint32_t p) {
-    const uint32_t model = ModelControl(page, p);
-    return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
-}
+// The character a card's figure shows (-1 unknown): the menu's model manager's (menu_models.part.h). Not the model
+// control's +380 nor g_names.modelCharacter: in a test that puts picks in directly those kept where the cursors
+// started (Waluigi was sized as Koopa Troopa).
+int32_t PlayerShownCharacter(uint32_t p);
 // A standing character's reach from its anchor (model_null) at the game's size, layout units, on screen: up, down,
 // left, right. Measured Dec 11, 2026 from the calibration run (every figure at 0.22, anchors at the cards' middles;
 // one pixel is 4.5 units there, hence the bit over in the fit). The other characters aren't measured yet (doc 85).
@@ -358,14 +354,14 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             // measured yet gets the scale at which the tallest fits (the card's figureScale), so nobody ever reaches
             // into the next card.
             float k = card.figureScale, dx = 0.0f, dy = k * kCardCharacterLift;
-            if (const CharacterInk* ink = CharacterInkFor(CharacterOnCard(page, p))) {
-                // Room over the measured reach: the measuring's grain, and the moves a still frame missed (Mario's
-                // raised fist, Donkey Kong's raised arms go about 16 units higher than they stand).
-                constexpr float kOverW = 8.0f, kOverTop = 18.0f, kOverBottom = 4.0f;
-                const float top = ink->top + kOverTop, bottom = ink->bottom + kOverBottom;
-                k = std::min(card.innerW / (ink->left + ink->right + kOverW), card.innerH / (top + bottom));
+            if (const CharacterInk* ink = CharacterInkFor(PlayerShownCharacter(p))) {
+                // The standing figure's middle goes level with the card's middle (and so with its name), and the
+                // same room above and below it for the moves a still frame missed (Mario's raised fist, Donkey
+                // Kong's raised arms) and the measuring's grain.
+                constexpr float kOverW = 8.0f, kRoom = 12.0f;
+                k = std::min(card.innerW / (ink->left + ink->right + kOverW), card.innerH / (ink->top + ink->bottom + 2.0f * kRoom));
                 dx = k * (ink->left - ink->right) / 2.0f;
-                dy = k * (bottom - top) / 2.0f;
+                dy = k * (ink->bottom - ink->top) / 2.0f;
             }
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
