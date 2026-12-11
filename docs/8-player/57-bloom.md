@@ -234,3 +234,56 @@ Checks:
 the game's own. Crisp is optional for a sharper look.
 
 Not done: no menu entry yet (`GxApplyRacerLight`), mask cost not measured.
+## Night racer lighting (G7, Dec 10, 2026)
+
+The user still saw a strong glow on every racer on Moonview at 4x, even with racer light 5.
+
+**What it is (not bloom).**
+
+- **It isn't bloom.** At 1x and 4x with bloom fully off, the orange cap highlight and glow on every driver
+  stay.
+- **It isn't an additive sprite.** Dropping every draw that blends with the screen's alpha (shadow
+  volumes) only removes the kart's drop shadow.
+- **It is the course's light set.** EGG::LightTexture::Draw renders it into every driver's 32x32 light map
+  each frame, one additive pass per light, with each light's colour in a TEV register. Moonview has three:
+  - 0.43/0.40/0.49, a cool fill;
+  - 1.0/1.0/0.59, a full-strength warm key light;
+  - 0.50/0.50/0.25, a dim yellow.
+
+The warm key light is the "light fixture on every character". At high resolution, its orange band stands
+out on the low-poly heads, and bloom then spreads it.
+
+The bright pool on the road around each kart is the course's own lamp lighting on the start straight: it
+stays with additive and dst-alpha draws dropped.
+
+**What was built.**
+
+- **The marker.** The runtime marks EGG::LightTexture::Draw (bloom phase 0x11, draw_replay_study.cpp wrapper).
+- **The key light change.** While a light map is drawn, aurora changes any TEV colour register brighter than
+  0.7 luminance (the key light) in the uniforms. In order: saturation, gain, a cap on its luminance, and a
+  cool tint (`aurora_set_racer_key_light`).
+- **The setting.** One setting, `[video] night_racer_lighting`, in F10 > video:
+
+  | Preset | Key light | Racers out of bloom | Soft racer light |
+  |---|---|---|---|
+  | 0 Original (the game's look) | as the course has it | no | no |
+  | 1 Balanced (default) | capped at 0.55 luminance, grey, cool moonlit tint | yes | no |
+  | 2 Subtle | 0.6 gain, mostly grey, capped at 0.45, cool | yes | yes |
+
+- **Old configs.** A config with only `racer_light` maps to the nearest preset: 0 to Original, racers out of
+  bloom to Balanced, otherwise Subtle.
+- **Test switches.** `MKW_NIGHT_RACER_LIGHTING`, `AURORA_KEY_LIGHT=gain:saturation:cap:cool`,
+  `AURORA_SKIP_ADDITIVE`, `AURORA_SKIP_BLEND`, `AURORA_TRACE_ADDITIVE`, `AURORA_TRACE_DSTALPHA`.
+
+**Captures.** Shared notes: `night-readability/g7-*.png` (Moonview, 4x, 1 and 8 screens).
+
+- **Cap + neutral** keeps the cap red with a natural white highlight, and the orange glow is gone.
+- **Half gain** barely changes the look.
+- **Key light off** looks flat and dark.
+
+**Checks.**
+
+- Original vs main with racer_light 0: pixel-identical on Moonview and Luigi Circuit, at 4 and 8 screens.
+- M8 passes.
+
+**Not measured:** cost. The key light adds a few multiplies in the uniform build of the light-map passes only.
