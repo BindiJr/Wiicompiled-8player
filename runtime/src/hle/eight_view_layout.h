@@ -25,8 +25,9 @@ struct EightViewLayoutTuning {
     float cardEdge = 7.0f;          // the outer end from the window's edge
     float cardInner = 138.0f;       // the inner end from the middle: the character roster (at roster_scale) + a gap
     float cardInnerDrift = 20.0f;   // the drift select's buttons reach in to here (no roster there)
-    float cardInnerVehicle = 90.0f; // the vehicle select's name reaches in to here (nearer the middle some players'
-                                    // names collapse: not understood yet, doc 81)
+    float cardInnerVehicle = 138.0f; // the vehicle select's name reaches in to here. Nearer the middle some players'
+                                     // names are cut off by a clip rectangle (about 120-145 from the middle at 12
+                                     // players; cause not found, doc 81), so it stays at the roster's edge for now.
     float cardPicture = 0.4f;       // the picture box's share of the card (outer end); the rest is text / buttons
     float rosterScale = 0.75f;      // the character select's roster against the game's (room for the cards)
 };

@@ -24,7 +24,10 @@ The character, vehicle, drift and course select pages share one card per player 
    (`card_pad`).
 3. **Figure scale.** `scale = min(innerW / figW, innerH / figH)` (`EightViewFitScale`), where figW and figH are
    the **measured** largest bounds at scale 1, over all characters and vehicles and their idle moves:
-   - Character standing: 95 x 125 (`kCardCharacterW/H`).
+   - Character standing: the picture box is sized for the big ones, 95 x 125 (`kCardCharacterW/H`). Each
+     character is then fitted by its own size class, so small characters aren't dots next to Bowser: small
+     50 x 85 (babies, Toad, Toadette, Koopa Troopa, Dry Bones), medium 65 x 115 (Mario to Peach), big 95 x 125.
+     The shown character comes from the game's model control (+380) for players 1-4.
    - Vehicle-page kart with its driver: 115 x 90 (`kCardKartW/H`). The drift and course pages draw the same kart
      at 77/83 of that size, so they use the vehicle scale x 83/77. A player's kart therefore keeps its size and
      place from the vehicle page through to course select.
@@ -47,8 +50,22 @@ The character, vehicle, drift and course select pages share one card per player 
 
    A label scales down rather than overflowing. The text area's minimum width keeps names readable.
 
+## Reaching in toward the middle
+
+The vehicle, drift and course pages have no roster in the middle, so their text area can stretch inward
+(`EightViewCardReachIn`). The picture box doesn't change, so karts keep their place and size.
+
+- **Drift:** the buttons reach in to 20 units from the middle (`card_inner_drift`). At 12 players, 16:9, they are
+  about twice the size they were.
+- **Vehicle:** the name stays at the roster's edge (`card_inner_vehicle` = 138). **Open problem:** with the name
+  nearer the middle, some players' name boxes are cut off by a vertical line: left-column boxes lose everything
+  right of about x = -145, right-column boxes everything left of about +120 (12 players, 16:9; about +-252 at
+  21:9). In test runs it hit players 6, 7, 10 and 12. The controls' places, scales, pane flags and picked state
+  are the same for cut and uncut players, so it looks like a clip rectangle (scissor) left over from drawing a
+  kart picture. Once that is fixed, set `card_inner_vehicle` to about 20 and the names double in size.
+
 The character page's figures come out smaller than the karts on the later pages, because standing characters are
 tall. The user is fine with that.
 
 Tuning keys (layout tuning file): `card_band_top`, `card_band_bottom`, `card_gutter`, `card_pad`, `card_edge`,
-`card_inner`, `card_picture`, `card_text_min`, `roster_scale`.
+`card_inner`, `card_inner_drift`, `card_inner_vehicle`, `card_picture`, `card_text_min`, `roster_scale`.
