@@ -623,7 +623,6 @@ extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8059E4FC, MenuModelMgr_Draw_8059e4fc, "MenuModelMgr_Draw_8059e4fc");
 
 // RendererMenu::DrawModels(renderer) (USA 0x80595044): 4 more models into the 4 more textures.
-void FrameCaptureNamed(const char* name); // frame_capture.cpp
 extern "C" void RendererMenu_DrawModels_8059ed68(CpuContext* ctx) {
     if (Bank().in || !BankReady()) {
         MKW_GUEST_NEXT(8059ED68)(ctx);
@@ -634,16 +633,7 @@ extern "C" void RendererMenu_DrawModels_8059ed68(CpuContext* ctx) {
     // Models 4-7 (bank 1), and 8-11 when bank 2 is there (a 9-12 player game).
     const bool second = [&] { const BankScope bank(1); return Bank().mgr == mgr && !Bank().in && BankReady(); }();
     Memory::Write32(mgr + 36, Bank().textures);
-    // TEST (to revert): the number of pictures drawn cycles 9, 10, 11, 12 every 50 frames; a frame is saved for each.
-    static uint32_t s_n = 0;
-    ++s_n;
-    const uint32_t testCount = 9 + (s_n / 50) % 4;
-    if (second && s_n % 50 == 35) {
-        char name[48];
-        std::snprintf(name, sizeof(name), "pics-%05u-count%u", s_n, testCount);
-        FrameCaptureNamed(name);
-    }
-    Memory::Write8(mgr + 33, static_cast<uint8_t>(second ? testCount : kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals)));
+    Memory::Write8(mgr + 33, static_cast<uint8_t>(second ? kMaxLocals : kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals)));
     MKW_GUEST_NEXT(8059ED68)(ctx);
     Memory::Write8(mgr + 33, count);
     Memory::Write32(mgr + 36, Bank().gameTextures);
