@@ -216,27 +216,6 @@ float PlayerDriverHeight(uint32_t p) {
     return height;
 }
 void ForgetDriverHeights() { g_driverHeights.count = 0; }
-// (step 4 exploration) players 1-4's kart models' boxes on the vehicle select.
-void LogKartBounds() {
-    const uint32_t mgr = Memory::Read32(kMenuModelMgrPtr);
-    const uint32_t karts = IsGuestPointer(mgr) ? Memory::Read32(mgr + 24) : 0;
-    for (uint32_t p = 0; IsGuestPointer(karts) && p < kNativeLocals; ++p) {
-        const uint32_t record = karts + kKartRecords + p * 16;
-        const uint32_t models = Memory::Read32(record), selected = Memory::Read32(record + 4);
-        for (uint32_t candidate : {selected, IsGuestPointer(selected) ? Memory::Read32(selected + 4) : 0u,
-                                   IsGuestPointer(selected) ? Memory::Read32(selected) : 0u}) {
-            const uint32_t mdl = IsGuestPointer(candidate) ? DirectorMdl0(candidate) : 0;
-            if (IsGuestPointer(mdl)) {
-                RT_LOGF("eight-view", "bounds: kart p%u models %08X selected %08X via %08X mdl %08X v%u min %.1f %.1f %.1f max %.1f %.1f %.1f%c",
-                        p + 1, models, selected, candidate, mdl, Memory::Read32(mdl + 8), Memory::ReadFloat32(mdl + 0x74),
-                        Memory::ReadFloat32(mdl + 0x78), Memory::ReadFloat32(mdl + 0x7C), Memory::ReadFloat32(mdl + 0x80),
-                        Memory::ReadFloat32(mdl + 0x84), Memory::ReadFloat32(mdl + 0x88), 10);
-            } else {
-                RT_LOGF("eight-view", "bounds: kart p%u models %08X selected %08X via %08X: no MDL0%c", p + 1, models, selected, candidate, 10);
-            }
-        }
-    }
-}
 uint32_t CallHeapVirtual(CpuContext* ctx, uint32_t heap, uint32_t offset, uint32_t arg) {
     const uint32_t fn = Memory::Read32(Memory::Read32(heap) + offset);
     if (!IsGuestPointer(fn)) {

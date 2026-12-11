@@ -546,16 +546,6 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
             continue;
         }
         const float kartScale = c.figureScale;
-        if (p == 0) { // (step 4 exploration: the kart models' boxes, a few seconds into the page)
-            static uint32_t s_page = 0, s_calls = 0;
-            if (s_page != page) {
-                s_page = page;
-                s_calls = 0;
-            }
-            if (++s_calls == 120) {
-                LogKartBounds();
-            }
-        }
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             // The name and the arrows either side of it all as tall as the card's box (user, Dec 11, 2026: big and
