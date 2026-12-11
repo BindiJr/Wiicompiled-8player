@@ -138,3 +138,10 @@ Perf-Guard rerun · **Q5** named addresses, file by file between other work.
 - Race table steps 6-8 (doc 38), menu player table, aspect ratio (4:3 / ultrawide) layouts, Mii picks for players 5-8
   (parked voice table on branch `parked/mii-voices`), solo testing for 2-4 players (menu session queue), core
   placement "group" measurement (draw-replay).
+
+## Dec 10, 2026: consolidation audit (doc 79)
+
+| # | Item | Area | Notes |
+|---|---|---|---|
+| Q8 | **Bugs found by the consolidation audit (doc 79 section 2).** X1: rumble for players 9-12 goes to the wrong pad (player 9) or writes past a 5-entry table (players 10-12), `input/pad.cpp:664-715`. X2: `EightViewPads::SectionReset` resets four of the pad-missing counters. X3: four pointer checks still use the old MEM2 end `0x94000000`. X4: three test overrides bypass the switch gate. X5: `boot_race.cpp:149` `player <= 8`. | Input / 12 players | Found Dec 10, 2026, read in the code, not run. X1 first (event risk at 12 players). For the input and 12-player owners. |
+| Q9 | **Consolidation plan (doc 79 section 4).** Group A (headers for the 209 hand-typed prototypes, float proof tests in CTest, docs fixes, Linux CI build, back up the local-only branches), group B (about 1,900 lines of dead code, studies and obsolete switches; P14 defaults), group C (the module split behind Q4, one rumble path, typed switch readers for Q3, aurora diff shrink, `runtime_config.h`). Gives Q3, Q4, Q5 and P14 their concrete steps. | Maintenance | Waiting on the user: D1 (draw replay: default or delete), D2 (old pick round), who runs it. A timed baseline and a PGO retrain procedure come before any code-moving step. |
