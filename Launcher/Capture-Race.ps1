@@ -14,16 +14,13 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Test-Slot.ps1')
 if (-not $Runs) {
-    # L3 round 2: side by side with its HUD, divider and minimap; the two 21:9 Luigi runs again; and the game's
-    # top/bottom race with the per-cell camera rule off, to see whether the 110-degree cap touches it.
+    # L3 round 3: side by side with player 2 mirroring player 1; the top/bottom race with the corrected camera cap.
     foreach ($course in '0x08', '0x06', '0x0A') {
         foreach ($shape in '1920x1080', '1680x720') {
-            $Runs += "r2-$course-$shape-lr|$shape|$course|2|21|MKW_TWO_PLAYER_VERTICAL=1"
+            $Runs += "r3-$course-$shape-lr|$shape|$course|2|21|MKW_TWO_PLAYER_VERTICAL=1"
         }
     }
-    $Runs += 'r2-0x08-1680x720-tb|1680x720|0x08|2|21|'
-    $Runs += 'r2-0x06-1920x1080-tb-camoff|1920x1080|0x06|2|21|MKW_EIGHT_VIEW_CAMERA=off'
-    $Runs += 'r2-0x06-1920x1080-tb|1920x1080|0x06|2|21|'
+    $Runs += 'r3-0x06-1920x1080-tb|1920x1080|0x06|2|21|'
 }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $summary = Join-Path $OutDir 'runs.txt'
