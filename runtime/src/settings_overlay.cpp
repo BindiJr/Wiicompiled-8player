@@ -1540,7 +1540,8 @@ void DrawPlayerRow(uint32_t port) {
     if (ImGui::RadioButton(label.c_str(), g_controllerPort == static_cast<int>(port))) {
         g_controllerPort = static_cast<int>(port);
     }
-    ImGui::SameLine(ImGui::CalcTextSize("Player 0").x + ImGui::GetFrameHeight() + 16.0f);
+    // Sized for two digits: players 10-12's labels ran into the device list.
+    ImGui::SameLine(ImGui::CalcTextSize("Player 00").x + ImGui::GetFrameHeight() + 16.0f);
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##device", preview.c_str())) {
         g_controllerPort = static_cast<int>(port);
@@ -3321,7 +3322,13 @@ static void DrawTvBoard() {
         return font->CalcTextSizeA(size, FLT_MAX, 0.0f, s).x;
     };
     // Wide enough for "12 | P8 BDS  +99.9" without the interval touching the name.
-    const float towerW = std::max(rowH * 1.25f + rowH * 0.45f + textWidth("P8", fontSize) + rowH * 0.3f +
+    // The player tag column is as wide as the widest tag shown ("P8", or "P12" once players 10-12 race).
+    bool twoDigitTags = false;
+    for (uint32_t i = 0; i < board.rows && i < 12; ++i) {
+        twoDigitTags = twoDigitTags || board.row[i].player >= 10;
+    }
+    const float tagW = textWidth(twoDigitTags ? "P12" : "P8", fontSize);
+    const float towerW = std::max(rowH * 1.25f + rowH * 0.45f + tagW + rowH * 0.3f +
                                       textWidth("WWW", fontSize) + rowH * 0.6f + textWidth("LEADER", fontSize * 0.88f) +
                                       rowH * 0.3f,
                                   cellW * 0.27f);
@@ -3366,7 +3373,7 @@ static void DrawTvBoard() {
             if (row.player != 0) {
                 std::snprintf(buf, sizeof(buf), "P%u", row.player);
                 text(nx, a.y + rowH * 0.13f, fg, buf, fontSize);
-                nx += textWidth("P8", fontSize) + rowH * 0.3f;
+                nx += tagW + rowH * 0.3f;
                 text(nx, a.y + rowH * 0.13f, dim, row.character, fontSize);
             } else {
                 text(nx, a.y + rowH * 0.13f, dim, row.character, fontSize);
