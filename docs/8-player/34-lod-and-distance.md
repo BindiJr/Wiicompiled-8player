@@ -6,11 +6,11 @@ Part of the [8-player research notes](README.md). Written Dec 3, 2026. **Decided
 
 At a distance, another player's kart disappears and its driver stays: a driver floating over the road. At the Wii's 480i a kart that far was two or three pixels and nobody saw it. In WiiCompiled the screens are drawn at the window's resolution, so the same kart is 10–15 pixels tall at 1440p, and the missing kart is obvious.
 
-![default / keep / hide, Luigi Circuit step 1500](images/34-far-kart-step1500.png)
+*(picture removed from the repo: default / keep / hide, Luigi Circuit step 1500, `34-far-kart-step1500.png`)*
 
 *Race step 1500 of the visual-check race, one spectator cell, 3× zoom. Left: today, Mario, Peach and Luigi float with no kart. Middle: `MKW_LOD_KART_FAR=keep`. Right: `MKW_LOD_KART_FAR=hide`.*
 
-![default / keep / hide, step 2400](images/34-far-kart-step2400.png)
+*(picture removed from the repo: default / keep / hide, step 2400, `34-far-kart-step2400.png`)*
 
 ## How the game decides what to draw at a distance
 
@@ -98,7 +98,7 @@ Divides each screen's distance scale (frustum `+88`) by k², so every detail swi
 
 A resolution-based k: a kart at distance D is `L·H / (2·D·tan(fovy/2))` pixels tall on a cell H pixels tall. The Wii's 4-player cell was ~228 lines; a 1440p window at 8 screens has 720-line cells (k ≈ 3.2), at 1080p 540 (k ≈ 2.4). Same pixel size at the switch ⇒ k = H / 228.
 
-![default / scale 3, step 1500](images/34-scale3-step1500.png)
+*(picture removed from the repo: default / scale 3, step 1500, `34-scale3-step1500.png`)*
 
 - **Look:** full-detail karts and animated drivers out to 24,000 (k = 3); 0.4–3.4% of pixels change per step, mostly nearer racers now drawn in full detail and their drivers animated. Floating drivers still happen, but only beyond 24,000 (k·8,000), where a kart is 3–5 pixels.
 - **Cost:** the one clean run (10.38 ms) is inside the default's range. Full-detail karts and drivers are heavier than the low ones and more drivers animate, so expect a few tenths of a ms at most; needs a quiet-machine bench before it becomes a setting.
@@ -120,4 +120,4 @@ Not checked yet: the game's own 4-player mode and 1-player races with these swit
 - `runtime/src/hle/lod_study.cpp`: the study and the other options, developer switches only (nothing changes unless one is set). Hooks: `ClipInfoMgr::UpdateScreenInfo` (PAL `0x8078707C`, indirect dispatch), `ClipInfo::Init` (PAL `0x80787C24`); its per-frame work runs from the `UpdateScnRoot` hook above (`LodStudyAfterScnRoot`). The trace and `hide` check 6 or 8 screens whenever 8-player mode is on (`EightViewScreenCount`), however the race was started, else the game's own screen count.
 - Switches: `MKW_LOD_STUDY=1` (dump `lod-study.csv` into `MKW_LOD_STUDY_DIR`), `MKW_LOD_STUDY=trace` (floating-driver counts in the log), `MKW_LOD_KART_FAR=keep|hide|0` (keep is the default; `0` the game's own), `MKW_LOD_SCALE=k`, `MKW_LOD_SCALE_CULL=0`.
 - Bench used: `.\Launcher\Bench-Race.ps1 -Exe <build>\WiiCompiled.exe -Runs 2 -Configs ([ordered]@{ default = @{}; keep = @{ MKW_LOD_KART_FAR = 'keep' }; hide = @{ MKW_LOD_KART_FAR = 'hide' }; scale3 = @{ MKW_LOD_SCALE = '3'; MKW_LOD_SCALE_CULL = '0' } })`. Build tested: `%LOCALAPPDATA%\Programs\WiiCompiled\LodStudy` (not deployed to Experiment).
-- Pictures: `docs/8-player/images/34-*.png`, cut from `Visual-Check.ps1` captures (2432×1182 window, so cells of 608×591).
+- Pictures (`34-*.png`, no longer in the repo): cut from `Visual-Check.ps1` captures (2432×1182 window, so cells of 608×591).

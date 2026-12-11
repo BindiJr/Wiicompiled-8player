@@ -78,11 +78,11 @@ them). 8 screens at 16:9 = the 4x2 grid as playtested; 6 = `MKW_TEST_MENU_PLAYER
 
 | Players | 4:3 / 16:9 / 21:9 / 32:9 (top to bottom) | What the captures show [V] |
 |---|---|---|
-| 1 | ![1 player](images/74-race-1p.jpg) | 4:3 gains sky (Vert+). At 21:9 and 32:9 the view widens (102° / 123° across); at 32:9 the trees and kerbs at the edges are smeared. **The HUD stays at its 16:9 spots**: at 32:9 the place sits a quarter in from the left edge, time and lap near the centre. |
-| 4 | ![4 players](images/74-race-4p.jpg) | The game's 2x2. At 21:9 and 32:9 the game's own controls keep their 16:9 quadrant offsets: lap and place drift into the middle of each wide cell. **At 32:9 the "+" divider's horizontal line stops short of both screen edges** (the game's control is 832 units wide; our 4x2 extension doesn't run at 4P). |
-| 6 | ![6 players](images/74-race-6p.jpg) | 3x2 at every shape; the HUD follows the cell edges. Cells 0.89 (4:3) to 2.37 (32:9); 32:9 is the widest view that still looks natural. |
-| 8 | ![8 players](images/74-race-8p.jpg) | 4x2: tall cells at 4:3, square-ish at 16:9, a perfect 16:9 quadrant per cell at 32:9 (where the HUD, at its 16:9 size, looks small: the user's note). |
-| 12 | ![12 players](images/74-race-12p.jpg) | 4x3: 1.00 (4:3), 1.33 (16:9), **1.78 at 21:9: every cell a 16:9 picture**, 2.67 at 32:9 (long, low cells: the 6x2 case). |
+| 1 | *(picture removed from the repo: 1 player, `74-race-1p.jpg`)* | 4:3 gains sky (Vert+). At 21:9 and 32:9 the view widens (102° / 123° across); at 32:9 the trees and kerbs at the edges are smeared. **The HUD stays at its 16:9 spots**: at 32:9 the place sits a quarter in from the left edge, time and lap near the centre. |
+| 4 | *(picture removed from the repo: 4 players, `74-race-4p.jpg`)* | The game's 2x2. At 21:9 and 32:9 the game's own controls keep their 16:9 quadrant offsets: lap and place drift into the middle of each wide cell. **At 32:9 the "+" divider's horizontal line stops short of both screen edges** (the game's control is 832 units wide; our 4x2 extension doesn't run at 4P). |
+| 6 | *(picture removed from the repo: 6 players, `74-race-6p.jpg`)* | 3x2 at every shape; the HUD follows the cell edges. Cells 0.89 (4:3) to 2.37 (32:9); 32:9 is the widest view that still looks natural. |
+| 8 | *(picture removed from the repo: 8 players, `74-race-8p.jpg`)* | 4x2: tall cells at 4:3, square-ish at 16:9, a perfect 16:9 quadrant per cell at 32:9 (where the HUD, at its 16:9 size, looks small: the user's note). |
+| 12 | *(picture removed from the repo: 12 players, `74-race-12p.jpg`)* | 4x3: 1.00 (4:3), 1.33 (16:9), **1.78 at 21:9: every cell a 16:9 picture**, 2.67 at 32:9 (long, low cells: the 6x2 case). |
 
 Logs [V]: `hud projection extent 416.0 x 228.0` (16:9), `416.0 x 304.0` (4:3), `832.0 x 228.0` (32:9); render
 size 1877 × 1056 at 16:9 and 3755 × 1056 at 32:9 (2x).
@@ -252,7 +252,7 @@ H2 come out of it:
 
 Captures (`MKW_BOOT_SECTION=54`, solo testing with 8 players through the menus, `MKW_CAPTURE_FRAMES`), 32:9 and 4:3:
 
-![Menus at 32:9 and 4:3](images/74-menus.jpg)
+*(picture removed from the repo: Menus at 32:9 and 4:3, `74-menus.jpg`)*
 
 What the game does [V]: its menu layouts are drawn in the same canvas, so they follow the window like the race:
 
@@ -372,7 +372,7 @@ track goes. Does Mario Kart 8 Deluxe do something different with the camera, and
 
 ### What MK8DX appears to do (the user's reference picture) [I, read from one screenshot]
 
-![MK8DX 8-player reference](images/74-mk8dx-8player-reference.jpg)
+*(picture removed from the repo: MK8DX 8-player reference, `74-mk8dx-8player-reference.jpg`)*
 
 - **The same cell shape as ours:** a 4x2 grid of ~247 × 278 px cells (0.89), so the difference is the camera,
   not the grid.
@@ -402,7 +402,7 @@ Data-only mods (the tuples scaled in a copy of `Common.szs`, loaded with `MKW_MO
 headless M8 race on the second PC (Mark), race step 1500. The vertical FOV logged per run confirms each mod took
 (55 -> 70°).
 
-![Camera variants at 8 screens](images/74-camera-8p-001500.jpg)
+*(picture removed from the repo: Camera variants at 8 screens, `74-camera-8p-001500.jpg`)*
 
 | Variant | Change | What it does in a 4x2 cell |
 |---|---|---|
@@ -468,20 +468,20 @@ side split needs the 2P HUD placed per cell (H2's work), so it stays a follow-up
 
 ### Captures (16:9, Mark; same build, `MKW_EIGHT_VIEW_CAMERA=off` vs default)
 
-![8 screens before / after](images/74-camera-8p-before-after.jpg)
+*(picture removed from the repo: 8 screens before / after, `74-camera-8p-before-after.jpg`)*
 
-![12 screens before / after](images/74-camera-12p-before-after.jpg)
+*(picture removed from the repo: 12 screens before / after, `74-camera-12p-before-after.jpg`)*
 
 8 screens: 50° -> 64° across and pitched down: the curve and the road ahead show in every cell. 12 screens: the
 4x3 cells already see 71° across, so only the height changes.
 
 ### Captures at 32:9 (this PC, 2400 × 675, build a2ed2585; "off" = `MKW_EIGHT_VIEW_CAMERA=off` and `MKW_EIGHT_VIEW_WIDE_GRIDS=0`)
 
-![8 screens at 32:9](images/74-wide-8.jpg)
+*(picture removed from the repo: 8 screens at 32:9, `74-wide-8.jpg`)*
 
-![12 screens at 32:9: 4x3 before, 6x2 after](images/74-wide-12.jpg)
+*(picture removed from the repo: 12 screens at 32:9: 4x3 before, 6x2 after, `74-wide-12.jpg`)*
 
-![9 players in 5x2 with a TV screen; 4 players with the divider across the width](images/74-wide-9-4.jpg)
+*(picture removed from the repo: 9 players in 5x2 with a TV screen; 4 players with the divider across the width, `74-wide-9-4.jpg`)*
 
 - 8 screens: the cells are 16:9 quadrants (93° across), so the minimum doesn't apply; the camera is higher.
 - 12 screens: 4x3's long, low cells (2.67) become **6x2** (1.19, 64° across); dividers line by line.

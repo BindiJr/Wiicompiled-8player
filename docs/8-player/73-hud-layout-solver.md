@@ -245,7 +245,7 @@ solver does not copy, which is why 1-4P keep the game's positions.
 red place, cyan lap, yellow item, white the safe rect, magenta the minimap). The drawn "10th", "7th", item and map
 are the size of their boxes; the drawn "1/3" sits in the margin, against the border the user saw it touch, where the solver puts it 10 units in.
 
-![Solved boxes on the 12-screen capture](images/73-solver-boxes-on-12.jpg)
+*(picture removed from the repo: Solved boxes on the 12-screen capture, `73-solver-boxes-on-12.jpg`)*
 
 ### The one decision left: the 3x2 middle column and the minimap
 
