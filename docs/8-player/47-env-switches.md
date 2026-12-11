@@ -136,7 +136,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
 | `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
 | `MKW_PICK_CARDS` | kill |  | `runtime/src/hle/eight_view_layout.cpp` (0 = the pick pages' older per-page layouts instead of the one card grid) |
-| `MKW_DRIFT_SIDE_BY_SIDE` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h` (old = side by side past 8 players only; only with MKW_PICK_CARDS=0) |
+| `MKW_DRIFT_SIDE_BY_SIDE` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h` (with the cards: `stacked` = Modern over Classic instead of side by side; with MKW_PICK_CARDS=0: `old` = side by side past 8 players only) |
 | `MKW_WIPE_TWELVE_FIX` | kill |  | `runtime/src/hle/eight_view/wipe.part.h` (0 = screens 9-12 update their wipe from players 1-8's HUD ids again) |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |

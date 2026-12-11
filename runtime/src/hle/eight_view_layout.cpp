@@ -184,3 +184,18 @@ bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCa
 float EightViewFitScale(const EightViewCard& c, float w, float h) {
     return std::min(c.innerW / w, c.innerH / h);
 }
+
+float EightViewCardFitFigure(EightViewCard& c, float w, float h) {
+    const float k = EightViewFitScale(c, w, h);
+    const float spare = c.innerW - k * w;
+    if (spare > 0.0f) {
+        const float dir = c.left ? -1.0f : 1.0f; // the outer side
+        const float outer = c.pictureX * dir + c.pictureW / 2.0f;
+        c.pictureW -= spare;
+        c.innerW -= spare;
+        c.pictureX = dir * (outer - c.pictureW / 2.0f);
+        c.textW += spare;
+        c.textX += dir * spare / 2.0f;
+    }
+    return k;
+}

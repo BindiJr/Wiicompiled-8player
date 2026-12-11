@@ -30,10 +30,20 @@ The character, vehicle, drift and course select pages share one card per player 
      place from the vehicle page through to course select.
 
    Nothing is sized from the screen size or the player count directly; only the cell is.
+
+   After the fit, the picture box is narrowed to the fitted figure (`EightViewCardFitFigure`). The width it doesn't
+   need goes to the text area, so names come out bigger. The vehicle, drift and course pages all do this the same
+   way, so they stay alike.
 4. **Text.** Each label is fitted to its slot: `min(1, slotW / labelW, slotH / labelH)`.
    - The character name tag is 107 x 20.
-   - The vehicle name is 132 x 36, between the two arrows.
-   - The drift buttons are 152 x 142.
+   - The vehicle name is 132 x 36, with the game's arrows on each side. The name and the arrows are all as tall as
+     the box (fitted to the card's inner height or the area's width, whichever is tighter), so they read on a TV.
+   - The drift buttons are two 152 x 72 buttons, Modern | Classic side by side (`MKW_DRIFT_SIDE_BY_SIDE=stacked`
+     puts them one over the other).
+
+   The first card build stacked the drift buttons because the text area is narrow, about 95 units at 16:9. Side by
+   side, the two buttons (about 310 units) come out at about 0.3 scale, against about 0.5 stacked at 8 players. At
+   12 players the two are about the same. The user prefers side by side.
 
    A label scales down rather than overflowing. The text area's minimum width keeps names readable.
 

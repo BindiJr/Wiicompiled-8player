@@ -47,6 +47,9 @@ bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts bac
 // largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's
 // picture box, the same factor both ways: min(innerW / w, innerH / h).
 float EightViewFitScale(const EightViewCard& c, float w, float h);
+// Fits the figure (as EightViewFitScale) and narrows the picture box to it, giving the width it doesn't need to the
+// text area (bigger names). Returns the scale. Pages that show the same figure call it alike, so they stay alike.
+float EightViewCardFitFigure(EightViewCard& c, float w, float h);
 // The figures' measured bounds at scale 1, layout units (captures of all 12 at 12 players, 16:9 and 21:9, Dec 11,
 // 2026; Bowser / Donkey Kong are the widest and tallest). Characters stand with model_null at their middle;
 // the vehicle select's kart (with its driver) is the kart-page picture; the drift / course select show the same

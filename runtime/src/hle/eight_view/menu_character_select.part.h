@@ -302,6 +302,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (!EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
                 continue;
             }
+            const float k = EightViewCardFitFigure(card, kCardCharacterW, kCardCharacterH);
             const uint32_t tag = TagControl(page, p);
             if (IsGuestPointer(tag)) {
                 const float f = std::min({1.0f, card.textW / kTagW, card.h / kTagH});
@@ -318,7 +319,6 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            const float k = EightViewFitScale(card, kCardCharacterW, kCardCharacterH);
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }

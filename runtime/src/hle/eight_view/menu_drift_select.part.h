@@ -203,15 +203,23 @@ void LayOutDriftRowSideBySide(uint32_t box, uint32_t model, const Place& base, b
 // Players 1-N's drift boxes and pictures: the vehicle select's two columns (side by side past 8 players). The picture
 // control (at 0,0; its model_null pane at the player's spot) moves with its box.
 // The drift select on the cards (EightViewCardFor): the kart in the picture box at the vehicle select's size
-// (CardKartScale; the drift select draws the kart 77/83 as big), Modern over Classic in the rest
-// (the box as the game builds it: two 152 x 72 buttons, middles 70 apart).
+// (CardKartScale; the drift select draws the kart 77/83 as big), Modern | Classic side by side in the rest
+// (the box as the game builds it has two 152 x 72 buttons, middles 70 apart, one over the other).
+// MKW_DRIFT_SIDE_BY_SIDE=stacked: the cards' Modern over Classic (bigger buttons at 8 players or fewer).
+bool DriftCardsStacked() {
+    static const bool stacked = [] {
+        const char* v = EnvSwitches::Get("MKW_DRIFT_SIDE_BY_SIDE");
+        return v != nullptr && std::strcmp(v, "stacked") == 0;
+    }();
+    return stacked;
+}
 struct DriftCardPanes {
     uint32_t page = 0;
     std::array<uint32_t, kMaxLocals> pane{};
 };
 DriftCardPanes g_driftCards;
 void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
-    constexpr float kButtonsW = 152.0f, kButtonsH = 142.0f;
+    constexpr float kButtonsW = 152.0f, kButtonsH = 142.0f; // (stacked: the box's two buttons, middles 70 apart)
     if (g_driftCards.page != page) {
         g_driftCards = {};
         g_driftCards.page = page;
@@ -227,12 +235,30 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
         }
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
         const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
+        const float k = CardKartScale(c) * kDriftKartToVehicle; // (narrows the picture box as on the vehicle select)
         if (IsGuestPointer(box)) {
-            const float f = std::min(c.textW / kButtonsW, c.h * 0.98f / kButtonsH);
-            SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
-            PlaceChildren(box);
+            if (DriftCardsStacked()) {
+                const float f = std::min(c.textW / kButtonsW, c.innerH / kButtonsH);
+                SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
+                PlaceChildren(box);
+            } else {
+                // Modern | Classic side by side (user, Dec 11, 2026: reads easier), fitted to the area.
+                constexpr float kGap = 4.0f;
+                const float f = std::min((c.textW - kGap) / (2.0f * kDriftButtonW), c.innerH / kDriftButtonH);
+                const float half = (f * kDriftButtonW + kGap) / 2.0f;
+                SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
+                PlaceChildren(box);
+                const uint32_t group = box + 104, controls = Memory::Read32(group), n = Memory::Read32(group + 16);
+                for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 2; ++i) {
+                    const uint32_t child = Memory::Read32(controls + i * 4);
+                    if (IsGuestPointer(child)) { // Modern (child 0) left, Classic right, in both columns
+                        Memory::WriteFloat32(child + 28, c.textX + (i == 0 ? -half : half));
+                        Memory::WriteFloat32(child + 32, c.cy);
+                        PlaceChildren(child);
+                    }
+                }
+            }
         }
-        const float k = CardKartScale(c) * kDriftKartToVehicle;
         const float offX = c.left ? -kDriftPictureOutX : kDriftPictureOutX; // (before the game moves model_null)
         PlaceCardPicture(ctx, model, g_driftCards.pane[p], c.pictureX, c.cy + 46.0f * k, k, base.x + offX, base.y - 19.0f); // (it draws 46 below)
     }
