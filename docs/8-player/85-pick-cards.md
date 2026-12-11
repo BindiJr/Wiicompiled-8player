@@ -44,8 +44,8 @@ The vehicle, drift and course pages have no roster in the middle, so their text 
 
 - **Drift:** the buttons reach in to 20 units from the middle (`card_inner_drift`). At 12 players, 16:9, they are
   about twice the size they were.
-- **Vehicle:** the name stays at the roster's edge (`card_inner_vehicle` = 138). **Open problem, parked Dec 11,
-  2026 (not verified, please playtest):** with the name nearer the middle, some players' name boxes are cut off.
+- **Vehicle:** the name reaches in to 60 units from the middle (`card_inner_vehicle`). It was held at the roster's
+  edge (138) for most of Dec 11, 2026 by this problem, now closed (see the end of this item): with the name nearer the middle, some players' name boxes are cut off.
   What the test runs showed (NOCPU12, 12 players):
   - It hits the same four players every run: 6, 7, 10 and 12. Players 1-5, 8, 9 and 11 are fine.
   - The outer arrow stays. The name frame, its text and the inner arrow are cut by a vertical line, from the
@@ -74,7 +74,12 @@ The vehicle, drift and course pages have no roster in the middle, so their text 
   - Suspect, not checked: aurora's copied-texture cache has a 64 MB budget (`RenderTextureCacheLimits`,
     `lib/gfx/lru_cache.hpp`); twelve copies at a high internal resolution may pass it where eight fit.
 
-  Until it is closed, `card_inner_vehicle` stays at 138 and the shared text size at 16:9 is the fallback (below).
+  **Closed Dec 11, 2026 (branch `w/vehicle-names`): it no longer happens on main.** After the day's merges
+  (12-screen battle, Boos, ink scale, aurora 76a4c2e) the same test, all 12 pictures drawn with the names moved in,
+  shows every name whole at 16:9 and 21:9, in a run that cycled 9-12 pictures and in a clean run of 10 vehicle-page
+  frames each. Which merge removed it was not found. `card_inner_vehicle` is now 60, so the name with its arrows has
+  its 127 units beside the picture and the shared text size is full at 16:9. If names are ever cut again at 12
+  players, set `card_inner_vehicle` back to 138 (layout tuning file) and start from the notes above.
 
 ## One text size (step 3)
 
@@ -87,8 +92,8 @@ beside the picture on every page) and the label scale.
 - One shared factor (at most 1) multiplies all three: the largest at which the name tag, the vehicle name with its
   arrows and the two drift buttons all fit their rooms. If one page can't fit, all three shrink together.
 - On the character page the picture box gives way so the name tag keeps its width.
-- **Today at 16:9 the factor is about 0.73 (21 px at 1080p)**, because the vehicle name can't reach toward the
-  middle (the clipped-names problem above). At 21:9 it is 1.
+- The factor is 1 at 16:9 and 21:9 at 8-12 players since the vehicle name reaches inward again (Dec 11, 2026; it
+  was about 0.73, 21 px at 1080p, while the clipped-names problem above held the name at the roster's edge).
 
 ## Figure sizes (step 4)
 
