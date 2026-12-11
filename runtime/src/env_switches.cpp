@@ -76,13 +76,10 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_TABLECHECK", Tier::Diagnostic},
     {"MKW_EIGHT_VIEW_TV_DIRECTOR", Tier::Kill},
     {"MKW_EIGHT_VIEW_TV_GRAPHICS", Tier::OptIn},
-    {"MKW_EIGHT_VIEW_TV_LIVE_SCALE", Tier::OptIn},
-    {"MKW_EIGHT_VIEW_TV_TOWER", Tier::Kill},
     {"MKW_EIGHT_VIEW_WIDE_GRIDS", Tier::Kill},
     {"MKW_EXP_BOOT_BIKES", Tier::Test},
     {"MKW_EXP_GIVE", Tier::Test},
     {"MKW_EXP_ITEM", Tier::Test},
-    {"MKW_EXP_KART_FLAGS", Tier::Test},
     {"MKW_EXP_LOGIC_RATE", Tier::Test},
     {"MKW_EXP_PAD1_SCRIPT", Tier::Test},
     {"MKW_EXP_PAD5_HOLD", Tier::Test},
@@ -192,7 +189,6 @@ constexpr Entry kSwitches[] = {
     {"MKW_VIEW_CHECK", Tier::Diagnostic},
     {"MKW_VIEW_MATRIX_BATCH", Tier::OptIn},
     {"MKW_VI_DISPLAY_LOCK", Tier::Kill},
-    {"MKW_WIPE_TWELVE_FIX", Tier::Kill},
 };
 
 // kSwitches is sorted by name (checked once in Apply), so this is a binary search.

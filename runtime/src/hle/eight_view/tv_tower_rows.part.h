@@ -8,7 +8,7 @@
 // character face, name, player-coloured highlight), built 12 times on the race HUD page the way
 // Pages::GPVSLeaderboardUpdate::OnInit (USA 0x80859D50) builds them on the results page, filled from
 // the standings with the game's CtrlRaceResult::Fill / FillName (as its FillRows, USA 0x8085A1C8) and
-// drawn shrunk into the TV cell. MKW_EIGHT_VIEW_TV_TOWER=0 leaves it out.
+// drawn shrunk into the TV cell. It is part of the TV graphics (MKW_EIGHT_VIEW_TV_GRAPHICS=1).
 namespace {
 // Rows and controls: mkw::ui::ResultRow / UIControl (mkw/guest_types.h).
 uint32_t g_towerBase = 0;                  // first control index of the tower in the HUD page, 0 if none
@@ -52,14 +52,7 @@ bool TvGraphicsSwitch() {
     }();
     return on;
 }
-bool TowerSwitch() {
-    static const bool on = [] {
-        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_TV_TOWER");
-        return TvGraphicsSwitch() && (v == nullptr || std::strcmp(v, "0") != 0);
-    }();
-    return on;
-}
-bool TowerWanted() { return TowerSwitch() && HudForSpectators() && g_tvFirst < g_state.screens; }
+bool TowerWanted() { return TvGraphicsSwitch() && HudForSpectators() && g_tvFirst < g_state.screens; }
 
 // Our own controls make no sound: CtrlRaceResult::Load gives a row the results screen's sounds (0xDF,
 // 0xE0, UIControl::SetSoundIds), which its animations play as the row appears; at the race start the

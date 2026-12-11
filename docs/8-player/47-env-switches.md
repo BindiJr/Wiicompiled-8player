@@ -115,7 +115,6 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_SHARED_TEAMS` | kill |  | `runtime/src/hle/eight_view/menu_team_select.part.h:53` |
 | `MKW_EIGHT_VIEW_SPECTATOR_DETAIL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:18` |
 | `MKW_EIGHT_VIEW_TV_DIRECTOR` | kill |  | `runtime/src/hle/eight_view/tv_director.part.h:23` |
-| `MKW_EIGHT_VIEW_TV_TOWER` | kill |  | `runtime/src/hle/eight_view/tv_tower_rows.part.h:47` |
 | `MKW_FRAME_INTERPOLATION` | setting |  | `runtime/src/settings_overlay.cpp:117` |
 | `MKW_FRAMERATE_SWITCH_AT_FRAME_END` | kill |  | `runtime/src/hle/split_screen_experiment.cpp` (0 = a 60 <-> 30 switch is made right after the race step again, B36) |
 | `MKW_GLITCH_DARK_FRAMES` | kill |  | `runtime/src/glitch_recorder.cpp` (0 = no dark-frame detection: a short black flash is logged as "[glitch] dark frame" and the recorder dumps itself) |
@@ -132,7 +131,6 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/detail_culling.part.h` (doc 70) |
 | `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
-| `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
 | `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
@@ -143,7 +141,6 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EXP_BOOT_BIKES` | test |  | `runtime/src/hle/boot_race.cpp:189` |
 | `MKW_EXP_GIVE` | test |  | `runtime/src/hle/eight_view/items.part.h:349` |
 | `MKW_EXP_ITEM` | test |  | `runtime/src/hle/eight_view/items.part.h:304` |
-| `MKW_EXP_KART_FLAGS` | test |  | `runtime/src/hle/kart_flags_probe.cpp:31` |
 | `MKW_EXP_LOGIC_RATE` | test |  | `runtime/src/hle/split_screen_experiment.cpp:454` |
 | `MKW_EXP_PAD1_SCRIPT` | test | yes | `runtime/src/hle/input/pad.cpp:437` |
 | `MKW_EXP_PAD5_HOLD` | test |  | `runtime/src/hle/eight_view/items.part.h:364` |
