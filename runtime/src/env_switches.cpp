@@ -118,8 +118,6 @@ constexpr Entry kSwitches[] = {
     {"MKW_HUMAN_PLAYERS", Tier::Test},
     {"MKW_LIGHT_ICONS", Tier::OptIn},
     {"MKW_LOD_KART_FAR", Tier::Kill},
-    {"MKW_LOD_SCALE", Tier::OptIn},
-    {"MKW_LOD_SCALE_CULL", Tier::OptIn},
     {"MKW_LOD_STUDY", Tier::Diagnostic},
     {"MKW_LOD_STUDY_DIR", Tier::Diagnostic},
     {"MKW_MENU_BOOT", Tier::Test},

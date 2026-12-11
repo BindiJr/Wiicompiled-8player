@@ -180,7 +180,7 @@ translated code; items marked there as verified or not).
   changes nothing (off and on captures pixel-identical on Luigi Circuit and Moo Moo Meadows), and the
   real-shadow design below should write into the EFB alpha before that quad rather than into a mask copy.
 - **No fade anywhere** (`Object::UpdateShadowScale` copies the scale only). A kart shadow is hidden beyond
-  4,000 units (doc 34; `MKW_LOD_SCALE` moves this), object shadows disappear with their ClipInfo culling,
+  4,000 units (doc 34; the removed `MKW_LOD_SCALE` experiment moved this), object shadows disappear with their ClipInfo culling,
   and a kart more than ~200 units above the ground loses its shadow at once (the volume stops reaching the
   ground).
 - **No distance models.** `_4` (4-player) archives carry the same shadow as 1-player; `_2` archives carry a

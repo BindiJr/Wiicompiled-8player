@@ -1,6 +1,6 @@
 // Level of detail and distance hiding study (docs/8-player/34-lod-and-distance.md). Developer
-// switches only: with none of MKW_LOD_STUDY or MKW_LOD_SCALE set, nothing here
-// changes anything. The fix that is on by default (far low-detail karts kept, so drivers don't float)
+// switches only: MKW_LOD_STUDY records model state; it does not change what the game draws. The fix
+// that is on by default (far low-detail karts kept, so drivers don't float)
 // is in eight_view/detail_culling.part.h, whose ScnMgr::UpdateScnRoot hook calls LodStudyAfterScnRoot.
 //
 // How the game decides what to draw at a distance (USA addresses; PAL in the hooks below):
@@ -26,12 +26,6 @@
 // is hidden beyond 8000, while the driver's low-detail model (0x200) has no limit. The default fix
 // keeps that kart (detail_culling.part.h), preventing the floating-driver case.
 //
-// MKW_LOD_SCALE=k (prototype, off by default; changes what is drawn): divides every screen's
-// distance scale by k^2, so every distance decision above (detail switches, distance hiding, the
-// driver's own "far" test) happens k times farther away. k = 1 is the game as it is.
-// MKW_LOD_SCALE_CULL=0 with it: keep the distance hiding (ClipInfo limits) where the game has it
-// and move only the detail switches (the far distance given to ClipInfo::Init is divided by k).
-
 #include "abi_bridge.h"
 #include "env_switches.h"
 #include "guest_function_imports.h"
@@ -44,7 +38,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -69,29 +62,6 @@ int StudyMode() {
         return m;
     }();
     return mode;
-}
-
-float LodScale() {
-    static const float scale = [] {
-        const char* v = EnvSwitches::Get("MKW_LOD_SCALE");
-        float k = v != nullptr ? static_cast<float>(std::atof(v)) : 1.0f;
-        if (!(k > 0.0f) || k > 64.0f) {
-            k = 1.0f;
-        }
-        if (k != 1.0f) {
-            RT_LOGF("lod-study", "LOD scale %.2f: detail switches and distance hiding %.2fx farther\n", k, k);
-        }
-        return k;
-    }();
-    return scale;
-}
-
-bool ScaleCull() {
-    static const bool on = [] {
-        const char* v = EnvSwitches::Get("MKW_LOD_SCALE_CULL");
-        return !(v != nullptr && std::strcmp(v, "0") == 0);
-    }();
-    return on;
 }
 
 FILE* Csv() {
@@ -343,24 +313,8 @@ extern "C" void ClipInfoMgr_UpdateScreenInfo_8078707c(CpuContext* ctx) {
     if (StudyMode() != 0 && IsGuestPointer(frustum) && IsGuestPointer(camera)) {
         g_screens[frustum] = {Memory::ReadFloat32(frustum + 88), Memory::ReadFloat32(camera + 16)};
     }
-    const float k = LodScale();
-    if (k != 1.0f && IsGuestPointer(frustum)) {
-        Memory::WriteFloat32(frustum + 88, Memory::ReadFloat32(frustum + 88) / (k * k));
-    }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8078707C, ClipInfoMgr_UpdateScreenInfo_8078707c, "ClipInfoMgr_UpdateScreenInfo_8078707c");
-
-// ClipInfo::Init(clip r3, pos r4, radius f1, ?, far distance f3, ...) (USA 0x807837F4, PAL 0x80787C24):
-// with MKW_LOD_SCALE and MKW_LOD_SCALE_CULL=0 the far limit moves out with the scale, so distance
-// hiding stays where the game had it.
-extern "C" void ClipInfo_Init_80787c24(CpuContext* ctx) {
-    const float k = LodScale();
-    if (k != 1.0f && !ScaleCull()) {
-        ctx->fpr[3].d = ctx->fpr[3].d / k;
-    }
-    MKW_GUEST_NEXT(80787C24)(ctx);
-}
-REGISTER_NATIVE_WRAPPER_AS(0x80787C24, ClipInfo_Init_80787c24, "ClipInfo_Init_80787c24");
 
 // After ScnMgr::UpdateScnRoot (USA 0x8055E508), which runs the screen checks; called from its hook in
 // eight_view/detail_culling.part.h.
