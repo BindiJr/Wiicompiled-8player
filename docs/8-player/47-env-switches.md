@@ -169,6 +169,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_RACE_REWIND` | test |  | `runtime/src/hle/race_determinism.cpp:474` |
 | `MKW_TEST_FRAMERATE_FLIP` | test |  | `runtime/src/hle/split_screen_experiment.cpp` (N = flip native 60 / 30 interpolated every N race steps) |
 | `MKW_TEST_END_RACE` | test | yes | `runtime/src/hle/eight_view/items.part.h:399` |
+| `MKW_TEST_HUD_POPUP` | test |  | `runtime/src/hle/eight_view/hud_layout.part.h` (the battle "+1 / -1" pop-up stays shown once it has popped, for pictures) |
 | `MKW_TEST_HEAP_OVERRUN` | test |  | `runtime/src/hle/eight_view/heap_check.part.h:189` |
 | `MKW_TEST_HOLD` | test | yes | `runtime/src/hle/input/trigger_feel.cpp:90` |
 | `MKW_TEST_JUMP_PAGE` | test |  | `runtime/src/hle/eight_view/menu_kart_select.part.h:410` |
