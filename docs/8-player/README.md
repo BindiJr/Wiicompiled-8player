@@ -96,6 +96,7 @@ not reused or renumbered.
 | [82](82-hd-remaster.md) | HD remaster pass | What high resolution reveals, ranked, with proposed fixes | study (backlog G13) |
 | [83](83-two-player-side-by-side.md) | 2 players side by side | Tall halves, the game's 2P HUD mirrored, shared minimap on the divider; switch `MKW_TWO_PLAYER_VERTICAL` | test switch, off by default |
 | [84](84-build-and-test.md) | Building and testing the fork | What you need, how a build is made, the rules that bite, every check | **current** |
+| [86](86-second-window-study.md) | Second window: a mirror of the game image | Codex study: texture ownership, surface lifecycle, pacing traps, the first prototype brief | study; prototype queued (backlog L4) |
 | [87](87-blue-shell-camera-study.md) | Following the blue shell itself | Codex study: what the TV camera does with a blue shell today, the game's target getter, a first experiment | study; target reading built, the follow camera is not |
 | [88](88-broadcast-camera-review.md) | Broadcast camera review | Codex review of the TV director and tower against the code, with an order of work | review; three findings fixed Dec 11, the rest open |
 | [89](89-shell-camera-hooks.md) | Blue and red shell camera hooks | Codex study: where a camera pose could be installed, shell states, red shell launch; check script in `research/` | study (static evidence; target layout confirmed at run time) |
