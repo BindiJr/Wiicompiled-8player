@@ -41,8 +41,6 @@ struct EightViewScreenInfo {
 };
 
 // All answer "no 8-view" (false, -1) when no race table is live.
-bool EightViewScreenAt(uint32_t screen, EightViewScreenInfo& out);
 int32_t EightViewRacerOnScreen(uint32_t screen);
 int32_t EightViewScreenOfRacer(uint32_t racer);
-bool EightViewScreenHas(uint32_t screen, uint16_t flag);
 bool EightViewRacerHas(uint32_t racer, uint16_t flag);
