@@ -1,5 +1,7 @@
 # 74 — Every window and display shape: grids, field of view, HUD and menus (design study, Dec 9, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Built Dec 10 (section 11: the camera and grid changes). "Design only" below was true on Dec 9.
+
 Question (user, via the conductor, after the Dec 9 event): FINISH! sat in the wrong place on another PC's window
 shape (B22). Aspect ratios and ultrawide should be designed **together with** the HUD layout rule (H2, doc 73), so
 the rule and the menus are built once for every shape: 16:9, 16:10, 4:3, 21:9, 32:9, TVs at odd sizes, and

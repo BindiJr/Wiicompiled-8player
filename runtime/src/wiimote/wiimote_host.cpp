@@ -1,4 +1,5 @@
 #include "wiimote_host.h"
+#include "hle/input/pad_hle.h"
 
 #include "input_bindings.h"
 #include "runtime_config.h"
@@ -24,7 +25,6 @@
 #include <thread>
 #include <vector>
 
-extern "C" bool PAD_HLE_RumbleEnabled();
 
 namespace Wiimote {
 namespace HostDetail {

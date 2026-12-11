@@ -8,6 +8,7 @@
 // The game's own code still runs; only the clock reading it seeds from is replaced.
 
 #include "abi_bridge.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -343,8 +344,6 @@ InputTape& Tape() {
 }
 
 // A race started: write its scenario (recording), or compare it with the recorded one (playback).
-extern "C" bool PAD_HLE_SoloTesting();   // input/pad.cpp
-extern "C" int32_t PAD_HLE_SoloPlayer();  // input/pad.cpp
 
 // The recorded human mask in effect at a tick of a recorded race (0xFFFFFFFF: none recorded, v2).
 uint32_t RecordedHumans(const RecordedRace& r, uint32_t tick, bool sticky) {

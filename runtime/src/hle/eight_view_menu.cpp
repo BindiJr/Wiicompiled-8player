@@ -9,6 +9,7 @@
 // Addresses: USA in comments, PAL in hooks (MKW_GADDR / REGISTER_* take PAL).
 
 #include "abi_bridge.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "eight_view_pads.h"
 #include "eight_view_layout.h"
@@ -37,21 +38,12 @@ void EightViewMenuModelsB(bool on);        // below: players 5-8's model manager
 bool InFiveToEightMenus();                 // below: a 5-8 player game's menus with 4 menu players
 bool IsExtraModelControl(uint32_t control); // below: one of players 5-8's model controls
 void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]); // eight_view_mode.cpp: players 5-8's colours
-extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
-extern "C" void PAD_HLE_MaskAButton(uint32_t port, uint32_t reads);        // input/pad.cpp
-extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp (a swap, as F10)
-extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);              // input/pad.cpp
-extern "C" bool PAD_HLE_TestPadsActive(); // input/pad.cpp: MKW_TEST_PADS virtual controllers
-extern "C" bool PAD_HLE_SoloTesting();     // input/pad.cpp: F10's solo testing (CPUs play players 2-8)
-extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
 bool EightViewPicksRoundSlots(uint32_t* first, uint32_t* count); // eight_view_picks.cpp: a round's players
 uint32_t EightViewPicksPlayers();                                 // eight_view_picks.cpp: players 1-N with race picks
 bool EightViewPicksRoundFromHeld(CpuContext* ctx);                // eight_view_picks.cpp: a 9-12 game's round
 void KeepExtrasHiddenInRound();                                   // menu_drift_select.part.h: players 5-8's, then
 void HideExtrasControls(bool hide);                               // menu_drift_select.part.h
 // The controller index on port 0-3: with MKW_TEST_PADS, virtual pad 1-4 is port 1-4's.
-extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port);            // input/pad.cpp
-extern "C" void PAD_HLE_TradePorts(uint32_t from, uint32_t to);     // input/pad.cpp
 inline int32_t PortPadIndex(uint32_t port) {
     return PAD_HLE_TestPadsActive() ? PAD_HLE_TestPortPad(port) : PADGetIndexForPort(port);
 }

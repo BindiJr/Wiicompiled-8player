@@ -374,6 +374,27 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     endif()
 endif()
 
+# The exhaustive proofs that the float fast paths and the shadow singles in ppc_isa_float.h give the old forms'
+# bits (docs/8-player/50-float-emulation.md): all 2^32 singles and billions of doubles, in both FPSCR[NI] host
+# modes. About two minutes and one minute at -O2, so they carry the "exhaustive" label (ctest -LE exhaustive
+# skips them). x86-64 only: they compare the host fast arms, which other ISAs do not have.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    foreach(_mkw_float_proof ppc_float_fast_path ppc_float_shadow_single)
+        add_executable(mkw_${_mkw_float_proof}_tests "${MKW_TEST_RUNTIME_DIR}/tests/${_mkw_float_proof}_tests.cpp")
+        target_include_directories(mkw_${_mkw_float_proof}_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
+        target_compile_features(mkw_${_mkw_float_proof}_tests PRIVATE cxx_std_20)
+        target_compile_options(mkw_${_mkw_float_proof}_tests PRIVATE -O2 -march=x86-64-v3 -fno-fast-math)
+    endforeach()
+    target_compile_options(mkw_ppc_float_fast_path_tests PRIVATE -ffp-contract=off) # as its hand-run command
+    foreach(_mkw_float_proof ppc_float_fast_path ppc_float_shadow_single)
+        set_target_properties(mkw_${_mkw_float_proof}_tests PROPERTIES UNITY_BUILD OFF)
+        if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+            add_test(NAME mkw_${_mkw_float_proof}_tests COMMAND mkw_${_mkw_float_proof}_tests)
+            set_tests_properties(mkw_${_mkw_float_proof}_tests PROPERTIES LABELS "exhaustive" TIMEOUT 1200)
+        endif()
+    endforeach()
+endif()
+
 add_executable(mkw_late_tick_start_tests
     "${MKW_TEST_RUNTIME_DIR}/tests/late_tick_start_tests.cpp"
     "${MKW_TEST_RUNTIME_DIR}/src/late_tick_start.cpp")

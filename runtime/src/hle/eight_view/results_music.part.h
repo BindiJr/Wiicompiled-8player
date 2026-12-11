@@ -56,7 +56,6 @@ void NoteTowerRow(uint32_t row, uint32_t racer) { NoteResultRow(row, racer); }
 // its rows have settled (3 s after the last row was filled or highlighted; MKW_CAPTURE_DIR, results-1.bmp ...), then A
 // pressed for the next (port 2: solo testing's stand-in, the menu boot's). "results: pages captured" after the last.
 void FrameCaptureNamed(const char* name); // frame_capture.cpp
-extern "C" void PAD_HLE_SoloPress(uint32_t slot, uint16_t buttons, uint32_t reads); // input/pad.cpp
 namespace {
 struct ResultsCapture {
     int taken = 0;
