@@ -344,6 +344,38 @@ const CharacterInk& CharacterInkFor(int32_t character) {
     return kOther;
 }
 
+// Player p's standing character in a card's picture box (the character select and the team select, so the driver
+// doesn't move between them). One scale for every character (the user's call after seeing size groups, Dec 11,
+// 2026: small characters blown up looked wrong): the one at which the tallest reach on the roster fits the card, so
+// the characters keep their sizes against each other. The character's own middle goes level with the card's middle,
+// and so with its name. Every figure stands on the picture box's middle line. `pane` caches the control's model_null.
+void PlaceCardCharacter(CpuContext* ctx, uint32_t model, uint32_t& pane, const EightViewCard& card, uint32_t p) {
+    if (!IsGuestPointer(model)) {
+        return;
+    }
+    if (pane == 0) {
+        pane = ModelNullPane(ctx, model);
+    }
+    if (pane == 0) {
+        return;
+    }
+    const CharacterInk& ink = CharacterInkFor(PlayerShownCharacter(p));
+    const CharacterGroupSize& tallest = kCharacterGroups[static_cast<uint8_t>(CharacterGroup::Big)];
+    constexpr float kRoom = 8.0f;
+    const float k = std::min(card.innerH / (tallest.height + 2.0f * kRoom), card.innerW / (tallest.width + 4.0f));
+    const float dy = k * (ink.bottom - ink.top) / 2.0f;
+    const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
+    SetPos(model, card.pictureX - k * paneX, card.cy + dy - k * paneY, k, k);
+    // The place it's drawn at (+76.., scale +88..) is only worked out when the control slides in, so a character
+    // changed later kept the scale and height of whoever stood there before (Luigi at Baby Mario's size), and a
+    // control that never slid in kept the game's own place. UIControl::CalculatePosition (USA 0x8060C130: screen
+    // place + its slide-in offset) works it out; called every update, as the team select has since Dec 3.
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = model;
+    MKW_GUEST_FUNC(8063D550)(ctx);
+    *ctx = saved;
+}
+
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -364,43 +396,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
                 const float f = card.textScale; // (one text size on the three pages: EightViewCardForPage)
                 SetPos(tag, card.textX, card.cy, left.sx * f, left.sy * f);
             }
-            const uint32_t model = ModelControl(page, p);
-            if (!IsGuestPointer(model)) {
-                continue;
-            }
-            if (g_layout.modelPane[p] == 0) {
-                g_layout.modelPane[p] = ModelNullPane(ctx, model);
-            }
-            const uint32_t pane = g_layout.modelPane[p];
-            if (pane == 0) {
-                continue;
-            }
-            // One scale for every character (the user's call after seeing the size groups, Dec 11, 2026: small
-            // characters blown up looked wrong): the one at which the tallest reach on the roster fits the card,
-            // so the characters keep their sizes against each other. The character's own middle goes level with
-            // the card's middle, and so with its name. Every figure stands on the picture box's middle line.
-            const CharacterInk& ink = CharacterInkFor(PlayerShownCharacter(p));
-            const CharacterGroupSize& tallest = kCharacterGroups[static_cast<uint8_t>(CharacterGroup::Big)];
-            constexpr float kRoom = 8.0f;
-            const float k = std::min(card.innerH / (tallest.height + 2.0f * kRoom), card.innerW / (tallest.width + 4.0f));
-            const float dx = 0.0f, dy = k * (ink.bottom - ink.top) / 2.0f;
-            const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
-            SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
-            // The control draws from its "final" place (+76/+80, scale +88/+92), which the game works out from the
-            // above only while the page slides in. So a character changed after that kept the scale of whoever
-            // stood there before (Luigi at Baby Mario's size). When the final scale is stale, put the place there
-            // too (not every frame: that would cut the page's slide).
-            // The height on its own as well: a character changed for another of the same size group keeps its
-            // scale, but its middle is elsewhere (the page slides sideways, so the height is never mid-slide).
-            const float wanted = Memory::ReadFloat32(model + 40), final = Memory::ReadFloat32(model + 88);
-            if (std::fabs(final - wanted) > 0.01f * std::fabs(wanted)) {
-                Memory::WriteFloat32(model + 76, Memory::ReadFloat32(model + 28));
-                Memory::WriteFloat32(model + 88, Memory::ReadFloat32(model + 40));
-                Memory::WriteFloat32(model + 92, Memory::ReadFloat32(model + 44));
-            }
-            if (std::fabs(Memory::ReadFloat32(model + 80) - Memory::ReadFloat32(model + 32)) > 0.05f) {
-                Memory::WriteFloat32(model + 80, Memory::ReadFloat32(model + 32));
-            }
+            PlaceCardCharacter(ctx, ModelControl(page, p), g_layout.modelPane[p], card, p);
         }
         return;
     }

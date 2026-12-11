@@ -206,11 +206,14 @@ namespace {
 // One page's card before the labels: the picture box fitted, the text room reaching in as far as the page allows.
 bool PageCard(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& c, float tagScale = 1.0f) {
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    if (page == EightViewCardPage::Characters) {
+    if (page == EightViewCardPage::Characters || page == EightViewCardPage::Teams) {
         if (!CardCell(players, p, halfWidth, kCardTagW * t.cardTextTag * tagScale, c)) { // (the picture gives way to the tag)
             return false;
         }
         c.figureScale = EightViewCardFitFigure(c, kCardCharacterW, kCardCharacterH);
+        if (page == EightViewCardPage::Teams) {
+            EightViewCardReachIn(c, t.cardInnerDrift);
+        }
     } else {
         if (!CardCell(players, p, halfWidth, 0.0f, c)) {
             return false;
@@ -255,6 +258,7 @@ bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightVi
     case EightViewCardPage::Characters: out.textScale = tag * shared; group = kCardTagW * out.textScale; break;
     case EightViewCardPage::Vehicles: out.textScale = vehicle * shared; group = vehicleW * out.textScale + 2.0f * kCardVehicleGap; break;
     case EightViewCardPage::Drift: out.textScale = drift * shared; group = driftW * out.textScale + kCardDriftGap; break;
+    case EightViewCardPage::Teams: out.textScale = drift * shared; group = driftW * out.textScale + kCardDriftGap; break;
     case EightViewCardPage::Courses: return true;
     }
     // The label group begins right beside the picture, on every page.

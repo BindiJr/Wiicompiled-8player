@@ -65,7 +65,9 @@ void EightViewCardReachIn(EightViewCard& c, float inner);
 // right beside the picture, and the label scale. The scale is the page's own (card_text_*) times ONE factor shared
 // by the three pages: the largest (at most 1) at which the name tag, the vehicle name with its arrows and the two
 // drift buttons all fit their rooms. If one page can't fit, all three shrink together.
-enum class EightViewCardPage { Characters, Vehicles, Drift, Courses };
+// (Teams: the character select's picture box, so the driver doesn't move, with the two team buttons beside it at the
+// drift buttons' size, reaching in as they do.)
+enum class EightViewCardPage { Characters, Vehicles, Drift, Courses, Teams };
 bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& out);
 // The labels' sizes at the game's scale, layout units: the name tag; the vehicle name with an arrow each side
 // (arrows as tall as the name: 32 x 73 at their own size, so 15.8 wide each) and 2-unit gaps; a drift button.
