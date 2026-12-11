@@ -960,7 +960,11 @@ void ApplyRaceCamera() {
     const float baseTan = std::tan(kCameraBaseFov * 0.5f * deg);
     float scale = 1.0f; // on tan(vertical / 2)
     if (mode >= 1) {
-        const float most = std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell);
+        // The cap never narrows a view below what the same cells show on a 16:9 window: the game's own layouts keep
+        // their look at 16:9 and below (its 2-player top/bottom cells are 123 degrees across at 16:9), and only a wider
+        // window is held at the larger of 110 degrees and that 16:9 view.
+        const float cell169 = (16.0f / 9.0f) * kCanvasStretch * static_cast<float>(rows) / static_cast<float>(cols);
+        const float most = std::max(std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell), cell169 / cell);
         const bool tallTwo = !g_state.active && cols == 2 && rows == 1; // L3: side-by-side 2 players
         const float least = screens > kNativeLocals || tallTwo ? std::tan(kCameraMinAcross * 0.5f * deg) / (baseTan * cell) : 0.0f;
         scale = std::min(std::max(1.0f, least), most);
