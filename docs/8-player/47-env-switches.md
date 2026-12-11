@@ -133,6 +133,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
 | `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
+| `MKW_TWELVE_BATTLE` | kill | yes | `runtime/src/hle/eight_view/screens.part.h` (`TwelveBattleCapped`). Since Dec 11, 2026 a 9-12 player battle has 12 screens; `=0` puts the 8-screen cap back (players 9-12 sit out). Before that it was a test switch and `=1` meant 12 screens |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
 | `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |
