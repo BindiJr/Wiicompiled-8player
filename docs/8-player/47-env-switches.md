@@ -134,7 +134,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
 | `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
-| `MKW_LOD_KART_FAR` | opt-in |  | `runtime/src/hle/lod_study.cpp:337` |
+| `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
 | `MKW_LOD_SCALE` | opt-in |  | `runtime/src/hle/lod_study.cpp:75` |
 | `MKW_LOD_SCALE_CULL` | opt-in |  | `runtime/src/hle/lod_study.cpp:90` |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |

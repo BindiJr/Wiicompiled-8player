@@ -1,5 +1,5 @@
 // Level of detail and distance hiding study (docs/8-player/34-lod-and-distance.md). Developer
-// switches only: with none of MKW_LOD_STUDY, MKW_LOD_KART_FAR=hide or MKW_LOD_SCALE set, nothing here
+// switches only: with none of MKW_LOD_STUDY or MKW_LOD_SCALE set, nothing here
 // changes anything. The fix that is on by default (far low-detail karts kept, so drivers don't float)
 // is in eight_view/detail_culling.part.h, whose ScnMgr::UpdateScnRoot hook calls LodStudyAfterScnRoot.
 //
@@ -24,7 +24,7 @@
 //
 // Found with it: a human racer's low-detail kart (flags 0x2200, seen on every screen but its owner's)
 // is hidden beyond 8000, while the driver's low-detail model (0x200) has no limit. The default fix
-// keeps that kart (detail_culling.part.h); MKW_LOD_KART_FAR=hide (below) hides the driver with it.
+// keeps that kart (detail_culling.part.h), preventing the floating-driver case.
 //
 // MKW_LOD_SCALE=k (prototype, off by default; changes what is drawn): divides every screen's
 // distance scale by k^2, so every distance decision above (detail switches, distance hiding, the
@@ -330,42 +330,6 @@ void Trace(uint32_t scnMgr) {
     }
 }
 
-// MKW_LOD_KART_FAR=hide (study switch, off by default; changes what is drawn): the driver is hidden on a
-// screen where none of its kart is drawn, so both go together at 8000. The default, "keep" (far
-// low-detail karts stay), is in eight_view/detail_culling.part.h.
-bool HideMode() {
-    static const bool on = [] {
-        const char* v = EnvSwitches::Get("MKW_LOD_KART_FAR");
-        const bool hide = v != nullptr && std::strcmp(v, "hide") == 0;
-        if (hide) {
-            RT_LOGF("lod-study", "far karts: driver hidden with its kart%c", 10);
-        }
-        return hide;
-    }();
-    return on;
-}
-
-void HideDriversWithKarts(uint32_t scnMgr) {
-    for (const Racer& r : FindRacers(scnMgr)) {
-        for (uint32_t s = 0; s < ScreenCount(); ++s) {
-            bool kart = false;
-            for (const uint32_t md : r.kart) {
-                kart |= DrawnOn(md, r.clip, s);
-            }
-            if (kart) {
-                continue;
-            }
-            for (const uint32_t md : r.driver) {
-                const uint32_t flags = Memory::Read32(md + 4);
-                const uint32_t holder = Memory::Read32(md + 0x48);
-                if ((flags & 0x320u) != 0 && IsGuestPointer(holder)) {
-                    Memory::Write16(holder + 4, static_cast<uint16_t>(Memory::Read16(holder + 4) | (1u << s)));
-                }
-            }
-        }
-    }
-}
-
 std::unordered_map<uint32_t, uint32_t> g_calls; // per scene manager
 uint32_t g_dumps = 0;
 
@@ -403,9 +367,6 @@ REGISTER_NATIVE_WRAPPER_AS(0x80787C24, ClipInfo_Init_80787c24, "ClipInfo_Init_80
 void LodStudyAfterScnRoot(uint32_t scnMgr) {
     if (!IsGuestPointer(scnMgr)) {
         return;
-    }
-    if (HideMode()) {
-        HideDriversWithKarts(scnMgr);
     }
     const int mode = StudyMode();
     if (mode == 0) {
