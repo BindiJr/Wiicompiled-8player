@@ -284,6 +284,56 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
+// The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
+// game's model control (kDriverModelCharacter: not known yet, -1 until measured).
+constexpr uint32_t kDriverModelCharacter = 0;
+int32_t CharacterOnCard(uint32_t page, uint32_t p) {
+    if (p >= kNativeLocals) {
+        return g_names.modelCharacter[p - kNativeLocals];
+    }
+    if (kDriverModelCharacter == 0) {
+        return -1;
+    }
+    const uint32_t model = ModelControl(page, p);
+    return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
+}
+// The scale for a character in the card's (narrowed) picture box, by its size class (EightViewCardFitFigure sized
+// the box for the big ones). Character ids: the game's (0 Mario ... 23 Rosalina; 24 on Miis, sized as big).
+float CharacterCardScale(const EightViewCard& card, int32_t character) {
+    switch (character) {
+    case 1: case 4: case 5: case 6: case 8: case 12: case 13: case 14: // babies, Dry Bones, Toad, Toadette, Koopa
+        return EightViewFitScale(card, kCardSmallCharacterW, kCardSmallCharacterH);
+    case 0: case 7: case 10: case 15: case 16: case 17: case 18: case 20: // Mario, Luigi, Yoshi, Daisy, Peach, Birdo, Diddy, Jr.
+        return EightViewFitScale(card, kCardMediumCharacterW, kCardMediumCharacterH);
+    default:
+        return EightViewFitScale(card, kCardCharacterW, kCardCharacterH);
+    }
+}
+// Once per page: players 1-4's model controls' first words that look like character ids (to find where the
+// game keeps the shown character).
+uint32_t g_charModelsLogged = 0;
+void LogCharacterModelsOnce(uint32_t page) {
+    if (g_charModelsLogged == page) {
+        return;
+    }
+    g_charModelsLogged = page;
+    for (uint32_t p = 0; p < kNativeLocals; ++p) {
+        const uint32_t model = ModelControl(page, p);
+        if (!IsGuestPointer(model)) {
+            continue;
+        }
+        char line[1200];
+        int n = std::snprintf(line, sizeof(line), "cards: player %u model words:", p + 1);
+        for (uint32_t off = 0; off < kDriverModelSize && off < 0x200 && n < 1100; off += 4) {
+            const uint32_t v = Memory::Read32(model + off);
+            if (v < 48) {
+                n += std::snprintf(line + n, sizeof(line) - n, " +%u=%u", off, v);
+            }
+        }
+        RT_LOGF("eight-view", "%s%c", line, 10);
+    }
+}
+
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -302,7 +352,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (!EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
                 continue;
             }
-            const float k = EightViewCardFitFigure(card, kCardCharacterW, kCardCharacterH);
+            EightViewCardFitFigure(card, kCardCharacterW, kCardCharacterH); // (the box, alike for every player)
             const uint32_t tag = TagControl(page, p);
             if (IsGuestPointer(tag)) {
                 const float f = std::min({1.0f, card.textW / kTagW, card.h / kTagH});
@@ -319,9 +369,11 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
+            const float k = CharacterCardScale(card, CharacterOnCard(page, p));
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }
+        LogCharacterModelsOnce(page);
         return;
     }
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {

@@ -230,7 +230,7 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_drift.baseBox[p % kNativeLocals];
         EightViewCard c;
-        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c)) {
+        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c, EightViewCardInnerKarts())) {
             continue;
         }
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
@@ -252,6 +252,13 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
                 for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 2; ++i) {
                     const uint32_t child = Memory::Read32(controls + i * 4);
                     if (IsGuestPointer(child)) { // Modern (child 0) left, Classic right, in both columns
+                        // Its local place too (in the box's units), so the game's own placing from it (its picked /
+                        // not-picked moves) keeps it beside the other, not back over it.
+                        const float boxScale = f * base.sx;
+                        if (boxScale > 0.0f) {
+                            Memory::WriteFloat32(child + 4, (i == 0 ? -half : half) / boxScale);
+                            Memory::WriteFloat32(child + 8, 0.0f);
+                        }
                         Memory::WriteFloat32(child + 28, c.textX + (i == 0 ? -half : half));
                         Memory::WriteFloat32(child + 32, c.cy);
                         PlaceChildren(child);

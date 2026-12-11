@@ -81,6 +81,7 @@ void ReadTuning() {
         else if (std::strcmp(key, "card_text_min") == 0) t.cardTextMin = value;
         else if (std::strcmp(key, "card_edge") == 0) t.cardEdge = value;
         else if (std::strcmp(key, "card_inner") == 0) t.cardInner = value;
+        else if (std::strcmp(key, "card_inner_karts") == 0) t.cardInnerKarts = value;
         else if (std::strcmp(key, "card_picture") == 0) t.cardPicture = value;
         else if (std::strcmp(key, "roster_scale") == 0) t.rosterScale = value;
     }
@@ -157,7 +158,7 @@ bool EightViewCardsOn() {
     return on;
 }
 
-bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out) {
+bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out, float innerEnd) {
     if (p >= players || players > kMaxLocals) {
         return false;
     }
@@ -167,7 +168,7 @@ bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCa
     out.left = p % 2 == 0;
     out.h = std::max(0.0f, pitch - t.cardGutter); // cells of the grid less a fixed gutter: never touching
     out.cy = t.cardBandTop - pitch * (static_cast<float>(p / 2) + 0.5f);
-    const float outer = halfWidth - t.cardEdge, inner = t.cardInner; // (the edge: a safe-area margin)
+    const float outer = halfWidth - t.cardEdge, inner = innerEnd >= 0.0f ? innerEnd : t.cardInner; // (edge: safe area)
     const float width = outer - inner;
     const float dir = out.left ? -1.0f : 1.0f; // the outer side
     constexpr float kGap = 3.0f;
@@ -179,6 +180,10 @@ bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCa
     out.textW = width - out.pictureW - 2.0f * kGap;
     out.textX = dir * (inner + kGap + out.textW / 2.0f);
     return true;
+}
+
+float EightViewCardInnerKarts() {
+    return EightViewLayoutTuningNow().cardInnerKarts;
 }
 
 float EightViewFitScale(const EightViewCard& c, float w, float h) {

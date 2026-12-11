@@ -24,6 +24,7 @@ struct EightViewLayoutTuning {
     float cardTextMin = 92.0f;      // the text / button area's least width (names stay readable; the picture gives way)
     float cardEdge = 7.0f;          // the outer end from the window's edge
     float cardInner = 138.0f;       // the inner end from the middle: the character roster (at roster_scale) + a gap
+    float cardInnerKarts = 20.0f;   // ... on the vehicle, drift and course selects (no roster: the names reach in)
     float cardPicture = 0.4f;       // the picture box's share of the card (outer end); the rest is text / buttons
     float rosterScale = 0.75f;      // the character select's roster against the game's (room for the cards)
 };
@@ -41,7 +42,10 @@ struct EightViewCard {
     float textX = 0, textW = 0;       // the name / button area's middle and width
 };
 // halfWidth: the menu layer's half width (the window's edge; 304 at 16:9).
-bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out);
+// inner: the card's inner end from the middle (< 0: card_inner, the character select's; the kart pages pass
+// EightViewCardInnerKarts()).
+bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out, float inner = -1.0f);
+float EightViewCardInnerKarts();
 bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
 // Fit to the cell (docs/8-player/81-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
 // largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's
@@ -54,7 +58,11 @@ float EightViewCardFitFigure(EightViewCard& c, float w, float h);
 // 2026; Bowser / Donkey Kong are the widest and tallest). Characters stand with model_null at their middle;
 // the vehicle select's kart (with its driver) is the kart-page picture; the drift / course select show the same
 // kart drawn 77/83 as big.
-constexpr float kCardCharacterW = 95.0f, kCardCharacterH = 125.0f;
+constexpr float kCardCharacterW = 95.0f, kCardCharacterH = 125.0f; // the big ones: the picture box is sized for these
+// Each character is fitted by its size class (so the small ones aren't dots next to Bowser), in the box above:
+// small (babies, Toad, Toadette, Koopa, Dry Bones: about 70-76 tall), medium (Mario ... Peach: up to about 114).
+constexpr float kCardSmallCharacterW = 50.0f, kCardSmallCharacterH = 85.0f;
+constexpr float kCardMediumCharacterW = 65.0f, kCardMediumCharacterH = 115.0f;
 constexpr float kCardKartW = 115.0f, kCardKartH = 90.0f;
 
 struct EightViewRow {

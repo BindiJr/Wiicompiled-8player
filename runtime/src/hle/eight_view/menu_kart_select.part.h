@@ -545,7 +545,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_kart.baseBox[p % kNativeLocals];
         EightViewCard c;
-        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c)) {
+        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c, EightViewCardInnerKarts())) {
             continue;
         }
         const float kartScale = CardKartScale(c);
