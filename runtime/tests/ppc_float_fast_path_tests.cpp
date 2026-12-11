@@ -12,7 +12,7 @@
 // low-bit patterns at, around and between float rounding ties) and a billion random double bit patterns (NaNs,
 // infinities, denormals, ordinary values).
 //
-// Not registered in PlatformTests.cmake (outside the float-emu task's files); build and run by hand:
+// Registered in PlatformTests.cmake as mkw_ppc_float_fast_path_tests (label "exhaustive", about two minutes). By hand:
 //   clang++ -std=c++20 -O2 -march=x86-64-v3 -fno-fast-math -ffp-contract=off -Iruntime/include
 //           runtime/tests/ppc_float_fast_path_tests.cpp -o ppc_float_fast_path_tests.exe
 // and once more with -DMKW_FLOAT_FAST_PATHS=0 (the kill switch: the reference forms must pass too).
