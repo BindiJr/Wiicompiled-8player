@@ -2477,12 +2477,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x80710688, Audio_RaceMgr_ct_80710688, "Audio_RaceMgr
 // So that threshold is raised to 100000, as the game has it for the CPUs' karts: kart and driver now
 // go together at the racer's ClipInfo far limit (40000). The user's decision, Dec 3, 2026: on in every
 // race (8-player mode, the game's own split screen, single player). MKW_LOD_KART_FAR=0 gives the
-// game's own behaviour back (MKW_LOD_KART_FAR=hide is a study switch in lod_study.cpp).
+// game's own behaviour back; the old experimental "hide" variant was removed after it proved worse.
 namespace {
 bool KeepFarKarts() {
     static const bool on = [] {
         const char* v = EnvSwitches::Get("MKW_LOD_KART_FAR");
-        return v == nullptr || *v == 0 || std::strcmp(v, "keep") == 0;
+        return v == nullptr || *v == 0 || std::strcmp(v, "0") != 0;
     }();
     return on;
 }
