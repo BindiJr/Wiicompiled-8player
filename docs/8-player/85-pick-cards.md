@@ -24,10 +24,8 @@ The character, vehicle, drift and course select pages share one card per player 
    (`card_pad`).
 3. **Figure scale.** `scale = min(innerW / figW, innerH / figH)` (`EightViewFitScale`), where figW and figH are
    the **measured** largest bounds at scale 1, over all characters and vehicles and their idle moves:
-   - Character standing: the picture box is sized for the big ones, 95 x 125 (`kCardCharacterW/H`). Each
-     character is then fitted by its own size class, so small characters aren't dots next to Bowser: small
-     50 x 85 (babies, Toad, Toadette, Koopa Troopa, Dry Bones), medium 65 x 115 (Mario to Peach), big 95 x 125.
-     The shown character comes from the game's model control (+380) for players 1-4.
+   - Character standing: the picture box is sized for the big ones, 95 x 125 (`kCardCharacterW/H`); each
+     character is then fitted by its own height (step 4 below).
    - Vehicle-page kart with its driver: 115 x 90 (`kCardKartW/H`). The drift and course pages draw the same kart
      at 77/83 of that size, so they use the vehicle scale x 83/77. A player's kart therefore keeps its size and
      place from the vehicle page through to course select.
@@ -37,18 +35,8 @@ The character, vehicle, drift and course select pages share one card per player 
    After the fit, the picture box is narrowed to the fitted figure (`EightViewCardFitFigure`). The width it doesn't
    need goes to the text area, so names come out bigger. The vehicle, drift and course pages all do this the same
    way, so they stay alike.
-4. **Text.** Each label is fitted to its slot: `min(1, slotW / labelW, slotH / labelH)`.
-   - The character name tag is 107 x 20.
-   - The vehicle name is 132 x 36, with the game's arrows on each side. The name and the arrows are all as tall as
-     the box (fitted to the card's inner height or the area's width, whichever is tighter), so they read on a TV.
-   - The drift buttons are two 152 x 72 buttons, Modern | Classic side by side (`MKW_DRIFT_SIDE_BY_SIDE=stacked`
-     puts them one over the other).
-
-   The first card build stacked the drift buttons because the text area is narrow, about 95 units at 16:9. Side by
-   side, the two buttons (about 310 units) come out at about 0.3 scale, against about 0.5 stacked at 8 players. At
-   12 players the two are about the same. The user prefers side by side.
-
-   A label scales down rather than overflowing. The text area's minimum width keeps names readable.
+4. **Text.** One size on the three pages: see "One text size" below. The drift buttons are Modern | Classic
+   side by side (`MKW_DRIFT_SIDE_BY_SIDE=stacked` puts them one over the other, fitted to its room on its own).
 
 ## Reaching in toward the middle
 
@@ -73,10 +61,48 @@ The vehicle, drift and course pages have no roster in the middle, so their text 
   - Not checked: whether those four are the players whose test input stepped to another vehicle (the name control
     slides between two texts on a change), and whether players 1-4 show it after stepping.
 
-  Once that is fixed, set `card_inner_vehicle` lower and the names can grow.
+  Second look (Dec 11, 2026, 45 minutes), what is now known:
+  - **The cut line is the frame buffer's middle 256-pixel square** (+-128 units at 16:9, +-168 at 21:9). That is
+    where the game draws each menu kart / driver picture before copying it into its 256 x 256 texture
+    (`RendererMenu::DrawModels`, hooked in `menu_models.part.h`).
+  - **It needs all 12 pictures in one frame.** With only pictures 1-6 or 1-8 drawn (the count at `mgr + 33`), every
+    name shows, even with the names moved to 40 units from the middle. Players 6, 7, 10 and 12 lose theirs only
+    when pictures 9-12 are drawn too.
+  - Nobody had stepped to another vehicle in the test, so the name's slide between its two texts is not it.
+  - A try at "at most 8 pictures a frame" (players 5-8 and 9-12 taking turns, texture array entries swapped for
+    the frame) brought every name back, but players 5-8 then showed players 9-12's pictures on the turn frames:
+    the game ties a picture to its index in the array inside `DrawModels`. Not kept.
+  - Suspect, not checked: aurora's copied-texture cache has a 64 MB budget (`RenderTextureCacheLimits`,
+    `lib/gfx/lru_cache.hpp`); twelve copies at a high internal resolution may pass it where eight fit.
+
+  Until it is closed, `card_inner_vehicle` stays at 138 and the shared text size at 16:9 is the fallback (below).
+
+## One text size (step 3)
+
+`EightViewCardForPage` gives each page its whole card: the picture box, the label group's place (it begins right
+beside the picture on every page) and the label scale.
+
+- Target: 12 units of capital height, about 28 px at 1080p. The label scales that give it: name tag 1.00
+  (`card_text_tag`), vehicle name 0.75 with arrows as tall as the label (`card_text_vehicle`), drift buttons 0.60
+  (`card_text_drift`).
+- One shared factor (at most 1) multiplies all three: the largest at which the name tag, the vehicle name with its
+  arrows and the two drift buttons all fit their rooms. If one page can't fit, all three shrink together.
+- On the character page the picture box gives way so the name tag keeps its width.
+- **Today at 16:9 the factor is about 0.73 (21 px at 1080p)**, because the vehicle name can't reach toward the
+  middle (the clipped-names problem above). At 21:9 it is 1.
+
+## Figure sizes from the models (step 4)
+
+- **Characters:** each character's height is its model's own bounding box (`PlayerDriverHeight`,
+  `menu_models.part.h`) times what the menu shows per model unit. That differs by size, because the menu draws big
+  characters bigger: small 0.66, medium 0.70, big 0.92 (measured on the 12-player page). The figure is centred in
+  its card from where its feet are. A model without a box (Koopa Troopa) uses its size's usual height.
+- **Karts:** still the measured box of the biggest karts seen (115 x 90). Reading the kart models' boxes is not
+  done: the selected kart model wasn't set yet when the probe ran.
 
 The character page's figures come out smaller than the karts on the later pages, because standing characters are
 tall. The user is fine with that.
 
 Tuning keys (layout tuning file): `card_band_top`, `card_band_bottom`, `card_gutter`, `card_pad`, `card_edge`,
-`card_inner`, `card_inner_drift`, `card_inner_vehicle`, `card_picture`, `card_text_min`, `roster_scale`.
+`card_inner`, `card_inner_drift`, `card_inner_vehicle`, `card_picture`, `card_text_min`, `card_text_tag`,
+`card_text_vehicle`, `card_text_drift`, `roster_scale`.
