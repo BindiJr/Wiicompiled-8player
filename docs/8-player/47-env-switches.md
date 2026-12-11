@@ -106,14 +106,15 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_TRIGGER_CLICK` | setting | yes | `runtime/src/hle/input/trigger_feel.cpp:64` |
 | `MKW_DRAW_REPLAY_BYREF` | kill |  | `runtime/src/hle/draw_replay.cpp:484` |
 | `MKW_EIGHT_VIEW_COINMATRIX` | kill | yes | `runtime/src/hle/eight_view/coin_matrix.part.h:40` |
-| `MKW_EIGHT_VIEW_CULL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:235` |
-| `MKW_EIGHT_VIEW_DRIVER_NEAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:491` |
-| `MKW_EIGHT_VIEW_DRIVER_RANDOM` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:561` |
-| `MKW_EIGHT_VIEW_DRIVER_RINGS` | kill | yes | `runtime/src/hle/eight_view/detail_culling.part.h:1028` |
+| `MKW_EIGHT_VIEW_CULL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h` |
+| `MKW_EIGHT_VIEW_CULL_VIEW` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h` (0 = draw what the game's own wide culling keeps; on by default since Dec 11, 2026: each cell draws only what is in its real view, doc 40 P16) |
+| `MKW_EIGHT_VIEW_DRIVER_NEAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h` |
+| `MKW_EIGHT_VIEW_DRIVER_RANDOM` | kill |  | `runtime/src/hle/eight_view/driver_random.part.h` |
+| `MKW_EIGHT_VIEW_DRIVER_RINGS` | kill | yes | `runtime/src/hle/eight_view/stale_view.part.h` |
 | `MKW_EIGHT_VIEW_ITEM_SOUND_BANK` | kill |  | `runtime/src/hle/eight_view/race_input.part.h:43` |
 | `MKW_EIGHT_VIEW_SHARED_KARTS` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h:306` |
 | `MKW_EIGHT_VIEW_SHARED_TEAMS` | kill |  | `runtime/src/hle/eight_view/menu_team_select.part.h:53` |
-| `MKW_EIGHT_VIEW_SPECTATOR_DETAIL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:18` |
+| `MKW_EIGHT_VIEW_SPECTATOR_DETAIL` | kill |  | `runtime/src/hle/eight_view/spectator_detail.part.h` |
 | `MKW_EIGHT_VIEW_TV_DIRECTOR` | kill |  | `runtime/src/hle/eight_view/tv_director.part.h:23` |
 | `MKW_FRAME_INTERPOLATION` | setting |  | `runtime/src/settings_overlay.cpp:117` |
 | `MKW_FRAMERATE_SWITCH_AT_FRAME_END` | kill |  | `runtime/src/hle/split_screen_experiment.cpp` (0 = a 60 <-> 30 switch is made right after the race step again, B36) |
@@ -128,11 +129,11 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_GX_VTX_SHADOW_FAST` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:274` |
 | `MKW_GX_VTX_SHADOW_INLINE` | kill |  | `runtime/src/hle/gx/gx_vtx_shadow.cpp:392` |
 | `MKW_HUD_GROUP_NATIVE` | kill |  | `runtime/src/hle/hud_control_group.cpp:37` |
-| `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/detail_culling.part.h` (doc 70) |
+| `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/stale_view.part.h` (doc 70) |
 | `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
-| `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
+| `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/far_karts.part.h` |
 | `MKW_PICK_CARDS` | kill |  | `runtime/src/hle/eight_view_layout.cpp` (0 = the pick pages' older per-page layouts instead of the one card grid) |
 | `MKW_DRIFT_SIDE_BY_SIDE` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h` (with the cards: `stacked` = Modern over Classic instead of side by side; with MKW_PICK_CARDS=0: `old` = side by side past 8 players only) |
 | `MKW_WIPE_TWELVE_FIX` | kill |  | `runtime/src/hle/eight_view/wipe.part.h` (0 = screens 9-12 update their wipe from players 1-8's HUD ids again) |
@@ -182,7 +183,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_TEST_ROUND_FROM_CHARS` | test |  | `runtime/src/hle/eight_view_picks.cpp:316` |
 | `MKW_TEST_SKIP_INTRO` | test | yes | `runtime/src/hle/boot_race.cpp:493` (1 = with --race=, the opening pan / menu flyover skipped the game's own way; Pre-Playtest-Check race cases) |
 | `MKW_TEST_SOUNDLOG` | diagnostic |  | `runtime/src/hle/eight_view/menu_team_select.part.h:591` |
-| `MKW_TEST_STALE_VIEW` | test | yes | `runtime/src/hle/eight_view/detail_culling.part.h:852` |
+| `MKW_TEST_STALE_VIEW` | test | yes | `runtime/src/hle/eight_view/stale_view.part.h` |
 | `MKW_TWELVE_VIEW` | test |  | `runtime/src/hle/eight_view/screens.part.h:36` (12 screens in 4x3, doc 66 section 7) |
 | `MKW_TEST_TRIGGER_LOG` | diagnostic | yes | `runtime/src/hle/input/trigger_feel.cpp:205` |
 | `MKW_UNLOCK_ALL` | setting |  | `runtime/src/settings_overlay.cpp:1672` |
@@ -219,7 +220,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_RACE_STATE_TRACE` | diagnostic | yes | `runtime/src/hle/race_determinism.cpp:74` |
 | `MKW_RACE_TRACE` | diagnostic |  | `runtime/src/hle/eight_view/tv_director.part.h:809` |
 | `MKW_TIMEBASE_TRACE` | diagnostic |  | `runtime/src/timebase_trace.cpp:22` |
-| `MKW_VIEW_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/detail_culling.part.h:833` |
+| `MKW_VIEW_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/stale_view.part.h` |
 
 ## Build-time switches (not environment variables)
 

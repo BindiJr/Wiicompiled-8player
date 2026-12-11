@@ -3,6 +3,24 @@
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
 
+// ---------------------------------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------------------------------
+// The race HUD for players 1-4 is laid out by the 4-player HUD pages in the quadrants of the full
+// screen, not in the GameScreen cells. In the 4x2 layout, each human HUD is redrawn into its own
+// cell at half size, in three horizontal bands so it reads like a compact per-cell HUD: the top
+// third of the quadrant (item box) at the cell's top, the middle third (countdown, banners)
+// centred, the bottom third (lap, position) at the bottom.
+
+extern "C" void GX__SetViewport_801733b4(float l, float t, float w, float h, float nz, float fz);
+extern "C" void GX__SetScissor_80173430(uint32_t l, uint32_t t, uint32_t w, uint32_t h);
+extern float g_viewportState[6];
+extern float g_projectionVector[7];
+extern int32_t g_scissorLeft;
+extern int32_t g_scissorTop;
+extern int32_t g_scissorWidth;
+extern int32_t g_scissorHeight;
+
 // ---- Race HUD in the 4x2 grid --------------------------------------------------------------
 // The multiplayer VS HUD page has two kinds of layers (found with MKW_EIGHT_VIEW_HUDLOG):
 //  - the shared layer 0, drawn full-screen once per frame by RendererRaceUIOrtho. It holds every
