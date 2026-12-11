@@ -144,6 +144,9 @@ $cases = @(
     @{ Name = 'C8';   Env = $short + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
        Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
        Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
+    # Coin Runners with 12 players at 12 screens (the cap off): screens 5-12 each get a coin stack (it stopped at 8).
+    @{ Name = 'C12X'; Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12'; MKW_TWELVE_BATTLE = '1' }; Args = $raceArgs + '--race-battle=coin'; Screens = 12
+       Expect = @('coin stacks: 8 made for screens 5-12', 'battle end: racer 12 placed beside') }
     # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
     # screen but its owner's while the racer holds coins). Launcher/Test-CoinMatrix.ps1 reads the run's log. Not in -Quick.
     @{ Name = 'C8M';  Env = $race + $pads + $battle + @{ MKW_EIGHT_VIEW_COINMATRIX = '1' }; Args = $raceArgs + '--race-battle=coin'
