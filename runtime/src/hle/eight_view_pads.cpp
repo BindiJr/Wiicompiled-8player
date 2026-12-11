@@ -183,7 +183,7 @@ SlotUser SlotOwner() {
 
 void SectionReset() {
     ReturnSlot(SlotUser::None, "section exit");
-    g_missing = {kMissingReads, kMissingReads, kMissingReads, kMissingReads};
+    g_missing.fill(kMissingReads); // every extra player (5-12), not only the first four
     // (A presses: the tracker keeps watching; a held A across the change isn't a new press.)
 }
 

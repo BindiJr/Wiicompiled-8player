@@ -154,7 +154,9 @@ PPC_NATIVE_OVERRIDE(801AF2F0, PAD__Init_HLE, uint32_t, (), ());
 bool SwapPad1Pad5();
 void SwapPad1WithPad5(PADStatus* statuses);
 void KeepSlotStatuses(const PADStatus* statuses); // players 5-8's statuses, below
-void PadExtraControlMotor(uint32_t extra, uint32_t command); // players 5-8's motors, below
+void PadExtraControlMotor(uint32_t extra, uint32_t command); // players 5-12's motors, below
+// PadExtraControlMotor's slot for port 1's motor in the MKW_EXP_SWAP_PAD1_PAD5 test: one past the extra players.
+inline constexpr uint32_t kSwapMotorSlot = kExtraLocals;
 
 // Port 1's final status of the last PADRead (after bindings and test scripts), which
 // MKW_EXTRA_PADS_FROM_PORT1 hands players 5-8.
@@ -555,7 +557,7 @@ extern "C" void PAD__ControlMotor_HLE(int32_t chan, uint32_t command)
         return;
     }
     if (chan == 0 && SwapPad1Pad5()) {
-        PadExtraControlMotor(4, command); // MKW_EXP_SWAP_PAD1_PAD5: player 1's motor is on pad 5's controller
+        PadExtraControlMotor(kSwapMotorSlot, command); // MKW_EXP_SWAP_PAD1_PAD5: player 1's motor is on pad 5's controller
         return;
     }
     PADControlMotor(chan, command);
@@ -658,10 +660,10 @@ void SwapPad1WithPad5(PADStatus* statuses) {
 // MKW_EXP_RUMBLE_LOG=1 logs every motor command for channels 4-7 (for headless tests).
 namespace {
 std::mutex g_extraMotorMutex;
-// Players 5-8, then [4] = player 1 swapped onto pad 5; 0 = none. By SDL instance id, not SDL_Gamepad*:
+// Players 5-12, then [kSwapMotorSlot] = player 1 swapped onto pad 5; 0 = none. By SDL instance id, not SDL_Gamepad*:
 // a pad that went and was closed may have its address taken by the next pad opened, which would then be
 // stopped in its place (audit B2/B5, docs/8-player/44-technical-audit.md).
-std::array<SDL_JoystickID, 5> g_extraMotorPad{};
+std::array<SDL_JoystickID, kExtraLocals + 1> g_extraMotorPad{};
 
 SDL_JoystickID IdOf(SDL_Gamepad* gamepad) { return gamepad != nullptr ? aurora_GetGamepadID(gamepad) : 0; }
 
@@ -688,14 +690,14 @@ void StopMotorLocked(size_t slot) {
 }
 } // namespace
 
-// extra = 0-3 for players 5-8 (motor channels 4-7); 4 = port 1's motor while MKW_EXP_SWAP_PAD1_PAD5
+// extra = 0-7 for players 5-12 (motor channels 4-11); kSwapMotorSlot = port 1's motor while MKW_EXP_SWAP_PAD1_PAD5
 // gives player 1 pad 5's controller.
 void PadExtraControlMotor(uint32_t extra, uint32_t command) {
-    if (extra > kExtraLocals) /* kExtraLocals itself: port 1's motor in the swap test */ {
+    if (extra > kSwapMotorSlot) {
         return;
     }
     int32_t index = -1;
-    if (extra == 4) {
+    if (extra == kSwapMotorSlot) {
         index = ExtraPadIndex(0);
     } else if (extra == 0 && SwapPad1Pad5()) {
         index = PADGetIndexForPort(0);
@@ -716,8 +718,8 @@ void PadExtraControlMotor(uint32_t extra, uint32_t command) {
     }
     static const bool s_log = EnvSwitches::Get("MKW_EXP_RUMBLE_LOG") != nullptr;
     if (s_log) {
-        std::fprintf(stderr, "[pad] motor %s %u cmd %u -> controller %d%s\n", extra == 4 ? "port" : "player",
-                     extra == 4 ? 1u : extra + 5u, command, index, gamepad != nullptr ? "" : " (none)");
+        std::fprintf(stderr, "[pad] motor %s %u cmd %u -> controller %d%s\n", extra == kSwapMotorSlot ? "port" : "player",
+                     extra == kSwapMotorSlot ? 1u : extra + 5u, command, index, gamepad != nullptr ? "" : " (none)");
     }
 }
 
