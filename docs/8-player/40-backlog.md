@@ -12,7 +12,7 @@ The conductor keeps this current; the user reorders. Within the 2-3 code-worker 
 | 1 | **U2** upstream merge (w/upstream-dec10b), then #459's three safety rules (doc 75), then a PGO retrain | Dec 12 U2 timing result |
 | 2 | **D1** draw replay: make it the default or delete it, then **P14** (a bare exe equals the played build) | Dec 12 replay timing result |
 | 3 | **P16** culling switch: 0.3 ms at 8 screens, 0.4-0.65 ms at 12 in all 8 timed pairs (Dec 11); merge under the 0.05 ms rule | merge round |
-| 4 | **T6** follow-up `w/fast-checks`: shorter test races, warm shader cache (full set 53 to 42 min cold) | its final timing table |
+| 4 | **T6** follow-up `w/fast-checks`: intro skip in test boots, shorter settle, warm shader cache: full set 53.1 to 23.9 min on Mark, 32/32 pass | merge |
 | 5 | **L4** second-window mirror (Codex, `codex/mirror-window`) | U2 and D1 merged |
 | 6 | 12 players: clipped vehicle names on 16:9 (doc 85), **M16** team select in battle, **M17**, **M18** | free slot |
 | 7 | **G13** "Texture detail: Original / Sharp" setting | the user's answer on the texture sheet |
