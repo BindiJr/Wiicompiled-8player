@@ -533,6 +533,45 @@ struct KartCardPanes {
     std::array<uint32_t, kMaxLocals> pane{};
 };
 KartCardPanes g_kartCards;
+void LogKartTeamState(CpuContext* ctx) {
+    const uint32_t mgr = Memory::Read32(kMenuModelMgrPtr), archives = Memory::Read32(kArchiveMgrPtr);
+    const uint32_t karts = IsGuestPointer(mgr) ? Memory::Read32(mgr + 24) : 0;
+    const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
+    RT_LOGF("eight-view", "teamdump: battle %d mgr %08X karts %08X%c", static_cast<int>(CallInt(ctx, MKW_GADDR(80860A8C), 0)), mgr, karts, 10);
+    const auto words = [](uint32_t at, uint32_t n) {
+        std::string out;
+        char buf[16];
+        for (uint32_t k = 0; k < n && IsGuestPointer(at); ++k) {
+            std::snprintf(buf, sizeof(buf), " %08X", Memory::Read32(at + k * 4));
+            out += buf;
+        }
+        return out;
+    };
+    for (uint32_t p = 0; p < kNativeLocals && IsGuestPointer(karts) && IsGuestPointer(archives); ++p) {
+        const uint32_t record = karts + kKartRecords + p * 16, loader = archives + kKartLoaders + p * 24;
+        const uint32_t models = Memory::Read32(record);
+        const uint32_t first = IsGuestPointer(models) ? Memory::Read32(models) : 0;
+        RT_LOGF("eight-view", "teamdump: p%u team %u record%s | loader%s%c", p + 1, menu.Valid() ? menu.Player(p).Team().Get() : 9u,
+                words(record, 4).c_str(), words(loader, 6).c_str(), 10);
+        RT_LOGF("eight-view", "teamdump: p%u models %08X:%s%c", p + 1, models, words(models, 40).c_str(), 10);
+        RT_LOGF("eight-view", "teamdump: p%u model0 %08X:%s%c", p + 1, first, words(first, 24).c_str(), 10);
+    }
+    for (uint32_t b = 0; b < kExtraBanks; ++b) {
+        for (uint32_t sl = 0; sl < kNativeLocals; ++sl) {
+            const uint8_t* record = g_banks[b].kart.data() + sl * 16;
+            const uint8_t* loader = g_banks[b].loader.data() + sl * 24;
+            const uint32_t selected = GetBE32(record + 4), models = GetBE32(record);
+            const uint32_t first = IsGuestPointer(models) ? Memory::Read32(models) : 0;
+            const uint32_t player = kNativeLocals + b * kNativeLocals + sl;
+            RT_LOGF("eight-view", "teamdump: p%u team %u record %08X %08X %08X %08X | loader %08X %08X %08X %08X %08X %08X%c", player + 1,
+                    menu.Valid() ? menu.Player(player).Team().Get() : 9u, GetBE32(record), selected, GetBE32(record + 8), GetBE32(record + 12),
+                    GetBE32(loader), GetBE32(loader + 4), GetBE32(loader + 8), GetBE32(loader + 12), GetBE32(loader + 16), GetBE32(loader + 20), 10);
+            RT_LOGF("eight-view", "teamdump: p%u models %08X:%s%c", player + 1, models, words(models, 40).c_str(), 10);
+            RT_LOGF("eight-view", "teamdump: p%u model0 %08X:%s%c", player + 1, first, words(first, 24).c_str(), 10);
+        }
+    }
+}
+
 void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
     constexpr float kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
     constexpr float kPictureDown = kCardKartDown;
@@ -549,6 +588,16 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
             continue;
         }
         const float kartScale = c.figureScale;
+        if (p == 0) { // (diagnosis, battle team colours: players 1-4's kart records against players 5-12's)
+            static uint32_t s_page = 0, s_calls = 0;
+            if (s_page != page) {
+                s_page = page;
+                s_calls = 0;
+            }
+            if (++s_calls == 240) {
+                LogKartTeamState(ctx);
+            }
+        }
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             // The name and the arrows either side of it all as tall as the card's box (user, Dec 11, 2026: big and
