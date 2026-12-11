@@ -93,7 +93,7 @@ try {
     if ($LASTEXITCODE -ne 0) { Fail 'build' }
     # The playtest switches: Pre-Playtest-Check gives its games a clean environment and takes switches only from
     # -Switch or MKW_CHECK_SWITCHES (Remote-Check passes this one on to the second PC).
-    $env:MKW_CHECK_SWITCHES = 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1'
+    $env:MKW_CHECK_SWITCHES = 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1,MKW_EIGHT_VIEW_CULL_VIEW=1'
     $exeDir = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\PlaytestCheck'
     $where = 'here'
     if (-not $Local) {
