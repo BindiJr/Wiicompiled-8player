@@ -1215,7 +1215,9 @@ bool IsSpectatorLakituShadow(uint32_t shadow, uint32_t screen) {
 // players). Each Boo's start (USA 0x8076F2AC) sets ModelDirector mask bit 0x10000 << group, never
 // cleared: the Boo shows only on its owner's screen. For groups 4-7 those bits are other flags, so
 // they're put back and the Boo is shown on its screen here (ModelDirector::UpdateVisibility below).
-std::vector<std::pair<uint32_t, uint32_t>> g_booModels; // ModelDirector, screen 4-7
+// Groups 8-11 (players 9-12) the same way; their bit is 24-27, and bit 24 means "out of the scene". Both limits
+// below stopped at 8 local karts, so a 12-player race had the game's four groups only (Dec 11, 2026).
+std::vector<std::pair<uint32_t, uint32_t>> g_booModels; // ModelDirector, screen 4-11
 
 extern "C" void Obj_BTeresa_ct_80753b34(CpuContext* ctx) {
     const uint32_t scenario = RaceScenario();
@@ -1226,7 +1228,7 @@ extern "C" void Obj_BTeresa_ct_80753b34(CpuContext* ctx) {
     // Racedata +38: the race scenario's local count (Racedata +0x20, +0x6).
     const mkw::RaceScenario race = Scenario();
     const uint8_t count = race.Valid() ? race.LocalCount().Get() : 0;
-    if (locals <= count || locals > kMaxLocals) {
+    if (locals <= count || locals > kMaxScreens) {
         MKW_GUEST_NEXT(80753B34)(ctx);
         return;
     }
@@ -1243,14 +1245,17 @@ extern "C" void Obj_BTeresaBoo_Start_80752cb8(CpuContext* ctx) {
     const uint32_t boo = ctx->gpr[3];
     const uint32_t screen = Memory::Read32(boo + 192);
     const uint32_t md = Memory::Read32(boo + 8);
-    if (!g_state.active || screen < kNativeLocals || screen >= kBankedScreens || !IsGuestPointer(md)) {
+    if (!g_state.active || screen < kNativeLocals || screen >= kMaxScreens || !IsGuestPointer(md)) {
         MKW_GUEST_NEXT(80752CB8)(ctx);
         return;
     }
     const mkw::GuestRef<uint32_t> flags = mkw::ModelDirector(md).Flags();
     const uint32_t before = flags.Get();
     MKW_GUEST_NEXT(80752CB8)(ctx);
-    flags.Set((flags.Get() & ~0x00FF0000u) | (before & 0x00FF0000u));
+    // Put back what the start's mask bit (0x10000 << group) overwrote: bits 16-23 as before for groups 4-7, and
+    // the group's own bit for groups 8-11.
+    const uint32_t restore = 0x00FF0000u | (0x10000u << screen);
+    flags.Set((flags.Get() & ~restore) | (before & restore));
     bool known = false;
     for (const auto& [model, owner] : g_booModels) {
         known |= model == md;

@@ -16,7 +16,6 @@ constexpr float kTvBattleGap = 0.03f;     // lap fraction; about 1 s on a 40 s l
 constexpr float kTvBattleWeight = 2.0f;   // a gap of 0 scores 2 (4 when both karts are humans')
 constexpr float kTvAirtimeSteps = 2700.0f; // 45 s off screen = airtime bonus 1
 constexpr float kTvAirtimeMax = 3.0f;
-constexpr float kTvMargin = 0.5f;         // a new racer must beat the current one by this much
 
 bool TvDirectorOn() {
     static const bool on = [] {
@@ -74,10 +73,13 @@ int32_t g_tvLastLeader = -1;
 // the field with the shell to the leader; after it is gone the leader is held for the hit.
 constexpr uint32_t kBlueShellHop = 45;     // re-pick the kart nearest the shell at most every 0.75 s
 constexpr uint32_t kBlueShellAfter = 150;  // hold on the leader 2.5 s after the shell is gone
+constexpr uint32_t kBlueShellLinger = 30;  // the flying shell's shot ends this long after its last step (renewed each step)
 bool g_blueShellOn = false;
 int32_t g_blueShellFollow = -1;
 uint32_t g_blueShellPicked = 0;
 uint32_t g_blueShellAfterUntil = 0;
+int32_t g_blueShellTarget = -1; // the racer the shell itself is after (its last valid answer), -1 not known
+int32_t g_blueShellVictim = -1; // the racer the aftermath shows: that target, else the leader when the shell went
 // THE PACK: a wide look at the biggest group (the middle kart of it, so the course cameras frame several
 // karts), when nothing better is on, about every 25 s.
 constexpr float kPackGap = 0.02f;          // a gap wider than this (lap fraction) splits groups
@@ -562,6 +564,17 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
         if (flying) {
             const mkw::item::Object obj = holder.Get(0);
             const uint32_t shellPos = obj ? obj.PositionAddress() : 0;
+            // The shell's own target, not "whoever leads": the leader can change while it flies, and a shell that
+            // has not picked yet has none. The last valid answer is kept for the aftermath.
+            const int32_t shellTarget = obj ? obj.ShellTarget(true) : -1;
+            if (!g_blueShellOn) {
+                g_blueShellTarget = -1;
+            }
+            if (shellTarget >= 0 && shellTarget != g_blueShellTarget) {
+                g_blueShellTarget = shellTarget;
+                RT_LOGF("eight-view", "TV director (%.1f s): BLUE SHELL is after racer %d (leader: racer %d)%c", step / 60.0f,
+                        shellTarget + 1, leaderNow + 1, 10);
+            }
             if (!g_blueShellOn) {
                 g_blueShellOn = true;
                 g_blueShellFollow = -1;
@@ -577,20 +590,27 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
                 }
             }
             if (g_blueShellFollow >= 0) {
-                shellShot = {g_blueShellFollow, g_blueShellFollow, leaderNow != g_blueShellFollow ? leaderNow : -1, 0.0f, 100.0f,
-                             "BLUE SHELL"};
+                const int32_t after = g_blueShellTarget >= 0 ? g_blueShellTarget : leaderNow;
+                shellShot = {g_blueShellFollow, g_blueShellFollow, after != g_blueShellFollow ? after : -1, 0.0f, 100.0f,
+                             "BLUE SHELL", kTierMust, step + kBlueShellLinger};
             }
         } else if (g_blueShellOn) {
             g_blueShellOn = false;
             g_blueShellAfterUntil = step + kBlueShellAfter;
-            RecordTvEvent(kTvBlueShellHit, leaderNow, -1);
+            g_blueShellVictim = g_blueShellTarget >= 0 ? g_blueShellTarget : leaderNow;
+            RT_LOGF("eight-view", "TV director (%.1f s): BLUE SHELL gone: showing racer %d (%s; leader: racer %d)%c", step / 60.0f,
+                    g_blueShellVictim + 1, g_blueShellTarget >= 0 ? "its target" : "no target read", leaderNow + 1, 10);
+            RecordTvEvent(kTvBlueShellHit, g_blueShellVictim, -1);
         }
-        if (!flying && step < g_blueShellAfterUntil && leaderNow >= 0) {
-            shellShot = {leaderNow, leaderNow, -1, 0.0f, 100.0f, "BLUE SHELL"};
+        if (!flying && step < g_blueShellAfterUntil && g_blueShellVictim >= 0 && g_blueShellVictim < static_cast<int32_t>(kPlayerCount) &&
+            racing[g_blueShellVictim]) {
+            shellShot = {g_blueShellVictim, g_blueShellVictim, -1, 0.0f, 100.0f, "BLUE SHELL", kTierMust, g_blueShellAfterUntil};
         }
     }
-    // RED SHELL: a flying red shell closing on the nearest racing kart, under 1 s from it, with a human in it (the
-    // target, or a human just ahead of or behind the target). A shell the course eats never gets that close.
+    // RED SHELL: a flying red shell closing on its target, under 1 s from it, with a human in it (the target, or a
+    // human just ahead of or behind the target). The target is the shell's own (Object::ShellTarget); a shell with
+    // none (thrown backwards, or not homing yet) falls back to the nearest racing kart, as before. A shell the
+    // course eats never gets that close.
     if (items && g_clipPool != 0) {
         const mkw::item::ObjHolder holder = items.Holder(mkw::item::kHolderRedShell);
         const uint32_t count = std::min<uint32_t>(holder ? holder.Count().Get() : 0, 64);
@@ -611,7 +631,17 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
             const float mx = at[0] - track->x, my = at[1] - track->y, mz = at[2] - track->z;
             const bool moving = mx * mx + my * my + mz * mz > 1.0f; // pooled shells don't move
             float dist = 0.0f;
-            const int32_t target = moving ? NearestRacingKart(at, racing, dist) : -1;
+            int32_t target = moving ? NearestRacingKart(at, racing, dist) : -1;
+            const int32_t own = moving ? obj.ShellTarget(false) : -1;
+            if (own >= 0 && own != target && own < static_cast<int32_t>(kPlayerCount) && racing[own]) {
+                const uint32_t kart = mkw::ClipInfo(g_clipPool + static_cast<uint32_t>(own) * mkw::ClipInfo::kSize).PositionPointer();
+                if (kart != 0) {
+                    const std::array<float, 3> k = ReadVec3(kart);
+                    const float dx = k[0] - at[0], dy = k[1] - at[1], dz = k[2] - at[2];
+                    dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    target = own;
+                }
+            }
             const bool nearer = moving && target >= 0 && target == track->target && track->seen + 1 == step && dist < track->dist;
             if (!nearer) {
                 track->closingSteps = 0;
@@ -630,8 +660,9 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
                                        (place >= 1 && place < kPlayerCount && atPosition[place + 1] >= 0 && human[atPosition[place + 1]]);
                 if (humanInIt && dist / closing <= static_cast<float>(kRedShellImpactSteps)) {
                     track->fired = true;
-                    RT_LOGF("eight-view", "TV director (%.1f s): red shell closing on racer %d: %.0f units away, %.0f a step, %u steps from %.0f%c",
-                            step / 60.0f, target + 1, dist, closing, track->closingSteps, track->approachFrom, 10);
+                    RT_LOGF("eight-view", "TV director (%.1f s): red shell closing on racer %d (%s): %.0f units away, %.0f a step, %u steps from %.0f%c",
+                            step / 60.0f, target + 1, own == target ? "its target" : own >= 0 ? "nearest; target not racing" : "nearest; no target",
+                            dist, closing, track->closingSteps, track->approachFrom, 10);
                     const TvItemMoment m{target, -1, "RED SHELL", human[target] ? 5.0f : 4.0f, step + 150};
                     if (step >= g_tvItem.until || m.score > g_tvItem.score) {
                         g_tvItem = m;
@@ -771,12 +802,15 @@ bool DirectTvCamera(uint32_t scenario, uint32_t cameras, uint32_t players) {
 
     TvShot next;
     if (shellShot.racer >= 0) {
-        // The blue shell is must-show and beats everything; a new kart nearest to it is a new shot.
+        // The blue shell is must-show and beats everything; a new kart nearest to it is a new shot. The shot has an
+        // end (until), renewed while the shell flies and set to the aftermath's end after: with no end a must-show
+        // shot stayed "live" for good, and nothing but the max shot age could follow the shell.
         if (shellShot.racer != g_tvShot.racer || g_tvShot.story == nullptr || std::strcmp(g_tvShot.story, "BLUE SHELL") != 0) {
             next = shellShot;
             next.tier = kTierMust;
         } else {
             g_tvShot.rival = shellShot.rival; // same kart near the shell: keep the shot as it is
+            g_tvShot.until = shellShot.until;
             return true;
         }
     } else if (g_tvShot.racer < 0) {
@@ -884,6 +918,8 @@ void RotateTvCamera() {
             g_blueShellOn = false;
             g_blueShellFollow = -1;
             g_blueShellAfterUntil = 0;
+            g_blueShellTarget = -1;
+            g_blueShellVictim = -1;
             g_tvLastPack = 0;
             g_tvAct = 0;
             g_tvItem = {};

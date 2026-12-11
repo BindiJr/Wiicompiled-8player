@@ -46,6 +46,9 @@ if (-not $U2Exe) {
     $cutoff = (Get-Date).Date.AddMinutes(30)
     if ((Get-Date).Hour -ge 12) { $cutoff = $cutoff.AddDays(1) }
     $u2 = Get-ChildItem "$env:LOCALAPPDATA\Programs\WiiCompiled" -Directory -Filter '*U2*' -ErrorAction SilentlyContinue |
+        # Only bootable copies: portable.txt + UserData\Config.toml (Dec 11: U2Upstream had the exe and DLLs only,
+        # so every u2 run exited at boot with "No DVD root").
+        Where-Object { (Test-Path (Join-Path $_.FullName 'portable.txt')) -and (Test-Path (Join-Path $_.FullName 'UserData\Config.toml')) } |
         ForEach-Object { Join-Path $_.FullName 'WiiCompiled.exe' } | Where-Object { Test-Path $_ } |
         Where-Object { $t = (Get-Item $_).LastWriteTime; $t -le $cutoff -and $t -ge $cutoff.AddHours(-30) } |
         Sort-Object { (Get-Item $_).LastWriteTime } | Select-Object -Last 1

@@ -275,11 +275,11 @@ public:
     using GuestObject::GuestObject;
     static constexpr uint32_t kSize = 0xF0; // eight_view_mode.cpp kPlayerSize, boot_race.cpp kPlayerSize
 
-    // Player type (u32): eight_view_mode.cpp kPlayerType, kTypeLocal/kTypeNone; boot_race.cpp
+    // Player type (u32): kTypeLocal/kTypeNone; boot_race.cpp
     // kPlayerRealLocal/kPlayerCpu. community name: playerType.
     enum Type : uint32_t { kTypeLocal = 0, kTypeCpu = 1, kTypeNone = 5 };
 
-    // s8 screen the racer is shown on, -1 when none (eight_view_mode.cpp kPlayerScreen).
+    // s8 screen the racer is shown on, -1 when none.
     // community name: localPlayerNum / hudSlot [unverified which].
     GuestRef<int8_t> Screen() const noexcept { return Field<int8_t>(0x5); }
     // s8 controller channel 0-3, -1 when none: RaceinfoPlayer::__ct (USA 0x8052F390) picks the
@@ -291,7 +291,7 @@ public:
     GuestRef<uint32_t> KartId() const noexcept { return Field<uint32_t>(0x8); }
     // u32 character id (boot_race.cpp kPlayerCharacterOffset). community name: characterId.
     GuestRef<uint32_t> CharacterId() const noexcept { return Field<uint32_t>(0xC); }
-    // u32 player type, see Type (eight_view_mode.cpp kPlayerType; docs/8-player/08 step 4).
+    // u32 player type, see Type (docs/8-player/08 step 4).
     GuestRef<uint32_t> PlayerType() const noexcept { return Field<uint32_t>(0x10); }
     // u32 team, 0 or 1 (RacedataPlayer::GetTeam USA 0x805291D0 reads +0xCC; written by
     // MultiTeamSelect::OnButtonClick / AssignCPUTeams USA 0x80856EFC / 0x80857600; 2 = none picked
@@ -657,7 +657,7 @@ public:
     GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x14); }
 
     // The kart's state words (docs/8-player/43 section 2: Kinoko's KartState status bits, checked in game on
-    // Dec 6, 2026 with kart_flags_probe.cpp; "seen" = logged, "checked" = behaviour matched).
+    // Dec 6, 2026 with a read-only probe, removed since; "seen" = logged, "checked" = behaviour matched).
     // u32 +0x4:
     static constexpr uint32_t kAccelerate = 0x1;         // gas held (checked)
     static constexpr uint32_t kDriftManual = 0x8;        // drifting (checked: follows Hop)
@@ -1181,6 +1181,18 @@ public:
     uint32_t PositionAddress() const {
         const uint32_t viaClip = Clip().PositionPointer();
         return viaClip != 0 ? viaClip : Embedded(0x44);
+    }
+    // The racer a red or blue shell is homing on, -1 for none (yet). Both keep a pointer to their target at +0x280
+    // and the racer id is that object's byte +0x18; the blue shell's counts only while its byte +0x2A8 is set
+    // (the game's own GetTargetedPlayerId, USA 0x807A0BEC red / 0x807A3C08 blue, which answer 12 for none;
+    // read from the translated code, docs/8-player shell-camera-hooks). Only for those two kinds of object.
+    int32_t ShellTarget(bool blue) const {
+        const uint32_t target = PointerAt(0x280);
+        if (target == 0 || (blue && Field<uint8_t>(0x2A8).Get() == 0)) {
+            return -1;
+        }
+        const uint8_t racer = Memory::Read8(target + 0x18);
+        return racer < 12 ? static_cast<int32_t>(racer) : -1;
     }
 };
 

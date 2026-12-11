@@ -158,10 +158,20 @@ if ($Switch.Count -eq 0) { $Switch = $lookSwitch }
 if ($BaseSwitch.Count -eq 0) { $BaseSwitch = $lookBaseSwitch }
 if ($Config.Count -eq 0) { $Config = $lookConfig }
 if ($BaseConfig.Count -eq 0) { $BaseConfig = $lookBaseConfig }
+# MKW_LOOK_COURSES / MKW_LOOK_SCREENS / MKW_LOOK_STEPS (';'-separated, over Remote-Build where parameters don't travel)
+# replace -Courses / -Screens / -Steps; MKW_LOOK_STEPS also takes a range like 2400-2429 (consecutive frames for shimmer).
+$lookCourses = @(Take-Look 'MKW_LOOK_COURSES'); if ($lookCourses.Count) { $Courses = $lookCourses }
+$lookScreens = @(Take-Look 'MKW_LOOK_SCREENS'); if ($lookScreens.Count) { $Screens = @($lookScreens | ForEach-Object { [int]$_ }) }
+$lookSteps = @(Take-Look 'MKW_LOOK_STEPS')
+if ($lookSteps.Count) {
+    $Steps = @($lookSteps | ForEach-Object { if ($_ -match '^(\d+)-(\d+)$') { [int]$Matches[1]..[int]$Matches[2] } else { [int]$_ } })
+}
 
 if (-not $CompareOnly) {
     if (-not $ExeDir) { throw 'Give -ExeDir (the candidate build folder).' }
     $ExeDir = (Resolve-Path -LiteralPath $ExeDir).Path
+    # MKW_LOOK_BASE=self (over Remote-Build): the main side is the candidate build itself, with the base switches/config.
+    if (-not $BaseDir -and $env:MKW_LOOK_BASE -eq 'self') { $BaseDir = $ExeDir }
     if (-not $BaseDir) {
         $BaseDir = @((Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'), 'C:\mkw\test\main') |
             Where-Object { Test-Path -LiteralPath (Join-Path $_ 'WiiCompiled.exe') } | Select-Object -First 1
@@ -220,10 +230,15 @@ function Start-LookCase($case, $slot) {
     if (@($case.Config).Count -gt 0) {
         $cfg = Join-Path $dir 'UserData\Config.toml'
         $lines = @(Get-Content -LiteralPath $cfg)
+        # One header per section: two items in one section under two [video] headers is invalid TOML, and the copy
+        # then loses its whole Config.toml, disc folder included (every game exits at boot).
+        $sections = [ordered]@{}
         foreach ($item in @($case.Config)) {
             if ($item -notmatch '^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$') { throw "Config item '$item' is not section.key=value" }
-            $lines += "[$($Matches[1])]", "$($Matches[2]) = $($Matches[3].Trim())"
+            if (-not $sections.Contains($Matches[1])) { $sections[$Matches[1]] = @() }
+            $sections[$Matches[1]] += "$($Matches[2]) = $($Matches[3].Trim())"
         }
+        foreach ($s in $sections.Keys) { $lines += "[$s]"; $lines += $sections[$s] }
         Set-Content -LiteralPath $cfg -Value $lines -Encoding UTF8
     }
     $gameEnv = @{} + $common

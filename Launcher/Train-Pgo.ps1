@@ -73,8 +73,21 @@ if (-not $SkipGenerate) {
         -DependenciesDirectory $deps -NativePrebuiltDirectory $prebuilt -AdditionalArguments $extra
     # CMake writes progress to stderr, which Windows PowerShell turns into errors under 'Stop'.
     $ErrorActionPreference = 'Continue'
-    & $cmake @configure 2>&1 | ForEach-Object { "$_" } | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "configure (instrumented) failed: $LASTEXITCODE" }
+    # Keep CMake's output in a file: a failed configure used to leave only "configure failed: 1" (Dec 11).
+    $configureLog = "$genBuild-configure.log"
+    & $cmake @configure 2>&1 | ForEach-Object { "$_" } | Set-Content -LiteralPath $configureLog -Encoding UTF8
+    if ($LASTEXITCODE -ne 0) {
+        # Once more from an empty folder (the Dec 11 05:15 failure didn't repeat by hand on the same folder).
+        Copy-Item -LiteralPath $configureLog "$configureLog.first" -Force
+        Write-Host "PGO: configure failed (first log: $configureLog.first); retrying in an empty $genBuild"
+        Remove-Item -LiteralPath $genBuild -Recurse -Force -ErrorAction SilentlyContinue
+        & $cmake @configure 2>&1 | ForEach-Object { "$_" } | Set-Content -LiteralPath $configureLog -Encoding UTF8
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $configureLog | Where-Object { $_ -notmatch 'Performing Test|Looking for' } |
+            Select-Object -Last 30 | ForEach-Object { Write-Host $_ }
+        throw "configure (instrumented) failed: $LASTEXITCODE (log: $configureLog)"
+    }
     & $cmake --build $genBuild --target WiiCompiled --parallel $Jobs 2>&1 | ForEach-Object { "$_" } |
         Where-Object { $_ -match 'error|FAILED' } | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { throw "build (instrumented) failed: $LASTEXITCODE" }

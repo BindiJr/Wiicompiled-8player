@@ -82,8 +82,14 @@ function Invoke-PgoBuild([string]$Mode) {
         -DependenciesDirectory $deps -NativePrebuiltDirectory $prebuilt -AdditionalArguments $extra
     # CMake writes progress to stderr, which Windows PowerShell turns into errors under 'Stop'.
     $ErrorActionPreference = 'Continue'
-    & $cmake @configure 2>&1 | ForEach-Object { "$_" } | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "configure ($Mode) failed: $LASTEXITCODE" }
+    # Keep CMake's output in a file: a failed configure used to leave only "configure failed: 1" (Dec 11).
+    $configureLog = "$build-configure.log"
+    & $cmake @configure 2>&1 | ForEach-Object { "$_" } | Set-Content -LiteralPath $configureLog -Encoding UTF8
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $configureLog | Where-Object { $_ -notmatch 'Performing Test|Looking for' } |
+            Select-Object -Last 30 | ForEach-Object { Write-Host $_ }
+        throw "configure ($Mode) failed: $LASTEXITCODE (log: $configureLog)"
+    }
     & $cmake --build $build --target WiiCompiled --parallel $Jobs 2>&1 | ForEach-Object { "$_" } |
         Where-Object { $_ -match 'error|FAILED' } | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { throw "build ($Mode) failed: $LASTEXITCODE" }

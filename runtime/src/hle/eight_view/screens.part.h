@@ -30,12 +30,16 @@ bool SixScreenSwitch() {
 // section 7): a 4-local-player race gets 12 screens in a 4x3 grid. Screens 5-8 are as in the 8-screen
 // race (pads 5-8 or spectated CPUs); screens 9-12 follow the next CPUs with chase cameras.
 // A 9-12 Players pick on the main menu turns it on too (main_menu.part.h).
-// A 9-12 player pick in battle (balloon battle and Coin Runners): the race heap (MEM1) runs out at 12 screens, and
-// the race crashed loading the game's own Lakitus (B24, Dec 10, 2026). Until there is memory for it (L1, doc 66
-// section 10), such a battle has 8 screens: players 9-12 sit it out as CPU racers (no screen, no pad).
+// A 9-12 player pick in battle (balloon battle and Coin Runners) has 12 screens since Dec 11, 2026 (user's
+// decision): the Lakitus load from MEM2 (B33), racers 9-12 have end-of-battle points and coin stacks, and both modes
+// ran clean on all 10 arenas (doc 66). Before that it was capped at 8 screens (B24): players 9-12 sat it out as CPU
+// racers (no screen, no pad). MKW_TWELVE_BATTLE=0 puts that cap back, should an arena run out of race memory.
 bool TwelveBattleCapped() {
-    static const bool s_allow = EnvSwitches::Get("MKW_TWELVE_BATTLE") != nullptr; // test: a 9-12 battle at 12 screens
-    if (EightViewMenuTwelvePlayers() <= kEightLocals || s_allow) {
+    static const bool s_capped = [] {
+        const char* v = EnvSwitches::Get("MKW_TWELVE_BATTLE");
+        return v != nullptr && v[0] == '0' && v[1] == 0;
+    }();
+    if (EightViewMenuTwelvePlayers() <= kEightLocals || !s_capped) {
         return false;
     }
     const mkw::RaceScenario menu = mkw::Racedata::Get().Menu();
@@ -43,7 +47,7 @@ bool TwelveBattleCapped() {
     static bool s_logged = false;
     if (battle && !s_logged) {
         s_logged = true;
-        RT_LOGF("eight-view", "twelve: a battle with %u players has 8 screens; players 9-%u sit it out (race memory, B24)%c",
+        RT_LOGF("eight-view", "twelve: a battle with %u players has 8 screens; players 9-%u sit it out (MKW_TWELVE_BATTLE=0)%c",
                 EightViewMenuTwelvePlayers(), EightViewMenuTwelvePlayers(), 10);
     }
     return battle;
@@ -177,7 +181,6 @@ CellPos CellAt(const GridShape& g, uint32_t screen) {
 }
 CellPos CellAt(uint32_t screen) { return CellAt(RaceGrid(), screen); }
 uint32_t GridColumn(uint32_t screen) { return CellAt(screen).col; }
-uint32_t GridRow(uint32_t screen) { return CellAt(screen).row; }
 // A cell's width against a 4-player quadrant's (0.5 in 4x2, 2/3 in 3x2).
 float CellScale() { return 2.0f / static_cast<float>(GridColumns()); }
 // Where column `col` starts (col = GridColumns(): the right edge), in EFB units, across a width of
@@ -388,9 +391,31 @@ uint32_t TwelveGridScreens(uint32_t players) {
     return players == kTenScreens && s_ten3232 ? kTenScreens : kMaxScreens;
 }
 
+// L2 (doc 40, user's question): 8 players in 3x3 with the ninth cell a TV screen, against the 4x2 default, on a
+// 16:9 window. MKW_EIGHT_VIEW_EIGHT_3X3=1 (test switch, for the comparison only) gives a race of 7-8 players (or the
+// boot test race, with no menu pick) nine screens; the screens past the players are TV screens.
+bool EightIn3x3() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_EIGHT_3X3");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    if (!on) {
+        return false;
+    }
+    const uint32_t players = EightViewMenuPlayers();
+    return players == 0 || players == 7 || players == kBankedScreens;
+}
+uint32_t EightIn3x3Players() {
+    const uint32_t players = EightViewMenuPlayers();
+    return players == 0 ? kBankedScreens : players;
+}
+
 uint32_t ScreensFor(uint32_t locals) {
     if (locals == 2) {
         return kNativeLocals; // the game's own 2x2
+    }
+    if (locals == kNativeLocals && !TwelveViewSwitch() && EightIn3x3()) {
+        return kNineScreens;
     }
     if (TwelveViewSwitch() && locals == kNativeLocals) {
         return TwelveGridScreens(TwelvePlayers());
@@ -508,6 +533,8 @@ void Activate() {
         if (first < state.screens) {
             g_tvFirst = first;
         }
+    } else if (state.screens == kNineScreens && !TwelveViewSwitch() && EightIn3x3()) {
+        g_tvFirst = EightIn3x3Players(); // L2: 8 players in 3x3, screen 9 (and 8 with 7 players) a TV screen
     } else if (state.screens > kBankedScreens && TwelvePlayers() < state.screens) {
         g_tvFirst = TwelvePlayers();
     }
@@ -721,9 +748,38 @@ REGISTER_NATIVE_WRAPPER_AS(0x80531F70, Racedata_GetPlayerIdOfLocalPlayer_80531f7
 // GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens, (MKW_EIGHT_VIEW_SIX) a 3x2
 // grid for 6 and (MKW_TWELVE_VIEW) a 4x3 grid for 12: 152 x 152 EFB units a cell, whole units.
 constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen viewport is 608 x 456)
+// L3 (doc 40): MKW_TWO_PLAYER_VERTICAL=1 puts the game's own 2-player race side by side: two tall screens, left
+// and right, instead of top and bottom. Off by default. Step 1: the screens and the camera (the cells are 0.91 wide,
+// so the per-cell camera rule widens the view to 64 degrees across, as in 4x2); the HUD stays the game's 2-player one.
+bool TwoPlayerVertical() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_TWO_PLAYER_VERTICAL");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+
 extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[3];
     const uint32_t count = ctx->gpr[4];
+    if (count == 2 && !g_state.active && TwoPlayerVertical()) {
+        ctx->gpr[4] = 1; // full-screen layout first: the TV-mode width and height
+        MKW_GUEST_NEXT(80566E38)(ctx);
+        const mkw::GameScreen gameScreen(screen);
+        const int32_t index = gameScreen.Index().Get();
+        if (index < 0 || index > 1) {
+            return;
+        }
+        // Columns on whole EFB units (608 / 2 = 304), converted back to the screen canvas as the grid code does.
+        const float total = gameScreen.Width().Get();
+        const float toCanvas = total / kEfbWidth;
+        const float left = index == 0 ? 0.0f : kEfbWidth * 0.5f;
+        gameScreen.Width().Set((kEfbWidth * 0.5f + 0.25f) * toCanvas);
+        gameScreen.X().Set((left + 0.001f) * toCanvas);
+        gameScreen.Y().Set(0.0f);
+        gameScreen.Flags().SetBits(mkw::GameScreen::kFlagDirty);
+        return;
+    }
     // The 4x2 grid for any count of 8 (as before); the others only in an 8-view race of that count.
     const GridShape* grid = GridFor(count);
     if (grid == nullptr || (count != kBankedScreens && !(g_state.active && g_state.screens == count))) {
@@ -878,7 +934,10 @@ std::pair<uint32_t, uint32_t> RaceCellGrid() {
     if (locals <= 1) {
         return {1u, 1u};
     }
-    return locals == 2 ? std::pair<uint32_t, uint32_t>{1u, 2u} : std::pair<uint32_t, uint32_t>{2u, 2u};
+    if (locals == 2) {
+        return TwoPlayerVertical() ? std::pair<uint32_t, uint32_t>{2u, 1u} : std::pair<uint32_t, uint32_t>{1u, 2u};
+    }
+    return {2u, 2u};
 }
 
 void ApplyRaceCamera() {
@@ -904,8 +963,13 @@ void ApplyRaceCamera() {
     const float baseTan = std::tan(kCameraBaseFov * 0.5f * deg);
     float scale = 1.0f; // on tan(vertical / 2)
     if (mode >= 1) {
-        const float most = std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell);
-        const float least = screens > kNativeLocals ? std::tan(kCameraMinAcross * 0.5f * deg) / (baseTan * cell) : 0.0f;
+        // The cap never narrows a view below what the same cells show on a 16:9 window: the game's own layouts keep
+        // their look at 16:9 and below (its 2-player top/bottom cells are 123 degrees across at 16:9), and only a wider
+        // window is held at the larger of 110 degrees and that 16:9 view.
+        const float cell169 = (16.0f / 9.0f) * kCanvasStretch * static_cast<float>(rows) / static_cast<float>(cols);
+        const float most = std::max(std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell), cell169 / cell);
+        const bool tallTwo = !g_state.active && cols == 2 && rows == 1; // L3: side-by-side 2 players
+        const float least = screens > kNativeLocals || tallTwo ? std::tan(kCameraMinAcross * 0.5f * deg) / (baseTan * cell) : 0.0f;
         scale = std::min(std::max(1.0f, least), most);
     }
     const float height = mode >= 2 && screens > kSixScreens ? 1.35f : mode >= 2 && screens > kNativeLocals ? 1.2f : 1.0f;
@@ -1184,12 +1248,14 @@ extern "C" void Kart_PlaceAtBattleEndPoint_8058473c(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8058473C, Kart_PlaceAtBattleEndPoint_8058473c, "Kart_PlaceAtBattleEndPoint_8058473c");
 
 // KMP::Manager::GetHolder<MSPT> (USA 0x805146B8, PAL 0x80518B2C; index in r4, 0 past the arena's
-// count). Only changed while the placement above runs for racers 5-8. A holder's first word points
+// count). Only changed while the placement above runs for racers 5-12. A holder's first word points
 // at the raw KMP entry: position (3 floats), rotation in degrees (3 floats), id.
+// Racers 9-12 share players 1-4's points too, on the other side (it stopped at racer 8, so a 12-screen battle
+// read address 0 as a point for racer 9 at time-up: the "12-player battle crash", B24, once its Lakitus loaded).
 extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
     const uint32_t scratch = g_battleEndScratch;
     const uint32_t index = ctx->gpr[4];
-    if (scratch == 0 || index < kNativeLocals || index >= kMaxLocals) {
+    if (scratch == 0 || index < kNativeLocals || index >= kPlayerCount) {
         MKW_GUEST_NEXT(80518B2C)(ctx);
         return;
     }
@@ -1199,7 +1265,8 @@ extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
         return; // the arena has this point after all
     }
     *ctx = saved;
-    ctx->gpr[4] = index - kNativeLocals;
+    const uint32_t beside = index % kNativeLocals; // the player whose point it shares
+    ctx->gpr[4] = beside;
     MKW_GUEST_NEXT(80518B2C)(ctx);
     const uint32_t holder = ctx->gpr[3];
     const uint32_t entry = IsGuestPointer(holder) ? Memory::Read32(holder) : 0;
@@ -1213,16 +1280,17 @@ extern "C" void KMP_GetHolderMSPT_80518b2c(CpuContext* ctx) {
         Memory::Write32(copy + o, Memory::Read32(entry + o));
     }
     const float ry = ReadGuestFloat(entry + 0x10) * 3.14159265f / 180.0f;
-    const float x = ReadGuestFloat(entry) + std::cos(ry) * kBattleEndSideways;
-    const float z = ReadGuestFloat(entry + 8) - std::sin(ry) * kBattleEndSideways;
+    const float side = index < 2 * kNativeLocals ? kBattleEndSideways : -kBattleEndSideways; // 5-8 one side, 9-12 the other
+    const float x = ReadGuestFloat(entry) + std::cos(ry) * side;
+    const float z = ReadGuestFloat(entry + 8) - std::sin(ry) * side;
     WriteGuestFloat(copy, x);
     WriteGuestFloat(copy + 8, z);
     Memory::Write32(scratch, copy);
     ctx->gpr[3] = scratch;
     static uint32_t s_logged = 0;
-    if (s_logged++ < 4) {
+    if (s_logged++ < 8) {
         RT_LOGF("eight-view", "battle end: racer %u placed beside player %u's end point (%.0f, %.0f, %.0f)%c", index + 1,
-                index - 3, x, ReadGuestFloat(entry + 4), z, 10);
+                beside + 1, x, ReadGuestFloat(entry + 4), z, 10);
     }
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80518B2C, KMP_GetHolderMSPT_80518b2c, "KMP_GetHolderMSPT_80518b2c");

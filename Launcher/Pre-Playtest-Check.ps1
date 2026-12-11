@@ -130,6 +130,10 @@ $cases = @(
     @{ Name = 'DROP12'; Env = (& { $e = $race.Clone(); $e['MKW_TEST_END_RACE'] = '20'; $e }) + @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '12'; MKW_TEST_PAD_DROP = '3,9' }
        Args = $raceArgs; Screens = 12
        Expect = @('test: pad \d+ unplugged for 8 s', "pads: racer \d+'s pad disconnected", "pads: racer \d+'s pad is back") }
+    # Ghost Valley 2 with 12 players: every player's Boos start on their own screen (screens 9-12's were never
+    # shown: the start was handled for screens 5-8 only, Dec 11, 2026).
+    @{ Name = 'GV12'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '12' }; Args = $raceArgs + '--race=0x19'; Screens = 12
+       Expect = @('Boos: a Boo started on screen 9 ', 'Boos: a Boo started on screen 12 ') }
     @{ Name = 'M6TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
        Expect = @('six-screen: .*TV screens') }
     @{ Name = 'M8TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
@@ -137,8 +141,12 @@ $cases = @(
     @{ Name = 'M3';   Env = $short + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
     @{ Name = 'B6';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
-    # A 9-12 player pick in battle: 8 screens, players 9-12 sit out (B24: the race heap ran out at 12 screens).
-    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 8
+    # A 9-12 player pick in battle: 12 screens since Dec 11, 2026. It runs to time-up, and racers 9-12 get an
+    # end-of-battle point (racer 9 had none and the battle crashed at time-up).
+    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 12
+       Expect = @('battle end: racer 12 placed beside') }
+    # The old cap, kept as a kill switch (MKW_TWELVE_BATTLE=0): 8 screens, players 9-12 sit out.
+    @{ Name = 'B12CAP'; Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12'; MKW_TWELVE_BATTLE = '0' }; Args = $battleArgs; Screens = 8
        Expect = @('twelve: a battle with 12 players has 8 screens') }
     @{ Name = 'B8';   Env = $short + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
@@ -147,6 +155,9 @@ $cases = @(
     @{ Name = 'C8';   Env = $short + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
        Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
        Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
+    # Coin Runners with 12 players at 12 screens: screens 5-12 each get a coin stack (it stopped at 8).
+    @{ Name = 'C12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $raceArgs + '--race-battle=coin'; Screens = 12
+       Expect = @('coin stacks: 8 made for screens 5-12', 'battle end: racer 12 placed beside') }
     # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
     # screen but its owner's while the racer holds coins). Launcher/Test-CoinMatrix.ps1 reads the run's log. Not in -Quick.
     @{ Name = 'C8M';  Env = $race + $pads + $battle + @{ MKW_EIGHT_VIEW_COINMATRIX = '1' }; Args = $raceArgs + '--race-battle=coin'
@@ -242,7 +253,20 @@ foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { 
     $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', '--race=0x0A')
                  Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 120 }
 }
-# Interpolation strobe captures (B30; only when named in -Only): IS<screens>-<bloom>-<OLD|FIX>, Luigi Circuit,
+# Course matrix captures (doc 78; only when named in -Only): CM<screens>-<course>, deterministic, screens 1 / 8 / 12,
+# the current defaults unless the switches say otherwise (MKW_GLOW, MKW_NIGHT_RACER_LIGHTING, ...). course: DK (DK
+# Summit), MOON (Moonview Highway, night), MALL (Coconut Mall), DAISY (Daisy Circuit, dusk), LUIGI (Luigi Circuit).
+# Each case captures into its own subfolder of MKW_CAPTURE_DIR.
+$cmCourse = @{ DK = '0x06'; MOON = '0x0A'; MALL = '0x05'; DAISY = '0x09'; LUIGI = '0x08' }
+foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {
+    if ($name -notmatch '^CM(1|8|12)-([A-Z]+)$' -or -not $cmCourse.ContainsKey($Matches[2])) { continue }
+    $n = [int]$Matches[1]
+    $e = @{ MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_RACE_DETERMINISTIC = '1'; MKW_FRAMERATE = '60'; MKW_BOOT_SECTION = $(if ($n -eq 1) { '20' } else { '27' }) }
+    if ($n -ge 8) { $e += @{ MKW_EIGHT_VIEW = '1'; MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' } }
+    if ($n -eq 12) { $e['MKW_TWELVE_VIEW'] = '1' }
+    $cases += @{ Name = $name; Env = $e; Args = @('--headless', "--race-players=$([Math]::Min($n, 4))", '--race-cpu', "--race=$($cmCourse[$Matches[2]])")
+                 Screens = $n; CapSub = $name.ToLowerInvariant(); Timeout = 150 }
+}# Interpolation strobe captures (B30; only when named in -Only): IS<screens>-<bloom>-<OLD|FIX>, Luigi Circuit,
 # 30 interpolated to 60 (MKW_FRAMERATE=60i), each captured step also saving the interpolated frame before it
 # (AURORA_CAPTURE_SLOTS=1, step-N-s0.bmp). OLD = interpolated frames skip the post-effect tasks as before the fix.
 foreach ($name in @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToUpperInvariant() })) {

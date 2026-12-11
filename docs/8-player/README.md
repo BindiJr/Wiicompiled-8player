@@ -5,6 +5,7 @@ by many sessions over about two weeks, so some are history. This page says which
 
 - **What to do next:** [40 backlog](40-backlog.md), the one list of open work.
 - **Where 12 players stands:** [66](66-twelve-player-plan.md) (plan, plus built milestones in sections 8 and 9).
+- **How to build and test:** [84](84-build-and-test.md).
 - **How sessions work:** `CLAUDE.md` in the repo root.
 
 **Status words:** *current* = still describes the code; *done* = built and finished, read for the why;
@@ -90,6 +91,15 @@ not reused or renumbered.
 | [76](76-race-haptics.md) | Race haptics | Native rumble, drift charge and graded race outcomes through Intiface | design, not built |
 | [77](77-settings-audit.md) | Settings audit | Every F10 and Config.toml option, the clashes, and the reorganized menu | **current**, built Dec 10; the doc for settings |
 | [79](79-consolidation-audit.md) | Consolidation audit | Read-only audit of size, duplication, switches, portability, build and docs, with a ranked plan; seven detailed reports in `79-consolidation-audit/` | **current** (Dec 10); plan in its section 4, backlog Q8 and Q9 |
+| [80](80-independent-audit-notes.md) | Independent audit notes | Installer file handling, workflow pinning, 12-player coverage questions | done (findings 1-3 fixed and verified) |
+| [81](81-eight-players-3x3-vs-4x2.md) | 8 players: 4x2 or 3x3 with a TV screen | Cell sizes, views and frame times; test switch `MKW_EIGHT_VIEW_EIGHT_3X3` | study; 4x2 stays the default |
+| [82](82-hd-remaster.md) | HD remaster pass | What high resolution reveals, ranked, with proposed fixes | study (backlog G13) |
+| [83](83-two-player-side-by-side.md) | 2 players side by side | Tall halves, the game's 2P HUD mirrored, shared minimap on the divider; switch `MKW_TWO_PLAYER_VERTICAL` | test switch, off by default |
+| [84](84-build-and-test.md) | Building and testing the fork | What you need, how a build is made, the rules that bite, every check | **current** |
+| [86](86-second-window-study.md) | Second window: a mirror of the game image | Codex study: texture ownership, surface lifecycle, pacing traps, the first prototype brief | study; prototype queued (backlog L4) |
+| [87](87-blue-shell-camera-study.md) | Following the blue shell itself | Codex study: what the TV camera does with a blue shell today, the game's target getter, a first experiment | study; target reading built, the follow camera is not |
+| [88](88-broadcast-camera-review.md) | Broadcast camera review | Codex review of the TV director and tower against the code, with an order of work | review; three findings fixed Dec 11, the rest open |
+| [89](89-shell-camera-hooks.md) | Blue and red shell camera hooks | Codex study: where a camera pose could be installed, shell states, red shell launch; check script in `research/` | study (static evidence; target layout confirmed at run time) |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
 reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), no `images/` folder: game screenshots are kept out of the repo since Dec 10, 2026 (docs name the picture that was there).

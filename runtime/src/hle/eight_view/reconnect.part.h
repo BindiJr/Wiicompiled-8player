@@ -50,56 +50,6 @@ struct Texel {
 };
 std::vector<std::pair<uint32_t, uint32_t>> g_patchedFonts; // indicator font files given their grids, and their sheets
 
-// Players 1-4's reconnect icon is the bar the game picks from their slot's colour and controller (a
-// glyph also used in the menus), so while their reconnect screen is up that glyph holds their grid,
-// copied from the grids made above, and is put back afterwards (RestoreSwappedGlyph).
-uint32_t TexelAddress(uint32_t sheets, uint32_t glyph, uint32_t x, uint32_t y); // below
-
-struct SwappedGlyph {
-    uint32_t sheets = 0;
-    uint32_t glyph = 0;
-    uint32_t page = 0; // the reconnect window showing it (put back once it closes, EightViewReconnectGlyphTick)
-    bool pageSeenActive = false;
-    std::vector<uint16_t> saved;
-};
-SwappedGlyph g_swappedGlyph;
-
-void CopyGlyph(uint32_t sheets, uint32_t from, uint32_t to) {
-    for (uint32_t y = 0; y < kFontCellH; ++y) {
-        for (uint32_t x = 0; x < kFontCellW; ++x) {
-            Memory::Write16(TexelAddress(sheets, to, x, y), Memory::Read16(TexelAddress(sheets, from, x, y)));
-        }
-    }
-}
-
-void RestoreSwappedGlyph() {
-    SwappedGlyph& g = g_swappedGlyph;
-    if (g.sheets != 0 && g.saved.size() == kFontCellW * kFontCellH) {
-        for (uint32_t y = 0; y < kFontCellH; ++y) {
-            for (uint32_t x = 0; x < kFontCellW; ++x) {
-                Memory::Write16(TexelAddress(g.sheets, g.glyph, x, y), g.saved[y * kFontCellW + x]);
-            }
-        }
-    }
-    g = {};
-}
-
-[[maybe_unused]] void ShowGridOnGlyph(uint32_t sheets, uint32_t glyph, uint32_t player) {
-    SwappedGlyph& g = g_swappedGlyph;
-    if (g.sheets != sheets || g.glyph != glyph) {
-        RestoreSwappedGlyph();
-        g.sheets = sheets;
-        g.glyph = glyph;
-        g.saved.resize(kFontCellW * kFontCellH);
-        for (uint32_t y = 0; y < kFontCellH; ++y) {
-            for (uint32_t x = 0; x < kFontCellW; ++x) {
-                g.saved[y * kFontCellW + x] = Memory::Read16(TexelAddress(sheets, glyph, x, y));
-            }
-        }
-    }
-    CopyGlyph(sheets, GridGlyph(player), glyph);
-}
-
 uint32_t TexelAddress(uint32_t sheets, uint32_t glyph, uint32_t x, uint32_t y) {
     const uint32_t sheet = sheets + (glyph / kFontCellsPerSheet) * kFontSheetSize;
     const uint32_t px = (glyph % kFontCellsPerSheet) * (kFontCellW + 1) + x; // cells are 1 px apart
@@ -227,9 +177,9 @@ uint32_t PatchIndicatorFont(CpuContext* ctx, uint32_t file) {
 // keeps its message and formats it at each draw, and string arguments are drawn in the main font, so
 // the icon can't be swapped as text.) Pages::RecognizePad holds the SectionPad slot it asks for
 // (+1200) and that slot's controller id (+1208), and its window (PadControl, at +68) the id too
-// (+376): slots 0-3 are players 1-4, the borrowed slot 4 is the pad 5-8 holding it. For players 1-4
-// the bar the game picks gets their grid while the screen is up (ShowGridOnGlyph); it is put back
-// when another is needed and at the end of the race, as the menus use the same bars.
+// (+376): slots 0-3 are players 1-4, the borrowed slot 4 is the pad 5-8 holding it. (Players 1-4's
+// bar was once swapped for their grid while the screen was up; that code was never called and was
+// removed on Dec 11, 2026.)
 namespace {
 // In the menus of a 5-8 player game the same: a player 1-4 whose controller goes away, or a pad 5-8
 // holding slot 4 (eight_view_picks.cpp, EightViewMenuLockPad), gets their grid, as on the connect
@@ -350,29 +300,9 @@ extern "C" void LayoutUIControl_SetMessage_8063ddb4(CpuContext* ctx) {
 REGISTER_NATIVE_WRAPPER_AS(0x8063DDB4, LayoutUIControl_SetMessage_8063ddb4, "LayoutUIControl_SetMessage_8063ddb4");
 
 
-// SectionMgr::ExitSection (eight_view_picks.cpp), before the section's heap goes: a player 1-4's bar
-// given their grid by a reconnect screen goes back, in a menu or a race. (The race's used to wait for
-// ClearExtraPads, run from Deactivate, which may come after the font's heap is freed: 89 x 50 texels
-// written into freed memory, docs/8-player/44-technical-audit.md A6.) The patched-font list is
-// forgotten too: a font loaded at a reused address must be patched again, not assumed patched.
-// Each input update (race_input.part.h): a player's bar given a grid by a reconnect window goes back
-// once the window has been up (page state 4) and is idle again (state 0-1, waiting for a pad to go),
-// as the glyph is also the menus' and the next reconnect window may be for someone else.
-void EightViewReconnectGlyphTick() {
-    SwappedGlyph& g = g_swappedGlyph;
-    if (g.page == 0) {
-        return;
-    }
-    const uint32_t state = IsGuestPointer(g.page) ? Memory::Read32(g.page + 8) : 0; // Page +8: state
-    if (state == 4) {
-        g.pageSeenActive = true;
-    } else if (g.pageSeenActive && state <= 1) {
-        RestoreSwappedGlyph();
-    }
-}
-
+// SectionMgr::ExitSection (eight_view_picks.cpp), before the section's heap goes: the patched-font list
+// is forgotten, as a font loaded at a reused address must be patched again, not assumed patched.
 void EightViewRestoreReconnectGlyph() {
-    RestoreSwappedGlyph();
     g_patchedFonts.clear();
 }
 
@@ -380,7 +310,6 @@ void ClearExtraPads() {
     // Their holders aren't updated any more, so their rumble can't stop itself (19-rumble.md).
     PAD_HLE_StopExtraMotors();
     ReturnBorrowedSlot();
-    RestoreSwappedGlyph();
     g_extraPads = {};
     g_extraPausePending = 0;
     g_extraPausePad = -1;

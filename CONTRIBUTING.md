@@ -1,5 +1,9 @@
 # Contributing to WiiCompiled
 
+> **In this fork (WiiCompiled 8P):** the text below is upstream's and applies to pull requests sent upstream. Work on
+> the fork itself follows [`CLAUDE.md`](CLAUDE.md) (one task per branch, its own build folder, a named check before
+> hand-off) and [building and testing the fork](docs/8-player/84-build-and-test.md).
+
 Thanks for wanting to help! A few ground rules
 
 ## The short version
