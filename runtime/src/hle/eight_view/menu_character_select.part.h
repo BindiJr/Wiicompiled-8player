@@ -363,25 +363,6 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
                 dx = k * (ink->left - ink->right) / 2.0f;
                 dy = k * (ink->bottom - ink->top) / 2.0f;
             }
-            // CALIBRATION: every figure at 0.22 with its anchor at the card's middle; players 5-12 show characters
-            // phase * 8 + (player - 5), the phase stepping every 100 updates.
-            k = 0.22f; dx = 0.0f; dy = 0.0f;
-            {
-                static uint32_t s_page = 0, s_calls = 0;
-                if (p == 0) {
-                    if (s_page != page) { s_page = page; s_calls = 0; }
-                    ++s_calls;
-                }
-                if (p >= kNativeLocals) {
-                    const uint32_t phase = std::min<uint32_t>(s_calls / 100, 2), i = p - kNativeLocals;
-                    const uint32_t want = phase * 8 + i;
-                    if (g_names.modelCharacter[i] != static_cast<int32_t>(want) || s_calls % 100 == 1) {
-                        g_names.modelCharacter[i] = -1;
-                        SetModel(ctx, i, want);
-                        if (i == 0) RT_LOGF("eight-view", "calib: call %u phase %u%c", s_calls, phase, 10);
-                    }
-                }
-            }
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
         }
@@ -1066,8 +1047,7 @@ void UpdateExtraCursors(CpuContext* ctx) {
         }
         c.shown = c.button;
         SetNameTag(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
-        // CALIBRATION: the models are cycled in ApplyEightLayout
-        // SetModel(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
+        SetModel(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
     }
     MarkExtraButtons();
     TestLogGamePicks(ctx, g_chars.page, "characters");
