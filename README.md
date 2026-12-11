@@ -17,6 +17,7 @@ and their own controller. It was built for game nights with a room full of peopl
 
 <!-- Picture: a 12-screen race. Not kept in the repository (no game pictures here); attach it on GitHub and put the
      user-attachments link on the next line. -->
+     <img width="892" height="456" alt="message content 0 content" src="https://github.com/user-attachments/assets/47d148f7-b215-443d-85e8-60a6ec3c21da" />
 
 > [!IMPORTANT]
 > There is no Nintendo code and no game data in this repository or its releases. You need your own disc image of
