@@ -375,13 +375,14 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            // The character's size group gives the scale (its tallest member fits the card, with a little room
-            // above and below for the measuring's grain); the character's own middle goes level with the card's
-            // middle, and so with its name. Every figure stands on the picture box's middle line.
+            // One scale for every character (the user's call after seeing the size groups, Dec 11, 2026: small
+            // characters blown up looked wrong): the one at which the tallest reach on the roster fits the card,
+            // so the characters keep their sizes against each other. The character's own middle goes level with
+            // the card's middle, and so with its name. Every figure stands on the picture box's middle line.
             const CharacterInk& ink = CharacterInkFor(PlayerShownCharacter(p));
-            const CharacterGroupSize& group = kCharacterGroups[static_cast<uint8_t>(ink.group)];
+            const CharacterGroupSize& tallest = kCharacterGroups[static_cast<uint8_t>(CharacterGroup::Big)];
             constexpr float kRoom = 8.0f;
-            const float k = std::min(card.innerH / (group.height + 2.0f * kRoom), card.innerW / (group.width + 4.0f));
+            const float k = std::min(card.innerH / (tallest.height + 2.0f * kRoom), card.innerW / (tallest.width + 4.0f));
             const float dx = 0.0f, dy = k * (ink.bottom - ink.top) / 2.0f;
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
