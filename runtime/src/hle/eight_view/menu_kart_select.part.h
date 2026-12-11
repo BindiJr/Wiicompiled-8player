@@ -324,7 +324,10 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
         return false;
     }
     const bool battle = CallInt(ctx, MKW_GADDR(80860A8C), 0) != 0; // IsBattle
-    const uint32_t type = battle ? 0u : 2u;
+    // The archive's kind: 2 the race karts; in battle the team's (0 red, 1 blue), from the team this player picked
+    // on the team select. (It was always 0: every player 5-12 got a red kart whatever their team; user, Dec 11, 2026.)
+    const int32_t team = EightViewPickLast(ExtraPick::kTeam, BankFirst() + i);
+    const uint32_t type = battle ? (team == 1 ? 1u : 0u) : 2u;
     if (Bank().kartCharacter[i] == static_cast<int32_t>(character) && Bank().kartType[i] == type) {
         return true;
     }
