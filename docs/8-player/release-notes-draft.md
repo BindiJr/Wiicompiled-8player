@@ -1,6 +1,6 @@
 # Release notes, draft for the next release
 
-**Draft, not published.** Written Dec 11, 2026 against `eight-player-split-screen` at `0a4cdde`. It covers
+**Draft, not published.** Written Dec 11, 2026 against `eight-player-split-screen` at `f439fc0`. It covers
 everything since the last published release, v0.9.6-8p.4 (Dec 8, 2026). Proposed version: **0.9.7-8p.1** (the
 fork's first release on upstream 0.9.7).
 
@@ -21,6 +21,8 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
   controls sit side by side on the drift page.
 - **Player colours for all 12**, on the connect page, the pick cards and the results rows. In team battles,
   players 5 to 12's karts now show their team colour in the menus (they were always red).
+- **Teams with up to 12 players**, in races and battles: team select and the team confirmation page work at 12,
+  and "Check Teams" lists every player.
 - **F12 takes a screenshot** (saved to `%LOCALAPPDATA%\WiiCompiled8P\Screenshots`).
 - **The F10 bar is reorganised** into Picture, Frame rate, Players, Controllers and Audio.
 - **Split-screen frame rate "Auto"** (60 fps while your PC keeps up, otherwise 30 smoothed to 60) is now the
@@ -37,6 +39,8 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
 - **TV screen camera:** after a blue shell it used to stay on the shell shot; it now goes back to the race. Blue
   and red shell shots follow the kart the shell is actually after.
 - **Blooper ink** covers the same share of each small screen as it does in a 4-player race (it was too small).
+- **Battle and Coin Runners HUD:** the +1 / -1 pop-up now has its box and stays inside its own screen, beside the
+  count, and the count at the top of the middle screens with 6 screens is full size again.
 - No black frame when the game changes between 60 and 30 fps.
 
 ### Faster
@@ -52,8 +56,7 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
 
 ### Known issues
 
-- Teams with 9 to 12 players are unfinished: no team select page, "Check Teams" lists only players 1 to 4, and
-  12-player Coin Runners shows a stray team marker.
+- 12-player Coin Runners can show a stray team marker. Teams with 9 to 12 players are new and little played.
 - Grand Prix, Time Trials and online remain 1 to 4 players.
 - Windows only. Retro Rewind is untested. GameCube adapters and Wii Remotes are untested beyond 4 players.
 - Rumble for players 9 to 12 has not been tried on real controllers yet.
