@@ -15,7 +15,7 @@
 // grids that produce rounding ties for every op, and random pairs biased towards the small-magnitude range where
 // the shadow forms take their slow path.
 //
-// Not registered in PlatformTests.cmake (outside the task's files); build and run by hand:
+// Registered in PlatformTests.cmake as mkw_ppc_float_shadow_single_tests (label "exhaustive", about a minute). By hand:
 //   clang++ -std=c++20 -O2 -march=x86-64-v3 -fno-fast-math -Iruntime/include
 //           runtime/tests/ppc_float_shadow_single_tests.cpp -o ppc_float_shadow_single_tests.exe
 #include "isa/ppc_isa_float.h"
