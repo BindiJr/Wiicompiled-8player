@@ -592,7 +592,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
                 }
             }
         }
-        if (IsGuestPointer(box) && g_kartCardCalls == 300 && p >= 4 && p <= 7) { // (diagnosis: the names missing)
+        if (IsGuestPointer(box) && g_kartCardCalls == 60 && p >= 4 && p <= 7) { // (diagnosis: the names missing)
             const uint32_t controls = Memory::Read32(box + 104), n = Memory::Read32(box + 104 + 16);
             RT_LOGF("eight-view", "cards: p%u box %08X at %.1f,%.1f x%.2f children %u%c", p + 1, box, Memory::ReadFloat32(box + 28),
                     Memory::ReadFloat32(box + 32), Memory::ReadFloat32(box + 40), n, 10);
