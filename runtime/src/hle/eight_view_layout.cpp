@@ -258,7 +258,10 @@ bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightVi
     case EightViewCardPage::Characters: out.textScale = tag * shared; group = kCardTagW * out.textScale; break;
     case EightViewCardPage::Vehicles: out.textScale = vehicle * shared; group = vehicleW * out.textScale + 2.0f * kCardVehicleGap; break;
     case EightViewCardPage::Drift: out.textScale = drift * shared; group = driftW * out.textScale + kCardDriftGap; break;
-    case EightViewCardPage::Teams: out.textScale = drift * shared; group = driftW * out.textScale + kCardDriftGap; break;
+    case EightViewCardPage::Teams:
+        out.textScale = std::min(out.innerH / kCardTeamButtonsH, out.areaW / kCardTeamButtonsW);
+        group = kCardTeamButtonsW * out.textScale;
+        break;
     case EightViewCardPage::Courses: return true;
     }
     // The label group begins right beside the picture, on every page.

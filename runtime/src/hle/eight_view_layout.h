@@ -74,6 +74,10 @@ bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightVi
 constexpr float kCardTagW = 107.0f, kCardTagH = 20.0f;
 constexpr float kCardVehicleNameW = 132.0f, kCardVehicleNameH = 36.0f, kCardArrowW = 32.0f, kCardArrowH = 73.0f;
 constexpr float kCardVehicleGap = 2.0f, kCardDriftButtonW = 152.0f, kCardDriftButtonH = 72.0f, kCardDriftGap = 4.0f;
+// The team select's two buttons (Red | Blue, side by side as the game builds them: tall ones, a flag over two lines
+// of text): about 135 x 121 together at the game's size (measured from a 12-player capture, Dec 11, 2026). They are
+// fitted to the card on their own (taller than the shared text size allows at 12 players).
+constexpr float kCardTeamButtonsW = 135.0f, kCardTeamButtonsH = 121.0f;
 bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
 // Fit to the cell (docs/8-player/85-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
 // largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's
