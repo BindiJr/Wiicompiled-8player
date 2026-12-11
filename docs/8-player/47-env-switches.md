@@ -121,6 +121,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_FRAMERATE_SWITCH_AT_FRAME_END` | kill |  | `runtime/src/hle/split_screen_experiment.cpp` (0 = a 60 <-> 30 switch is made right after the race step again, B36) |
 | `MKW_GLITCH_DARK_FRAMES` | kill |  | `runtime/src/glitch_recorder.cpp` (0 = no dark-frame detection: a short black flash is logged as "[glitch] dark frame" and the recorder dumps itself) |
 | `MKW_GLITCH_RECORDER` | kill |  | `runtime/src/glitch_recorder.cpp:86` (0 = no flight recorder; F7 dumps the last 1800 frames to `UserData\Logs\glitch-<date>-<time>.csv`) |
+| `MKW_GLOW` | test |  | `runtime/include/runtime_config.h` (off, original, soft, clean, or game = original without the racer mask: the F10 Glow choice for the run, not saved; doc 77) |
 | `MKW_GX_FIFO_FAST` | kill |  | `runtime/src/hle/gx/gx_stubs.cpp:34` |
 | `MKW_GX_LAYOUT_HASH` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:554` |
 | `MKW_GX_VTX_SHADOW` | kill | yes | `runtime/src/hle/gx/gx_vtx_shadow.cpp:25` |

@@ -335,3 +335,35 @@ connection, Advanced debug overlay. The solo testing banner stays, so a setting 
   of silent drop for 6x/8x.
 - Check: the F10 menu can't be captured headless (the overlay isn't in frame captures), so a desktop screenshot or the
   user's playtest is the check, plus M8 for safety.
+
+## What was built (Dec 10, 2026, branch `w/settings-menu`)
+
+The user approved the proposal with these answers: Glow as one choice, default **Clean**; "Keep racers out of the glow"
+moves into the Glow group; split-screen frame rate **Auto** for every split-screen race; test tools in a **Testing**
+menu shown only with `debug_options` (and while solo testing is on, so it can be turned off).
+
+- **Bar:** Picture | Frame rate | Players | Controllers | Audio | (Testing) | Report problem ... The top-bar
+  Resolution menu is now "Sharpness" in Picture.
+- **Glow** (`settings_overlay.cpp`, `runtime_config.h`): Off / Original / Soft / Clean, Custom when the Advanced
+  values match none. The keys are unchanged. `bloom_soft_threshold` and `bloom_modern_blur` now default to on (Clean),
+  so a config that never set them gets Clean. `bloom_strength = 0` reads as Off. Off applies at once: the bloom hook
+  draws the glow at zero while the bloom step is removed (`gx_bloom.cpp` Strength), and the step itself goes at the
+  next scene. Turning it back on shows from the next menu or race (the hint says so).
+- **Racer mask** is its own key, `[video] bloom_racer_mask`. When it is missing, it follows what the old setting did:
+  `night_racer_lighting` Balanced or Subtle = on, Original = off; an old `racer_light` uses its bit 4; on by default.
+  The night presets no longer set it (`kNightPresets`: Balanced 4 -> 0, Subtle 5 -> 1).
+- **Shadows:** Original / Smooth / Custom. Soft edges and wall fade are greyed with "not with Smooth edges" when
+  MSAA is on.
+- **Frame rate menu:** the hints say how smooth motion and the split-screen rate combine, and show the monitor's
+  refresh rate. Picking smooth motion above 60 with 6x/8x still lowers the sharpness to 4x, but now a note says so
+  in both menus. The 6x/8x rows say "(not with smooth motion above 60 fps)".
+- **Split-screen default:** Auto for every split-screen race (`split_screen_experiment.cpp`; 3-4 players were plain 30).
+- **Controllers:** "Use Wii Remotes" comes first and greys out the rest while off. The wireless rumble option sits
+  under "Controller vibration" and is greyed while vibration is off. DirectInput is under Advanced. Measuring the
+  connection moved to Testing.
+- **Audio:** "Sound effects", "Menu sounds", "Mute game music while other music plays"; the mix-thread switch is
+  under Advanced.
+- **Test switch:** `MKW_GLOW=off|original|soft|clean|game` (game = original without the racer mask). The night
+  readability captures' `GAME` bloom now sets `MKW_GLOW=original`.
+- **Visual-Check baselines:** clean settings now draw Clean glow. A baseline taken before this change differs
+  everywhere the glow shows; compare with `-ExtraEnv @{ MKW_GLOW = 'original' }` across it.
