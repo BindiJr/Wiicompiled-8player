@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -644,6 +645,14 @@ struct Test {
 } // namespace
 
 int main() {
+    // These tests check the always-hash path (a list rewritten without a generation bump must not be replayed).
+    // The game defaults to MKW_GX_DL_DIGEST=generation since P14 (Dec 11, 2026), which trusts the generation by
+    // design, so select the hashing mode before the first display list reads it.
+#ifdef _WIN32
+    _putenv_s("MKW_GX_DL_DIGEST", "0");
+#else
+    setenv("MKW_GX_DL_DIGEST", "0", 1);
+#endif
     const Test tests[] = {
         {"PayloadEndsExactlyWhereTheParserLeavesTheBegin", PayloadEndsExactlyWhereTheParserLeavesTheBegin},
         {"AttributeWithAnInvalidTypeNeverEndsThePayloadEarly", AttributeWithAnInvalidTypeNeverEndsThePayloadEarly},
