@@ -15,6 +15,7 @@ The conductor keeps this current; the user reorders. Within the 2-3 code-worker 
 | 6 | 12 players: clipped vehicle names on 16:9 (doc 85), **M16** team select in battle, **M17**, **M18** | free slot |
 | 7 | **G13** "Texture detail: Original / Sharp" setting | the user's answer on the texture sheet |
 | 8 | Module split (doc 79 group C), fork README, then mod support (doc 51) | after U2 |
+| 9 | **P10** native sound loops (`w/native-audio-loops`, about 0.1 ms, off by default): one timing pair, then merge under the 0.05 ms rule | timing slot |
 
 **Performance lane** (its own track): small exact wins under the 0.05 ms rule; nightly PGO (Dec 12 05:15); Q5 named addresses between other work.
 
