@@ -524,15 +524,17 @@ void PlaceCardPicture(CpuContext* ctx, uint32_t model, uint32_t& pane, float x, 
 
 // The vehicle select on the cards: the kart (with its driver) in the picture box; the vehicle's name in the rest,
 // the game's two arrows either side of it (user, Dec 11, 2026: the name to the right of the kart, as the drift
-// buttons, so the kart can be bigger). At the game's size the kart picture is about 97 units wide, the name
-// label 132 x 36 (its box's child below the middle) and each arrow 32 x 73 (the children +-90 out).
+// buttons, so the kart can be bigger). At the game's size the kart picture draws 1.17 times the drift select's
+// (as tall as a 83-unit-wide drift kart) and 48 units below its model_null; the name label 132 x 36 shows 45 below
+// its control, each arrow 32 x 73 30 above (the children +-90 out). Measured from captures, Dec 11, 2026.
 struct KartCardPanes {
     uint32_t page = 0;
     std::array<uint32_t, kMaxLocals> pane{};
 };
 KartCardPanes g_kartCards;
 void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
-    constexpr float kKartW = 97.0f, kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
+    constexpr float kKartW = 83.0f, kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
+    constexpr float kNameDown = 45.0f, kArrowUp = 30.0f, kPictureDown = 48.0f;
     if (g_kartCards.page != page) {
         g_kartCards = {};
         g_kartCards.page = page;
@@ -550,7 +552,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
             const float fa = std::min(0.45f, c.h * 0.7f / kArrowH);
             const float arrowW = fa * kArrowW;
             const float f = std::min(c.h * 0.5f / kNameH, (c.textW - 2.0f * (arrowW + 2.0f)) / kNameW);
-            SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
+            SetPos(box, c.textX, c.cy + kNameDown * f * base.sy, f * base.sx, f * base.sy);
             PlaceChildren(box);
             const uint32_t group = box + 104, controls = Memory::Read32(group), n = Memory::Read32(group + 16);
             for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 16; ++i) {
@@ -562,13 +564,13 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
                 if (std::fabs(lx) > 50.0f) { // an arrow: at the area's end, the name's height
                     const float side = lx < 0.0f ? -1.0f : 1.0f;
                     Memory::WriteFloat32(child + 28, c.textX + side * (c.textW / 2.0f - arrowW / 2.0f));
-                    Memory::WriteFloat32(child + 32, c.cy);
+                    Memory::WriteFloat32(child + 32, c.cy - kArrowUp * fa * base.sy);
                     Memory::WriteFloat32(child + 40, Memory::ReadFloat32(child + 16) * fa * base.sx);
                     Memory::WriteFloat32(child + 44, Memory::ReadFloat32(child + 20) * fa * base.sy);
                     PlaceChildren(child);
                 } else if (ly < -20.0f) { // the name: the area's middle
                     Memory::WriteFloat32(child + 28, c.textX);
-                    Memory::WriteFloat32(child + 32, c.cy);
+                    Memory::WriteFloat32(child + 32, c.cy + kNameDown * f * base.sy);
                     PlaceChildren(child);
                 }
             }
@@ -577,7 +579,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
         // (A player 5-12 without kart models shows their driver standing: a little smaller.)
         const float k = CardKartWidth(c) / kKartW;
         const float km = p < kNativeLocals || ExtraKartShown(p - kNativeLocals) ? k : k * 0.75f;
-        PlaceCardPicture(ctx, model, g_kartCards.pane[p], c.pictureX, c.cy, km, base.x, base.y);
+        PlaceCardPicture(ctx, model, g_kartCards.pane[p], c.pictureX, c.cy + kPictureDown * km, km, base.x, base.y);
     }
 }
 

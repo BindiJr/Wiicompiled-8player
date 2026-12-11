@@ -112,7 +112,7 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
             // The cards: the kart where, and as big as, it was on the drift select (its picture is the drift
             // select's, about 77 units wide at the game's size), so the course select comes in seamlessly.
             const float kc = CardKartWidth(card) / 77.0f;
-            SetPos(model, card.pictureX - kc * paneX, card.cy - kc * paneY, kc, kc);
+            SetPos(model, card.pictureX - kc * paneX, card.cy + 46.0f * kc - kc * paneY, kc, kc); // (it draws 46 below, as there)
         } else {
             SetPos(model, paneX - k * paneX, y - k * paneY, k, k);
         }

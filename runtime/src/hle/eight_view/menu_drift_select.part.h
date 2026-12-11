@@ -234,7 +234,7 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
         }
         const float k = CardKartWidth(c) / kKartW;
         const float offX = c.left ? -kDriftPictureOutX : kDriftPictureOutX; // (before the game moves model_null)
-        PlaceCardPicture(ctx, model, g_driftCards.pane[p], c.pictureX, c.cy, k, base.x + offX, base.y - 19.0f);
+        PlaceCardPicture(ctx, model, g_driftCards.pane[p], c.pictureX, c.cy + 46.0f * k, k, base.x + offX, base.y - 19.0f); // (it draws 46 below)
     }
 }
 

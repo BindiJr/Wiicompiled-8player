@@ -318,7 +318,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            const float k = std::min(card.pictureW * 0.95f / kFigureW, card.h * 1.05f / kFigureH);
+            const float k = std::min(card.pictureW * 0.95f / kFigureW, card.h * 0.95f / kFigureH);
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }
