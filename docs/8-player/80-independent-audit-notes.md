@@ -8,6 +8,21 @@
 
 **Status:** Static review; the filesystem-helper and portable-move ordering fixes are committed, but remain unbuilt and untested.
 
+**Update, 2026-12-10 (branch `w/installer-reparse`, Claude):** findings 1 and 2 are **verified**. The two fix commits
+(cherry-picked as e731143a and 7198751b) build, every existing Windows setup self-test still passes (`WiiCompiled.Setup.exe
+--self-test`, including setup, repair-adjacent transaction rollback, scratch recovery and portable-move healing), and three
+new self-tests with real NTFS junctions pass (`SelfTests.Reparse.cs`): (a) a junction inside a tree pointing at an outside
+folder makes delete and copy refuse, with the outside folder untouched and nothing deleted first; (b) a junction cycle is
+refused at once, no hang; (c) a moved portable install whose native-build cleanup fails is not recorded as moved, and the
+next launch retries and completes once the link is gone. All three fail on the code before the fix (the old delete walked
+into the tree before stopping, the cycle hung past 15 s, the move was recorded although cleanup failed). Fail closed is
+the intended result; the only callers that could ever see a linked tree are repair's copy of a product `config` folder
+(a user-made junction there now stops repair with an error) and portable-move healing (a junctioned `native-build` in a
+moved portable install now stops launch with an error until removed); the scratch-space, transaction and runtime-asset
+callers work on installer-owned trees only. The 12-player questions below are answered by later work: the Dec 10 course
+sweep (all 32 VS courses at 8 and 12 screens and all 10 arenas at 8, heap check on, clean, after the B35 Moonview fix;
+doc 40), and, per the conductor, M13 (12 players pick together) and the course page showing all 12 karts.
+
 ## Finding 1 — Recursive filesystem helpers do not enforce the no-reparse-point rule
 
 **Priority: Medium; fix committed, verification pending.**
