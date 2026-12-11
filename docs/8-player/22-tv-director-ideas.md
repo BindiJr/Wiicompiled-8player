@@ -42,8 +42,8 @@ race: every human row matches that player's HUD position. How it is built (eight
   the whole 640×480 layout and the rows sit at y +187 … −187. They are scaled to 70% of the cell height from 5%
   below its top, left-aligned. `TrimTowerRow` keeps only position, face and name: the bar panes are shortened,
   and time and points are hidden. The position is fixed: X 0.02, Y 0.05, H 0.64 of the cell (the
-  `MKW_EIGHT_VIEW_TV_TOWER_X/_Y/_H` tuning switches were removed on Dec 3); `MKW_EIGHT_VIEW_TV_TOWER=0` falls
-  back to the ImGui tower.
+  `MKW_EIGHT_VIEW_TV_TOWER_X/_Y/_H` tuning switches were removed on Dec 3, and `MKW_EIGHT_VIEW_TV_TOWER` on Dec 11: the tower
+  comes and goes with `MKW_EIGHT_VIEW_TV_GRAPHICS`).
 
 **Native LIVE, Dec 2.** The TV cell's "LIVE" is the game's own `CtrlRaceLive` from Live View (online
 spectating): `LiveViewHUD::GetEnabledCtrlRaceBases` is `0x20A`, and bit `0x200` makes `InitCtrlRaceBase` build it
@@ -54,7 +54,7 @@ room's player count (`RKNetController`), not whose view is on screen. So `BuildT
 way `InitCtrlRaceBase` does. Its vtable has no entry in guest_versions.inc. It is taken as `CtrlRaceLiveMessage`'s
 (PAL `0x808D3CC8`) + 0x54 (USA `0x808D532C`), and used only if its `initLayout` is 0x88 bytes before the message
 control's, as in both PAL and USA (logged "CtrlRaceLive vtable … found"). It is drawn with the tower rows, in the TV
-cell's top-right corner at 10% of the cell height (`MKW_EIGHT_VIEW_TV_LIVE_SCALE`). The ImGui LIVE bug is drawn
+cell's top-right corner at 10% of the cell height (fixed; the `MKW_EIGHT_VIEW_TV_LIVE_SCALE` switch was removed on Dec 11). The ImGui LIVE bug is drawn
 only when it isn't built.
 
 **Native lower third, Dec 2.** At each new shot, the bottom left of the TV cell slides in, holds ~4.5 s and slides

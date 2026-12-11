@@ -657,7 +657,7 @@ public:
     GuestRef<uint32_t> Flags() const noexcept { return Field<uint32_t>(0x14); }
 
     // The kart's state words (docs/8-player/43 section 2: Kinoko's KartState status bits, checked in game on
-    // Dec 6, 2026 with kart_flags_probe.cpp; "seen" = logged, "checked" = behaviour matched).
+    // Dec 6, 2026 with a read-only probe, removed since; "seen" = logged, "checked" = behaviour matched).
     // u32 +0x4:
     static constexpr uint32_t kAccelerate = 0x1;         // gas held (checked)
     static constexpr uint32_t kDriftManual = 0x8;        // drifting (checked: follows Hop)

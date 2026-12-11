@@ -128,7 +128,7 @@ fields, not raw offsets ([27-typed-structs.md](27-typed-structs.md)), each with 
 
 ## 7. Checked in game (Dec 6, 2026)
 
-Probe: `runtime/src/hle/kart_flags_probe.cpp` (`MKW_EXP_KART_FLAGS=1`, read only, called once per race step from
+Probe (removed on Dec 11, 2026 after the Simple controls shipped; it is in git history): `runtime/src/hle/kart_flags_probe.cpp` (`MKW_EXP_KART_FLAGS=1`, read only, called once per race step from
 `RaceScene::OnCalc` in `split_screen_experiment.cpp`, no hook of its own). It logs each change of KartStatus
 `+0x4..+0x10` for racers 1-12, a line per jump and each trick press. Test folder `Programs\WiiCompiled\KartFlagsTest`
 (MergePlay copy), Moo Moo Meadows (`--race=0x01`), headless:

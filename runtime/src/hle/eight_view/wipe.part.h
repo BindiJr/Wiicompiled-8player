@@ -557,12 +557,7 @@ extern "C" void LayoutUIControl_Draw_8063db84(CpuContext* ctx) {
         // user playtest Dec 10, 2026). They update as a screen 5-8 whose id is theirs for the call, as the Lakitus do.
         uint32_t asScreen = j;
         std::optional<mkw::ScopedGuestWrite<int8_t>> lentRacer;
-        // (Kill switch MKW_WIPE_TWELVE_FIX=0: the old way, for before/after pictures.)
-        static const bool s_fixOff = [] {
-            const char* v = EnvSwitches::Get("MKW_WIPE_TWELVE_FIX");
-            return v != nullptr && std::strcmp(v, "0") == 0;
-        }();
-        if (j >= kBankedScreens && !s_fixOff) {
+        if (j >= kBankedScreens) {
             const uint32_t scenario = RaceScenario();
             if (scenario == 0) {
                 continue;

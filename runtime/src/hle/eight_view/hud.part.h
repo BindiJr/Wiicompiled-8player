@@ -442,10 +442,6 @@ void DrawSharedHud(CpuContext* ctx) {
     // The TV tower's rows keep their layout's spacing (row 1 to row 12), shrunk to a share of the TV
     // cell's height and moved so row 1 sits at a point in the cell. As fractions of the cell: X the rows'
     // left edge, Y row 1's top, H rows 1 to 12 (fixed values since Dec 3, 2026; they were tuning switches).
-    const auto towerSetting = [](const char* name, float fallback) {
-        const char* v = EnvSwitches::Get(name);
-        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : fallback;
-    };
     constexpr float s_towerX = 0.02f;
     constexpr float s_towerY = 0.05f;
     constexpr float s_towerH = 0.64f;
@@ -545,8 +541,8 @@ void DrawSharedHud(CpuContext* ctx) {
             if (c.name == "live") {
                 // The LIVE graphic (one text pane, "menu_text", 220 x 52 units) sits at the full screen's top
                 // left in Live View; here it goes in the TV cell's top-right corner, its height
-                // MKW_EIGHT_VIEW_TV_LIVE_SCALE (default 0.1) of the cell's.
-                static const float s_liveH = towerSetting("MKW_EIGHT_VIEW_TV_LIVE_SCALE", 0.10f);
+                // a tenth of the cell's.
+                constexpr float s_liveH = 0.10f;
                 constexpr float kLiveW = 220.0f, kLiveH = 52.0f;
                 const Rect tvc = cell(g_tvFirst);
                 const float k = tvc.h * s_liveH / kLiveH;
