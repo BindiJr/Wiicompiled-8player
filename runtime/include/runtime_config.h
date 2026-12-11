@@ -60,6 +60,7 @@ struct RuntimeUserConfig {
     std::optional<bool> bloomSoftThreshold;   // [video] bloom_soft_threshold: soft-knee bloom threshold (doc 57)
     std::optional<bool> bloomModernBlur;      // [video] bloom_modern_blur: multi-step bloom blur (doc 57)
     std::optional<uint32_t> racerLight;       // [video] racer_light: bits 1 soft, 2 crisp, 4 bloom leaves racers out; 0 game's own, default 5 (doc 57)
+    std::optional<uint32_t> nightRacerLighting; // [video] night_racer_lighting: 0 original, 1 balanced, 2 subtle (G7; replaces racer_light)
     std::optional<bool> forceAnisotropy;      // [video] force_anisotropy: 16x filtering on every mipmapped texture
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
@@ -565,6 +566,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     if (auto value = FindConfigUint(document, "video", "racer_light"); value && *value <= 7u) {
         config.racerLight = *value;
     }
+    if (auto value = FindConfigUint(document, "video", "night_racer_lighting"); value && *value <= 2u) {
+        config.nightRacerLighting = *value;
+    }
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
@@ -856,6 +860,14 @@ inline bool SetBloomSoftThreshold(bool value) {
 inline bool SetBloomModernBlur(bool value) {
     Mutable().bloomModernBlur = value;
     return WriteSetting("video", "bloom_modern_blur", value ? "true" : "false");
+}
+
+inline bool SetNightRacerLighting(uint32_t preset) {
+    if (preset > 2u) {
+        return false;
+    }
+    Mutable().nightRacerLighting = preset;
+    return WriteSetting("video", "night_racer_lighting", std::to_string(preset));
 }
 
 inline bool SetRacerLight(uint32_t style) {
@@ -1326,6 +1338,23 @@ inline bool BloomSoftThreshold(bool fallback = false) {
 
 inline bool BloomModernBlur(bool fallback = false) {
     return Get().bloomModernBlur.value_or(fallback);
+}
+
+// Night racer lighting (G7): 0 original (the game's look), 1 balanced (default), 2 subtle. A config from before the
+// setting keeps its racer_light choice, mapped to the nearest preset: 0 -> original, racers out of bloom -> balanced,
+// soft or crisp without it -> subtle.
+inline uint32_t NightRacerLighting(uint32_t fallback = 1u) {
+    // MKW_NIGHT_RACER_LIGHTING=0|1|2 (testing: Visual-Check of Original against the game's own look)
+    if (const char* v = std::getenv("MKW_NIGHT_RACER_LIGHTING"); v != nullptr && v[0] >= '0' && v[0] <= '2') {
+        return static_cast<uint32_t>(v[0] - '0');
+    }
+    if (const auto preset = Get().nightRacerLighting) {
+        return *preset;
+    }
+    if (const auto old = Get().racerLight) {
+        return *old == 0u ? 0u : (*old & 4u) != 0u ? 1u : 2u;
+    }
+    return fallback;
 }
 
 inline uint32_t RacerLight(uint32_t fallback = 5u) {

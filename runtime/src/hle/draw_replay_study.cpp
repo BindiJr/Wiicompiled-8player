@@ -447,14 +447,17 @@ bool DrawReplayStudyModel(CpuContext* ctx, void (*original)(CpuContext*)) {
 
 // EGG::LightTexture::Draw (PAL 0x8022DCE8, USA 0x8022D964): draws one light texture into the EFB,
 // apparently once per screen. Keyed by the LightTexture (r3) and its argument (r4).
+void GxBloomMarkLightTextureDraw(bool inside); // gx_bloom.cpp (G7 racer key light)
 extern "C" void LightTexture_Draw_8022dce8(CpuContext* ctx) {
+    GxBloomMarkLightTextureDraw(true);
     Study& st = g_studies[1];
     if (!Enabled() || GxWorker::OnWorker() || st.depth != 0) {
         MKW_GUEST_NEXT(8022DCE8)(ctx);
-        return;
+    } else {
+        const Key key{ctx->gpr[3], ctx->gpr[4], 0, 0, 0};
+        Studied(st, key, ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8022DCE8)(c); });
     }
-    const Key key{ctx->gpr[3], ctx->gpr[4], 0, 0, 0};
-    Studied(st, key, ctx, [](CpuContext* c) { MKW_GUEST_NEXT(8022DCE8)(c); });
+    GxBloomMarkLightTextureDraw(false);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8022DCE8, LightTexture_Draw_8022dce8, "LightTexture_Draw_8022dce8");
 
