@@ -135,6 +135,59 @@ void PutBE32(uint8_t* at, uint32_t v) {
 uint32_t GetBE32(const uint8_t* at) {
     return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
 }
+
+// ---- The figures' own sizes (doc 85 step 4) ----------------------------------------------------------
+// Player p's (0-based) driver model in the menus: MenuDriverModelMgr slot p for players 1-4; players 5-12's slot
+// in their bank (swapped out outside their update and draw).
+uint32_t PlayerDriverModel(uint32_t p) {
+    if (p < kNativeLocals) {
+        const uint32_t mgr = Memory::Read32(kMenuModelMgrPtr);
+        const uint32_t drivers = IsGuestPointer(mgr) ? Memory::Read32(mgr + 20) : 0;
+        return IsGuestPointer(drivers) ? Memory::Read32(drivers + kDriverSlots + p * 12 + 8) : 0;
+    }
+    const uint32_t i = p - kNativeLocals, bank = i / kNativeLocals;
+    return bank < kExtraBanks ? GetBE32(g_banks[bank].driver.data() + (i % kNativeLocals) * 12 + 8) : 0;
+}
+// The MDL0 a ModelDirector draws: a pointer to "MDL0" data within two levels of pointers from it.
+uint32_t DirectorMdl0(uint32_t director) {
+    const auto isMdl0 = [](uint32_t a) { return IsGuestPointer(a) && Memory::Read32(a) == 0x4D444C30u; };
+    for (uint32_t a = 0; a < 0x60; a += 4) {
+        const uint32_t q = Memory::Read32(director + a);
+        if (!IsGuestPointer(q)) {
+            continue;
+        }
+        if (isMdl0(q)) {
+            return q;
+        }
+        for (uint32_t off = 0; off < 0x200; off += 4) {
+            const uint32_t r = Memory::Read32(q + off);
+            if (isMdl0(r)) {
+                return r;
+            }
+            if (IsGuestPointer(r) && isMdl0(Memory::Read32(r))) {
+                return Memory::Read32(r);
+            }
+        }
+    }
+    return 0;
+}
+void LogDriverBounds(uint32_t players) {
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+        const uint32_t driver = PlayerDriverModel(p);
+        const uint32_t director = IsGuestPointer(driver) ? Memory::Read32(driver + 4) : 0;
+        const uint32_t mdl = IsGuestPointer(director) ? DirectorMdl0(director) : 0;
+        if (!IsGuestPointer(mdl)) {
+            RT_LOGF("eight-view", "bounds: p%u driver %08X director %08X: no MDL0%c", p + 1, driver, director, 10);
+            continue;
+        }
+        const uint32_t version = Memory::Read32(mdl + 8);
+        const uint32_t info = mdl + 0x4C; // (version 11: 14 section offsets, then the name, then the info)
+        RT_LOGF("eight-view", "bounds: p%u mdl %08X v%u extents %u nodes %u min %.1f %.1f %.1f max %.1f %.1f %.1f%c", p + 1, mdl, version,
+                Memory::Read8(info + 0x22), Memory::Read32(info + 0x1C), Memory::ReadFloat32(info + 0x28), Memory::ReadFloat32(info + 0x2C),
+                Memory::ReadFloat32(info + 0x30), Memory::ReadFloat32(info + 0x34), Memory::ReadFloat32(info + 0x38),
+                Memory::ReadFloat32(info + 0x3C), 10);
+    }
+}
 uint32_t CallHeapVirtual(CpuContext* ctx, uint32_t heap, uint32_t offset, uint32_t arg) {
     const uint32_t fn = Memory::Read32(Memory::Read32(heap) + offset);
     if (!IsGuestPointer(fn)) {

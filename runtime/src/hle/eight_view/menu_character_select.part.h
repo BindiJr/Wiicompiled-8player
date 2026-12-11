@@ -284,6 +284,7 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
+void LogDriverBounds(uint32_t players); // menu_models.part.h
 // The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
 // game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
 constexpr uint32_t kDriverModelCharacter = 380;
@@ -341,6 +342,16 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             const uint32_t pane = g_layout.modelPane[p];
             if (pane == 0) {
                 continue;
+            }
+            if (p == 0) { // (step 4 exploration: the models' own bounds, a few seconds into the page)
+                static uint32_t s_page = 0, s_calls = 0;
+                if (s_page != page) {
+                    s_page = page;
+                    s_calls = 0;
+                }
+                if (++s_calls == 300) {
+                    LogDriverBounds(players);
+                }
             }
             const float k = CharacterCardScale(card, CharacterOnCard(page, p));
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
