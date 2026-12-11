@@ -285,8 +285,8 @@ void SnapshotBaseLayout(uint32_t page) {
 }
 
 // The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
-// game's model control (kDriverModelCharacter: not known yet, -1 until measured).
-constexpr uint32_t kDriverModelCharacter = 0;
+// game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
+constexpr uint32_t kDriverModelCharacter = 380;
 int32_t CharacterOnCard(uint32_t page, uint32_t p) {
     if (p >= kNativeLocals) {
         return g_names.modelCharacter[p - kNativeLocals];
@@ -309,35 +309,6 @@ float CharacterCardScale(const EightViewCard& card, int32_t character) {
         return EightViewFitScale(card, kCardCharacterW, kCardCharacterH);
     }
 }
-// Once per page: players 1-4's model controls' first words that look like character ids (to find where the
-// game keeps the shown character).
-uint32_t g_charModelsPage = 0, g_charModelsCalls = 0;
-void LogCharacterModelsOnce(uint32_t page) {
-    if (g_charModelsPage != page) {
-        g_charModelsPage = page;
-        g_charModelsCalls = 0;
-    }
-    ++g_charModelsCalls;
-    if (g_charModelsCalls != 200 && g_charModelsCalls != 400) { // (a few seconds in: characters chosen)
-        return;
-    }
-    for (uint32_t p = 0; p < kNativeLocals; ++p) {
-        const uint32_t model = ModelControl(page, p);
-        if (!IsGuestPointer(model)) {
-            continue;
-        }
-        char line[1200];
-        int n = std::snprintf(line, sizeof(line), "cards: player %u model words:", p + 1);
-        for (uint32_t off = 0; off < kDriverModelSize && off < 0x200 && n < 1100; off += 4) {
-            const uint32_t v = Memory::Read32(model + off);
-            if (v < 48) {
-                n += std::snprintf(line + n, sizeof(line) - n, " +%u=%u", off, v);
-            }
-        }
-        RT_LOGF("eight-view", "%s%c", line, 10);
-    }
-}
-
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -377,7 +348,6 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }
-        LogCharacterModelsOnce(page);
         return;
     }
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
