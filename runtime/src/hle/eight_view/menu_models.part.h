@@ -690,7 +690,7 @@ extern "C" void RendererMenu_DrawModels_8059ed68(CpuContext* ctx) {
     // Models 4-7 (bank 1), and 8-11 when bank 2 is there (a 9-12 player game).
     const bool second = [&] { const BankScope bank(1); return Bank().mgr == mgr && !Bank().in && BankReady(); }();
     Memory::Write32(mgr + 36, Bank().textures);
-    Memory::Write8(mgr + 33, static_cast<uint8_t>(kNativeLocals + 4)); // TEST: only models 5-8 drawn
+    Memory::Write8(mgr + 33, static_cast<uint8_t>(kNativeLocals + 2)); // TEST: only models 5-6 drawn
     MKW_GUEST_NEXT(8059ED68)(ctx);
     Memory::Write8(mgr + 33, count);
     Memory::Write32(mgr + 36, Bank().gameTextures);
