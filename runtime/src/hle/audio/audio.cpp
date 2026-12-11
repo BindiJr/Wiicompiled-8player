@@ -1,6 +1,5 @@
 #include "memory.h"
 #include "hle/mkw/guest_addresses.h"
-#include "env_switches.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
 #include "ppc_runtime.h"
@@ -13,8 +12,6 @@
 #include <cstdint>
 #include <chrono>
 #include <cstdio>
-#include <cstring>
-#include <cstdlib>
 #include <string>
 #include <mutex>
 #include <vector>
@@ -26,15 +23,7 @@ namespace {
 // series: about 0.6 ms per video frame at 8 screens, nearly all of it in two loads (sampled Dec 5,
 // 2026). Asking for the whole array right after the join lets those transfers overlap. A prefetch
 // changes no state and cannot fault, so this is exact by construction.
-// MKW_AX_PB_PREFETCH=0 turns it off.
 void PrefetchAxParamBlocks() {
-    static const bool enabled = [] {
-        const char* v = EnvSwitches::Get("MKW_AX_PB_PREFETCH");
-        return !(v != nullptr && std::strcmp(v, "0") == 0);
-    }();
-    if (!enabled) {
-        return;
-    }
     static const uint32_t kPbArrayPtrAddr = MKW_ADDR(kAxPb);
     static const uint32_t kMaxVoicesAddr = MKW_ADDR(kAxMaxVoices);
     const uint32_t pbs = MemoryInline::FlatRead32(kPbArrayPtrAddr);

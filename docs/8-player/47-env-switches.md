@@ -104,7 +104,6 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_SOLO_PLAYER` | setting |  | `runtime/src/settings_overlay.cpp:1634` |
 | `MKW_SOLO_TESTING` | setting | yes | `runtime/src/settings_overlay.cpp:1607` |
 | `MKW_TRIGGER_CLICK` | setting | yes | `runtime/src/hle/input/trigger_feel.cpp:64` |
-| `MKW_AX_PB_PREFETCH` | kill |  | `runtime/src/hle/audio/audio.cpp:30` |
 | `MKW_DRAW_REPLAY_BYREF` | kill |  | `runtime/src/hle/draw_replay.cpp:484` |
 | `MKW_EIGHT_VIEW_COINMATRIX` | kill | yes | `runtime/src/hle/eight_view/coin_matrix.part.h:40` |
 | `MKW_EIGHT_VIEW_CULL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:235` |
