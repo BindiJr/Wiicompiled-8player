@@ -172,6 +172,12 @@ const bool g_perPixelLightingAtStart = [] {
     return enabled;
 }();
 bool g_perPixelLighting = g_perPixelLightingAtStart;
+// Texture detail (doc 82): applied before the first texture and pipeline.
+bool g_textureDetailSharp = [] {
+    const bool sharp = RuntimeConfigFile::TextureDetailSharp(false);
+    aurora_set_texture_detail(sharp);
+    return sharp;
+}();
 // Softer shadow edges (doc 55): blur radius of the game's shadow mask, in Wii pixels.
 constexpr float kShadowSoftRadius = 2.0f;
 bool g_shadowSoftEdges = [] {
@@ -2180,6 +2186,23 @@ void DrawPictureSettings() {
                  ? "Smooth: shadows fade out instead of popping. (Their softer edges and the fade on walls are "
                    "off with Smooth edges.)"
                  : "Smooth: shadows fade out instead of popping, with softer edges, and fade on walls.");
+    }
+    {
+        static constexpr const char* kTextureDetail[] = {"Original", "Sharp"};
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::BeginCombo("Texture detail", kTextureDetail[g_textureDetailSharp ? 1 : 0])) {
+            for (int i = 0; i < 2; ++i) {
+                if (ImGui::Selectable(kTextureDetail[i], (g_textureDetailSharp ? 1 : 0) == i)) {
+                    g_textureDetailSharp = i == 1;
+                    GX_SYNC_INLINE();
+                    aurora_set_texture_detail(g_textureDetailSharp);
+                    RuntimeConfigFile::SetTextureDetailSharp(g_textureDetailSharp);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        Hint("Sharp: crisper close-up textures, less grain in gradients. The grain part applies from the next "
+             "course.");
     }
     if (ImGui::Checkbox("Sharper floors and walls at an angle", &g_forceAnisotropy)) {
         GX_SYNC_INLINE();
