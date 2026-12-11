@@ -188,7 +188,7 @@ $cases = @(
     # 12 players on 12 screens.
     @{ Name = 'NOCPU12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
-       Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now',
+       Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: player 12: character .* \(shared pages\)',
                   '\[menu-boot\] course picked', 'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     # Menu boot to single pages (Until: the case ends at that line, no race). 8 players unless said otherwise.
     @{ Name = 'MBCONNECT'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12' }
