@@ -170,7 +170,7 @@ $cases = @(
                                        MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
-                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers',
+                  'picks: racers 5-8 get players 5-8''s picks', 'assigned scr[\s\S]{0,300}?eens 4-7 to spectated' <# another thread's line can land inside it #>,
                   'cpu picks: race setup: no CPU has a character of players 1-8') }
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick with players 1-8 on the shared pages (M13; MKW_TWELVE_PICK_ROUND=1 for the old round of their
@@ -197,7 +197,7 @@ $cases = @(
        Expect = @('\[menu-boot\] rules: cpu .* -> 3', '\[menu-boot\] course picked',
                   'race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
                   'assigned screens 4-7 to spectat' <# another thread's log line can land inside it #>) }
-    # The same as a 12-player game: players 9-12 join and pick in their own round, and with no CPUs the race is the
+    # The same as a 12-player game: players 9-12 join and pick on the shared pages (M13), and with no CPUs the race is the
     # 12 players on 12 screens.
     @{ Name = 'NOCPU12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
