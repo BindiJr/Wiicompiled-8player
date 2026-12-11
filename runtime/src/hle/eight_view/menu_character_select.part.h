@@ -284,13 +284,11 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
-// The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
-// game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
+// The character a card's figure shows (-1 unknown): from its model control (+380; read from a 12-player run's log:
+// 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser). Players 5-12's controls are the same class. (Not
+// g_names.modelCharacter: at 8 players that held where their cursors started, not who they picked.)
 constexpr uint32_t kDriverModelCharacter = 380;
 int32_t CharacterOnCard(uint32_t page, uint32_t p) {
-    if (p >= kNativeLocals) {
-        return g_names.modelCharacter[p - kNativeLocals];
-    }
     const uint32_t model = ModelControl(page, p);
     return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
 }
@@ -302,19 +300,20 @@ struct CharacterInk {
     float top, bottom, left, right;
 };
 const CharacterInk* CharacterInkFor(int32_t character) {
+    // (The larger of two measurings: the calibration run and the tallest-fits build's captures.)
     static constexpr CharacterInk kInk[] = {
-        {0, 34.1f, 61.4f, 25.6f, 17.8f},  // Mario
-        {1, 20.5f, 56.8f, 17.8f, 10.1f},  // Baby Peach
-        {2, 75.0f, 56.8f, 38.0f, 14.7f},  // Waluigi
-        {3, 56.8f, 70.5f, 48.8f, 53.5f},  // Bowser
-        {6, 20.5f, 56.8f, 16.3f, 11.6f},  // Baby Mario
-        {7, 38.6f, 61.4f, 25.6f, 14.7f},  // Luigi
-        {8, 6.8f, 56.8f, 16.3f, 11.6f},   // Toad
-        {9, 52.3f, 61.4f, 27.1f, 38.0f},  // Donkey Kong
-        {10, 29.5f, 61.4f, 58.0f, 22.5f}, // Yoshi (his tongue)
-        {11, 47.7f, 56.8f, 30.2f, 28.7f}, // Wario
-        {14, 6.8f, 56.8f, 11.6f, 13.2f},  // Koopa Troopa
-        {16, 56.8f, 61.4f, 25.6f, 27.1f}, // Peach
+        {0, 36.1f, 61.4f, 26.5f, 24.4f},  // Mario
+        {1, 20.5f, 60.0f, 22.0f, 16.8f},  // Baby Peach
+        {2, 75.2f, 60.0f, 38.0f, 22.0f},  // Waluigi
+        {3, 57.4f, 70.7f, 51.1f, 53.5f},  // Bowser
+        {6, 20.5f, 60.0f, 16.8f, 19.5f},  // Baby Mario
+        {7, 39.6f, 61.4f, 26.5f, 19.5f},  // Luigi
+        {8, 7.6f, 60.0f, 16.8f, 17.1f},   // Toad
+        {9, 53.8f, 61.4f, 31.7f, 38.7f},  // Donkey Kong
+        {10, 29.5f, 61.4f, 58.3f, 24.1f}, // Yoshi (his tongue)
+        {11, 47.7f, 60.0f, 34.1f, 30.2f}, // Wario
+        {14, 7.6f, 60.0f, 14.7f, 14.4f},  // Koopa Troopa
+        {16, 61.0f, 63.6f, 25.6f, 31.7f}, // Peach
     };
     for (const CharacterInk& ink : kInk) {
         if (ink.character == character) {
@@ -360,10 +359,13 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             // into the next card.
             float k = card.figureScale, dx = 0.0f, dy = k * kCardCharacterLift;
             if (const CharacterInk* ink = CharacterInkFor(CharacterOnCard(page, p))) {
-                constexpr float kOverW = 8.0f, kOverH = 10.0f; // (the measuring's grain, the idle moves)
-                k = std::min(card.innerW / (ink->left + ink->right + kOverW), card.innerH / (ink->top + ink->bottom + kOverH));
+                // Room over the measured reach: the measuring's grain, and the moves a still frame missed (Mario's
+                // raised fist, Donkey Kong's raised arms go about 16 units higher than they stand).
+                constexpr float kOverW = 8.0f, kOverTop = 18.0f, kOverBottom = 4.0f;
+                const float top = ink->top + kOverTop, bottom = ink->bottom + kOverBottom;
+                k = std::min(card.innerW / (ink->left + ink->right + kOverW), card.innerH / (top + bottom));
                 dx = k * (ink->left - ink->right) / 2.0f;
-                dy = k * (ink->bottom - ink->top) / 2.0f;
+                dy = k * (bottom - top) / 2.0f;
             }
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
