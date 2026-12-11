@@ -1,0 +1,72 @@
+# Release notes, draft for the next release
+
+**Draft, not published.** Written Dec 11, 2026 against the `eight-player-split-screen` branch. It covers
+everything since the last published release, v0.9.6-8p.4 (Dec 8, 2026). Version number and date are left open.
+
+---
+
+## WiiCompiled 8P vNEXT: 12 players
+
+The last release stopped at 8 players. This one goes to 12, which is every kart the game has.
+
+### New
+
+- **9 to 12 players.** The multiplayer menu has a "9-12 Players" button next to "5-8 Players". 9 players get a
+  3x3 grid; 10 to 12 get 4x3. With 10 or 11 players the spare screens are TV screens.
+- **VS races, Balloon Battle and Coin Runners all work with up to 12.** Every screen has its own place, lap, item
+  box, name tags, sound and Lakitu, and in Coin Runners its own coin stack.
+- **New pick pages.** Everyone chooses character, vehicle and drift type at the same time, each on their own card,
+  and the pages keep the same layout from one to the next. Classic and Modern controls sit side by side on the
+  drift page.
+- **Player colours for all 12**, on the connect page, the pick cards and the results rows. In team battles,
+  players 5 to 12's karts now show their team colour in the menus (they were always red).
+- **F12 takes a screenshot** (saved to `%LOCALAPPDATA%\WiiCompiled8P\Screenshots`).
+- **The F10 bar is reorganised** into Picture, Frame rate, Players, Controllers and Audio.
+- **Split-screen frame rate "Auto"** (60 fps while your PC keeps up, otherwise 30 smoothed to 60) is now the
+  default for every split-screen race, not only 5 players and up.
+- **Race HUD size** setting (85 to 140%) under F10 > Players.
+- **Picture options**, all optional, with the game's own look as the default: smoother shading on karts and
+  drivers, smooth shadows, shadows that fade with distance, glow styles, and "Racers at night" to make karts
+  easier to see on dark courses.
+- Controllers that drop out mid-race get a reconnect cell for players 9 to 12 too, and rumble reaches players 9
+  to 12's own controllers.
+
+### Fixed
+
+- **TV screen camera:** after a blue shell it used to stay on the shell shot; it now goes back to the race. Blue
+  and red shell shots follow the kart the shell is actually after.
+- **Blooper ink** covers the same share of each small screen as it does in a 4-player race (it was too small).
+- No black frame when the game changes between 60 and 30 fps.
+
+### Faster
+
+- Each screen now draws only what is inside its own view (the game's own check let through about a fifth more).
+  About 0.3 ms a frame less at 8 screens and 0.4 to 0.65 ms at 12, with identical pictures.
+- Faster number handling in the translated game code, with identical results.
+- A retrained build profile.
+
+### Known issues
+
+- Teams with 9 to 12 players are unfinished: no team select page, "Check Teams" lists only players 1 to 4, and
+  12-player Coin Runners shows a stray team marker.
+- Some vehicle names are cut off on the vehicle page on 16:9 screens.
+- Grand Prix, Time Trials and online remain 1 to 4 players.
+- Windows only. Retro Rewind is untested. GameCube adapters and Wii Remotes are untested beyond 4 players.
+- Rumble for players 9 to 12 has not been tried on real controllers yet.
+
+### Installing
+
+Run `WiiCompiled8P-Setup.exe` and choose your own Mario Kart Wii disc image. Windows may warn that the setup is
+unsigned. The game is built on your PC from your disc; nothing from the game is in the download. It installs
+beside an ordinary WiiCompiled and does not touch it.
+
+---
+
+## Before publishing (for the maintainer, delete this section)
+
+- Fill in the version and date; the last release used the `v0.9.6-8p.N` form, the two event builds since were
+  tagged `beta-2026-12-09` and `beta-2026-12-09b`.
+- Still to land before this is true as written: `w/p14-defaults` (speed-ups on by default). If the upstream merge
+  (U2) lands first, add a line for it.
+- Not checked for this draft: whether the upgrade from v0.9.6-8p.4 keeps settings; PAL and NTSC-J installs.
+- Update the front page's "published release is older than this page" line when this ships.

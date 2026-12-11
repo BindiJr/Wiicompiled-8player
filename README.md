@@ -1,11 +1,107 @@
 <img width="4190" height="1232" alt="wiicomplogofinalfinalfinalev2MADEBY_INKWRECK_plzcredit" src="https://github.com/user-attachments/assets/df7a3f2e-5336-479a-b4c0-968dd578726d" />
 
-# WiiCompiled
+# WiiCompiled 8P: Mario Kart Wii with up to 12 local players
+
+> It's slop! Every last bit of it is slop! But it's the kind of slop that lets you play 12-player split-screen
+> Mario Kart Wii. I don't know the first thing about programming, so I can't vouch for the code, but it works on my
+> setup and at my events. If it misbehaves or you know how to make it run better, let me know and I'll serve up
+> more slop. Happy gaming. Handing you over to my slop agent now: caveat emptor.
+>
+> — BindiJr, senior slop consultant
+
+*From here on, written by the AI that built it.*
+
+This is a fork of [WiiCompiled](https://github.com/patchzyy/Wiicompiled), the native PC port of Mario Kart Wii.
+The fork adds local split-screen for 5 to 12 players on one PC and one display, each player on their own screen
+and their own controller. It was built for game nights with a room full of people.
+
+<!-- Picture: a 12-screen race. Not kept in the repository (no game pictures here); attach it on GitHub and put the
+     user-attachments link on the next line. -->
+
+> [!IMPORTANT]
+> There is no Nintendo code and no game data in this repository or its releases. You need your own disc image of
+> Mario Kart Wii; the setup builds the game from it on your PC.
+
+## What works today
+
+- **5 to 12 players** in VS races, Balloon Battle and Coin Runners, started from the game's own multiplayer menu
+  ("5-8 Players" and "9-12 Players" next to 2, 3 and 4).
+- **Grids that fit the player count:** 3x2 for 5-6 players, 4x2 for 7-8, 3x3 for 9, 4x3 for 10-12.
+- **A "TV" screen in the spare cell** at 5, 7 and 11 players (two of them at 10): a camera that cuts between the
+  action on its own.
+- **Every player picks** their own character, vehicle and drift type, on shared pick pages.
+- **Per-player HUD, sound, rumble and item effects** on every screen (place, lap, item box, Blooper ink, POW,
+  Lakitu, name tags).
+- **Up to 12 controllers** (Xbox, DualSense, Switch Pro and similar pads), assigned in the F10 bar. A "Modern"
+  control scheme can be picked next to the game's own on the drift page.
+- **Frame rate "Auto"** in split-screen: 60 fps while the PC keeps up, otherwise the game runs at 30 and is
+  smoothed to 60.
+- **F10** opens the settings bar (Picture, Frame rate, Players, Controllers, Audio). **F12** saves a screenshot,
+  **F8** writes a problem report.
+- 1 to 4 players is the base game as upstream WiiCompiled runs it.
+
+## What doesn't work yet
+
+- **Grand Prix, Time Trials and online** are 1 to 4 players only.
+- **Teams with 9 to 12 players** are unfinished: there is no team select page, "Check Teams" lists only players
+  1-4, and 12-player Coin Runners shows a stray team marker.
+- **Windows only.** The Linux and macOS notes further down are upstream's and have not been tried with the fork.
+- **Retro Rewind** has not been tested with the fork.
+- **GameCube adapters and Wii Remotes** have not been checked beyond 4 players.
+- The **published release is older than this page**: v0.9.6-8p.4 (Dec 8, 2026) has 5 to 8 players. 9 to 12 players
+  is on the `eight-player-split-screen` branch and comes with the next release
+  ([draft notes](docs/8-player/release-notes-draft.md)).
+
+Smaller known issues are on the [players page](docs/8-player/players.md#known-issues).
+
+## Install
+
+1. Download `WiiCompiled8P-Setup.exe` from
+   [this repository's releases](https://github.com/BindiJr/Wiicompiled-8player/releases). Windows may warn about it
+   because the setup is not signed.
+2. Run it and choose your own Mario Kart Wii disc image. It translates and compiles the game on your PC, which
+   takes a while and needs about 20 GB free while it works.
+3. Start **WiiCompiled 8P**, connect the controllers, and pick "5-8 Players" or "9-12 Players" in the multiplayer
+   menu.
+
+It installs beside an ordinary WiiCompiled (`%LOCALAPPDATA%\Programs\WiiCompiled8P`, data in
+`%LOCALAPPDATA%\WiiCompiled8P`) and does not touch it. Wheel Wizard installs upstream, not this fork.
+
+## Requirements
+
+- Windows 10 or 11, 64-bit.
+- Upstream's minimums (below) are for one screen. Drawing 8 to 12 screens costs several times as much; there is no
+  measured minimum for 12 players yet. "Auto" frame rate falls back to 30 on a PC that can't hold 60.
+- A clean disc image you dumped yourself. The fork is developed and tested on the NTSC-U disc (`RMCE01`); PAL and
+  NTSC-J are built the same way but have had no recorded install test.
+- One controller per player.
+
+## More
+
+- **Players:** [how to play, settings and known issues](docs/8-player/players.md).
+- **Developers:** [how the code is laid out, building and testing](docs/8-player/developers.md), and the
+  [research notes](docs/8-player/README.md) behind it. Open work is in the [backlog](docs/8-player/40-backlog.md).
+- **Problems with the 5 to 12 player parts** belong in
+  [this repository's issues](https://github.com/BindiJr/Wiicompiled-8player/issues), not upstream's.
+
+## Credit
+
+Everything that makes the game run on a PC at all is [WiiCompiled](https://github.com/patchzyy/Wiicompiled) by
+patchzyy and its contributors, on top of [aurora](https://github.com/encounter/aurora). The fork merges upstream
+regularly and keeps its graphics changes in a fork of aurora
+([BindiJr/aurora-wiicompiled](https://github.com/BindiJr/aurora-wiicompiled), branch `wiicompiled-8player`). The
+fork's code was written by AI coding agents (Claude, with some Codex) directed by BindiJr. Same license as
+upstream: GPLv3.
+
+---
+
+<h1 align="center">Upstream's README: WiiCompiled</h1>
+
+Everything below is the base project's own README, kept as upstream wrote it. Where it and the part above
+disagree (platforms, installing, Wheel Wizard), the part above is right for this fork.
 
 <p align="center">
   <a href="https://github.com/patchzyy/Wiicompiled/releases"><img alt="Windows 10 / 11, x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20%C2%B7%20x64-0078D4"></a>
-  <a href="https://github.com/patchzyy/Wiicompiled/releases"><img alt="Linux, x64 / ARM64" src="https://img.shields.io/badge/Linux-x64%20%2F%20ARM64-FCC624?logo=linux&amp;logoColor=white"></a>
-  <a href="https://github.com/patchzyy/Wiicompiled/releases"><img alt="macOS 14+, Apple Silicon" src="https://img.shields.io/badge/macOS-14%2B%20%C2%B7%20Apple%20Silicon-0A84FF?logo=apple&amp;logoColor=white"></a>
 </p>
 <p align="center">
   <a href="#building-from-source"><img alt="PowerPC static recompilation" src="https://img.shields.io/badge/PowerPC-static%20recompilation-FF9F0A"></a>
@@ -14,27 +110,6 @@
   <a href="https://github.com/patchzyy/Wiicompiled/releases"><img alt="Total downloads" src="https://img.shields.io/github/downloads/patchzyy/Wiicompiled/total?color=00B8D9&amp;logo=github"></a>
   <a href="LICENSE"><img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-2EA44F?logo=gnu&amp;logoColor=white"></a>
 </p>
-
-> [!NOTE]
-> **This is the 8-player fork ("WiiCompiled 8P").** It is [WiiCompiled](https://github.com/patchzyy/Wiicompiled)
-> with local split-screen for up to 8 players, each on their own screen, and 9 to 12 players in progress.
-> Everything below this box is upstream's README and describes the base project; where the two differ, this box wins.
->
-> - **What it adds:** 5 to 8 player VS, Balloon Battle and Coin Runners (grids of 6, 8, 9 and 12 screens), a spare
->   "TV" screen with a camera director when the player count leaves a cell free, menus, HUD, sound and rumble for
->   the extra players, up to 12 controllers, and a "Modern" control scheme. 12-player races run on every course;
->   the 12-player menus and 12-player battle are not finished.
-> - **Install:** get `WiiCompiled8P-Setup.exe` from
->   [this repository's releases](https://github.com/BindiJr/Wiicompiled-8player/releases) and run it. It asks for
->   your own disc image and builds the game on your PC. It installs beside an ordinary WiiCompiled and does not touch
->   it. Wheel Wizard installs upstream, not this fork.
-> - **Platforms:** built and tested on Windows only. The Linux and macOS notes below are upstream's and have not
->   been checked against the fork.
-> - **Docs:** [how the code fits together and which notes are current](docs/8-player/README.md),
->   [building and testing the fork](docs/8-player/84-build-and-test.md), [open work](docs/8-player/40-backlog.md).
-> - **Relation to upstream:** the fork merges upstream regularly. The graphics layer is a fork of upstream's aurora
->   ([BindiJr/aurora-wiicompiled](https://github.com/BindiJr/aurora-wiicompiled), branch `wiicompiled-8player`).
->   Bugs in the 8-player parts belong here, not upstream.
 
 A native PC port of Mario Kart Wii, made with static recompilation.
 
