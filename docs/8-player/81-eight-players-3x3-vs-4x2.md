@@ -25,6 +25,9 @@ Mall), each 4x2 on the left and 3x3 on the right.
 | Ninth cell | none | TV screen (the director's camera, no HUD) |
 | Game thread per frame, median (one 8-player run each; not a timing run) | Luigi 9.7, DK 9.4, Moonview 11.0, Coconut 9.8 ms | 10.7, 11.0, 11.7, 11.2 ms (+0.7 to +1.6) |
 
+Timed on the second PC (Mark), Luigi Circuit, 8 players, alternating 4x2 then 3x3 (pass/fail slot, not the
+timing slot): pair 1, game thread median **7.61 ms (4x2) against 8.55 ms (3x3), +0.94 ms**. Pair 2 pending.
+
 ## What the pictures show
 
 - **3x3 sees much more of the track to the sides** (87° against 64°): every cell looks like a small 4-player
