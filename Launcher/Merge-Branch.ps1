@@ -2,7 +2,9 @@
 #   1. aurora first: if the branch points aurora-main at a commit the main checkout's aurora doesn't have,
 #      fetch it from whichever worktree holds it and merge it into wiicompiled-8player;
 #   2. merge the branch into eight-player-split-screen (no fast-forward) and point aurora-main at aurora's HEAD;
-#   3. build a test copy (Build-Playtest.ps1), run the quick check on it, and only if it passes update MergePlay.
+#   3. build a test copy (Build-Playtest.ps1), run the quick check on it, then the tests GitHub runs that games don't
+#      cover (Test-Platform.ps1 and the translator's hook fingerprint table test, about 5 min; Dec 11: three merges
+#      broke them unnoticed), and only if all pass update MergePlay.
 # Prints one result line at the end. Stops at the first problem and leaves the tree as it is (no reset).
 #
 #   .\Launcher\Merge-Branch.ps1 -Branch w/no-cpu-vs
@@ -15,7 +17,8 @@ param(
     [switch]$Full,                                     # force a full LocalBuild
     [switch]$NoBuild,                                  # merge only (docs, scripts)
     [switch]$NoMergePlay,                              # build and check, but leave MergePlay alone
-    [switch]$Local                                     # run the checks on this PC, not on the second PC (Mark)
+    [switch]$Local,                                    # run the checks on this PC, not on the second PC (Mark)
+    [switch]$NoPlatformTests                           # skip the GitHub test suites (platform tests, hook fingerprint table)
 )
 $ErrorActionPreference = 'Continue'  # native git writes progress to stderr; failures are caught by exit codes
 $R = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -109,6 +112,16 @@ try {
     }
     $out | Select-String 'PASS|FAIL|passed' | ForEach-Object { $_.Line }
     if ($code -ne 0) { Fail "checks ($($Checks -join ','))" }
+    if (-not $NoPlatformTests) {
+        $pt = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-Platform.ps1') 2>&1
+        $ptCode = $LASTEXITCODE
+        $pt | Select-Object -Last 2 | ForEach-Object { "$_" }
+        if ($ptCode -ne 0) { Fail 'platform tests (see Test-Platform output above)' }
+        & dotnet build (Join-Path $R 'translator\Translator.sln') -c Release -v q 2>&1 | Out-Null
+        $fp = & dotnet test (Join-Path $R 'translator\Translator.sln') -c Release --no-build --filter 'FullyQualifiedName~HookFingerprintTableTests' 2>&1
+        if ($LASTEXITCODE -ne 0) { $fp | Select-String 'Error Message' -Context 0,1 | ForEach-Object { "$_" }; Fail 'hook fingerprint table (regenerate: doc 84)' }
+        'hook fingerprint table: pass'
+    }
     if (-not $NoMergePlay) {
         $mp = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\MergePlay'
         while (Get-Process WiiCompiled -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$mp*" }) { Start-Sleep 15 }
