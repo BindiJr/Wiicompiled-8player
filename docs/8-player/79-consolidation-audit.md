@@ -297,7 +297,11 @@ touch about a third of the lines they do now.
 - Function lengths and several counts come from scripts and can miss unusual formatting.
 - Whether the fork compiles on Linux is unknown until step A6 runs.
 
-## 7. History purge of the pictures (D4 step 2): prepared, not pushed
+## 7. History purge of the pictures (D4 step 2): done Dec 11, 2026
+
+**Done Dec 11, 2026, about 13:45.** Rerun in `D:\mariokart_8_player\purge-mirror-dec11` from main 67f7cd5d (rewritten tip 365c3fb6, same tree; 1,163 commits before and after; no picture path in any branch or tag). The user force-pushed the 2 branches and 6 tags below and deleted the Dependabot branch (built on the old history; PR #1 closed). Afterwards, without touching any files: every local branch and worktree, the 9 detached worktrees included (matched by author date and subject), moved to its rewritten twin with mixed resets; refs/remote-build, refs/backup and the temporary refs deleted; reflogs expired and `git gc --prune=now`: no picture blob left on this PC (pack 74 to 21 MiB). Mark's clone fetched the new history, its remote-build and stale dev refs dropped and cleaned the same way (35 to 16 MiB). Backup of the whole old history: `%USERPROFILE%\mkw-backups\2026-12-11\wiicompiled-all.bundle` (verified). Still open: ask GitHub Support to garbage-collect the repository (old commits stay reachable by id and through PR #1 until then); the two purge-mirror folders still hold the old objects (delete with the user's OK).
+
+### As prepared (Dec 10)
 
 **State (Dec 10, 2026).** A rewritten copy of the whole repository is in `D:\mariokart_8_player\purge-mirror`
 (a mirror clone, outside every checkout). In it, every branch and tag has `docs/8-player/images/` removed from
