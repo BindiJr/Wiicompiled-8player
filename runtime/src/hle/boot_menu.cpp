@@ -219,6 +219,7 @@ struct Pilot {
     bool rulesWritten = false;
     bool done = false;          // reached the target or picked the course: no more presses
     bool coursePicked = false;
+    bool joinPressed = false;   // port 1 pressed A on the join page (connect target: stop on any page after it)
     uint32_t courseWrites = 0;  // ticks left to write MKW_MENU_RULES course= into the menu scenario
     uint32_t page = 0xFFFFFFFFu;
     uint32_t ticks = 0;         // since the page came up
@@ -301,6 +302,7 @@ uint16_t Tick() {
     case kPageRegisterPad:
         if (c.target == Target::Connect) {
             if (p.presses == 0) {
+                p.joinPressed = true;
                 Press(kButtonA, "A (player 1 joins)");
                 return 0;
             }
@@ -327,6 +329,12 @@ uint16_t Tick() {
         p.coursePicked = true;
         return 0;
     default:
+        if (c.target == Target::Connect && p.joinPressed) {
+            // A 2-4 player game: ports 2-4's stand-ins join within two seconds, so the confirm page can be up before
+            // the second look at the join page; stop there, not press on.
+            Reached(", past the join page");
+            return 0;
+        }
         Press(kButtonA, "A");
         return 0;
     }

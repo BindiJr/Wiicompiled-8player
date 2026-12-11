@@ -284,6 +284,98 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
+// The character a card's figure shows (-1 unknown): the menu's model manager's (menu_models.part.h). Not the model
+// control's +380 nor g_names.modelCharacter: in a test that puts picks in directly those kept where the cursors
+// started (Waluigi was sized as Koopa Troopa).
+int32_t PlayerShownCharacter(uint32_t p);
+// A standing character's reach above and below its anchor (model_null) at the game's size, layout units, with its
+// idle and picked moves (Diddy Kong's jump, King Boo's float). Measured Dec 11, 2026: a calibration build drew every
+// figure at 0.22 with its anchor at the card's middle and cycled players 5-12 through the roster; a script read each
+// figure's reach over 5-35 frames (doc 85). Baby Daisy and Dry Bones were not caught: they take Baby Peach's and
+// Koopa Troopa's.
+// The size group is by that reach, not by the game's weight class (the user's rule B, Dec 11, 2026): one scale per
+// group, the one at which the group's tallest fits the card, so like characters look alike and nobody reaches into
+// the next card or the title bar.
+enum class CharacterGroup : uint8_t { Small, Medium, Big };
+struct CharacterInk {
+    int32_t character;
+    float top, bottom;
+    CharacterGroup group;
+};
+// Each group's tallest reach (top + bottom) and widest figure, from the table.
+struct CharacterGroupSize {
+    float height, width;
+};
+constexpr CharacterGroupSize kCharacterGroups[] = {{80.5f, 40.0f}, {122.7f, 100.0f}, {150.0f, 131.0f}};
+const CharacterInk& CharacterInkFor(int32_t character) {
+    using G = CharacterGroup;
+    static constexpr CharacterInk kInk[] = {
+        {0, 36.1f, 61.4f, G::Medium},  // Mario
+        {1, 20.5f, 60.0f, G::Small},   // Baby Peach
+        {2, 75.2f, 61.4f, G::Big},     // Waluigi
+        {3, 70.5f, 70.7f, G::Big},     // Bowser
+        {4, 20.5f, 60.0f, G::Small},   // Baby Daisy (as Baby Peach)
+        {5, 6.8f, 56.8f, G::Small},    // Dry Bones (as Koopa Troopa)
+        {6, 20.5f, 60.0f, G::Small},   // Baby Mario
+        {7, 39.6f, 61.4f, G::Medium},  // Luigi
+        {8, 7.6f, 60.0f, G::Small},    // Toad
+        {9, 53.8f, 61.4f, G::Medium},  // Donkey Kong
+        {10, 29.5f, 61.4f, G::Medium}, // Yoshi
+        {11, 47.7f, 61.4f, G::Medium}, // Wario
+        {12, 6.8f, 56.8f, G::Small},   // Baby Luigi
+        {13, 6.8f, 56.8f, G::Small},   // Toadette
+        {14, 7.6f, 60.0f, G::Small},   // Koopa Troopa
+        {15, 56.8f, 61.4f, G::Medium}, // Daisy
+        {16, 61.4f, 63.6f, G::Medium}, // Peach
+        {17, 47.7f, 56.8f, G::Medium}, // Birdo
+        {18, 88.6f, 61.4f, G::Big},    // Diddy Kong (his jump)
+        {19, 79.5f, 29.5f, G::Medium}, // King Boo (he floats)
+        {20, 43.2f, 56.8f, G::Medium}, // Bowser Jr.
+        {21, 75.0f, 65.9f, G::Big},    // Dry Bowser
+        {22, 61.4f, 61.4f, G::Medium}, // Funky Kong
+        {23, 79.5f, 56.8f, G::Big},    // Rosalina
+    };
+    for (const CharacterInk& ink : kInk) {
+        if (ink.character == character) {
+            return ink;
+        }
+    }
+    static constexpr CharacterInk kOther{-1, 75.0f, 61.4f, G::Big}; // (Miis and anything unknown: as a big character)
+    return kOther;
+}
+
+// Player p's standing character in a card's picture box (the character select and the team select, so the driver
+// doesn't move between them). One scale for every character (the user's call after seeing size groups, Dec 11,
+// 2026: small characters blown up looked wrong): the one at which the tallest reach on the roster fits the card, so
+// the characters keep their sizes against each other. The character's own middle goes level with the card's middle,
+// and so with its name. Every figure stands on the picture box's middle line. `pane` caches the control's model_null.
+void PlaceCardCharacter(CpuContext* ctx, uint32_t model, uint32_t& pane, const EightViewCard& card, uint32_t p) {
+    if (!IsGuestPointer(model)) {
+        return;
+    }
+    if (pane == 0) {
+        pane = ModelNullPane(ctx, model);
+    }
+    if (pane == 0) {
+        return;
+    }
+    const CharacterInk& ink = CharacterInkFor(PlayerShownCharacter(p));
+    const CharacterGroupSize& tallest = kCharacterGroups[static_cast<uint8_t>(CharacterGroup::Big)];
+    constexpr float kRoom = 8.0f;
+    const float k = std::min(card.innerH / (tallest.height + 2.0f * kRoom), card.innerW / (tallest.width + 4.0f));
+    const float dy = k * (ink.bottom - ink.top) / 2.0f;
+    const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
+    SetPos(model, card.pictureX - k * paneX, card.cy + dy - k * paneY, k, k);
+    // The place it's drawn at (+76.., scale +88..) is only worked out when the control slides in, so a character
+    // changed later kept the scale and height of whoever stood there before (Luigi at Baby Mario's size), and a
+    // control that never slid in kept the game's own place. UIControl::CalculatePosition (USA 0x8060C130: screen
+    // place + its slide-in offset) works it out; called every update, as the team select has since Dec 3.
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = model;
+    MKW_GUEST_FUNC(8063D550)(ctx);
+    *ctx = saved;
+}
+
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -292,6 +384,22 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     const EightViewLayoutTuning& tuning = EightViewLayoutTuningNow();
     const Place& left = g_layout.baseTag[0];
     const Place& right = g_layout.baseTag[1];
+    if (EightViewCardsOn()) {
+        // The cards (EightViewCardForPage): the character standing in the picture box, the name tag beside it.
+        for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+            EightViewCard card;
+            if (!EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Characters, card)) {
+                continue;
+            }
+            const uint32_t tag = TagControl(page, p);
+            if (IsGuestPointer(tag)) {
+                const float f = card.textScale; // (one text size on the three pages: EightViewCardForPage)
+                SetPos(tag, card.textX, card.cy, left.sx * f, left.sy * f);
+            }
+            PlaceCardCharacter(ctx, ModelControl(page, p), g_layout.modelPane[p], card, p);
+        }
+        return;
+    }
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         EightViewRow row;
         if (!EightViewColumnRow(players, p, left.x - SideColumnsOut(), right.x + SideColumnsOut(), row)) {
@@ -423,6 +531,61 @@ bool Selectable(int32_t index) {
     const uint32_t root = Memory::Read32(button + kCtrlRootPane);
     return IsGuestPointer(root) && (Memory::Read8(root + 0xBB) & 1u) != 0;
 }
+// The cards' room (EightViewCardFor): the roster at roster_scale about its middle, each button with its own
+// parts. Its places as built are kept per page (local place and the parent's offset to its screen place) and
+// scaled from those each update, so the game's own moves of a button don't add up.
+void PlaceChildren(uint32_t control, uint32_t depth = 0); // menu_kart_select.part.h (defined there)
+void ScaleRoster(uint32_t page) {
+    if (!EightViewCardsOn() || g_chars.grid == 0 || g_chars.grid != page + kCharSelectGrid) {
+        return;
+    }
+    const uint32_t n = GridCount();
+    struct Base {
+        float x, y, sx, sy, dx, dy; // local place and scale; screen minus local (the parent's offset)
+    };
+    static uint32_t s_page = 0;
+    static std::array<Base, 64> s_base{};
+    static float s_cx = 0.0f, s_cy = 0.0f;
+    if (n == 0) {
+        return;
+    }
+    if (s_page != page) {
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t b = GridButton(static_cast<int32_t>(i));
+            Base& base = s_base[i];
+            base.x = Memory::ReadFloat32(b + kControlPos);
+            base.y = Memory::ReadFloat32(b + kControlPos + 4);
+            base.sx = Memory::ReadFloat32(b + kControlPos + 0xC);
+            base.sy = Memory::ReadFloat32(b + kControlPos + 0x10);
+            base.dx = Memory::ReadFloat32(b + kControlScreenPos) - base.x;
+            base.dy = Memory::ReadFloat32(b + kControlScreenPos + 4) - base.y;
+            minX = std::min(minX, base.x); maxX = std::max(maxX, base.x);
+            minY = std::min(minY, base.y); maxY = std::max(maxY, base.y);
+        }
+        s_cx = (minX + maxX) / 2.0f;
+        s_cy = (minY + maxY) / 2.0f;
+        s_page = page;
+        RT_LOGF("eight-view", "menu: roster of %u buttons at x%.2f about %.1f,%.1f (cards)%c", n,
+                EightViewLayoutTuningNow().rosterScale, s_cx, s_cy, 10);
+    }
+    const float rs = EightViewLayoutTuningNow().rosterScale;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t b = GridButton(static_cast<int32_t>(i));
+        const Base& base = s_base[i];
+        const float x = s_cx + (base.x - s_cx) * rs, y = s_cy + (base.y - s_cy) * rs;
+        Memory::WriteFloat32(b + kControlPos, x);
+        Memory::WriteFloat32(b + kControlPos + 4, y);
+        Memory::WriteFloat32(b + kControlPos + 0xC, base.sx * rs);
+        Memory::WriteFloat32(b + kControlPos + 0x10, base.sy * rs);
+        Memory::WriteFloat32(b + kControlScreenPos, x + base.dx);
+        Memory::WriteFloat32(b + kControlScreenPos + 4, y + base.dy);
+        Memory::WriteFloat32(b + kControlScreenPos + 0xC, base.sx * rs);
+        Memory::WriteFloat32(b + kControlScreenPos + 0x10, base.sy * rs);
+        PlaceChildren(b, 0);
+    }
+}
+
 float ButtonX(int32_t index) { return Memory::ReadFloat32(GridButton(index) + kControlScreenPos); }
 float ButtonY(int32_t index) { return Memory::ReadFloat32(GridButton(index) + kControlScreenPos + 4); }
 
@@ -963,6 +1126,7 @@ extern "C" void CharacterSelect_OnActivate_8083da78(CpuContext* ctx) {
         UnmarkExtraButtons(); // left marked from the last visit
     }
     g_chars.page = page;
+    ScaleRoster(page);
     g_chars.cursor = {};
     g_chars.next = {};
     EightViewPicksNewPass(ExtraPick::kCharacter); // everyone picks again, as players 1-4 do
@@ -977,6 +1141,7 @@ extern "C" void CharacterSelect_AfterControlUpdate_8083ddbc(CpuContext* ctx) {
     MKW_GUEST_NEXT(8083DDBC)(ctx);
     KeepExtrasHiddenInRound();
     ApplyEightLayout(ctx, page);
+    ScaleRoster(page);
     TestJumpFromCharacterSelect(ctx, page);
     if (PAD_HLE_TestPadsActive()) { // (test: the game's own players 1-4 on this page, once)
         static uint32_t s_frames = 0;

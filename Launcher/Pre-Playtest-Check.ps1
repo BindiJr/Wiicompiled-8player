@@ -123,6 +123,13 @@ $cases = @(
     @{ Name = 'M12';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
        Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
+    # The in-race reconnect window for players 5-12 (Dec 11, 2026): a 12-player race whose players 5-12 are on pads, not
+    # CPU-driven (MKW_EIGHT_VIEW_PADS_CPU makes the race leave their pads alone, so a drop can't show there). The dropped
+    # pad (MKW_TEST_PAD_DROP=3,P; P = 5-12, default 9 here) reads as there until 3 s after GO, then gone for 8 s; the
+    # others have no pad, so their racers are CPUs. Pictures with MKW_CAPTURE_FRAMES / MKW_CAPTURE_DIR.
+    @{ Name = 'DROP12'; Env = (& { $e = $race.Clone(); $e['MKW_TEST_END_RACE'] = '20'; $e }) + @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '12'; MKW_TEST_PAD_DROP = '3,9' }
+       Args = $raceArgs; Screens = 12
+       Expect = @('test: pad \d+ unplugged for 8 s', "pads: racer \d+'s pad disconnected", "pads: racer \d+'s pad is back") }
     # Ghost Valley 2 with 12 players: every player's Boos start on their own screen (screens 9-12's were never
     # shown: the start was handled for screens 5-8 only, Dec 11, 2026).
     @{ Name = 'GV12'; Env = $race + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '12' }; Args = $raceArgs + '--race=0x19'; Screens = 12
@@ -192,7 +199,7 @@ $cases = @(
     # 12 players on 12 screens.
     @{ Name = 'NOCPU12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
-       Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: players 9-12 pick now',
+       Expect = @('\[menu-boot\] rules: cpu .* -> 3', 'menu: solo testing: player 12 joins', 'picks: player 12: character .* \(shared pages\)',
                   '\[menu-boot\] course picked', 'pads: racer 12 \(screen 12\) driven by extra pad 8') }
     # Menu boot to single pages (Until: the case ends at that line, no race). 8 players unless said otherwise.
     @{ Name = 'MBCONNECT'; Env = @{ MKW_MENU_BOOT = 'connect'; MKW_TEST_MENU_PLAYERS = '12' }

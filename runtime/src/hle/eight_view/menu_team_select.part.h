@@ -222,8 +222,17 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
         const float nx = inRow ? row.x + inwards * kTeamBoxFromModel : -inwards * t.kartColumnStep;
         const float ny = inRow ? row.modelY : t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f;
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_team.player[p - kNativeLocals].box;
+        // The cards (EightViewCardForPage, doc 85): the driver in the character select's picture box at its scale
+        // (PlaceCardCharacter), so it doesn't move coming here; the two team buttons beside it at the drift
+        // buttons' size.
+        EightViewCard card;
+        const bool onCard = EightViewCardsOn() && EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Teams, card);
         if (IsGuestPointer(box)) {
-            SetPos(box, nx, ny, k * base.sx, k * base.sy);
+            if (onCard) {
+                SetPos(box, card.textX, card.cy, card.textScale * base.sx, card.textScale * base.sy);
+            } else {
+                SetPos(box, nx, ny, k * base.sx, k * base.sy);
+            }
             if (p >= kNativeLocals && IsGuestPointer(boxes)) {
                 // Players 5-8's Blue/Red buttons where the game's own box has them (Blue on the right):
                 // built alike, they came out the other way round (user, Dec 3: "blue and red are swapped").
@@ -242,6 +251,10 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
         }
         const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kDriverModelSize : 0) : g_team.player[p - kNativeLocals].model;
         if (!IsGuestPointer(model)) {
+            continue;
+        }
+        if (onCard) {
+            PlaceCardCharacter(ctx, model, g_team.modelPane[p], card, p);
             continue;
         }
         if (inRow) {

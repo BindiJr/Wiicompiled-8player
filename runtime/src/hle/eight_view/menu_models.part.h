@@ -135,6 +135,30 @@ void PutBE32(uint8_t* at, uint32_t v) {
 uint32_t GetBE32(const uint8_t* at) {
     return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
 }
+// The character player p's (0-based) menu model shows: MenuDriverModelMgr slot p's for players 1-4; players 5-12's
+// slot in their bank (kept here while the bank is out, in the game's slots while it is in). -1: not known.
+int32_t PlayerShownCharacter(uint32_t p) {
+    const uint32_t mgr = Memory::Read32(kMenuModelMgrPtr);
+    const uint32_t drivers = IsGuestPointer(mgr) ? Memory::Read32(mgr + 20) : 0;
+    if (!IsGuestPointer(drivers)) {
+        return -1;
+    }
+    if (p < kNativeLocals) {
+        // (While a bank is in, the game's slots hold that bank's players: players 1-4's are then in the bank's copy.)
+        for (const ModelBank& bank : g_banks) {
+            if (bank.in) {
+                return static_cast<int32_t>(GetBE32(bank.driver.data() + p * 12));
+            }
+        }
+        return static_cast<int32_t>(Memory::Read32(drivers + kDriverSlots + p * 12));
+    }
+    const uint32_t i = p - kNativeLocals, b = i / kNativeLocals, slot = i % kNativeLocals;
+    if (b >= kExtraBanks) {
+        return -1;
+    }
+    return g_banks[b].in ? static_cast<int32_t>(Memory::Read32(drivers + kDriverSlots + slot * 12))
+                         : static_cast<int32_t>(GetBE32(g_banks[b].driver.data() + slot * 12));
+}
 uint32_t CallHeapVirtual(CpuContext* ctx, uint32_t heap, uint32_t offset, uint32_t arg) {
     const uint32_t fn = Memory::Read32(Memory::Read32(heap) + offset);
     if (!IsGuestPointer(fn)) {

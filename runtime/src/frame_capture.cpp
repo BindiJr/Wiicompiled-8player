@@ -11,12 +11,17 @@
 #include "runtime_log.h"
 #include "env_switches.h"
 
+#include "runtime_config.h"
+
 #include <aurora/aurora.h>
+
+#include <SDL3/SDL_keyboard.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -117,8 +122,39 @@ void FrameCaptureNamed(const char* name) {
     RT_LOGF("perf", "frame capture: %s%c", g_namedCapture.c_str(), 10);
 }
 
+// F12: the frame on screen goes to "Screenshots" in the game's data folder (next to Logs) as
+// shot-YYYYMMDD-HHMMSS.bmp, at the size the game draws at. For showing a problem to whoever is working on it: press
+// F12, say "screenshot". Read here on its press, so no other file needs a key handler.
+namespace {
+void ScreenshotKey() {
+    static bool s_down = false;
+    int keys = 0;
+    const bool* state = SDL_GetKeyboardState(&keys);
+    const bool down = state != nullptr && keys > SDL_SCANCODE_F12 && state[SDL_SCANCODE_F12];
+    if (down && !s_down) {
+        const std::filesystem::path base = RuntimeConfigFile::ApplicationDataDirectory() / "Screenshots";
+        std::error_code ec;
+        std::filesystem::create_directories(base, ec);
+        const std::time_t now = std::time(nullptr);
+        std::tm local{};
+#if defined(_WIN32)
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        char name[64];
+        std::strftime(name, sizeof(name), "shot-%Y%m%d-%H%M%S.bmp", &local);
+        const std::string path = (base / name).string();
+        aurora_capture_next_frame(path.c_str());
+        RT_LOGF("perf", "screenshot (F12): %s%c", path.c_str(), 10);
+    }
+    s_down = down;
+}
+} // namespace
+
 // vi.cpp, right before the frame is ended.
 void FrameCaptureBeforeEndFrame() {
+    ScreenshotKey();
     if (!g_namedCapture.empty()) {
         aurora_capture_next_frame(g_namedCapture.c_str());
         g_namedCapture.clear();

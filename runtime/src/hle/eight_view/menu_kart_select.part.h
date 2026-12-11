@@ -324,7 +324,10 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
         return false;
     }
     const bool battle = CallInt(ctx, MKW_GADDR(80860A8C), 0) != 0; // IsBattle
-    const uint32_t type = battle ? 0u : 2u;
+    // The archive's kind: 2 the race karts; in battle the team's (0 red, 1 blue), from the team this player picked
+    // on the team select. (It was always 0: every player 5-12 got a red kart whatever their team; user, Dec 11, 2026.)
+    const int32_t team = EightViewPickLast(ExtraPick::kTeam, BankFirst() + i);
+    const uint32_t type = battle ? (team == 1 ? 1u : 0u) : 2u;
     if (Bank().kartCharacter[i] == static_cast<int32_t>(character) && Bank().kartType[i] == type) {
         return true;
     }
@@ -339,6 +342,10 @@ bool LoadExtraKart(CpuContext* ctx, uint32_t i, uint32_t character) {
     *ctx = saved;
     SwapKartRecords();
     PutBE32(Bank().kart.data() + i * 16, 0); // (its models' array is in the heap below)
+    // The record's kind (+12) is what colours the kart: 0 red team, 1 blue team, 2 none, as the game sets it for
+    // players 1-4 (read from a 12-player battle's records, Dec 11, 2026: players on blue had 1, on red 0, and every
+    // player 5-12 had 2). The loader's kind (+20, below) alone left players 5-12's battle karts red.
+    PutBE32(Bank().kart.data() + i * 16 + 12, type);
     uint8_t* loader = Bank().loader.data() + i * 24;
     PutBE32(loader + 12, 3); // loading
     Bank().kartCharacter[i] = -1;
@@ -467,7 +474,7 @@ void ActivateKartPlayers(CpuContext* ctx, uint32_t page) {
 // A control's children (its ControlGroup at +104: controls at +0, count +16) placed again from their own
 // places against it, as UIControl::PositionFromBasePosition does (child +28.. = parent +28.. + child
 // +4.. * parent scale +40/+44), all the way down. Moving a box doesn't move what's in it otherwise.
-void PlaceChildren(uint32_t control, uint32_t depth = 0) {
+void PlaceChildren(uint32_t control, uint32_t depth) {
     const uint32_t group = control + 104;
     const uint32_t controls = Memory::Read32(group);
     const uint32_t count = Memory::Read32(group + 16);
@@ -493,8 +500,112 @@ void PlaceChildren(uint32_t control, uint32_t depth = 0) {
 // arrows and name inside it) is moved and scaled, its children with it (PlaceChildren); the picture
 // control (at 0,0; the game moves its "model_null" pane to the player's spot) to place - k * box place,
 // so the picture keeps its place against the box. Players 5-8's were loaded as players 1-4's.
+// ---- The cards (EightViewCardFor, eight_view_layout.h): vehicle, drift and course selects --------------------
+// One kart picture size in the card's picture box for all three pages, so a player's kart doesn't move or resize
+// from page to page: the vehicle select's kart fitted to the box by the biggest karts' measured bounds
+// (EightViewFitScale, kCardKartW/H). The drift and course selects draw the same kart 77/83 as big at the same
+// scale, so they use this times 83/77.
+constexpr float kDriftKartToVehicle = 83.0f / 77.0f;
+// A picture control (its model_null pane at the picture's spot, which the game moves there) placed so the picture
+// shows at (x, y) at scale k. `pane` caches the pane; before the game has moved it (0, 0), `fallbackX/Y` is used.
+void PlaceCardPicture(CpuContext* ctx, uint32_t model, uint32_t& pane, float x, float y, float k, float fallbackX,
+                      float fallbackY) {
+    if (!IsGuestPointer(model)) {
+        return;
+    }
+    if (pane == 0) {
+        pane = ModelNullPane(ctx, model);
+    }
+    float paneX = fallbackX, paneY = fallbackY;
+    if (pane != 0) {
+        const float px = Memory::ReadFloat32(pane + 44), py = Memory::ReadFloat32(pane + 48);
+        if (px != 0.0f || py != 0.0f) {
+            paneX = px;
+            paneY = py;
+        }
+    }
+    SetPos(model, x - k * paneX, y - k * paneY, k, k);
+}
+
+// The vehicle select on the cards: the kart (with its driver) in the picture box; the vehicle's name in the rest,
+// the game's two arrows either side of it (user, Dec 11, 2026: the name to the right of the kart, as the drift
+// buttons, so the kart can be bigger). At the game's size the kart picture draws 1.17 times the drift select's
+// (as tall as a 83-unit-wide drift kart) and 48 units below its model_null; the name label is 132 x 36, each arrow
+// 32 x 73 (at its own x0.75). Measured from captures and the box's parts, Dec 11, 2026.
+struct KartCardPanes {
+    uint32_t page = 0;
+    std::array<uint32_t, kMaxLocals> pane{};
+};
+KartCardPanes g_kartCards;
+void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
+    constexpr float kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
+    constexpr float kPictureDown = kCardKartDown;
+    if (g_kartCards.page != page) {
+        g_kartCards = {};
+        g_kartCards.page = page;
+    }
+    const uint32_t players = kNativeLocals + ExtraPlayers();
+    const uint32_t models = Memory::Read32(page + kKartPageModels);
+    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
+        const Place& base = g_kart.baseBox[p % kNativeLocals];
+        EightViewCard c;
+        if (!base.set || !EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Vehicles, c)) {
+            continue;
+        }
+        const float kartScale = c.figureScale;
+        const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
+        if (IsGuestPointer(box)) {
+            // The name and the arrows either side of it all as tall as the card's box (user, Dec 11, 2026: big and
+            // easy to read on a TV): name scale f, arrows fa = f * name height / arrow height; fitted to the area.
+            constexpr float kGap = kCardVehicleGap;
+            const float f = c.textScale; // (one text size on the three pages: EightViewCardForPage)
+            const float fa = f * kNameH / kArrowH;
+            const float arrowW = fa * kArrowW;
+            SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
+            PlaceChildren(box);
+            // The box holds one up-down control (at its middle), which holds the two arrows (+-90, +30, at x0.75)
+            // and the name (0, -45): the name goes to the area's middle, the arrows to its ends, level with it.
+            const uint32_t group = box + 104, controls = Memory::Read32(group), n = Memory::Read32(group + 16);
+            for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 8; ++i) {
+                const uint32_t child = Memory::Read32(controls + i * 4);
+                if (!IsGuestPointer(child)) {
+                    continue;
+                }
+                const uint32_t parts = Memory::Read32(child + 104), pn = Memory::Read32(child + 104 + 16);
+                for (uint32_t j = 0; IsGuestPointer(parts) && j < pn && j < 8; ++j) {
+                    const uint32_t part = Memory::Read32(parts + j * 4);
+                    if (!IsGuestPointer(part)) {
+                        continue;
+                    }
+                    const float lx = Memory::ReadFloat32(part + 4), ly = Memory::ReadFloat32(part + 8);
+                    if (std::fabs(lx) > 50.0f) { // an arrow
+                        const float side = lx < 0.0f ? -1.0f : 1.0f;
+                        Memory::WriteFloat32(part + 28, c.textX + side * (f * kNameW / 2.0f + kGap + arrowW / 2.0f));
+                        Memory::WriteFloat32(part + 32, c.cy);
+                        Memory::WriteFloat32(part + 40, Memory::ReadFloat32(part + 16) * fa * base.sx);
+                        Memory::WriteFloat32(part + 44, Memory::ReadFloat32(part + 20) * fa * base.sy);
+                        PlaceChildren(part);
+                    } else if (ly < -20.0f) { // the name
+                        Memory::WriteFloat32(part + 28, c.textX);
+                        Memory::WriteFloat32(part + 32, c.cy);
+                        PlaceChildren(part);
+                    }
+                }
+            }
+        }
+        const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kVehicleModelSize : 0) : g_kart.player[p - kNativeLocals].model;
+        // (A player 5-12 without kart models shows their driver standing: a little smaller.)
+        const float k = kartScale;
+        const float km = p < kNativeLocals || ExtraKartShown(p - kNativeLocals) ? k : k * 0.75f;
+        PlaceCardPicture(ctx, model, g_kartCards.pane[p], c.pictureX, c.cy + kPictureDown * km, km, base.x, base.y);
+    }
+}
+
 void LayOutKartPage(CpuContext* ctx, uint32_t page) {
-    (void)ctx;
+    if (EightViewCardsOn()) {
+        LayOutKartPageCards(ctx, page);
+        return;
+    }
     // For now (MVP) the drift select's two columns (left 1, 3, 5, 7; right 2, 4, 6, 8), each player's box
     // and picture together as in the game's own cells; the middle-of-the-screen grid is for later.
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
@@ -502,15 +613,48 @@ void LayOutKartPage(CpuContext* ctx, uint32_t page) {
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.bandTop - t.bandBottom) / static_cast<float>(rows);
     constexpr float kFourPlayerPitch = 155.0f; // the game's 4-player rows (boxes at 70 and -85)
-    const float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
+    float k = std::min(t.kartScale, pitch / kFourPlayerPitch);
+    // MKW_VEHICLE_GRID=1 (opt-in, Dec 11, 2026, for the user's pictures): the game's own 4-player 2x2 grid grown to
+    // C columns x R rows across the middle (players in reading order, as 1 2 / 3 4; a short last row centred), at
+    // the biggest size both ways allow: 3x2 for 5-6 players, 3x3 for 7-9, 4x3 for 10-12. About twice the side
+    // columns' size at 9-12 players.
+    static const bool s_grid = [] {
+        const char* v = EnvSwitches::Get("MKW_VEHICLE_GRID");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    constexpr float kFourPlayerCellW = 250.0f; // the game's boxes are 240 apart with arrows (+5 each side)
+    uint32_t gridCols = 0, gridRows = 0;
+    if (s_grid) {
+        const float width = 2.0f * (304.0f + SideColumnsOut()) - 2.0f * 20.0f;
+        const float height = t.bandTop - t.bandBottom;
+        float best = 0.0f;
+        for (uint32_t c = 2; c <= 4; ++c) {
+            const uint32_t r = (players + c - 1) / c;
+            const float kc = std::min({t.kartScale, height / static_cast<float>(r) / kFourPlayerPitch, width / static_cast<float>(c) / kFourPlayerCellW});
+            if (kc > best + 0.001f) {
+                best = kc;
+                gridCols = c;
+                gridRows = r;
+            }
+        }
+        k = best;
+        RT_LOGF("eight-view", "menu: vehicle grid %ux%u for %u players at %.2f of the 4-player size%c", gridCols, gridRows, players, k, 10);
+    }
     const uint32_t models = Memory::Read32(page + kKartPageModels);
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_kart.baseBox[p % kNativeLocals];
         if (!base.set) {
             continue;
         }
-        const float nx = (p % 2 == 0 ? -1.0f : 1.0f) * (t.kartColumnStep + SideColumnsOut());
-        const float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
+        float nx = (p % 2 == 0 ? -1.0f : 1.0f) * (t.kartColumnStep + SideColumnsOut());
+        float ny = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift - 20.0f; // (as playtested)
+        if (gridCols != 0) {
+            const uint32_t row = p / gridCols, col = p % gridCols;
+            const uint32_t inRow = std::min(gridCols, players - row * gridCols);
+            const float cellW = k * kFourPlayerCellW, rowPitch = (t.bandTop - t.bandBottom) / static_cast<float>(gridRows);
+            nx = (static_cast<float>(col) - (static_cast<float>(inRow) - 1.0f) / 2.0f) * cellW;
+            ny = t.bandTop - rowPitch * (static_cast<float>(row) + 0.5f) + t.kartRowLift - 20.0f;
+        }
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             SetPos(box, nx, ny, k * base.sx, k * base.sy);
