@@ -66,4 +66,31 @@ Summit, Clean washes the snow out to white. The causes:
 
 ## First runs (Dec 10, 2026)
 
-See the end of this doc for the results of main against itself and of Glow Clean against Original.
+**Glow Clean against Original** (MergePlay, `-Switch MKW_GLOW=clean -BaseSwitch MKW_GLOW=original`, this PC, 12.9
+min). Sheets in the shared notes, folder `look-matrix`.
+
+| Course | Screens | Changed | Brightness (0-255) | Clipped (per mille) |
+|---|---|---|---|---|
+| DK Summit | 1 | 94% / 73% | 219 -> 228 / 222 -> 229 | **78 -> 206** / 311 -> 416 |
+| DK Summit | 8 | 94% / 90% | 210 -> 219 / 202 -> 213 | **42 -> 206** / 145 -> 178 |
+| DK Summit | 12 | 93% / 94% | 197 -> 208 / 198 -> 209 | **60 -> 136** / 98 -> 131 |
+| Moonview Highway | 1 | 87% / 95% | 64 -> 65 / 99 -> 104 | unchanged |
+| Moonview Highway | 8, 12 | identical | | |
+| Coconut Mall | 1 | 94% / 97% | 147 -> 135 / 141 -> 131 | unchanged |
+| Coconut Mall | 8, 12 | identical | | |
+| Daisy Circuit | 1, 8, 12 | 93-96% | 12 darker (e.g. 163 -> 150) | unchanged |
+
+(two values: steps 900 / 2400)
+
+- **DK Summit washes out**, as the user saw: up to 2.6 to 5 times as many pure-white pixels. The karts and drivers lose
+  their colour to a cyan cast at every screen count (Mario's red kart turns teal).
+- **Daisy Circuit (all screen counts) and Coconut Mall at 1 screen get darker** under Clean (10-12 levels) and a
+  little duller: probably the soft threshold leaving out mid-tones the game's ramp lets glow (not traced).
+- **Moonview and Coconut Mall at 8 and 12 screens: identical.** No bloom is drawn there in those races, so no bloom
+  setting changes them. Worth a look on its own (the 8-view may skip the bloom on those courses, or the courses
+  turn it off in multi-screen).
+
+**Main against itself** (MergePlay at main, which still defaults to Clean): all 24 frames identical, 13.5 min on this
+PC. On Mark (`Remote-Build -Name main -Script Look-Matrix.ps1`, which also built `C:\mkw\test\main` there, 36 min
+including a 6 min build): 22 identical and 2 frames missing (Daisy Circuit, 8 screens, with two 8-screen games at once).
+The script now runs a case once more when a frame is missing and gives 8 and 12 screens a longer deadline.
