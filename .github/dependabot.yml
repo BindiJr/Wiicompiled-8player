@@ -1,0 +1,14 @@
+# Updates for the GitHub Actions the workflows use (Q10, doc 40). Every action is pinned to a full commit SHA with
+# its version as a trailing comment; Dependabot opens a weekly PR that moves both, to be reviewed and merged by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "CI"
