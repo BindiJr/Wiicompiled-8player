@@ -92,8 +92,9 @@ try {
     & powershell @bArgs 2>&1 | Select-Object -Last 2
     if ($LASTEXITCODE -ne 0) { Fail 'build' }
     # The playtest switches: Pre-Playtest-Check gives its games a clean environment and takes switches only from
-    # -Switch or MKW_CHECK_SWITCHES (Remote-Check passes this one on to the second PC).
-    $env:MKW_CHECK_SWITCHES = 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1'
+    # -Switch or MKW_CHECK_SWITCHES (Remote-Check passes this one on to the second PC). Geometry reuse and the
+    # display-list digest by generation are the game's defaults since P14 (Dec 12, 2026) and no longer listed.
+    $env:MKW_CHECK_SWITCHES = 'MKW_DRAW_REPLAY=1'
     $exeDir = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\PlaytestCheck'
     $where = 'here'
     if (-not $Local) {
