@@ -180,6 +180,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_TEST_PAD_DROP` | test |  | `runtime/src/hle/eight_view/race_input.part.h:272` |
 | `MKW_TEST_PAD_START` | test |  | `runtime/src/hle/eight_view/race_input.part.h:280` |
 | `MKW_TEST_ROUND_FROM_CHARS` | test |  | `runtime/src/hle/eight_view_picks.cpp:316` |
+| `MKW_TEST_SKIP_INTRO` | test | yes | `runtime/src/hle/boot_race.cpp:493` (1 = with --race=, the opening pan / menu flyover skipped the game's own way; Pre-Playtest-Check race cases) |
 | `MKW_TEST_SOUNDLOG` | diagnostic |  | `runtime/src/hle/eight_view/menu_team_select.part.h:591` |
 | `MKW_TEST_STALE_VIEW` | test | yes | `runtime/src/hle/eight_view/detail_culling.part.h:852` |
 | `MKW_TWELVE_VIEW` | test |  | `runtime/src/hle/eight_view/screens.part.h:36` (12 screens in 4x3, doc 66 section 7) |

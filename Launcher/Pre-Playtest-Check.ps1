@@ -82,10 +82,12 @@ if ($switches.ContainsKey('MKW_CHECK_COURSE')) {
 
 # MKW_GUEST_HEAP_CHECK: the race heap is walked every 300 race steps and at race exit (heap_check.part.h); a
 # write past a grown manager's block shows as a "heap-check: ERROR" line (docs/8-player/44-technical-audit.md A1).
-$race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_GUEST_HEAP_CHECK = '300' }
+# MKW_TEST_SKIP_INTRO (boot_race.cpp): the course's opening pan (~3 s) and, in races from the menus, the course
+# flyover (~16 s) are skipped the way the game skips them; the countdown and the race are unchanged.
+$race = @{ MKW_EIGHT_VIEW = '1'; MKW_TEST_END_RACE = "$EndRaceAfter"; MKW_GUEST_HEAP_CHECK = '300'; MKW_TEST_SKIP_INTRO = '1' }
 # Most cases only check that the screens and HUD come up, the setup lines appear and the race ends cleanly: 10 s of
 # race does that ($short). M8 (the long VS race, also a heap-check net) and C8M (samples the coin piles over time) keep
-# -EndRaceAfter. Boot, load, intro and countdown take about 15 s whatever the race length.
+# -EndRaceAfter. Boot, load and countdown take about 12 s whatever the race length.
 $short = $race.Clone(); $short['MKW_TEST_END_RACE'] = "$([Math]::Min($EndRaceAfter, 10))"
 $pads = @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_EIGHT_VIEW_PADS_CPU = '1' }
 # 0x2B is the real battle section (the menus use it for 5-8 players too); without it the boot races the battle in
@@ -146,7 +148,7 @@ $cases = @(
     @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 12
        Expect = @('battle end: racer 12 placed beside') }
     # The old cap, kept as a kill switch (MKW_TWELVE_BATTLE=0): 8 screens, players 9-12 sit out.
-    @{ Name = 'B12CAP'; Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12'; MKW_TWELVE_BATTLE = '0' }; Args = $battleArgs; Screens = 8
+    @{ Name = 'B12CAP'; Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12'; MKW_TWELVE_BATTLE = '0' }; Args = $battleArgs; Screens = 8
        Expect = @('twelve: a battle with 12 players has 8 screens') }
     @{ Name = 'B8';   Env = $short + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
@@ -168,7 +170,7 @@ $cases = @(
                                        MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 330
        Expect = @('menu: solo testing: player 8 joins', 'players 5-8 have picked their drift',
-                  'picks: racers 5-8 get players 5-8''s picks', 'assigned screens 4-7 to spectated racers',
+                  'picks: racers 5-8 get players 5-8''s picks', 'assigned scr[\s\S]{0,300}?eens 4-7 to spectated' <# another thread's line can land inside it #>,
                   'cpu picks: race setup: no CPU has a character of players 1-8') }
     # The same through the menus as a 12-player game: players 9-12 join on the connect page (solo testing's
     # stand-ins), pick with players 1-8 on the shared pages (M13; MKW_TWELVE_PICK_ROUND=1 for the old round of their
@@ -195,7 +197,7 @@ $cases = @(
        Expect = @('\[menu-boot\] rules: cpu .* -> 3', '\[menu-boot\] course picked',
                   'race setup: 4 of racers 5-8 were empty \(CPU: None\)', 'picks: racers 5-8 get players 5-8''s picks',
                   'assigned screens 4-7 to spectat' <# another thread's log line can land inside it #>) }
-    # The same as a 12-player game: players 9-12 join and pick in their own round, and with no CPUs the race is the
+    # The same as a 12-player game: players 9-12 join and pick on the shared pages (M13), and with no CPUs the race is the
     # 12 players on 12 screens.
     @{ Name = 'NOCPU12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
@@ -228,7 +230,7 @@ $cases = @(
     @{ Name = 'MBCUPS'; Env = @{ MKW_MENU_BOOT = 'cups'; MKW_TEST_MENU_PLAYERS = '8' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
        Until = '\[menu-boot\] reached cups'; Expect = @('players 5-8 have picked their drift') }
-    @{ Name = 'MBRESULTS'; Env = @{ MKW_EIGHT_VIEW = '1'; MKW_GUEST_HEAP_CHECK = '300'; MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5' }
+    @{ Name = 'MBRESULTS'; Env = @{ MKW_EIGHT_VIEW = '1'; MKW_GUEST_HEAP_CHECK = '300'; MKW_TEST_SKIP_INTRO = '1'; MKW_MENU_BOOT = 'results'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
        Until = '\[menu-boot\] reached results'; Expect = @('test: ending the race') }
 )
@@ -303,6 +305,37 @@ if ($Only.Count -gt 0) {
 
 $desktop = [Environment]::GetFolderPath('Desktop')
 
+# A warm shader cache when -ShaderCacheFrom has none (the second PC has no MergePlay: every case compiled its 4,344
+# pipelines from nothing, ~45 s before the game started, Dec 11, 2026). Cases then seed from the newest cache a case
+# left behind here and hand theirs on when it has grown; a folder per save, so a copy being read is never replaced.
+$warmRoot = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\CheckShaderCache'
+$seedHasCache = $ShaderCacheFrom -and @((Join-Path $ShaderCacheFrom 'UserData\Cache\dawn_cache.db'), (Join-Path $ShaderCacheFrom 'Cache\dawn_cache.db')) |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$useWarm = $ShaderCacheFrom -and -not $seedHasCache
+function Get-WarmCache {
+    $d = Get-ChildItem -LiteralPath $warmRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'complete') } | Sort-Object Name | Select-Object -Last 1
+    if ($d) { return $d.FullName } else { return $null }
+}
+function Save-WarmCache([string]$caseDir) {
+    try {
+        $db = Join-Path $caseDir 'UserData\Cache\dawn_cache.db'
+        if (-not (Test-Path -LiteralPath $db)) { return }
+        $have = Get-WarmCache
+        $haveSize = if ($have) { (Get-Item -LiteralPath (Join-Path $have 'UserData\Cache\dawn_cache.db')).Length } else { 0 }
+        if ((Get-Item -LiteralPath $db).Length -le $haveSize + 1MB) { return }
+        $dst = Join-Path $warmRoot ('{0}-{1}\UserData\Cache' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID)
+        New-Item -ItemType Directory -Force $dst | Out-Null
+        foreach ($f in @('dawn_cache.db', 'dawn_cache.db-wal')) {
+            if (Test-Path -LiteralPath (Join-Path $caseDir "UserData\Cache\$f")) { Copy-Item -LiteralPath (Join-Path $caseDir "UserData\Cache\$f") $dst }
+        }
+        Set-Content -LiteralPath (Join-Path (Split-Path (Split-Path $dst)) 'complete') -Value ''
+        # older saves go; one being copied from by another check stays until next time
+        Get-ChildItem -LiteralPath $warmRoot -Directory | Sort-Object Name | Select-Object -SkipLast 1 |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    } catch { }
+}
+
 # Desktop problem reports made since $since whose report.txt exe line is $caseExe; returns their names.
 function Remove-OwnReports([datetime]$since, [string]$caseExe) {
     $removed = @()
@@ -323,7 +356,8 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
-    $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    $seed = if ($useWarm -and (Get-WarmCache)) { Get-WarmCache } else { $ShaderCacheFrom }
+    $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $seed
     $caseWindow = if ($case.ContainsKey('Window')) { $case.Window -split 'x' } else { $checkWindow }
     if ($caseWindow -and -not $KeepSettings) {
         Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = $($caseWindow[0])`n" +
@@ -354,6 +388,7 @@ function Start-Case($case, $slot) {
     return [pscustomobject]@{
         Case = $case; Slot = $slot; Dir = $dir; Exe = (Join-Path $dir 'WiiCompiled.exe'); Proc = $proc; T0 = $t0
         Deadline = $t0.AddSeconds($limit); RunDir = $null; Log = $null; EndedAt = $null; ExitedEarly = $false; SettleAt = $null
+        ResultsAt = $null
     }
 }
 
@@ -372,8 +407,20 @@ function Step-Case($s) {
         $endLine = if ($s.Case.ContainsKey('Until')) { $s.Case.Until } else { 'test: ending the race' }
         if (-not $s.EndedAt -and $s.Log -and (Test-Path -LiteralPath $s.Log) -and
             (Select-String -LiteralPath $s.Log -Pattern $endLine -Quiet)) { $s.EndedAt = Get-Date }
-        # a few seconds past the race end, so a crash in the results scene shows too
-        if ($s.EndedAt -and ((Get-Date) - $s.EndedAt).TotalSeconds -ge 8) { $done = $true }
+        # Past the end, so a crash in the results scene shows too. A race: until the results scene is reached (the
+        # "finish voice ... later" lines, 150 race frames after the finish, just before the results page) and every
+        # Expect line is in, then 1 s more; at most 8 s. A menu case (Until): 3 s on its page.
+        if ($s.EndedAt) {
+            $since = ((Get-Date) - $s.EndedAt).TotalSeconds
+            if ($s.Case.ContainsKey('Until')) { if ($since -ge 3) { $done = $true } }
+            elseif ($since -ge 8) { $done = $true }
+            elseif ($s.ResultsAt) { if (((Get-Date) - $s.ResultsAt).TotalSeconds -ge 1) { $done = $true } }
+            else {
+                $text = Get-Content -LiteralPath $s.Log -Raw
+                $want = @('finish voice: racer \d+ later') + @(if ($s.Case.ContainsKey('Expect')) { $s.Case.Expect })
+                if (@($want | Where-Object { $text -notmatch $_ }).Count -eq 0) { $s.ResultsAt = Get-Date }
+            }
+        }
     }
     if ($done) {
         Stop-TestGame $s.Proc
@@ -423,6 +470,7 @@ function Complete-Case($s) {
     if ($s.ExitedEarly -and -not $s.EndedAt) { $why += "game exited (code $($s.Proc.ExitCode))" }
     $reports = @(Remove-OwnReports $s.T0 $s.Exe)
     if ($reports.Count -gt 0) { $why += "problem report removed from desktop ($($reports -join ', '))" }
+    if ($useWarm -and $text) { Save-WarmCache $s.Dir }
     Remove-TestCopyFiles $s.Dir
 
     $secs = [int]((Get-Date) - $s.T0).TotalSeconds
@@ -475,7 +523,7 @@ try {
                 continue
             }
         }
-        Start-Sleep -Seconds 2
+        Start-Sleep -Seconds 1
         foreach ($s in @($running)) {
             if (-not (Step-Case $s)) { continue }
             $running.Remove($s)
