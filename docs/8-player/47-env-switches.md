@@ -86,8 +86,8 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | Tier | Count |
 | --- | --- |
 | setting | 10 |
-| kill | 25 |
-| opt-in | 8 |
+| kill | 28 |
+| opt-in | 9 |
 | test | 42 |
 | diagnostic | 31 |
 
@@ -135,6 +135,9 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
 | `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
+| `MKW_PICK_CARDS` | kill |  | `runtime/src/hle/eight_view_layout.cpp` (0 = the pick pages' older per-page layouts instead of the one card grid) |
+| `MKW_DRIFT_SIDE_BY_SIDE` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h` (old = side by side past 8 players only; only with MKW_PICK_CARDS=0) |
+| `MKW_WIPE_TWELVE_FIX` | kill |  | `runtime/src/hle/eight_view/wipe.part.h` (0 = screens 9-12 update their wipe from players 1-8's HUD ids again) |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
 | `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |
@@ -198,6 +201,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EIGHT_VIEW_NOTES` | diagnostic |  | `runtime/src/hle/eight_view_menu.cpp:141` |
 | `MKW_EIGHT_VIEW_TABLECHECK` | diagnostic |  | `runtime/src/hle/eight_view/race_table.part.h:152` |
 | `MKW_FRAME_PACE_EARLY` | opt-in |  | `runtime/src/hle/vi.cpp` (1 = 30 fps races present a few ms after the retrace, by what the renderer needs; a number from 2 = fixed ms; P17, not measured on a real display yet) |
+| `MKW_VEHICLE_GRID` | opt-in |  | `runtime/src/hle/eight_view/menu_kart_select.part.h` (1 = the vehicle select as a grid across the middle; only with MKW_PICK_CARDS=0; names missing under some boxes) |
 | `MKW_PACE_TRACE` | diagnostic |  | `runtime/src/hle/vi.cpp` (N = for N frames of a 30 fps race, where the game thread slept and when it handed over; plus late presents per second) |
 | `MKW_FRAME_TRACE` | diagnostic |  | `runtime/src/perf_stats.cpp:142` |
 | `MKW_GUEST_HEAP_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/heap_check.part.h:38` |
