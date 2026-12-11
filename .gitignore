@@ -76,3 +76,6 @@ output.txt
 
 # Operating System
 .DS_Store
+
+# LLVM profile output from instrumented test runs
+*.profraw
