@@ -85,10 +85,9 @@ float EightViewCardFitFigure(EightViewCard& c, float w, float h);
 // the vehicle select's kart (with its driver) is the kart-page picture; the drift / course select show the same
 // kart drawn 77/83 as big.
 constexpr float kCardCharacterW = 95.0f, kCardCharacterH = 125.0f; // the big ones: the picture box is sized for these
-// Each character is fitted by its size class (so the small ones aren't dots next to Bowser), in the box above:
-// small (babies, Toad, Toadette, Koopa, Dry Bones: about 70-76 tall), medium (Mario ... Peach: up to about 114).
-constexpr float kCardSmallCharacterW = 50.0f, kCardSmallCharacterH = 85.0f;
-constexpr float kCardMediumCharacterW = 65.0f, kCardMediumCharacterH = 115.0f;
+// Each character is then fitted by its own height, read from its model (menu_models.part.h PlayerDriverHeight); the
+// size classes' heights are only the fallback for a model without a bounding box.
+constexpr float kCardSmallCharacterH = 85.0f, kCardMediumCharacterH = 115.0f;
 constexpr float kCardKartW = 115.0f, kCardKartH = 90.0f;
 
 struct EightViewRow {

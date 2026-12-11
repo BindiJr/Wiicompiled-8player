@@ -171,21 +171,70 @@ uint32_t DirectorMdl0(uint32_t director) {
     }
     return 0;
 }
-void LogDriverBounds(uint32_t players) {
-    for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
-        const uint32_t driver = PlayerDriverModel(p);
-        const uint32_t director = IsGuestPointer(driver) ? Memory::Read32(driver + 4) : 0;
-        const uint32_t mdl = IsGuestPointer(director) ? DirectorMdl0(director) : 0;
-        if (!IsGuestPointer(mdl)) {
-            RT_LOGF("eight-view", "bounds: p%u driver %08X director %08X: no MDL0%c", p + 1, driver, director, 10);
-            continue;
+// A standing driver's height in layout units at the game's own size on the character select, from its model's
+// bounding box (MDL0 version 11: the info's min / max at +0x74 / +0x80; y up, feet at 0). Measured against captures:
+// 0.6 layout units per model unit (Mario 144.4 -> 87, Peach 187.7 -> 114), a little more for the idle moves. 0 when
+// the model isn't there yet or has no box (Koopa Troopa's is all zeros). Kept per model: the scan is two levels of
+// pointers deep.
+constexpr float kDriverUnitsPerModelUnit = 0.62f;
+struct DriverHeightCache {
+    std::array<uint32_t, 32> model{};
+    std::array<float, 32> height{};
+    uint32_t count = 0;
+};
+DriverHeightCache g_driverHeights;
+float PlayerDriverHeight(uint32_t p) {
+    const uint32_t driver = PlayerDriverModel(p);
+    if (!IsGuestPointer(driver)) {
+        return 0.0f;
+    }
+    const uint32_t director = Memory::Read32(driver + 4);
+    if (!IsGuestPointer(director)) {
+        return 0.0f;
+    }
+    DriverHeightCache& cache = g_driverHeights;
+    for (uint32_t i = 0; i < cache.count; ++i) {
+        if (cache.model[i] == director) {
+            return cache.height[i];
         }
-        const uint32_t version = Memory::Read32(mdl + 8);
-        const uint32_t info = mdl + 0x4C; // (version 11: 14 section offsets, then the name, then the info)
-        RT_LOGF("eight-view", "bounds: p%u mdl %08X v%u extents %u nodes %u min %.1f %.1f %.1f max %.1f %.1f %.1f%c", p + 1, mdl, version,
-                Memory::Read8(info + 0x22), Memory::Read32(info + 0x1C), Memory::ReadFloat32(info + 0x28), Memory::ReadFloat32(info + 0x2C),
-                Memory::ReadFloat32(info + 0x30), Memory::ReadFloat32(info + 0x34), Memory::ReadFloat32(info + 0x38),
-                Memory::ReadFloat32(info + 0x3C), 10);
+    }
+    const uint32_t mdl = DirectorMdl0(director);
+    float height = 0.0f;
+    if (IsGuestPointer(mdl) && Memory::Read32(mdl + 8) == 11) {
+        const float minY = Memory::ReadFloat32(mdl + 0x4C + 0x2C), maxY = Memory::ReadFloat32(mdl + 0x4C + 0x38);
+        const float h = (maxY - std::min(minY, 0.0f)) * kDriverUnitsPerModelUnit;
+        if (h > 40.0f && h < 220.0f) {
+            height = h;
+        }
+    }
+    if (IsGuestPointer(mdl) && cache.count < cache.model.size()) { // (no MDL0 yet: look again next time)
+        cache.model[cache.count] = director;
+        cache.height[cache.count] = height;
+        ++cache.count;
+        RT_LOGF("eight-view", "cards: driver model %08X: %.1f units tall%c", director, height, 10);
+    }
+    return height;
+}
+void ForgetDriverHeights() { g_driverHeights.count = 0; }
+// (step 4 exploration) players 1-4's kart models' boxes on the vehicle select.
+void LogKartBounds() {
+    const uint32_t mgr = Memory::Read32(kMenuModelMgrPtr);
+    const uint32_t karts = IsGuestPointer(mgr) ? Memory::Read32(mgr + 24) : 0;
+    for (uint32_t p = 0; IsGuestPointer(karts) && p < kNativeLocals; ++p) {
+        const uint32_t record = karts + kKartRecords + p * 16;
+        const uint32_t models = Memory::Read32(record), selected = Memory::Read32(record + 4);
+        for (uint32_t candidate : {selected, IsGuestPointer(selected) ? Memory::Read32(selected + 4) : 0u,
+                                   IsGuestPointer(selected) ? Memory::Read32(selected) : 0u}) {
+            const uint32_t mdl = IsGuestPointer(candidate) ? DirectorMdl0(candidate) : 0;
+            if (IsGuestPointer(mdl)) {
+                RT_LOGF("eight-view", "bounds: kart p%u models %08X selected %08X via %08X mdl %08X v%u min %.1f %.1f %.1f max %.1f %.1f %.1f%c",
+                        p + 1, models, selected, candidate, mdl, Memory::Read32(mdl + 8), Memory::ReadFloat32(mdl + 0x74),
+                        Memory::ReadFloat32(mdl + 0x78), Memory::ReadFloat32(mdl + 0x7C), Memory::ReadFloat32(mdl + 0x80),
+                        Memory::ReadFloat32(mdl + 0x84), Memory::ReadFloat32(mdl + 0x88), 10);
+            } else {
+                RT_LOGF("eight-view", "bounds: kart p%u models %08X selected %08X via %08X: no MDL0%c", p + 1, models, selected, candidate, 10);
+            }
+        }
     }
 }
 uint32_t CallHeapVirtual(CpuContext* ctx, uint32_t heap, uint32_t offset, uint32_t arg) {

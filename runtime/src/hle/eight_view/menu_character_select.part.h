@@ -284,7 +284,7 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
-void LogDriverBounds(uint32_t players); // menu_models.part.h
+float PlayerDriverHeight(uint32_t p); // menu_models.part.h: from the model's own bounding box (0: not known)
 // The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
 // game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
 constexpr uint32_t kDriverModelCharacter = 380;
@@ -298,18 +298,29 @@ int32_t CharacterOnCard(uint32_t page, uint32_t p) {
     const uint32_t model = ModelControl(page, p);
     return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
 }
-// The scale for a character in the card's (narrowed) picture box, by its size class (EightViewCardFitFigure sized
-// the box for the big ones). Character ids: the game's (0 Mario ... 23 Rosalina; 24 on Miis, sized as big).
-float CharacterCardScale(const EightViewCard& card, int32_t character) {
-    switch (character) {
-    case 1: case 4: case 5: case 6: case 8: case 12: case 13: case 14: // babies, Dry Bones, Toad, Toadette, Koopa
-        return EightViewFitScale(card, kCardSmallCharacterW, kCardSmallCharacterH);
-    case 0: case 7: case 10: case 15: case 16: case 17: case 18: case 20: // Mario, Luigi, Yoshi, Daisy, Peach, Birdo, Diddy, Jr.
-        return EightViewFitScale(card, kCardMediumCharacterW, kCardMediumCharacterH);
-    default:
-        return EightViewFitScale(card, kCardCharacterW, kCardCharacterH);
+// The scale for player p's character in the card's picture box: by its own height (PlayerDriverHeight, from the
+// model's bounding box), so every character stands as tall as the box allows and none reaches into the next card.
+// The box was sized for the biggest (EightViewCardForPage, kCardCharacterW/H); a character's width is taken as the
+// same share of its height (the models' boxes are arms-out, far too wide). A model without a box (Koopa Troopa),
+// or one not loaded yet, falls back to its size class.
+float CharacterCardScale(const EightViewCard& card, uint32_t p, int32_t character) {
+    float height = PlayerDriverHeight(p);
+    if (height <= 0.0f) {
+        switch (character) {
+        case 1: case 4: case 5: case 6: case 8: case 12: case 13: case 14: // babies, Dry Bones, Toad, Toadette, Koopa
+            height = kCardSmallCharacterH;
+            break;
+        case 0: case 7: case 10: case 15: case 16: case 17: case 18: case 20: // Mario, Luigi, Yoshi, Daisy, Peach, Birdo, Diddy, Jr.
+            height = kCardMediumCharacterH;
+            break;
+        default:
+            height = kCardCharacterH;
+            break;
+        }
     }
+    return EightViewFitScale(card, height * kCardCharacterW / kCardCharacterH, height);
 }
+
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -343,17 +354,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            if (p == 0) { // (step 4 exploration: the models' own bounds, a few seconds into the page)
-                static uint32_t s_page = 0, s_calls = 0;
-                if (s_page != page) {
-                    s_page = page;
-                    s_calls = 0;
-                }
-                if (++s_calls == 300) {
-                    LogDriverBounds(players);
-                }
-            }
-            const float k = CharacterCardScale(card, CharacterOnCard(page, p));
+            const float k = CharacterCardScale(card, p, CharacterOnCard(page, p));
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }
