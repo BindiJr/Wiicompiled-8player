@@ -49,10 +49,6 @@ uint32_t EightPlayerSettingHudSize(); // [eight_player] hud_size, percent
 
 namespace {
 
-// Race scenario fields still read raw by coin_matrix.part.h (kPlayerScreen, kPlayerType, kTypeNone, with
-// PlayerEntry below); everything else uses mkw/guest_types.h. docs/8-player/27-typed-structs.md.
-constexpr uint32_t kPlayerScreen = 0x5;     // s8, -1 when the racer has no screen
-constexpr uint32_t kPlayerType = 0x10;      // u32: 0 local, 1 CPU, 5 none
 constexpr uint32_t kPlayerCount = 12;
 constexpr uint32_t kGameModeVs = 1;
 constexpr uint32_t kTypeNone = 5;
@@ -136,12 +132,11 @@ bool RaceSetting(bool& kept, bool now) {
     return kept;
 }
 
-// The race scenario (mkw/guest_types.h). Scenario() is the typed view; RaceScenario() and PlayerEntry()
-// give the same addresses for the parts not moved onto the typed layer yet
+// The race scenario (mkw/guest_types.h). Scenario() is the typed view; RaceScenario() gives the same
+// address for the parts not moved onto the typed layer yet
 // (docs/8-player/27-typed-structs.md). RaceScenario() is 0 when the Racedata global isn't a guest pointer.
 mkw::RaceScenario Scenario() { return mkw::Racedata::Get().Race(); }
 uint32_t RaceScenario() { return Scenario().Address(); }
-uint32_t PlayerEntry(uint32_t scenario, uint32_t index) { return mkw::RaceScenario(scenario).Player(index).Address(); }
 
 // settings.modeFlags bit 0x2: teams (team VS, every battle). RacedataScenario::AreTeamsEnabled (USA
 // 0x8052C3C4). With teams the game colours results rows, HUD, balloons and minimap by team.

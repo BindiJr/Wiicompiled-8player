@@ -275,11 +275,11 @@ public:
     using GuestObject::GuestObject;
     static constexpr uint32_t kSize = 0xF0; // eight_view_mode.cpp kPlayerSize, boot_race.cpp kPlayerSize
 
-    // Player type (u32): eight_view_mode.cpp kPlayerType, kTypeLocal/kTypeNone; boot_race.cpp
+    // Player type (u32): kTypeLocal/kTypeNone; boot_race.cpp
     // kPlayerRealLocal/kPlayerCpu. community name: playerType.
     enum Type : uint32_t { kTypeLocal = 0, kTypeCpu = 1, kTypeNone = 5 };
 
-    // s8 screen the racer is shown on, -1 when none (eight_view_mode.cpp kPlayerScreen).
+    // s8 screen the racer is shown on, -1 when none.
     // community name: localPlayerNum / hudSlot [unverified which].
     GuestRef<int8_t> Screen() const noexcept { return Field<int8_t>(0x5); }
     // s8 controller channel 0-3, -1 when none: RaceinfoPlayer::__ct (USA 0x8052F390) picks the
@@ -291,7 +291,7 @@ public:
     GuestRef<uint32_t> KartId() const noexcept { return Field<uint32_t>(0x8); }
     // u32 character id (boot_race.cpp kPlayerCharacterOffset). community name: characterId.
     GuestRef<uint32_t> CharacterId() const noexcept { return Field<uint32_t>(0xC); }
-    // u32 player type, see Type (eight_view_mode.cpp kPlayerType; docs/8-player/08 step 4).
+    // u32 player type, see Type (docs/8-player/08 step 4).
     GuestRef<uint32_t> PlayerType() const noexcept { return Field<uint32_t>(0x10); }
     // u32 team, 0 or 1 (RacedataPlayer::GetTeam USA 0x805291D0 reads +0xCC; written by
     // MultiTeamSelect::OnButtonClick / AssignCPUTeams USA 0x80856EFC / 0x80857600; 2 = none picked

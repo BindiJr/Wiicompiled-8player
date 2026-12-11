@@ -174,22 +174,6 @@ void TableCheck(const char* what, uint32_t arg, bool before, bool table) {
         }
     }
 }
-void TableCheckValue(const char* what, uint32_t before, uint32_t table) {
-    if (before == table) {
-        return;
-    }
-    static std::array<const char*, 8> s_logged{};
-    for (const char*& seen : s_logged) {
-        if (seen == what) {
-            return;
-        }
-        if (seen == nullptr) {
-            seen = what;
-            RT_LOGF("eight-view", "table check: %s says %u, the race table says %u%c", what, before, table, 10);
-            return;
-        }
-    }
-}
 // The table the results screens read: the live race's, or after the race scene's exit (the end-of-VS
 // standings, the award scene) the last race's. Replaces the old swap of g_state (ResultsStateScope).
 const RaceTable& RaceTableForResults() { return g_raceTable.active ? g_raceTable : g_lastRaceTable; }
@@ -243,14 +227,6 @@ int32_t ScreenRacerAt(uint32_t screen) {
 }
 } // namespace
 
-bool EightViewScreenAt(uint32_t screen, EightViewScreenInfo& out) {
-    const EightViewScreenInfo* e = RaceTableLive().At(screen);
-    if (e == nullptr) {
-        return false;
-    }
-    out = *e;
-    return true;
-}
 int32_t EightViewRacerOnScreen(uint32_t screen) {
     const EightViewScreenInfo* e = RaceTableLive().At(screen);
     const bool waiting = screen >= RaceTableLive().nativeScreens && !g_state.assigned;
@@ -260,5 +236,4 @@ int32_t EightViewScreenOfRacer(uint32_t racer) {
     const EightViewScreenInfo* e = RaceTableLive().OfRacer(racer);
     return e != nullptr ? e->screen : -1;
 }
-bool EightViewScreenHas(uint32_t screen, uint16_t flag) { return RaceTableLive().Has(screen, flag); }
 bool EightViewRacerHas(uint32_t racer, uint16_t flag) { return RaceTableLive().RacerHas(racer, flag); }

@@ -486,7 +486,6 @@ int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint3
 }
 
 void EightViewPicksAfterInputUpdate(CpuContext* ctx, uint32_t manager); // eight_view_picks.cpp
-void EightViewReconnectGlyphTick(); // reconnect.part.h
 // Input::Manager::Update(manager).
 namespace {
 // Extra pad i's controller update (Input::Controller::Update), as Input::Manager::Update does for its
@@ -532,7 +531,6 @@ void InputManagerUpdateBody(CpuContext* ctx) {
     MKW_GUEST_NEXT(805238F0)(ctx);
     EightViewPads::Tick(); // players 5-8: present, A presses (eight_view_pads.h), before any user
     EightViewPicksAfterInputUpdate(ctx, manager); // players 5-8's select screens
-    EightViewReconnectGlyphTick();
     if (!PadsForSpectators()) {
         return;
     }

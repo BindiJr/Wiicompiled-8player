@@ -16,7 +16,6 @@ constexpr float kTvBattleGap = 0.03f;     // lap fraction; about 1 s on a 40 s l
 constexpr float kTvBattleWeight = 2.0f;   // a gap of 0 scores 2 (4 when both karts are humans')
 constexpr float kTvAirtimeSteps = 2700.0f; // 45 s off screen = airtime bonus 1
 constexpr float kTvAirtimeMax = 3.0f;
-constexpr float kTvMargin = 0.5f;         // a new racer must beat the current one by this much
 
 bool TvDirectorOn() {
     static const bool on = [] {

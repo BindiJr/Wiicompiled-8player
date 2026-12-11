@@ -177,7 +177,6 @@ CellPos CellAt(const GridShape& g, uint32_t screen) {
 }
 CellPos CellAt(uint32_t screen) { return CellAt(RaceGrid(), screen); }
 uint32_t GridColumn(uint32_t screen) { return CellAt(screen).col; }
-uint32_t GridRow(uint32_t screen) { return CellAt(screen).row; }
 // A cell's width against a 4-player quadrant's (0.5 in 4x2, 2/3 in 3x2).
 float CellScale() { return 2.0f / static_cast<float>(GridColumns()); }
 // Where column `col` starts (col = GridColumns(): the right edge), in EFB units, across a width of
