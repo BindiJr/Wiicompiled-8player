@@ -197,6 +197,13 @@ bool RaceSlotPadDisconnected() {
 }
 } // namespace
 
+// Whether a pad 5-12 that dropped out holds slot 4 waiting to be reconnected: boot_race.cpp's CPU-driven test races
+// turn the game's reconnect check off for ports 1-4 (no pads there) but keep it for this slot, so MKW_TEST_PAD_DROP
+// shows the reconnect window (DROP12).
+bool EightViewRaceReconnectWanted() {
+    return RaceSlotPadDisconnected();
+}
+
 // The pad 5-8 (0-3) holding SectionPad slot 4 (reconnect screen, pause menu; the race's or the
 // menus'), or -1; for the reconnect window's colours and icon.
 int32_t EightViewBorrowedSlotPad() {

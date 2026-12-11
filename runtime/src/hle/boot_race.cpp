@@ -440,12 +440,14 @@ extern "C" void RacedataScenario_InitRng_8052f924(CpuContext* ctx) {
 REGISTER_NATIVE_FUNCTION_AS(0x8052F924, RacedataScenario_InitRng_8052f924, "RacedataScenario_InitRng_8052f924");
 
 // SectionPad::GetFirstDeactivatedPad; a CPU driven racer needs no controller. (Not when MKW_TEST_PADS
-// unplugs a pad, to test the reconnect screens: that needs the game's own check.)
+// unplugs a pad, to test the reconnect screens: that needs the game's own check.) A pad 5-12 that dropped out and holds
+// slot 4 still gets its reconnect window (MKW_TEST_PAD_DROP, case DROP12).
+bool EightViewRaceReconnectWanted(); // eight_view_mode.cpp (pads.part.h)
 extern "C" void SectionPad_GetFirstDeactivatedPad_8061b9bc(CpuContext* ctx) {
     MKW_GUEST_FUNC(8061B9BC)(ctx);
     static const bool s_unplugTest = PAD_HLE_TestPadsUnplug();
     if (g_cpuDriven && !s_unplugTest) {
-        ctx->gpr[3] = static_cast<uint32_t>(-1);
+        ctx->gpr[3] = EightViewRaceReconnectWanted() ? 4u : static_cast<uint32_t>(-1);
     }
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8061B9BC, SectionPad_GetFirstDeactivatedPad_8061b9bc,

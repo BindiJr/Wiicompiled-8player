@@ -123,6 +123,13 @@ $cases = @(
     @{ Name = 'M12';  Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TWELVE_VIEW = '1' }; Args = $raceArgs; Screens = 12
        Expect = @('twelve-screen: cameras 9-12 built for racers', 'culling screens 5-12 from cameras 5-12',
                   'pads: racer 12 \(screen 12\) driven by extra pad 8') }
+    # The in-race reconnect window for players 5-12 (Dec 11, 2026): a 12-player race whose players 5-12 are on pads, not
+    # CPU-driven (MKW_EIGHT_VIEW_PADS_CPU makes the race leave their pads alone, so a drop can't show there). The dropped
+    # pad (MKW_TEST_PAD_DROP=3,P; P = 5-12, default 9 here) reads as there until 3 s after GO, then gone for 8 s; the
+    # others have no pad, so their racers are CPUs. Pictures with MKW_CAPTURE_FRAMES / MKW_CAPTURE_DIR.
+    @{ Name = 'DROP12'; Env = (& { $e = $race.Clone(); $e['MKW_TEST_END_RACE'] = '20'; $e }) + @{ MKW_EIGHT_VIEW_PADS = '1'; MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '12'; MKW_TEST_PAD_DROP = '3,9' }
+       Args = $raceArgs; Screens = 12
+       Expect = @('test: pad \d+ unplugged for 8 s', "pads: racer \d+'s pad disconnected", "pads: racer \d+'s pad is back") }
     @{ Name = 'M6TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs; Screens = 6
        Expect = @('six-screen: .*TV screens') }
     @{ Name = 'M8TV'; Env = $short + $pads + @{ MKW_BOOT_SECTION = '23'; MKW_TEST_MENU_PLAYERS = '7' }; Args = $raceArgs; Screens = 8 }
