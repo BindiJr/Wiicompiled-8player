@@ -279,6 +279,20 @@ void LayoutTwoVertical(float k) {
     const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 416.0f;
     const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
     constexpr float kMapFromBottom = 0.30f; // the minimap's centre, as a share of the half height above the bottom
+    // Player 2 mirrors player 1: the game's 2-player layout differs between its halves (player 1's lap counter at the
+    // top, player 2's at the bottom), so each player-2 control takes its player-1 twin's place in its half.
+    const auto baseName = [](const std::string& n) {
+        const size_t a = n.rfind('_');
+        const size_t b = a == std::string::npos || a == 0 ? std::string::npos : n.rfind('_', a - 1);
+        return b == std::string::npos ? n : n.substr(0, b);
+    };
+    std::vector<std::pair<std::string, std::pair<float, float>>> twins; // player 1's controls: name -> (x, y)
+    for (const HudControl& c : g_hud14Controls) {
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
+        if (c.owner == 0 && IsGuestPointer(pane)) {
+            twins.push_back({baseName(c.name), {Pane(pane).TransX().Get(), Pane(pane).TransY().Get()}});
+        }
+    }
     for (const HudControl& c : g_hud14Controls) {
         const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
         if (!IsGuestPointer(pane)) {
@@ -306,10 +320,24 @@ void LayoutTwoVertical(float k) {
             p.ScaleY().Set(saved.sy * k);
             continue;
         }
-        const bool fromLeft = saved.x < half.x + half.w / 2.0f;
-        const bool fromTop = half.top - saved.y < half.h / 2.0f;
-        const float dx = fromLeft ? saved.x - half.x : (half.x + half.w) - saved.x;      // in from its side
-        const float dy = fromTop ? half.top - saved.y : saved.y - (half.top - half.h);   // in from top / bottom
+        // Player 2's control is placed as its player-1 twin is (in player 1's half), then mirrored below.
+        float sx = saved.x, sy = saved.y;
+        Rect from = half;
+        if (slot == 1) {
+            const std::string name = baseName(c.name);
+            for (const auto& [twin, xy] : twins) {
+                if (twin == name) {
+                    sx = xy.first;
+                    sy = xy.second;
+                    from = Hud14Region(0, 2, halfW, halfH);
+                    break;
+                }
+            }
+        }
+        const bool fromLeft = sx < from.x + from.w / 2.0f;
+        const bool fromTop = from.top - sy < from.h / 2.0f;
+        const float dx = fromLeft ? sx - from.x : (from.x + from.w) - sx;      // in from its side
+        const float dy = fromTop ? from.top - sy : sy - (from.top - from.h);   // in from top / bottom
         const bool left = slot == 0 ? fromLeft : !fromLeft;                             // player 2 mirrored
         p.TransX().Set(left ? cell.x + dx * k : cell.x + cell.w - dx * k);
         p.TransY().Set(fromTop ? cell.top - dy * k : cell.top - cell.h + dy * k);
