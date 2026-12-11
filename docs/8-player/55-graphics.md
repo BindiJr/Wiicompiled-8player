@@ -1,5 +1,9 @@
 # 55. Graphics: realistic improvements that keep the game's look (Dec 7, 2026)
 
+> **Rules for graphics changes: [doc 78](78-graphics-principles.md).** Extend the game's own math, keep Original
+> pixel-identical, and no new default without the course matrix (`Launcher\Look-Matrix.ps1`) and pictures the
+> user has seen.
+
 The user asked for graphics improvements that keep Mario Kart Wii's look: sharper and cleaner, not new
 effects. This page checks six candidates against what aurora already does, measures what can be switched,
 and adds settings only where something was missing. Nothing here is on by default.
