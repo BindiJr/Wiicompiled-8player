@@ -11,8 +11,8 @@ by many sessions over about two weeks, so some are history. This page says which
 *historical* = a record of a step or an old plan; *replaced by N*; *design, not built* = nothing in the code yet;
 *parked* = tried or studied and set aside; **?** = I could not tell from the doc's top and doc 40.
 
-Docs numbered 49, 53, 54, 56, 60 and 68-71 and 73 are cited by other docs but are not on this branch (they live on
-their own `w/` branches, for example 53 on `w/draw-threads`, 71 and 73 on the HUD study branches). Numbers are
+Docs numbered 49, 53, 54, 56, 60, 68, 69, 71 and 78 are cited by other docs but are not on this branch (they live on
+their own `w/` branches, for example 53 on `w/draw-threads`, 71 on the HUD study branch, 78 on `w/look-matrix`). Numbers are
 not reused or renumbered.
 
 ## Docs
@@ -28,11 +28,11 @@ not reused or renumbered.
 | [07](07-profiling.md) | Profiling the 8-view mode | Per-thread timing; why races run at 30 fps by design | done (numbers superseded by 17, 48) |
 | [08](08-eight-controllers.md) | Eight controllers | Plan for players 5-8 on their own pads | done, replaced by 12, 20, 39 |
 | [09](09-audit.md) | Best-practices audit (Nov 30) | Read-only review with lettered findings | historical; findings tracked in 44 |
-| [10](10-audio-inventory.md) | Race audio inventory | Every per-screen audio structure and a two-bank design | done? (bank design built; check against code) |
+| [10](10-audio-inventory.md) | Race audio inventory | Every per-screen audio structure and a two-bank design | done (bank design built: `eight_view_audio.cpp`, `audio_2d/3d.part.h`); the inventory stays as reference |
 | [11](11-player-colours.md) | Player colours | Where each player's colour is defined and drawn | current |
-| [12](12-input-inventory.md) | Input inventory and design | Every place input keeps per-player state, one design | done? |
+| [12](12-input-inventory.md) | Input inventory and design | Every place input keeps per-player state, one design | reference for the inventory; the design was overtaken by 39 |
 | [13](13-race-state-inventory.md) | Race state inventory | Scenario, Raceinfo, karts, items, cameras per player | done; the "racers 5-8 are CPUs" parts are replaced by 16, 20 |
-| [14](14-ui-inventory.md) | UI inventory | Pages, HUD, pause, results, selects per player or slot | done? |
+| [14](14-ui-inventory.md) | UI inventory | Pages, HUD, pause, results, selects per player or slot | reference for the inventory; the design was built (`menu_*` fragments) |
 | [15](15-player-picks.md) | Picks for players 5-8 | Character, vehicle, drift picks store and second round | done |
 | [16](16-build-as-local-plan.md) | Build racers 5-8 as local players | The plan; now the only path since Dec 3 | done |
 | [17](17-performance.md) | Performance at 8 players | What costs most at 8 screens, GX copy fix | historical (Dec 1-3 numbers; see 48, 52) |
@@ -40,7 +40,7 @@ not reused or renumbered.
 | [19](19-rumble.md) | Rumble for players 5-8 | Design and what was built (option C) | done |
 | [20](20-local-parity.md) | Local parity of every reader | Every game reader of local/screen state, fixed or retired | current reference |
 | [21](21-six-screen-layout.md) | Six-screen layout and TV screen | 3x2 grid, spare TV screen for 5 or 7 players; on by default | done |
-| [22](22-tv-director-ideas.md) | TV director | Ideas and the built camera director and tower | done (parts) ; ideas past step 3 not built? |
+| [22](22-tv-director-ideas.md) | TV director | Ideas and the built camera director and tower | done (director and tower built, past step 3) |
 | [23](23-broadcast-philosophy.md) | A broadcast from first principles | What the TV screen is for; steps A and C built | partly built; direction note |
 | [24](24-battle-mode.md) | Battle mode with 5-8 players | Balloon Battle and Coin Runners; on by default since Dec 5 | done (first steps); see 40 B1b |
 | [25](25-performance-roadmap.md) | Performance roadmap | Ordered plan from doc 28's ideas | historical (Dec 2); see 36, 48 |
@@ -56,34 +56,39 @@ not reused or renumbered.
 | [35](35-installer.md) | Installing the fork | How others install it, under a separate identity | current |
 | [36](36-performance-attempts.md) | Every performance attempt | One list: on, opt-in, experiment, rejected, parked | current (as of Dec 5; later work is in 48, 52, 58, 59) |
 | [37](37-overnight-dec5.md) | Overnight report, Dec 5 | Decisions waiting on the user that night | historical |
-| [38](38-race-screen-table.md) | One race screen table | Design: one answer to "which racer is on screen N"; cases for the checks | partly built (`race_table.part.h` exists; steps 6-8 open, see 40); later rows? |
-| [39](39-controller-rules.md) | Controller rules | One model of which pad is which player; tested by `Test-ControllerRules` | built? (tests exist; doc still says "draft") |
+| [38](38-race-screen-table.md) | One race screen table | Design: one answer to "which racer is on screen N"; cases for the checks | partly built: steps 0-5 done, 6 started, 7-8 open |
+| [39](39-controller-rules.md) | Controller rules | One model of which pad is which player; tested by `Test-ControllerRules` | **current**, built; the doc for which pad is which player |
 | [40](40-backlog.md) | Backlog | The one list of open work, by id (B, P, G, T, H, C, Q) | **current, the source of truth** |
-| [41](41-controller-layout.md) | Controller layout | Base game's GameCube controls on every pad | done? |
+| [41](41-controller-layout.md) | Controller layout | Base game's GameCube controls on every pad | done |
 | [42](42-controller-layout-proposals.md) | Optional controller layouts | Proposal; Simple (now "Modern") scheme decided | done for Simple; presets still open (40 B11) |
 | [43](43-simple-controls-research.md) | "Simple" controls research | MK8-style scheme; built Dec 6 (section 8) | done |
 | [44](44-technical-audit.md) | Independent technical audit | Read-only audit with fix list (P0-P2) | current as a checklist; some items fixed, see its status column |
 | [45](45-dead-zones.md) | Stick dead zones | How the stick reaches the game, default dead zones per pad | current |
 | [46](46-localcount-inventory.md) | Local player count readers | Every game code place that reads the count | current reference (for 12) |
-| [47](47-env-switches.md) | Environment switches | Inventory and registry of `MKW_*` switches | current? (steps 1-4 done; list may lag) |
+| [47](47-env-switches.md) | Environment switches | Inventory and registry of `MKW_*` switches | current, but its list lags: 210 switches exist, it names 116 (doc 79 appendix d has the full table) |
 | [48](48-performance-plan.md) | Performance plan | Where a frame goes now, ranked ideas, worker briefs | current (Dec 6); partly acted on |
-| [50](50-float-emulation.md) | Float emulation | Cheaper PowerPC float emulation, bit for bit | done? (branch `w/float-emu`) |
+| [50](50-float-emulation.md) | Float emulation | Cheaper PowerPC float emulation, bit for bit | done (merged) |
 | [51](51-mod-support.md) | Mod support by re-translation | Plan for mods; proof of concept in `51-mod-support-poc/` | design, proof of concept only |
 | [52](52-performance-next.md) | Performance: more headroom | Where more frame time can come from | current; results in the next row |
 | [52](52-performance-next-results.md) | Results of the three cheap experiments | Outcomes: one already in, one parked, one no win | done (meant to fold into 52) |
 | [55](55-graphics.md) | Graphics improvements | Six candidates checked; settings added, all off by default | current |
 | [57](57-bloom.md) | Bloom | How the game draws it; three gentler settings | done |
 | [58](58-render-side-profile.md) | Render side profile | Where aurora's frame time goes | done (led to 59) |
-| [59](59-geometry-reuse.md) | Geometry reuse in aurora | Design plus built level A (FIFO 6.70 to 4.57 ms) | done (level A built); more levels open? |
+| [59](59-geometry-reuse.md) | Geometry reuse in aurora | Design plus built level A (FIFO 6.70 to 4.57 ms) | done (level A built; further levels not built) |
 | [61](61-mutex-fast-path.md) | Lock fast path | Exact but under the noise; shelved Dec 8 | parked (branch `w/mutex-fastpath`) |
 | [62](62-sound-on-its-own-thread.md) | Sound on its own thread | Research; measurement open (40 P8) | design, not built |
 | [63](63-draw-phase-untangle.md) | Making the draw phase read-only | What the draw phase writes besides draw data | research; feeds 40 P9, P11 |
 | [64](64-parallel-karts.md) | Parallel kart updates | Speculate and check; verdict no-go | parked (re-measure is 40 P12) |
-| [65](65-visual-only-rule.md) | A looser exactness rule | Race identical, visual state may differ | research (rule adopted?) |
+| [65](65-visual-only-rule.md) | A looser exactness rule | Race identical, visual state may differ | research (not adopted as a rule) |
 | [66](66-twelve-player-plan.md) | Twelve local players | The plan; sections 8-9 record milestones 1 and 2 | **current**, the 12-player plan |
 | [67](67-connect-menu-study.md) | Controller-connect screen | Matching the base game's look; layout B decided and built | done |
+| [70](70-view-matrix-batch.md) | View matrices in one batch | Computing every screen's view matrices together; built (`MKW_VIEW_MATRIX_BATCH`) | historical (built) |
 | [72](72-controller-bridge-study.md) | Wireless controller bridge | Study for 12 wireless pads (40 C1); no code or hardware | design, not built |
+| [73](73-hud-layout-solver.md) | HUD layout rule | Measure, anchor, prioritise, solve per cell (backlog H2) | partly built (steps 1-2; `hud_layout.part.h`) |
+| [74](74-aspect-ratios.md) | Window and display shapes | Grids, field of view, HUD and menus at every aspect ratio | **current**, built Dec 10 (its section 11) |
+| [75](75-vtx-shadow-459-study.md) | Vertex shadow and upstream #459 | Study for the upstream merge decision | historical (study) |
 | [76](76-race-haptics.md) | Race haptics | Native rumble, drift charge and graded race outcomes through Intiface | design, not built |
+| [77](77-settings-audit.md) | Settings audit | Every F10 and Config.toml option, the clashes, and the reorganized menu | **current**, built Dec 10; the doc for settings |
 | [79](79-consolidation-audit.md) | Consolidation audit | Read-only audit of size, duplication, switches, portability, build and docs, with a ranked plan; seven detailed reports in `79-consolidation-audit/` | **current** (Dec 10); plan in its section 4, backlog Q8 and Q9 |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
@@ -131,8 +136,9 @@ table need a full build, not a ninja-only one. The build is `Launcher/LocalBuild
 doc 51.
 
 **The checks, in `Launcher/`.**
-- `Pre-Playtest-Check.ps1`: headless races, PASS/FAIL per case: M8 (8 screens), M12 (12), M6TV and M8TV (TV screen),
-  M2 and M3, B6 and B8 (battle), C8 and C8M (Coin Runners, coin-pile grid), SOLO (through the menus).
+- `Pre-Playtest-Check.ps1`: headless races, PASS/FAIL per case. The main ones: M8 (8 screens), M12 (12), M6TV and
+  M8TV (TV screen), M2 and M3, B6 and B8 (battle), C8 and C8M (Coin Runners, coin-pile grid), SOLO (through the
+  menus); the script holds the full list (28 cases on Dec 10).
   `-Quick` runs M8, B8, C8. The cases come from doc 38 section 4.
 - `Test-ControllerRules.ps1`: scripted virtual pads against doc 39's rules.
 - `Test-StaleView.ps1`: a model drawn with a view made for another screen (backlog B9).

@@ -1,5 +1,7 @@
 # 57. Bloom: how the game draws it, and gentler settings (Dec 8, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** The defaults changed: Glow is one choice (Off / Original / Soft / Clean) and defaults to Clean since Dec 10 (doc 77). "Each is off by default" below was true on Dec 8.
+
 The user finds Mario Kart Wii's bloom looks like vaseline smeared on the screen, worse in split screen, and
 asked for an in-between that keeps what the game is going for. This page studies how the game draws bloom,
 then adds three Graphics settings. Each is off by default (the game's own look) and the same on every screen.

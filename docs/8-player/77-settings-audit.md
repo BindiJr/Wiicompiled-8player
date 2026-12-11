@@ -1,5 +1,7 @@
 # 77. Settings audit: what every option does, where they clash, and a clearer F10 menu (U3)
 
+**Status, checked Dec 10, 2026 (doc 79):** Built Dec 10 (see "What was built" near the end): the F10 menu is reorganized as proposed here. "No code changes yet" below was true when the audit was written.
+
 Task U3 (Dec 10, 2026). The user asked: "many of our settings are seemingly contradictory or unintuitive, like we have two
 bloom settings ... If you have base-game bloom off but bloom only on bloomy objects, does bloom still apply?"
 
