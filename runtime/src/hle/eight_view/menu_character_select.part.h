@@ -385,6 +385,17 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             const float dx = 0.0f, dy = k * (ink.bottom - ink.top) / 2.0f;
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
+            // The control draws from its "final" place (+76/+80, scale +88/+92), which the game works out from the
+            // above only while the page slides in. So a character changed after that kept the scale of whoever
+            // stood there before (Luigi at Baby Mario's size). When the final scale is stale, put the place there
+            // too (not every frame: that would cut the page's slide).
+            const float wanted = Memory::ReadFloat32(model + 40), final = Memory::ReadFloat32(model + 88);
+            if (std::fabs(final - wanted) > 0.01f * std::fabs(wanted)) {
+                Memory::WriteFloat32(model + 76, Memory::ReadFloat32(model + 28));
+                Memory::WriteFloat32(model + 80, Memory::ReadFloat32(model + 32));
+                Memory::WriteFloat32(model + 88, Memory::ReadFloat32(model + 40));
+                Memory::WriteFloat32(model + 92, Memory::ReadFloat32(model + 44));
+            }
         }
         return;
     }
