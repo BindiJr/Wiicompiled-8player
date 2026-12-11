@@ -2,6 +2,7 @@
 // (eight_view_menu.cpp, eight_view_picks.cpp) and races (eight_view_mode.cpp). See eight_view_pads.h.
 
 #include "eight_view_pads.h"
+#include "hle/input/pad_hle.h"
 
 #include "guest_abi/guest_region.h"
 #include "memory.h"
@@ -16,9 +17,6 @@
 #include <array>
 #include <unordered_map>
 
-extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp
-extern "C" bool PAD_HLE_ControllerAHeld(uint32_t index);                // input/pad.cpp
-extern "C" bool PAD_HLE_TestPadsActive();                               // input/pad.cpp
 
 namespace EightViewPads {
 namespace {

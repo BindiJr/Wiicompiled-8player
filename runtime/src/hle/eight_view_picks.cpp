@@ -21,6 +21,7 @@
 // Addresses: USA in comments, PAL in hooks (MKW_GADDR / REGISTER_* take PAL).
 
 #include "eight_view_picks.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 
 #include "abi_bridge.h"
@@ -48,7 +49,6 @@ void EightViewMenuHideExtrasForRound(bool hide);                  // eight_view_
 void EightViewSlotColours(uint32_t slot, int16_t a[4], int16_t b[4]); // eight_view_mode.cpp: player 5-12's two colours
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata);         // eight_view_cpu_picks.cpp: no CPU with their characters
 void EightViewCpuPicksAtRaceSetup(CpuContext* ctx, uint32_t racedata); // the same, at each race setup
-extern "C" bool PAD_HLE_ExtraStatus(uint32_t extra, PADStatus* status); // input/pad.cpp: pad 5-8
 // eight_view_mode.cpp: updates an extra GCNController and its holder for pad 5-8 (padIndex 0-3), as
 // the race does each input update; returns the PAD error of the status read (-1: no pad).
 int32_t EightViewUpdateExtraController(CpuContext* ctx, uint32_t padIndex, uint32_t controller, uint32_t holder,
@@ -660,9 +660,6 @@ void EightViewPicksAfterInputUpdate(CpuContext* ctx, uint32_t manager) {
 // (one debounce for the menus and the race) and tracks A presses by controller.
 bool EightViewMenuExtraJoined(uint32_t i);           // eight_view_menu.cpp
 bool EightViewRaceActive();                          // eight_view_mode.cpp
-extern "C" int32_t PAD_HLE_GetExtraPadIndex(uint32_t extra);           // input/pad.cpp
-extern "C" void PAD_HLE_SetExtraPadChoice(uint32_t extra, int32_t choice); // input/pad.cpp
-extern "C" bool PAD_HLE_TestPadsActive();                               // input/pad.cpp
 void MenuLockTakeSpareController(uint32_t i, uint32_t players); // below
 namespace {
 struct MenuLock {

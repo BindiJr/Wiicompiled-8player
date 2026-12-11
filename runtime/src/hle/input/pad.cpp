@@ -1,4 +1,5 @@
 #include "hle_stubs.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "memory.h"
 #include "hle/controller_status_contract.h"
@@ -401,8 +402,6 @@ extern "C" int32_t PAD_HLE_TestPortPad(uint32_t port)
 }
 
 void EightViewRouteRead(PADStatus* statuses); // eight_view_menu.cpp (menu_texts.part.h)
-void PAD_HLE_TriggerFeel(PADStatus* statuses); // trigger_feel.cpp
-void PAD_HLE_HealthOnRead(const PADStatus* statuses); // pad_health.cpp: connection log (MKW_PAD_HEALTH)
 
 extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
 {

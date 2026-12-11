@@ -1,6 +1,7 @@
 ﻿#include "boot_race.h"
 
 #include "abi_bridge.h"
+#include "hle/input/pad_hle.h"
 #include "eight_view_counts.h"
 #include "env_switches.h"
 #include "guest_abi/guest_region.h"
@@ -122,8 +123,6 @@ bool LinkIsLocal(uint32_t link) {
 
 // MKW_HUMAN_PLAYERS=N (1-3): in a race started from the menus, only the first N local players drive
 // with their controllers; the other local players are driven by the CPU (their screens stay).
-extern "C" bool PAD_HLE_SoloTesting(); // input/pad.cpp: F10's solo testing (the CPU drives players 2-8)
-extern "C" int32_t PAD_HLE_SoloPlayer(); // input/pad.cpp: MKW_SOLO_PLAYER, the one a solo tester races as
 int HumanPlayerLimit() {
     if (PAD_HLE_SoloTesting()) {
         return 1;
@@ -442,7 +441,6 @@ REGISTER_NATIVE_FUNCTION_AS(0x8052F924, RacedataScenario_InitRng_8052f924, "Race
 
 // SectionPad::GetFirstDeactivatedPad; a CPU driven racer needs no controller. (Not when MKW_TEST_PADS
 // unplugs a pad, to test the reconnect screens: that needs the game's own check.)
-extern "C" bool PAD_HLE_TestPadsUnplug(); // input/pad.cpp
 extern "C" void SectionPad_GetFirstDeactivatedPad_8061b9bc(CpuContext* ctx) {
     MKW_GUEST_FUNC(8061B9BC)(ctx);
     static const bool s_unplugTest = PAD_HLE_TestPadsUnplug();
