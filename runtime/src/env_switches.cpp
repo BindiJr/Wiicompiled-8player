@@ -30,7 +30,6 @@ struct Entry {
 // where each one is read). A switch not listed here is logged as unknown at start-up.
 constexpr Entry kSwitches[] = {
     {"MKW_AUDIO_STATS", Tier::Diagnostic},
-    {"MKW_AX_PB_PREFETCH", Tier::Kill},
     {"MKW_BLOOM_STRENGTH", Tier::Test},
     {"MKW_BLOOM_TRACE", Tier::Diagnostic},
     {"MKW_BOOT_SECTION", Tier::Test},
