@@ -219,6 +219,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_RACE_MEMDIFF` | diagnostic |  | `runtime/src/hle/race_determinism.cpp:420` |
 | `MKW_RACE_STATE_TRACE` | diagnostic | yes | `runtime/src/hle/race_determinism.cpp:74` |
 | `MKW_RACE_TRACE` | diagnostic |  | `runtime/src/hle/eight_view/tv_director.part.h:809` |
+| `MKW_TEXTURE_DETAIL` | test |  | `runtime/include/runtime_config.h` (original or sharp: the F10 Texture detail choice for the run, not saved; doc 82) |
 | `MKW_TIMEBASE_TRACE` | diagnostic |  | `runtime/src/timebase_trace.cpp:22` |
 | `MKW_VIEW_CHECK` | diagnostic | yes | `runtime/src/hle/eight_view/stale_view.part.h` |
 

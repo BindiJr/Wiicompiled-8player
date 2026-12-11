@@ -123,3 +123,20 @@ the prototype is dropped: it stays only on aurora branch w/hd-remaster.
 
 **Lesson.** A look comparison runs one build against itself with `MKW_LOOK_BASE=self`. Mark's `C:\mkw\test\main` is
 only right when it is rebuilt from current main first.
+## Texture detail: Original / Sharp (setting, Dec 11, 2026)
+
+**User, Dec 11, 2026:** "Sure create it as an option".
+
+**Setting:** F10 > Picture > **Texture detail**, `[video] texture_detail = "original" | "sharp"`, default Original.
+**Sharp** is prototypes 2 and 3 together:
+- sharper magnification of 3D textures (Catmull-Rom colour, alpha unchanged, perspective draws only);
+- deband on decode of RGB565 / RGB5A3 / CMPR textures.
+
+**Switches:**
+- `aurora_set_texture_detail` is applied at start and from the menu. A change re-queues the pipeline warm-up.
+- The deband part reaches textures as they load: the help line says "from the next course".
+- Testing: `MKW_TEXTURE_DETAIL=original|sharp` (runtime), `AURORA_TEXTURE_DETAIL=1` (aurora).
+
+The prototype switches `AURORA_SHARP_MAGNIFY` and `AURORA_DEBAND_TEXTURES` are gone.
+
+**Cost.** None measured: 12 screens, 1x, timing pair above.
