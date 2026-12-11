@@ -93,9 +93,9 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 
 | Switch | Tier | Used by Launcher scripts | Read at |
 | --- | --- | --- | --- |
-| `MKW_CORE_PLACEMENT` | setting |  | `runtime/src/core_placement.cpp:488` |
+| `MKW_CORE_PLACEMENT` | setting |  | `runtime/src/core_placement.cpp:685` (on by default, threads kept under one cache; `flat` is an old name for that default; `0` off) |
 | `MKW_EIGHT_VIEW` | test | yes | `runtime/src/hle/eight_view_mode.cpp:79` |
-| `MKW_EIGHT_VIEW_BATTLE` | setting | yes | `runtime/src/settings_overlay.cpp:1601` |
+| `MKW_EIGHT_VIEW_BATTLE` | setting | yes | `runtime/src/hle/eight_view_mode.cpp:150` (on by default with the F10 setting; `0` gives the game's 4-screen battle) |
 | `MKW_EIGHT_VIEW_PADS` | test | yes | `runtime/src/hle/eight_view/pads.part.h:61` |
 | `MKW_EIGHT_VIEW_SIX` | setting |  | `runtime/src/settings_overlay.cpp:1597` |
 | `MKW_FRAMERATE` | setting | yes | `runtime/src/hle/split_screen_experiment.cpp:103` |
@@ -131,7 +131,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/detail_culling.part.h` (doc 70) |
 | `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
-| `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
+| `MKW_GX_DL_DIGEST` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:942` (default `generation` since P14, Dec 12, 2026: unchanged display lists are not hashed; `0` hashes every call as before; `check` counts stale skips) |
 | `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
 | `MKW_PICK_CARDS` | kill |  | `runtime/src/hle/eight_view_layout.cpp` (0 = the pick pages' older per-page layouts instead of the one card grid) |
 | `MKW_DRIFT_SIDE_BY_SIDE` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h` (with the cards: `stacked` = Modern over Classic instead of side by side; with MKW_PICK_CARDS=0: `old` = side by side past 8 players only) |

@@ -101,7 +101,7 @@ if (-not $Only -and -not $Script) { "RESULT: built $($main.Substring(0,8)) on Ma
 # 3. checks in one of Mark's two slots (same as Remote-Check.ps1)
 # The check scripts' clean environment keeps only MKW_CHECK_SWITCHES, so the playtest switches, this shell's
 # MKW_CHECK_SWITCHES and -Env all travel in it (as Remote-Check.ps1 does).
-$base = if ($env:MKW_CHECK_SWITCHES) { $env:MKW_CHECK_SWITCHES } else { 'AURORA_GEOMETRY_REUSE=1,MKW_GX_DL_DIGEST=generation,MKW_DRAW_REPLAY=1,MKW_EIGHT_VIEW_CULL_VIEW=1' }
+$base = if ($env:MKW_CHECK_SWITCHES) { $env:MKW_CHECK_SWITCHES } else { 'MKW_DRAW_REPLAY=1,MKW_EIGHT_VIEW_CULL_VIEW=1' }
 $pairs = @($base) + @($Env.Keys | Where-Object { $_ -ne 'MKW_CHECK_SWITCHES' } | ForEach-Object { "$_=$($Env[$_])" })
 if ($Env.ContainsKey('MKW_CHECK_SWITCHES')) { $pairs = @($Env['MKW_CHECK_SWITCHES']) + $pairs[1..($pairs.Count)] }
 $jobEnv = @{} + $Env

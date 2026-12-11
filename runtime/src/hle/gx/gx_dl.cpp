@@ -933,16 +933,22 @@ struct DlVtxShadowVisitor {
 };
 
 // MKW_GX_DL_DIGEST: how far both display-list caches (the worker's scan cache and the copy's cache
-// below) trust a list's memory write generation. Default: the list's bytes are hashed on every
-// call; "generation": an unchanged generation is accepted without hashing; "check": hash anyway
-// and count the calls where the generation alone would have accepted changed bytes.
+// below) trust a list's memory write generation. Default ("generation", since Dec 12, 2026, P14: the
+// played build's setting): an unchanged generation is accepted without hashing; "0" (or "always"): the
+// list's bytes are hashed on every call, as before; "check": hash anyway and count the calls where the
+// generation alone would have accepted changed bytes.
 static GxDisplayListScanCache::SourceDigestMode DlDigestMode() {
     static const GxDisplayListScanCache::SourceDigestMode mode = [] {
         const char* v = EnvSwitches::Get("MKW_GX_DL_DIGEST");
-        return v == nullptr                         ? GxDisplayListScanCache::kDigestAlways
-               : std::strcmp(v, "generation") == 0 ? GxDisplayListScanCache::kDigestGeneration
-               : std::strcmp(v, "check") == 0      ? GxDisplayListScanCache::kDigestCheck
-                                                   : GxDisplayListScanCache::kDigestAlways;
+        const auto m = v == nullptr                         ? GxDisplayListScanCache::kDigestGeneration
+                       : std::strcmp(v, "generation") == 0 ? GxDisplayListScanCache::kDigestGeneration
+                       : std::strcmp(v, "check") == 0      ? GxDisplayListScanCache::kDigestCheck
+                                                           : GxDisplayListScanCache::kDigestAlways;
+        RT_LOGF(RT_TAG_GX, "display-list digest: %s\n",
+                m == GxDisplayListScanCache::kDigestGeneration ? "generation (unchanged lists not hashed)"
+                : m == GxDisplayListScanCache::kDigestCheck    ? "check"
+                                                               : "always hashed (MKW_GX_DL_DIGEST=0)");
+        return m;
     }();
     return mode;
 }

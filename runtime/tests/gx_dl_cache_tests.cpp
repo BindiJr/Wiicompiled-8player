@@ -255,8 +255,8 @@ void LiveBytesStillInvalidateRetainedRecords() {
     Require(!probe(untrackedAddress, bytes.size(), layout), "untracked writes bypassed digest validation");
 }
 
-// The 8-player fork keeps hashing source records by default (MKW_GX_DL_DIGEST=generation opts in), so
-// this upstream test exercises the generation mode explicitly.
+// The 8-player fork's game accepts an unchanged generation by default (P14; MKW_GX_DL_DIGEST=0 hashes every
+// call); this upstream test exercises the generation mode explicitly, as the cache's own default is unchanged.
 void SourceRecordsSkipTheDigestUntilAWriteNotification() {
     constexpr auto kSkipByGeneration = GxDisplayListScanCache::kDigestGeneration;
     constexpr uint32_t address = 0x80020000;
