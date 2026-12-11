@@ -268,6 +268,84 @@ void RestoreHud14() {
     g_hud14Saved.clear();
 }
 
+// L3 (doc 40): the game's 2-player race side by side (MKW_TWO_PLAYER_VERTICAL). The 2-player HUD is laid out for a
+// top or bottom half (832 x 228 units at 16:9); each player's controls move into their left or right half (416 x 456,
+// the same area, so the same size, times the HUD size setting): every control keeps its offset from the corner of its
+// half it is nearest to, now measured from the same corner of the tall half, mirrored for player 2 so the outer edge
+// stays outer. The countdown and FINISH! are centred in the half. The shared minimap goes to the divider's centre,
+// near the bottom. RestoreHud14 puts everything back after the draw.
+void LayoutTwoVertical(float k) {
+    g_hud14Saved.clear();
+    const float halfW = g_projectionVector[1] != 0.0f ? 1.0f / std::fabs(g_projectionVector[1]) : 416.0f;
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
+    constexpr float kMapFromBottom = 0.30f; // the minimap's centre, as a share of the half height above the bottom
+    // Player 2 mirrors player 1: the game's 2-player layout differs between its halves (player 1's lap counter at the
+    // top, player 2's at the bottom), so each player-2 control takes its player-1 twin's place in its half.
+    const auto baseName = [](const std::string& n) {
+        const size_t a = n.rfind('_');
+        const size_t b = a == std::string::npos || a == 0 ? std::string::npos : n.rfind('_', a - 1);
+        return b == std::string::npos ? n : n.substr(0, b);
+    };
+    std::vector<std::pair<std::string, std::pair<float, float>>> twins; // player 1's controls: name -> (x, y)
+    for (const HudControl& c : g_hud14Controls) {
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
+        if (c.owner == 0 && IsGuestPointer(pane)) {
+            twins.push_back({baseName(c.name), {Pane(pane).TransX().Get(), Pane(pane).TransY().Get()}});
+        }
+    }
+    for (const HudControl& c : g_hud14Controls) {
+        const uint32_t pane = UIControl(c.ctrl).RootPanePointer().Get();
+        if (!IsGuestPointer(pane)) {
+            continue;
+        }
+        const bool map = c.owner < 0 && c.name.rfind("map_", 0) == 0;
+        if (!map && (c.owner < 0 || c.owner > 1)) {
+            continue;
+        }
+        const Pane p(pane);
+        const Hud14Saved saved{pane, p.TransX().Get(), p.TransY().Get(), p.ScaleX().Get(), p.ScaleY().Get()};
+        g_hud14Saved.push_back(saved);
+        if (map) {
+            p.TransX().Set(0.0f);
+            p.TransY().Set(-halfH + 2.0f * halfH * kMapFromBottom);
+            continue;
+        }
+        const uint32_t slot = static_cast<uint32_t>(c.owner);
+        const Rect half = Hud14Region(slot, 2, halfW, halfH);                      // where the game laid it out
+        const Rect cell{slot == 0 ? -halfW : 0.0f, halfH, halfW, 2.0f * halfH};   // where it goes
+        if (c.name.rfind("count", 0) == 0) {
+            p.TransX().Set(cell.x + cell.w / 2.0f + (saved.x - (half.x + half.w / 2.0f)) * k);
+            p.TransY().Set(cell.top - cell.h / 2.0f + (saved.y - (half.top - half.h / 2.0f)) * k);
+            p.ScaleX().Set(saved.sx * k);
+            p.ScaleY().Set(saved.sy * k);
+            continue;
+        }
+        // Player 2's control is placed as its player-1 twin is (in player 1's half), then mirrored below.
+        float sx = saved.x, sy = saved.y;
+        Rect from = half;
+        if (slot == 1) {
+            const std::string name = baseName(c.name);
+            for (const auto& [twin, xy] : twins) {
+                if (twin == name) {
+                    sx = xy.first;
+                    sy = xy.second;
+                    from = Hud14Region(0, 2, halfW, halfH);
+                    break;
+                }
+            }
+        }
+        const bool fromLeft = sx < from.x + from.w / 2.0f;
+        const bool fromTop = from.top - sy < from.h / 2.0f;
+        const float dx = fromLeft ? sx - from.x : (from.x + from.w) - sx;      // in from its side
+        const float dy = fromTop ? from.top - sy : sy - (from.top - from.h);   // in from top / bottom
+        const bool left = slot == 0 ? fromLeft : !fromLeft;                             // player 2 mirrored
+        p.TransX().Set(left ? cell.x + dx * k : cell.x + cell.w - dx * k);
+        p.TransY().Set(fromTop ? cell.top - dy * k : cell.top - cell.h + dy * k);
+        p.ScaleX().Set(saved.sx * k);
+        p.ScaleY().Set(saved.sy * k);
+    }
+}
+
 void ScaleAboutOrigin(uint32_t pane, float k) {
     const Pane p(pane);
     for (const mkw::GuestRef<float> v : {p.TransX(), p.TransY(), p.ScaleX(), p.ScaleY()}) {

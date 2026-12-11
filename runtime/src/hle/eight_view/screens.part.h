@@ -744,9 +744,38 @@ REGISTER_NATIVE_WRAPPER_AS(0x80531F70, Racedata_GetPlayerIdOfLocalPlayer_80531f7
 // GameScreen::CalcDimensions(screen, count): add a 4x2 grid for 8 screens, (MKW_EIGHT_VIEW_SIX) a 3x2
 // grid for 6 and (MKW_TWELVE_VIEW) a 4x3 grid for 12: 152 x 152 EFB units a cell, whole units.
 constexpr float kEfbWidth = 608.0f; // the race EFB's width (its full-screen viewport is 608 x 456)
+// L3 (doc 40): MKW_TWO_PLAYER_VERTICAL=1 puts the game's own 2-player race side by side: two tall screens, left
+// and right, instead of top and bottom. Off by default. Step 1: the screens and the camera (the cells are 0.91 wide,
+// so the per-cell camera rule widens the view to 64 degrees across, as in 4x2); the HUD stays the game's 2-player one.
+bool TwoPlayerVertical() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_TWO_PLAYER_VERTICAL");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+
 extern "C" void GameScreen_CalcDimensions_80566e38(CpuContext* ctx) {
     const uint32_t screen = ctx->gpr[3];
     const uint32_t count = ctx->gpr[4];
+    if (count == 2 && !g_state.active && TwoPlayerVertical()) {
+        ctx->gpr[4] = 1; // full-screen layout first: the TV-mode width and height
+        MKW_GUEST_NEXT(80566E38)(ctx);
+        const mkw::GameScreen gameScreen(screen);
+        const int32_t index = gameScreen.Index().Get();
+        if (index < 0 || index > 1) {
+            return;
+        }
+        // Columns on whole EFB units (608 / 2 = 304), converted back to the screen canvas as the grid code does.
+        const float total = gameScreen.Width().Get();
+        const float toCanvas = total / kEfbWidth;
+        const float left = index == 0 ? 0.0f : kEfbWidth * 0.5f;
+        gameScreen.Width().Set((kEfbWidth * 0.5f + 0.25f) * toCanvas);
+        gameScreen.X().Set((left + 0.001f) * toCanvas);
+        gameScreen.Y().Set(0.0f);
+        gameScreen.Flags().SetBits(mkw::GameScreen::kFlagDirty);
+        return;
+    }
     // The 4x2 grid for any count of 8 (as before); the others only in an 8-view race of that count.
     const GridShape* grid = GridFor(count);
     if (grid == nullptr || (count != kBankedScreens && !(g_state.active && g_state.screens == count))) {
@@ -901,7 +930,10 @@ std::pair<uint32_t, uint32_t> RaceCellGrid() {
     if (locals <= 1) {
         return {1u, 1u};
     }
-    return locals == 2 ? std::pair<uint32_t, uint32_t>{1u, 2u} : std::pair<uint32_t, uint32_t>{2u, 2u};
+    if (locals == 2) {
+        return TwoPlayerVertical() ? std::pair<uint32_t, uint32_t>{2u, 1u} : std::pair<uint32_t, uint32_t>{1u, 2u};
+    }
+    return {2u, 2u};
 }
 
 void ApplyRaceCamera() {
@@ -927,8 +959,13 @@ void ApplyRaceCamera() {
     const float baseTan = std::tan(kCameraBaseFov * 0.5f * deg);
     float scale = 1.0f; // on tan(vertical / 2)
     if (mode >= 1) {
-        const float most = std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell);
-        const float least = screens > kNativeLocals ? std::tan(kCameraMinAcross * 0.5f * deg) / (baseTan * cell) : 0.0f;
+        // The cap never narrows a view below what the same cells show on a 16:9 window: the game's own layouts keep
+        // their look at 16:9 and below (its 2-player top/bottom cells are 123 degrees across at 16:9), and only a wider
+        // window is held at the larger of 110 degrees and that 16:9 view.
+        const float cell169 = (16.0f / 9.0f) * kCanvasStretch * static_cast<float>(rows) / static_cast<float>(cols);
+        const float most = std::max(std::tan(kCameraMaxAcross * 0.5f * deg) / (baseTan * cell), cell169 / cell);
+        const bool tallTwo = !g_state.active && cols == 2 && rows == 1; // L3: side-by-side 2 players
+        const float least = screens > kNativeLocals || tallTwo ? std::tan(kCameraMinAcross * 0.5f * deg) / (baseTan * cell) : 0.0f;
         scale = std::min(std::max(1.0f, least), most);
     }
     const float height = mode >= 2 && screens > kSixScreens ? 1.35f : mode >= 2 && screens > kNativeLocals ? 1.2f : 1.0f;
