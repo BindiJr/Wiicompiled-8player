@@ -525,8 +525,8 @@ void PlaceCardPicture(CpuContext* ctx, uint32_t model, uint32_t& pane, float x, 
 // The vehicle select on the cards: the kart (with its driver) in the picture box; the vehicle's name in the rest,
 // the game's two arrows either side of it (user, Dec 11, 2026: the name to the right of the kart, as the drift
 // buttons, so the kart can be bigger). At the game's size the kart picture draws 1.17 times the drift select's
-// (as tall as a 83-unit-wide drift kart) and 48 units below its model_null; the name label 132 x 36 shows 45 below
-// its control, each arrow 32 x 73 18 below its control (the children +-90 out). Measured from captures, Dec 11, 2026.
+// (as tall as a 83-unit-wide drift kart) and 48 units below its model_null; the name label is 132 x 36, each arrow
+// 32 x 73 (at its own x0.75). Measured from captures and the box's parts, Dec 11, 2026.
 struct KartCardPanes {
     uint32_t page = 0;
     std::array<uint32_t, kMaxLocals> pane{};
@@ -534,7 +534,7 @@ struct KartCardPanes {
 KartCardPanes g_kartCards;
 void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
     constexpr float kKartW = 83.0f, kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
-    constexpr float kNameDown = 45.0f, kArrowLift = 18.0f, kPictureDown = 48.0f; // (arrow: measured at 12 players, Dec 11)
+    constexpr float kPictureDown = 48.0f;
     if (g_kartCards.page != page) {
         g_kartCards = {};
         g_kartCards.page = page;
@@ -552,50 +552,35 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
             const float fa = std::min(0.45f, c.h * 0.7f / kArrowH);
             const float arrowW = fa * kArrowW;
             const float f = std::min(c.h * 0.5f / kNameH, (c.textW - 2.0f * (arrowW + 2.0f)) / kNameW);
-            SetPos(box, c.textX, c.cy + kNameDown * f * base.sy, f * base.sx, f * base.sy);
+            SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
             PlaceChildren(box);
+            // The box holds one up-down control (at its middle), which holds the two arrows (+-90, +30, at x0.75)
+            // and the name (0, -45): the name goes to the area's middle, the arrows to its ends, level with it.
             const uint32_t group = box + 104, controls = Memory::Read32(group), n = Memory::Read32(group + 16);
-            static bool s_logged = false; // (once: the box's parts, to place the arrows)
-            if (!s_logged && p == 0) {
-                s_logged = true;
-                RT_LOGF("eight-view", "test: vehicle box vtable %08X, %u children%c", Memory::Read32(box), n, 10);
-                for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 16; ++i) {
-                    const uint32_t child = Memory::Read32(controls + i * 4);
-                    if (!IsGuestPointer(child)) {
-                        continue;
-                    }
-                    const uint32_t gn = Memory::Read32(child + 104 + 16);
-                    RT_LOGF("eight-view", "test:  child %u vtable %08X local %.1f,%.1f x%.2f,%.2f, %u children%c", i,
-                            Memory::Read32(child), Memory::ReadFloat32(child + 4), Memory::ReadFloat32(child + 8),
-                            Memory::ReadFloat32(child + 16), Memory::ReadFloat32(child + 20), gn, 10);
-                    const uint32_t gc = Memory::Read32(child + 104);
-                    for (uint32_t j = 0; IsGuestPointer(gc) && j < gn && j < 8; ++j) {
-                        const uint32_t g = Memory::Read32(gc + j * 4);
-                        if (IsGuestPointer(g)) {
-                            RT_LOGF("eight-view", "test:   grandchild %u vtable %08X local %.1f,%.1f x%.2f,%.2f%c", j,
-                                    Memory::Read32(g), Memory::ReadFloat32(g + 4), Memory::ReadFloat32(g + 8),
-                                    Memory::ReadFloat32(g + 16), Memory::ReadFloat32(g + 20), 10);
-                        }
-                    }
-                }
-            }
-            for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 16; ++i) {
+            for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 8; ++i) {
                 const uint32_t child = Memory::Read32(controls + i * 4);
                 if (!IsGuestPointer(child)) {
                     continue;
                 }
-                const float lx = Memory::ReadFloat32(child + 4), ly = Memory::ReadFloat32(child + 8);
-                if (std::fabs(lx) > 50.0f) { // an arrow: at the area's end, the name's height
-                    const float side = lx < 0.0f ? -1.0f : 1.0f;
-                    Memory::WriteFloat32(child + 28, c.textX + side * (c.textW / 2.0f - arrowW / 2.0f));
-                    Memory::WriteFloat32(child + 32, c.cy + kArrowLift * fa * base.sy);
-                    Memory::WriteFloat32(child + 40, Memory::ReadFloat32(child + 16) * fa * base.sx);
-                    Memory::WriteFloat32(child + 44, Memory::ReadFloat32(child + 20) * fa * base.sy);
-                    PlaceChildren(child);
-                } else if (ly < -20.0f) { // the name: the area's middle
-                    Memory::WriteFloat32(child + 28, c.textX);
-                    Memory::WriteFloat32(child + 32, c.cy + kNameDown * f * base.sy);
-                    PlaceChildren(child);
+                const uint32_t parts = Memory::Read32(child + 104), pn = Memory::Read32(child + 104 + 16);
+                for (uint32_t j = 0; IsGuestPointer(parts) && j < pn && j < 8; ++j) {
+                    const uint32_t part = Memory::Read32(parts + j * 4);
+                    if (!IsGuestPointer(part)) {
+                        continue;
+                    }
+                    const float lx = Memory::ReadFloat32(part + 4), ly = Memory::ReadFloat32(part + 8);
+                    if (std::fabs(lx) > 50.0f) { // an arrow
+                        const float side = lx < 0.0f ? -1.0f : 1.0f;
+                        Memory::WriteFloat32(part + 28, c.textX + side * (c.textW / 2.0f - arrowW / 2.0f));
+                        Memory::WriteFloat32(part + 32, c.cy);
+                        Memory::WriteFloat32(part + 40, Memory::ReadFloat32(part + 16) * fa * base.sx);
+                        Memory::WriteFloat32(part + 44, Memory::ReadFloat32(part + 20) * fa * base.sy);
+                        PlaceChildren(part);
+                    } else if (ly < -20.0f) { // the name
+                        Memory::WriteFloat32(part + 28, c.textX);
+                        Memory::WriteFloat32(part + 32, c.cy);
+                        PlaceChildren(part);
+                    }
                 }
             }
         }
