@@ -204,10 +204,10 @@ void EightViewCardReachIn(EightViewCard& c, float inner) {
 }
 namespace {
 // One page's card before the labels: the picture box fitted, the text room reaching in as far as the page allows.
-bool PageCard(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& c) {
+bool PageCard(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& c, float tagScale = 1.0f) {
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
     if (page == EightViewCardPage::Characters) {
-        if (!CardCell(players, p, halfWidth, kCardTagW * t.cardTextTag, c)) { // (the picture gives way to the tag)
+        if (!CardCell(players, p, halfWidth, kCardTagW * t.cardTextTag * tagScale, c)) { // (the picture gives way to the tag)
             return false;
         }
         c.figureScale = EightViewCardFitFigure(c, kCardCharacterW, kCardCharacterH);
@@ -228,19 +228,27 @@ bool PageCard(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage p
 
 bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& out) {
     const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
-    EightViewCard cc, cv, cd;
-    if (!PageCard(players, p, halfWidth, page, out) || !PageCard(players, p, halfWidth, EightViewCardPage::Characters, cc) ||
-        !PageCard(players, p, halfWidth, EightViewCardPage::Vehicles, cv) || !PageCard(players, p, halfWidth, EightViewCardPage::Drift, cd)) {
+    EightViewCard cv, cd;
+    if (!PageCard(players, p, halfWidth, EightViewCardPage::Vehicles, cv) || !PageCard(players, p, halfWidth, EightViewCardPage::Drift, cd)) {
         return false;
     }
-    // The labels' widths at the game's scale (the gaps don't scale), and the one factor at which all three fit.
+    // The labels' widths at the game's scale (the gaps don't scale), and the one factor at which all three fit. The
+    // vehicle name and the drift buttons first; the character select's picture then gives way to the name tag at
+    // that size (no more), and the tag's own fit is the last word.
     const float vehicleW = kCardVehicleNameW + 2.0f * kCardArrowW * kCardVehicleNameH / kCardArrowH;
     const float driftW = 2.0f * kCardDriftButtonW;
     const float tag = std::max(0.01f, t.cardTextTag), vehicle = std::max(0.01f, t.cardTextVehicle), drift = std::max(0.01f, t.cardTextDrift);
-    const float shared = std::max(0.05f, std::min({1.0f,
-        cc.areaW / (kCardTagW * tag), cc.h / (kCardTagH * tag),
+    float shared = std::min({1.0f,
         (cv.areaW - 2.0f * kCardVehicleGap) / (vehicleW * vehicle), cv.innerH / (kCardVehicleNameH * vehicle),
-        (cd.areaW - kCardDriftGap) / (driftW * drift), cd.innerH / (kCardDriftButtonH * drift)}));
+        (cd.areaW - kCardDriftGap) / (driftW * drift), cd.innerH / (kCardDriftButtonH * drift)});
+    EightViewCard cc;
+    if (!PageCard(players, p, halfWidth, EightViewCardPage::Characters, cc, shared)) {
+        return false;
+    }
+    shared = std::max(0.05f, std::min({shared, cc.areaW / (kCardTagW * tag), cc.h / (kCardTagH * tag)}));
+    if (!PageCard(players, p, halfWidth, page, out, shared)) {
+        return false;
+    }
     out.textShared = shared;
     float group = 0.0f;
     switch (page) {

@@ -284,6 +284,46 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
+// The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
+// game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
+constexpr uint32_t kDriverModelCharacter = 380;
+int32_t CharacterOnCard(uint32_t page, uint32_t p) {
+    if (p >= kNativeLocals) {
+        return g_names.modelCharacter[p - kNativeLocals];
+    }
+    const uint32_t model = ModelControl(page, p);
+    return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
+}
+// A standing character's reach from its anchor (model_null) at the game's size, layout units, on screen: up, down,
+// left, right. Measured Dec 11, 2026 from the calibration run (every figure at 0.22, anchors at the cards' middles;
+// one pixel is 4.5 units there, hence the bit over in the fit). The other characters aren't measured yet (doc 85).
+struct CharacterInk {
+    int32_t character;
+    float top, bottom, left, right;
+};
+const CharacterInk* CharacterInkFor(int32_t character) {
+    static constexpr CharacterInk kInk[] = {
+        {0, 34.1f, 61.4f, 25.6f, 17.8f},  // Mario
+        {1, 20.5f, 56.8f, 17.8f, 10.1f},  // Baby Peach
+        {2, 75.0f, 56.8f, 38.0f, 14.7f},  // Waluigi
+        {3, 56.8f, 70.5f, 48.8f, 53.5f},  // Bowser
+        {6, 20.5f, 56.8f, 16.3f, 11.6f},  // Baby Mario
+        {7, 38.6f, 61.4f, 25.6f, 14.7f},  // Luigi
+        {8, 6.8f, 56.8f, 16.3f, 11.6f},   // Toad
+        {9, 52.3f, 61.4f, 27.1f, 38.0f},  // Donkey Kong
+        {10, 29.5f, 61.4f, 58.0f, 22.5f}, // Yoshi (his tongue)
+        {11, 47.7f, 56.8f, 30.2f, 28.7f}, // Wario
+        {14, 6.8f, 56.8f, 11.6f, 13.2f},  // Koopa Troopa
+        {16, 56.8f, 61.4f, 25.6f, 27.1f}, // Peach
+    };
+    for (const CharacterInk& ink : kInk) {
+        if (ink.character == character) {
+            return &ink;
+        }
+    }
+    return nullptr;
+}
+
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -315,12 +355,18 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            // One scale for every character (user, Dec 11, 2026): the one at which the tallest fits the box, so
-            // nobody reaches into the next card and the characters keep their sizes against each other. The anchor
-            // (model_null) goes so the tallest's reach above and below it sits in the card's middle.
-            const float k = card.figureScale;
+            // A measured character fills its own card (CharacterInk: its reach each way from its anchor); one not
+            // measured yet gets the scale at which the tallest fits (the card's figureScale), so nobody ever reaches
+            // into the next card.
+            float k = card.figureScale, dx = 0.0f, dy = k * kCardCharacterLift;
+            if (const CharacterInk* ink = CharacterInkFor(CharacterOnCard(page, p))) {
+                constexpr float kOverW = 8.0f, kOverH = 10.0f; // (the measuring's grain, the idle moves)
+                k = std::min(card.innerW / (ink->left + ink->right + kOverW), card.innerH / (ink->top + ink->bottom + kOverH));
+                dx = k * (ink->left - ink->right) / 2.0f;
+                dy = k * (ink->bottom - ink->top) / 2.0f;
+            }
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
-            SetPos(model, card.pictureX - k * paneX, card.cy + k * kCardCharacterLift - k * paneY, k, k);
+            SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
         }
         return;
     }
