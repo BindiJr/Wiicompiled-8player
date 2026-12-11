@@ -31,7 +31,7 @@
 > - **Platforms:** built and tested on Windows only. The Linux and macOS notes below are upstream's and have not
 >   been checked against the fork.
 > - **Docs:** [how the code fits together and which notes are current](docs/8-player/README.md),
->   [building and testing the fork](docs/8-player/83-build-and-test.md), [open work](docs/8-player/40-backlog.md).
+>   [building and testing the fork](docs/8-player/84-build-and-test.md), [open work](docs/8-player/40-backlog.md).
 > - **Relation to upstream:** the fork merges upstream regularly. The graphics layer is a fork of upstream's aurora
 >   ([BindiJr/aurora-wiicompiled](https://github.com/BindiJr/aurora-wiicompiled), branch `wiicompiled-8player`).
 >   Bugs in the 8-player parts belong here, not upstream.

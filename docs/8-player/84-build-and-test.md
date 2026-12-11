@@ -1,4 +1,4 @@
-# 83. Building and testing the fork (Dec 11, 2026)
+# 84. Building and testing the fork (Dec 11, 2026)
 
 **Status:** current. The one page for "how do I build this and know it works". The root README's "Building from
 source" is upstream's and covers the translator only.
@@ -30,6 +30,7 @@ and has not been run yet, so whether the fork compiles elsewhere is unknown (doc
 - It snapshots this checkout, builds in `-Workspace` and puts a playable copy in
   `%LOCALAPPDATA%\Programs\WiiCompiled\<Target>`.
 - **Always pass your own `-Workspace` and `-OutDir`.** The defaults are the conductor's folders on one PC.
+- **A new workspace needs two things first:** `Assets\` (main.dol, StaticR.rel) copied from an existing workspace, and a `Dependencies` junction to `BuildWorkspace\Dependencies`. Without them LocalBuild stops at once.
 - `-Full` runs the whole LocalBuild. Without it, only Ninja runs when no hook was added since the last full build.
 - `-Release` builds with thin LTO as well as the profile. Use it for timing runs and shipped builds only.
 
