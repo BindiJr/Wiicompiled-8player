@@ -15,8 +15,10 @@ This is a fork of [WiiCompiled](https://github.com/patchzyy/Wiicompiled), the na
 The fork adds local split-screen for 5 to 12 players on one PC and one display, each player on their own screen
 and their own controller. It was built for game nights with a room full of people.
 
-<!-- Picture: a 12-screen race. Not kept in the repository (no game pictures here); attach it on GitHub and put the
-     user-attachments link on the next line. -->
+<p align="center">
+  <img width="892" height="456" alt="A 12-player race: twelve screens in a 4x3 grid, each with its own place and item box" src="https://github.com/user-attachments/assets/47d148f7-b215-443d-85e8-60a6ec3c21da" />
+</p>
+<!-- The picture is a GitHub attachment, not a file in the repository (no game pictures are kept here). -->
 
 > [!IMPORTANT]
 > There is no Nintendo code and no game data in this repository or its releases. You need your own disc image of
