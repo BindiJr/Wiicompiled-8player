@@ -590,8 +590,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
         // (A player 5-12 without kart models shows their driver standing: a little smaller.)
         const float k = kartScale;
         const float km = p < kNativeLocals || ExtraKartShown(p - kNativeLocals) ? k : k * 0.75f;
-        (void)km; (void)kPictureDown;
-        PlaceCardPicture(ctx, model, g_kartCards.pane[p], c.pictureX, c.cy, 0.3f, base.x, base.y); // CALIBRATION
+        PlaceCardPicture(ctx, model, g_kartCards.pane[p], c.pictureX, c.cy + kPictureDown * km, km, base.x, base.y);
     }
 }
 
