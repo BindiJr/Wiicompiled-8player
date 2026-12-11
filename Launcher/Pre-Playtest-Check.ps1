@@ -305,6 +305,37 @@ if ($Only.Count -gt 0) {
 
 $desktop = [Environment]::GetFolderPath('Desktop')
 
+# A warm shader cache when -ShaderCacheFrom has none (the second PC has no MergePlay: every case compiled its 4,344
+# pipelines from nothing, ~45 s before the game started, Dec 11, 2026). Cases then seed from the newest cache a case
+# left behind here and hand theirs on when it has grown; a folder per save, so a copy being read is never replaced.
+$warmRoot = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\CheckShaderCache'
+$seedHasCache = $ShaderCacheFrom -and @((Join-Path $ShaderCacheFrom 'UserData\Cache\dawn_cache.db'), (Join-Path $ShaderCacheFrom 'Cache\dawn_cache.db')) |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$useWarm = $ShaderCacheFrom -and -not $seedHasCache
+function Get-WarmCache {
+    $d = Get-ChildItem -LiteralPath $warmRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'complete') } | Sort-Object Name | Select-Object -Last 1
+    if ($d) { return $d.FullName } else { return $null }
+}
+function Save-WarmCache([string]$caseDir) {
+    try {
+        $db = Join-Path $caseDir 'UserData\Cache\dawn_cache.db'
+        if (-not (Test-Path -LiteralPath $db)) { return }
+        $have = Get-WarmCache
+        $haveSize = if ($have) { (Get-Item -LiteralPath (Join-Path $have 'UserData\Cache\dawn_cache.db')).Length } else { 0 }
+        if ((Get-Item -LiteralPath $db).Length -le $haveSize + 1MB) { return }
+        $dst = Join-Path $warmRoot ('{0}-{1}\UserData\Cache' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID)
+        New-Item -ItemType Directory -Force $dst | Out-Null
+        foreach ($f in @('dawn_cache.db', 'dawn_cache.db-wal')) {
+            if (Test-Path -LiteralPath (Join-Path $caseDir "UserData\Cache\$f")) { Copy-Item -LiteralPath (Join-Path $caseDir "UserData\Cache\$f") $dst }
+        }
+        Set-Content -LiteralPath (Join-Path (Split-Path (Split-Path $dst)) 'complete') -Value ''
+        # older saves go; one being copied from by another check stays until next time
+        Get-ChildItem -LiteralPath $warmRoot -Directory | Sort-Object Name | Select-Object -SkipLast 1 |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    } catch { }
+}
+
 # Desktop problem reports made since $since whose report.txt exe line is $caseExe; returns their names.
 function Remove-OwnReports([datetime]$since, [string]$caseExe) {
     $removed = @()
@@ -325,7 +356,8 @@ function Remove-OwnReports([datetime]$since, [string]$caseExe) {
 
 # Starts a case in its own copy; returns its state.
 function Start-Case($case, $slot) {
-    $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $ShaderCacheFrom
+    $seed = if ($useWarm -and (Get-WarmCache)) { Get-WarmCache } else { $ShaderCacheFrom }
+    $dir = New-TestCopy -ExeDir $ExeDir -Name $case.Name -KeepSettings:$KeepSettings -ShaderCacheFrom $seed
     $caseWindow = if ($case.ContainsKey('Window')) { $case.Window -split 'x' } else { $checkWindow }
     if ($caseWindow -and -not $KeepSettings) {
         Add-Content -LiteralPath (Join-Path $dir 'UserData\Config.toml') -Encoding UTF8 -Value ("`n[video]`nwindow_width = $($caseWindow[0])`n" +
@@ -438,6 +470,7 @@ function Complete-Case($s) {
     if ($s.ExitedEarly -and -not $s.EndedAt) { $why += "game exited (code $($s.Proc.ExitCode))" }
     $reports = @(Remove-OwnReports $s.T0 $s.Exe)
     if ($reports.Count -gt 0) { $why += "problem report removed from desktop ($($reports -join ', '))" }
+    if ($useWarm -and $text) { Save-WarmCache $s.Dir }
     Remove-TestCopyFiles $s.Dir
 
     $secs = [int]((Get-Date) - $s.T0).TotalSeconds
