@@ -17,6 +17,7 @@
 #include "gx_worker.h"
 #include "guest_function_imports.h"
 #include "memory.h"
+#include "../mkw/guest_types.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
@@ -136,11 +137,46 @@ constexpr NightPreset kNightPresets[3] = {
     {0u, 1.f, 0.f, 0.55f, 1.f},
     {1u, 0.6f, 0.2f, 0.45f, 1.f},
 };
-void GxApplyNightRacerLighting(uint32_t preset) {
+namespace {
+void ApplyNightPreset(uint32_t preset) {
     const NightPreset& p = kNightPresets[preset > 2u ? 1u : preset];
     aurora_set_lightmap_mode((p.racerLight & 1u) != 0 ? 5 : 0);
     aurora_set_lightmap_pixel((p.racerLight & 2u) != 0);
     aurora_set_racer_key_light(p.keyGain, p.keySaturation, p.keyCap, p.keyCool);
+}
+
+// The courses the game sets at night (course ids as in Racedata settings +0): Wario's Gold Mine, Moonview Highway,
+// Rainbow Road, GCN Waluigi Stadium, N64 DK's Jungle Parkway, SNES Ghost Valley 2, N64 Skyscraper, DS Twilight House.
+// The night presets act only there: a day course's key light is the sun (DK Summit's lit the racers grey-cyan).
+bool IsNightCourse(uint32_t course) {
+    switch (course) {
+    case 0x07: case 0x0A: case 0x0D: case 0x12: case 0x15: case 0x18: case 0x27: case 0x29: return true;
+    default: return false;
+    }
+}
+
+uint32_t g_wantedNightPreset = UINT32_MAX; // the setting (UINT32_MAX: not read yet)
+uint32_t g_appliedNightPreset = UINT32_MAX;
+
+// The preset in effect: the setting on a night course, Original anywhere else. Applied when it changes.
+void ApplyEffectiveNightPreset() {
+    if (g_wantedNightPreset == UINT32_MAX) {
+        g_wantedNightPreset = RuntimeConfigFile::NightRacerLighting(1u);
+    }
+    const mkw::Racedata racedata = mkw::Racedata::Get();
+    const uint32_t course = racedata.Address() != 0 ? racedata.Race().Settings().CourseId().Get() : 0xFFu;
+    const uint32_t effective = IsNightCourse(course) ? g_wantedNightPreset : 0u;
+    if (effective != g_appliedNightPreset) {
+        g_appliedNightPreset = effective;
+        ApplyNightPreset(effective);
+    }
+}
+} // namespace
+
+void GxApplyNightRacerLighting(uint32_t preset) {
+    g_wantedNightPreset = preset;
+    g_appliedNightPreset = UINT32_MAX;
+    ApplyEffectiveNightPreset();
 }
 
 // Glow: keep racers out of it ([video] bloom_racer_mask, U3). The settings menu calls this when it changes.
@@ -162,12 +198,9 @@ const bool s_racerLightAtStart = [] {
 
 // G7: EGG::LightTexture::Draw (the light map being drawn from the course's lights) is marked with bloom phase 0x11,
 // so aurora can adjust the light set's key light there (racer key light). Called by the LightTexture::Draw wrapper.
+// Each light map: the night preset for this course (a cheap check; applied only when it changes).
 void ApplyNightRacerLightingOnce() {
-    static const bool applied = [] {
-        GxApplyNightRacerLighting(RuntimeConfigFile::NightRacerLighting(1u));
-        return true;
-    }();
-    (void)applied;
+    ApplyEffectiveNightPreset();
 }
 
 void GxBloomMarkLightTextureDraw(bool inside) {
