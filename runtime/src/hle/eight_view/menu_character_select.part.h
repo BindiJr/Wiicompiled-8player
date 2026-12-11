@@ -285,6 +285,7 @@ void SnapshotBaseLayout(uint32_t page) {
 }
 
 float PlayerDriverHeight(uint32_t p); // menu_models.part.h: from the model's own bounding box (0: not known)
+void ForgetDriverHeights();           // menu_models.part.h: the models may have been loaded anew
 // The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
 // game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
 constexpr uint32_t kDriverModelCharacter = 380;
@@ -343,6 +344,14 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
         // The cards (EightViewCardFor): the character standing in the picture box, fitted to it by the measured
         // bounds of the biggest characters (EightViewFitScale, kCardCharacterW/H), so no two ever touch; the name
         // tag (about 107 x 20 at the game's size) fitted to the rest.
+        {
+            // The heights kept per model are this page's: a page built anew may have other models at the same places.
+            static uint32_t s_heightsPage = 0;
+            if (s_heightsPage != page) {
+                s_heightsPage = page;
+                ForgetDriverHeights();
+            }
+        }
         for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
             EightViewCard card;
             if (!EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Characters, card)) {
