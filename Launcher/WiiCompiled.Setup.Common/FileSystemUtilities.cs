@@ -13,18 +13,39 @@ public static class FileSystemUtilities
     public static void CopyDirectory(string source, string destination,
         CancellationToken cancellationToken = default)
     {
-        Directory.CreateDirectory(destination);
-        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+        source = NormalizePath(source);
+        destination = NormalizePath(destination);
+        static bool ContainsOrEquals(string parent, string candidate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+            var prefix = Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar;
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            return candidate.Equals(parent, comparison) || candidate.StartsWith(prefix, comparison);
         }
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+
+        if (ContainsOrEquals(source, destination) || ContainsOrEquals(destination, source))
+            throw new InvalidOperationException("The source and destination directories must not overlap.");
+
+        // Validate the complete source before creating anything at the destination. In particular,
+        // don't let a link in a user-preserved config tree make a copy escape its declared source.
+        var entries = EnumerateRegularTree(source, cancellationToken, "The source directory");
+        if (Directory.Exists(destination))
+            _ = EnumerateRegularTree(destination, cancellationToken, "The destination directory");
+        Directory.CreateDirectory(destination);
+        foreach (var entry in entries.Where(entry => entry.IsDirectory))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var output = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.Combine(destination,
+                entry.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+        }
+        foreach (var entry in entries.Where(entry => !entry.IsDirectory))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var output = Path.Combine(destination,
+                entry.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-            File.Copy(file, output, overwrite: true);
+            File.Copy(entry.FullPath, output, overwrite: true);
         }
     }
 
@@ -77,18 +98,27 @@ public static class FileSystemUtilities
         return entries;
     }
 
-    /// <summary>Removes exactly this directory, clearing attributes that would refuse deletion.</summary>
+    /// <summary>Removes a regular directory tree, clearing attributes; refuses reparse points.</summary>
     public static void DeleteDirectoryIfExists(string path)
     {
+        path = NormalizePath(path);
         if (!Directory.Exists(path)) return;
-        foreach (var entry in Directory.EnumerateFileSystemEntries(path, "*", SearchOption.AllDirectories))
+
+        // Preflight the whole tree so a reparse point fails closed before any attributes are
+        // changed. SearchOption.AllDirectories follows links and can walk or loop outside the target.
+        var entries = EnumerateRegularTree(path, description: "The directory to remove");
+        foreach (var entry in entries.OrderByDescending(entry => entry.RelativePath.Length))
         {
-            try { File.SetAttributes(entry, FileAttributes.Normal); }
+            try { File.SetAttributes(entry.FullPath, FileAttributes.Normal); }
             catch { }
+            if (entry.IsDirectory)
+                Directory.Delete(entry.FullPath, recursive: false);
+            else
+                File.Delete(entry.FullPath);
         }
         try { File.SetAttributes(path, FileAttributes.Normal); }
         catch { }
-        Directory.Delete(path, recursive: true);
+        Directory.Delete(path, recursive: false);
     }
 
     /// <summary>
