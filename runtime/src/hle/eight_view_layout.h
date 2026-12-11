@@ -19,7 +19,9 @@ struct EightViewLayoutTuning {
     // The pick pages' cards (EightViewCardFor): one rule for the character, vehicle, drift and course selects.
     float cardBandTop = 168.0f;     // the rows' band: under the title bar ...
     float cardBandBottom = -150.0f; // ... and over the bottom bar
-    float cardHeight = 0.86f;       // a card against its row's pitch
+    float cardGutter = 6.0f;        // the fixed gap between two cards (and half of it at the band's ends)
+    float cardPad = 2.0f;           // a picture box's padding: the figure fits the box less this all round
+    float cardTextMin = 92.0f;      // the text / button area's least width (names stay readable; the picture gives way)
     float cardEdge = 7.0f;          // the outer end from the window's edge
     float cardInner = 138.0f;       // the inner end from the middle: the character roster (at roster_scale) + a gap
     float cardPicture = 0.4f;       // the picture box's share of the card (outer end); the rest is text / buttons
@@ -35,11 +37,22 @@ struct EightViewCard {
     bool left = true;
     float cy = 0, h = 0;              // the card's middle and height
     float pictureX = 0, pictureW = 0; // the picture box's middle and width
+    float innerW = 0, innerH = 0;     // the picture box less its padding: what a figure is fitted into
     float textX = 0, textW = 0;       // the name / button area's middle and width
 };
 // halfWidth: the menu layer's half width (the window's edge; 304 at 16:9).
 bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out);
 bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
+// Fit to the cell (docs/8-player/81-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
+// largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's
+// picture box, the same factor both ways: min(innerW / w, innerH / h).
+float EightViewFitScale(const EightViewCard& c, float w, float h);
+// The figures' measured bounds at scale 1, layout units (captures of all 12 at 12 players, 16:9 and 21:9, Dec 11,
+// 2026; Bowser / Donkey Kong are the widest and tallest). Characters stand with model_null at their middle;
+// the vehicle select's kart (with its driver) is the kart-page picture; the drift / course select show the same
+// kart drawn 77/83 as big.
+constexpr float kCardCharacterW = 95.0f, kCardCharacterH = 125.0f;
+constexpr float kCardKartW = 115.0f, kCardKartH = 90.0f;
 
 struct EightViewRow {
     float x = 0;      // the column's middle (from the game's own 4-player column)

@@ -203,7 +203,7 @@ void LayOutDriftRowSideBySide(uint32_t box, uint32_t model, const Place& base, b
 // Players 1-N's drift boxes and pictures: the vehicle select's two columns (side by side past 8 players). The picture
 // control (at 0,0; its model_null pane at the player's spot) moves with its box.
 // The drift select on the cards (EightViewCardFor): the kart in the picture box at the vehicle select's size
-// (CardKartWidth; the drift select's own kart picture is about 77 units wide), Modern over Classic in the rest
+// (CardKartScale; the drift select draws the kart 77/83 as big), Modern over Classic in the rest
 // (the box as the game builds it: two 152 x 72 buttons, middles 70 apart).
 struct DriftCardPanes {
     uint32_t page = 0;
@@ -211,7 +211,7 @@ struct DriftCardPanes {
 };
 DriftCardPanes g_driftCards;
 void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
-    constexpr float kKartW = 77.0f, kButtonsW = 152.0f, kButtonsH = 142.0f;
+    constexpr float kButtonsW = 152.0f, kButtonsH = 142.0f;
     if (g_driftCards.page != page) {
         g_driftCards = {};
         g_driftCards.page = page;
@@ -232,7 +232,7 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
             SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
             PlaceChildren(box);
         }
-        const float k = CardKartWidth(c) / kKartW;
+        const float k = CardKartScale(c) * kDriftKartToVehicle;
         const float offX = c.left ? -kDriftPictureOutX : kDriftPictureOutX; // (before the game moves model_null)
         PlaceCardPicture(ctx, model, g_driftCards.pane[p], c.pictureX, c.cy + 46.0f * k, k, base.x + offX, base.y - 19.0f); // (it draws 46 below)
     }

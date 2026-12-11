@@ -495,12 +495,13 @@ void PlaceChildren(uint32_t control, uint32_t depth) {
 // so the picture keeps its place against the box. Players 5-8's were loaded as players 1-4's.
 // ---- The cards (EightViewCardFor, eight_view_layout.h): vehicle, drift and course selects --------------------
 // One kart picture size in the card's picture box for all three pages, so a player's kart doesn't move or resize
-// from page to page: as wide as the box allows, or as the card's height allows (a kart picture is about 77 x 67
-// layout units at the drift select's own size).
-float CardKartWidth(const EightViewCard& c) {
-    constexpr float kKartAspect = 77.0f / 67.0f;
-    return std::min(c.pictureW * 0.96f, c.h * 1.02f * kKartAspect);
+// from page to page: the vehicle select's kart fitted to the box by the biggest karts' measured bounds
+// (EightViewFitScale, kCardKartW/H). The drift and course selects draw the same kart 77/83 as big at the same
+// scale, so they use this times 83/77.
+float CardKartScale(const EightViewCard& c) {
+    return EightViewFitScale(c, kCardKartW, kCardKartH);
 }
+constexpr float kDriftKartToVehicle = 83.0f / 77.0f;
 // A picture control (its model_null pane at the picture's spot, which the game moves there) placed so the picture
 // shows at (x, y) at scale k. `pane` caches the pane; before the game has moved it (0, 0), `fallbackX/Y` is used.
 void PlaceCardPicture(CpuContext* ctx, uint32_t model, uint32_t& pane, float x, float y, float k, float fallbackX,
@@ -533,7 +534,7 @@ struct KartCardPanes {
 };
 KartCardPanes g_kartCards;
 void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
-    constexpr float kKartW = 83.0f, kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
+    constexpr float kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
     constexpr float kPictureDown = 48.0f;
     if (g_kartCards.page != page) {
         g_kartCards = {};
@@ -586,7 +587,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
         }
         const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kVehicleModelSize : 0) : g_kart.player[p - kNativeLocals].model;
         // (A player 5-12 without kart models shows their driver standing: a little smaller.)
-        const float k = CardKartWidth(c) / kKartW;
+        const float k = CardKartScale(c);
         const float km = p < kNativeLocals || ExtraKartShown(p - kNativeLocals) ? k : k * 0.75f;
         PlaceCardPicture(ctx, model, g_kartCards.pane[p], c.pictureX, c.cy + kPictureDown * km, km, base.x, base.y);
     }

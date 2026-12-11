@@ -293,12 +293,10 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     const Place& left = g_layout.baseTag[0];
     const Place& right = g_layout.baseTag[1];
     if (EightViewCardsOn()) {
-        // The cards (EightViewCardFor): the character standing in the picture box, the name tag in the rest.
-        // At the game's size Mario stands about 31 x 87 units with model_null at his middle, a name tag about
-        // 107 x 20. The tall and wide ones (Peach, Waluigi, Bowser, Donkey Kong) and their idle moves reach
-        // about 125 units (measured at 12 players), so the figure is sized for those with a gap to the next
-        // card: this page's figures are smaller than the karts on the pages after it (the user's call).
-        constexpr float kFigureW = 60.0f, kFigureH = 125.0f, kFill = 0.88f, kTagW = 107.0f;
+        // The cards (EightViewCardFor): the character standing in the picture box, fitted to it by the measured
+        // bounds of the biggest characters (EightViewFitScale, kCardCharacterW/H), so no two ever touch; the name
+        // tag (about 107 x 20 at the game's size) fitted to the rest.
+        constexpr float kTagW = 107.0f, kTagH = 20.0f;
         for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
             EightViewCard card;
             if (!EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
@@ -306,7 +304,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             }
             const uint32_t tag = TagControl(page, p);
             if (IsGuestPointer(tag)) {
-                const float f = std::min(1.0f, card.textW / kTagW);
+                const float f = std::min({1.0f, card.textW / kTagW, card.h / kTagH});
                 SetPos(tag, card.textX, card.cy, left.sx * f, left.sy * f);
             }
             const uint32_t model = ModelControl(page, p);
@@ -320,7 +318,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            const float k = std::min(card.pictureW * kFill / kFigureW, card.h * kFill / kFigureH);
+            const float k = EightViewFitScale(card, kCardCharacterW, kCardCharacterH);
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }

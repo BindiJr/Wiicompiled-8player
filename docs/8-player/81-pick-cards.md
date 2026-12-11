@@ -1,0 +1,44 @@
+# 81. Pick pages: how the cards and figures are sized
+
+The character, vehicle, drift and course select pages share one card per player (`EightViewCardFor`,
+`runtime/src/hle/eight_view_layout.cpp`). `MKW_PICK_CARDS=0` brings back the older per-page layouts.
+
+## Before (Dec 11, 2026, first build): why it overlapped at 12
+
+- Card height was a fraction of the row pitch (`0.86 * pitch`). The gap between cards therefore shrank as the
+  player count grew: about 7 units at 12 players.
+- Figures were scaled from a **nominal** size: Mario standing (31 x 87), and an 83-unit-wide standard kart. They
+  were also scaled to fill about 95-100% of the card.
+- The real figures are bigger. In the captures, Bowser and Donkey Kong stand about 120 units tall and 90 wide, and
+  their karts with the driver are about 115 x 90. They spilled about 30-40% past the card, through the small gap,
+  and into the next player's card.
+
+## Now: fit to the cell
+
+1. **Cell.** The grid has 2 columns and ceil(N/2) rows inside the band between the title bar and the bottom bar.
+   Each cell is the row pitch minus a **fixed gutter** of 6 units (`card_gutter`), so cards never touch. The outer
+   end keeps a 7-unit **safe-area margin** from the window edge (`card_edge`). The inner end stops at the
+   character roster.
+2. **Picture box.** It takes the outer 40% of the card (`card_picture`), but always leaves the text area at least
+   92 units wide (`card_text_min`). The **inner box** is the picture box minus 2 units of padding on every side
+   (`card_pad`).
+3. **Figure scale.** `scale = min(innerW / figW, innerH / figH)` (`EightViewFitScale`), where figW and figH are
+   the **measured** largest bounds at scale 1, over all characters and vehicles and their idle moves:
+   - Character standing: 95 x 125 (`kCardCharacterW/H`).
+   - Vehicle-page kart with its driver: 115 x 90 (`kCardKartW/H`). The drift and course pages draw the same kart
+     at 77/83 of that size, so they use the vehicle scale x 83/77. A player's kart therefore keeps its size and
+     place from the vehicle page through to course select.
+
+   Nothing is sized from the screen size or the player count directly; only the cell is.
+4. **Text.** Each label is fitted to its slot: `min(1, slotW / labelW, slotH / labelH)`.
+   - The character name tag is 107 x 20.
+   - The vehicle name is 132 x 36, between the two arrows.
+   - The drift buttons are 152 x 142.
+
+   A label scales down rather than overflowing. The text area's minimum width keeps names readable.
+
+The character page's figures come out smaller than the karts on the later pages, because standing characters are
+tall. The user is fine with that.
+
+Tuning keys (layout tuning file): `card_band_top`, `card_band_bottom`, `card_gutter`, `card_pad`, `card_edge`,
+`card_inner`, `card_picture`, `card_text_min`, `roster_scale`.

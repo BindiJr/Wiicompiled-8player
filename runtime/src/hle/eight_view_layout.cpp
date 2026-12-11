@@ -17,6 +17,7 @@
 #include "env_switches.h"
 #include "runtime_log.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -75,7 +76,9 @@ void ReadTuning() {
         else if (std::strcmp(key, "kart_scale") == 0) t.kartScale = value;
         else if (std::strcmp(key, "card_band_top") == 0) t.cardBandTop = value;
         else if (std::strcmp(key, "card_band_bottom") == 0) t.cardBandBottom = value;
-        else if (std::strcmp(key, "card_height") == 0) t.cardHeight = value;
+        else if (std::strcmp(key, "card_gutter") == 0) t.cardGutter = value;
+        else if (std::strcmp(key, "card_pad") == 0) t.cardPad = value;
+        else if (std::strcmp(key, "card_text_min") == 0) t.cardTextMin = value;
         else if (std::strcmp(key, "card_edge") == 0) t.cardEdge = value;
         else if (std::strcmp(key, "card_inner") == 0) t.cardInner = value;
         else if (std::strcmp(key, "card_picture") == 0) t.cardPicture = value;
@@ -162,15 +165,22 @@ bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCa
     const uint32_t rows = (players + 1) / 2;
     const float pitch = (t.cardBandTop - t.cardBandBottom) / static_cast<float>(rows);
     out.left = p % 2 == 0;
-    out.h = t.cardHeight * pitch;
+    out.h = std::max(0.0f, pitch - t.cardGutter); // cells of the grid less a fixed gutter: never touching
     out.cy = t.cardBandTop - pitch * (static_cast<float>(p / 2) + 0.5f);
-    const float outer = halfWidth - t.cardEdge, inner = t.cardInner;
+    const float outer = halfWidth - t.cardEdge, inner = t.cardInner; // (the edge: a safe-area margin)
     const float width = outer - inner;
     const float dir = out.left ? -1.0f : 1.0f; // the outer side
-    out.pictureW = t.cardPicture * width;
-    out.pictureX = dir * (outer - out.pictureW / 2.0f);
     constexpr float kGap = 3.0f;
+    // The picture takes its share, but leaves the text its least width.
+    out.pictureW = std::max(0.0f, std::min(t.cardPicture * width, width - t.cardTextMin - 2.0f * kGap));
+    out.pictureX = dir * (outer - out.pictureW / 2.0f);
+    out.innerW = std::max(0.0f, out.pictureW - 2.0f * t.cardPad);
+    out.innerH = std::max(0.0f, out.h - 2.0f * t.cardPad);
     out.textW = width - out.pictureW - 2.0f * kGap;
     out.textX = dir * (inner + kGap + out.textW / 2.0f);
     return true;
+}
+
+float EightViewFitScale(const EightViewCard& c, float w, float h) {
+    return std::min(c.innerW / w, c.innerH / h);
 }
