@@ -29,6 +29,8 @@ foreach ($pair in (@($env:MKW_CHECK_SWITCHES) -join ',') -split ',' | Where-Obje
     }
 }
 if ($env:MKW_TIME_SWITCH -and -not $Switch) { $Switch = $env:MKW_TIME_SWITCH }
+if ($env:MKW_TIME_PAIRS) { $Pairs = [int]$env:MKW_TIME_PAIRS }
+if ($env:MKW_TIME_SECONDS) { $Seconds = [int]$env:MKW_TIME_SECONDS }
 if ($Switch -notmatch '^([A-Z0-9_]+)=(.+)$') { throw 'Give the switch as -Switch NAME=VALUE or MKW_TIME_SWITCH' }
 $name = $Matches[1]; $value = $Matches[2]
 $both.Remove($name)
@@ -48,7 +50,7 @@ try {
     foreach ($k in $both.Keys) { $base[$k] = $both[$k] }
     & (Join-Path $PSScriptRoot 'Bench-Race.ps1') -Exe (Join-Path $copy 'WiiCompiled.exe') -BaseEnv $base `
         -Configs ([ordered]@{ off = @{}; on = @{ $name = $value } }) -Runs $Pairs -Seconds $Seconds -OutDir $OutDir *>&1 |
-        Tee-Object -FilePath (Join-Path $OutDir 'bench.log')
+        Out-File -FilePath (Join-Path $OutDir 'bench.log') -Encoding utf8 -Width 400
     $runs = @(Import-Csv (Join-Path $OutDir 'runs.csv'))
     $lines = @("$name=$value against off; base switches: $(($both.Keys | Sort-Object | ForEach-Object { "$_=$($both[$_])" }) -join ',')")
     foreach ($r in ($runs | Select-Object -ExpandProperty run -Unique)) {
