@@ -389,12 +389,16 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             // above only while the page slides in. So a character changed after that kept the scale of whoever
             // stood there before (Luigi at Baby Mario's size). When the final scale is stale, put the place there
             // too (not every frame: that would cut the page's slide).
+            // The height on its own as well: a character changed for another of the same size group keeps its
+            // scale, but its middle is elsewhere (the page slides sideways, so the height is never mid-slide).
             const float wanted = Memory::ReadFloat32(model + 40), final = Memory::ReadFloat32(model + 88);
             if (std::fabs(final - wanted) > 0.01f * std::fabs(wanted)) {
                 Memory::WriteFloat32(model + 76, Memory::ReadFloat32(model + 28));
-                Memory::WriteFloat32(model + 80, Memory::ReadFloat32(model + 32));
                 Memory::WriteFloat32(model + 88, Memory::ReadFloat32(model + 40));
                 Memory::WriteFloat32(model + 92, Memory::ReadFloat32(model + 44));
+            }
+            if (std::fabs(Memory::ReadFloat32(model + 80) - Memory::ReadFloat32(model + 32)) > 0.05f) {
+                Memory::WriteFloat32(model + 80, Memory::ReadFloat32(model + 32));
             }
         }
         return;
