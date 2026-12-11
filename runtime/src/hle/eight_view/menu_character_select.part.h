@@ -374,9 +374,10 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
                 continue;
             }
             const CharacterFit fit = CharacterCardScale(card, p, CharacterOnCard(page, p));
-            const float k = fit.scale;
+            const float k = 0.22f; // CALIBRATION: every figure at one scale, its anchor at the card's middle
+            (void)fit;
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
-            SetPos(model, card.pictureX - k * paneX, card.cy + fit.lift - k * paneY, k, k);
+            SetPos(model, card.pictureX - k * paneX, card.cy - k * paneY, k, k);
         }
         return;
     }
