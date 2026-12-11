@@ -292,3 +292,40 @@ stays with additive and dst-alpha draws dropped.
 - M8 passes.
 
 **Not measured:** cost. The key light adds a few multiplies in the uniform build of the light-map passes only.
+## Clean glow on bright courses (bright-fix, Dec 10, 2026)
+
+**What the user saw.** With Clean glow, DK Summit at 12 screens washed out to pale cyan, karts included.
+
+**Cause.** Clean's modern blur used a fixed gain (0.6) and ignored the course's own ring weights. DK Summit's bloom
+file asks for a faint glow with a cyan tint (`00FFFF`). At full strength, the screen blend tinted the whole picture.
+
+**Fix.**
+- **Strength:** the modern blur's glow is scaled to the game glow's light per unit of thresholded light. Both
+  textures are brought down 4 levels and averaged on the GPU (`fs_ratio`), so Clean holds the same light as Original,
+  in a tighter shape.
+- **Threshold:** the soft threshold follows the game's own ramp, `(c - t) * slope`, with a rounded knee.
+
+**Night racer lighting.** It acts only on night courses, decided by course id: Wario's Gold Mine, Moonview, Rainbow
+Road, Waluigi Stadium, DK's Jungle Parkway, Ghost Valley 2, Skyscraper and Twilight House.
+
+**Default: Original.** User, Dec 10, 2026: "Keep Original default, I'll monkey with Clean to see if I prefer it on my
+own time."
+
+**Course matrix** (brightness / saturation; Clean before, Clean fixed, Original):
+
+| Course | Screens | Clean before | Clean fixed | Original |
+|---|---|---|---|---|
+| DK Summit | 1 | 0.887 / 0.151 | 0.856 / 0.122 | 0.855 / 0.119 |
+| DK Summit | 8 | 0.854 | 0.821 | 0.820 |
+| DK Summit | 12 | 0.836 | 0.803 | 0.799 |
+| Daisy Circuit | 8 | 0.513 | 0.572 | 0.553 |
+
+Daisy Circuit and Coconut Mall come out slightly warmer than Original. Pictures: notes folder `bright-fix/final-*.png`.
+
+**Split screen draws no bloom on Moonview and Coconut Mall: the base game does that.**
+- The game's own 4-player split (no 8-view code) already draws none on Moonview: game and new glow are
+  pixel-identical at 4 screens and differ at 1.
+- The split-screen archives (`*_course_d.szs`) carry the same `posteffect.bblm` as the normal ones.
+- Nothing of ours touches bloom.
+- DK Summit, Luigi Circuit and Daisy Circuit do bloom at 8 and 12 screens.
+- The switch inside the game is not identified yet.
