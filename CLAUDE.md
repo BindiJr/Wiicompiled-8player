@@ -33,6 +33,10 @@ says so in its brief. Anyone else in the main checkout should ask the conductor 
   `Enter-TestSlot -Kind Timing` and run alone: no other game, no build. A game started outside these scripts makes
   both kinds wait. Pass playtest switches with `-Switch` or `MKW_CHECK_SWITCHES`; any other `MKW_*`/`AURORA_*` in the
   shell is dropped. Pass/fail checks can also go to the second PC with `Launcher\Remote-Check.ps1`.
+- **Graphics changes follow doc 78** (Dec 10, 2026): extend the game's own math and data, keep "Original"
+  pixel-identical, and no new graphics default without the course matrix and pictures the user has seen:
+  `.\Launcher\Look-Matrix.ps1 -ExeDir <build> [-Switch NAME=VALUE] [-Config video.key=value]` (compares with
+  MergePlay; on Mark: `Remote-Build.ps1 -Name w-<task> -Script Look-Matrix.ps1 -Env @{ MKW_LOOK_SWITCHES = '...' }`).
 - Stay inside the files your brief gives you. Need one outside it? Ask the conductor first.
 - Done = the check in your brief passes. Run that check, not the full set.
 - **Fail fast.** One relevant check plus M8, then hand off. Time-box building a new test or reproduction to about

@@ -104,7 +104,6 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_SOLO_PLAYER` | setting |  | `runtime/src/settings_overlay.cpp:1634` |
 | `MKW_SOLO_TESTING` | setting | yes | `runtime/src/settings_overlay.cpp:1607` |
 | `MKW_TRIGGER_CLICK` | setting | yes | `runtime/src/hle/input/trigger_feel.cpp:64` |
-| `MKW_AX_PB_PREFETCH` | kill |  | `runtime/src/hle/audio/audio.cpp:30` |
 | `MKW_DRAW_REPLAY_BYREF` | kill |  | `runtime/src/hle/draw_replay.cpp:484` |
 | `MKW_EIGHT_VIEW_COINMATRIX` | kill | yes | `runtime/src/hle/eight_view/coin_matrix.part.h:40` |
 | `MKW_EIGHT_VIEW_CULL` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:235` |
@@ -135,9 +134,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
 | `MKW_EIGHT_VIEW_TV_LIVE_SCALE` | opt-in |  | `runtime/src/hle/eight_view/hud.part.h:438` |
 | `MKW_GX_DL_DIGEST` | opt-in |  | `runtime/src/hle/gx/gx_dl.cpp:1470` |
-| `MKW_LOD_KART_FAR` | opt-in |  | `runtime/src/hle/lod_study.cpp:337` |
-| `MKW_LOD_SCALE` | opt-in |  | `runtime/src/hle/lod_study.cpp:75` |
-| `MKW_LOD_SCALE_CULL` | opt-in |  | `runtime/src/hle/lod_study.cpp:90` |
+| `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/detail_culling.part.h:2484` |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
 | `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |

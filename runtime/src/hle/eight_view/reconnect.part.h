@@ -349,7 +349,6 @@ extern "C" void LayoutUIControl_SetMessage_8063ddb4(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8063DDB4, LayoutUIControl_SetMessage_8063ddb4, "LayoutUIControl_SetMessage_8063ddb4");
 
-extern "C" void PAD_HLE_StopExtraMotors(); // pad.cpp
 
 // SectionMgr::ExitSection (eight_view_picks.cpp), before the section's heap goes: a player 1-4's bar
 // given their grid by a reconnect screen goes back, in a menu or a race. (The race's used to wait for

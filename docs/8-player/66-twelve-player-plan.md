@@ -1,5 +1,7 @@
 # 66. Twelve local players: the plan (Dec 8, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Milestones 1-3 are built (sections 8-10); 12-screen races and the 9-12 player menus are in the game. "Research only: nothing here is built" below was true on Dec 8.
+
 Part of the [8-player research notes](README.md). Research only: nothing here is built, and no game was run for it.
 Branch `w/twelve-plan`. Goal from project memory: 12 local players (every racer human) at 60 fps, for group
 events; parity for players 5-8 comes first ([20](20-local-parity.md)).
@@ -428,10 +430,10 @@ number of rows (`columnRows`), so every cell, divider, scissor, HUD cell and `Ca
 
 | Players | Grid | TV screens | Picture (headless, step 1500) |
 |---|---|---|---|
-| 9 | 3x3, cells 16:9 | none | ![9](images/66-grid-9.png) |
-| 10 | 4x3 (default) | 2: the TV director's shot, and the best-placed racer the first isn't showing | ![10](images/66-grid-10.png) |
-| 10 | 3-2-3-2 (`MKW_TWELVE_TEN=3232`, for comparison) | none; columns of 3 and 2 cells, so cells differ in height (1:1.5) | ![10x](images/66-grid-10x.png) |
-| 11 | 4x3 | 1 | ![11](images/66-grid-11.png) |
+| 9 | 3x3, cells 16:9 | none | *(picture removed from the repo: 9, `66-grid-9.png`)* |
+| 10 | 4x3 (default) | 2: the TV director's shot, and the best-placed racer the first isn't showing | *(picture removed from the repo: 10, `66-grid-10.png`)* |
+| 10 | 3-2-3-2 (`MKW_TWELVE_TEN=3232`, for comparison) | none; columns of 3 and 2 cells, so cells differ in height (1:1.5) | *(picture removed from the repo: 10x, `66-grid-10x.png`)* |
+| 11 | 4x3 | 1 | *(picture removed from the repo: 11, `66-grid-11.png`)* |
 | 12 | 4x3 | none | (section 8) |
 
 Recommendation [I]: 4x3 with 2 TV cells for 10 (equal cells, the same size as 11 and 12); the user decides.

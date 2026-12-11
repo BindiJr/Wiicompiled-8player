@@ -3,8 +3,6 @@
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_mode.cpp above the includes.
 
-extern "C" bool PAD_HLE_SoloTesting(); // input/pad.cpp: F10's solo testing (the CPU drives players 2-8)
-extern "C" int32_t PAD_HLE_SoloPlayer(); // input/pad.cpp: MKW_SOLO_PLAYER (5-8: that player keeps the real pad)
 
 // ---- Pads 5-8 drive the spectated racers (MKW_EIGHT_VIEW_PADS=1) --------------------------------
 // A racer's kart reads its input from the controller holder in its RaceinfoPlayer (+0x48):
@@ -19,7 +17,6 @@ extern "C" int32_t PAD_HLE_SoloPlayer(); // input/pad.cpp: MKW_SOLO_PLAYER (5-8:
 // flag byte +0x4154), as the manager does for its own. GCNController::UpdateImpl skips channels above
 // 3 and copies its channel's status from the manager (USA 0x805201B4) into its +0x90, so during the
 // update the controller reports channel 0 and that copy is answered with pad 5-8's status.
-extern "C" int32_t PAD_HLE_WriteExtraStatus(uint32_t extra, uint32_t guestStatus); // input/pad.cpp
 namespace {
 struct ExtraPad {
     uint32_t controller = 0;

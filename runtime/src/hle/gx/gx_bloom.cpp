@@ -77,7 +77,7 @@ void LogObjects(uint32_t self) {
                        << HexDump(self, 0x60) << std::endl;
     for (uint32_t off = 28; off <= 48; off += 4) {
         const uint32_t obj = Memory::Read32(self + off);
-        if (obj < 0x80000000u || obj >= 0x94000000u) {
+        if (obj < 0x80000000u || obj >= Memory::kMem2CachedEnd) {
             continue;
         }
         RT_LOG(RT_TAG_HLE) << "bloom: +" << off << " @" << std::hex << obj << " vtbl " << Memory::Read32(obj + 36)
@@ -241,7 +241,7 @@ extern "C" void EGG_DrawPathBloom_DrawImpl_8021ccc0(CpuContext* ctx) {
     SendPhase(phase);
     const uint32_t strength = Strength();
     const uint32_t composite = pass == 2 && strength < 100u ? Memory::Read32(self + 48u) : 0u;
-    if (composite >= 0x80000000u && composite < 0x94000000u) {
+    if (composite >= 0x80000000u && composite < Memory::kMem2CachedEnd) {
         const uint32_t intensityAddr = composite + 0x2Cu;
         const float intensity = Memory::ReadFloat32(intensityAddr);
         Memory::WriteFloat32(intensityAddr, intensity * static_cast<float>(strength) / 100.f);

@@ -82,6 +82,9 @@ internal static partial class SelfTests
         Test("Portable configuration path resolution", TestPortableConfigPathResolution, failures);
         Test("Portable relative path settings", TestPortableRelativePathSettings, failures);
         Test("Portable move healing", TestPortableMoveHealing, failures);
+        Test("Junction out of a tree is refused (copy, delete)", TestJunctionOutOfTreeRefused, failures);
+        Test("Junction cycle does not hang", TestJunctionCycleDoesNotHang, failures);
+        Test("Portable move retries a failed cleanup", TestPortableMoveRetriesFailedCleanup, failures);
         Test("Install transaction rollback", TestInstallTransactionRollback, failures);
         Test("Install move transient-lock policy", TestInstallMoveTransientLockPolicy, failures);
         Test("Install scratch recovery", TestInstallScratchRecovery, failures);

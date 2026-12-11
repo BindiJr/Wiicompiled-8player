@@ -1,5 +1,7 @@
 # 77. Settings audit: what every option does, where they clash, and a clearer F10 menu (U3)
 
+**Status, checked Dec 10, 2026 (doc 79):** Built Dec 10 (see "What was built" near the end): the F10 menu is reorganized as proposed here. "No code changes yet" below was true when the audit was written.
+
 Task U3 (Dec 10, 2026). The user asked: "many of our settings are seemingly contradictory or unintuitive, like we have two
 bloom settings ... If you have base-game bloom off but bloom only on bloomy objects, does bloom still apply?"
 
@@ -345,8 +347,10 @@ menu shown only with `debug_options` (and while solo testing is on, so it can be
 - **Bar:** Picture | Frame rate | Players | Controllers | Audio | (Testing) | Report problem ... The top-bar
   Resolution menu is now "Sharpness" in Picture.
 - **Glow** (`settings_overlay.cpp`, `runtime_config.h`): Off / Original / Soft / Clean, Custom when the Advanced
-  values match none. The keys are unchanged. `bloom_soft_threshold` and `bloom_modern_blur` now default to on (Clean),
-  so a config that never set them gets Clean. `bloom_strength = 0` reads as Off. Off applies at once: the bloom hook
+  values match none. The keys are unchanged. **Default: Original** (`bloom_soft_threshold` and `bloom_modern_blur` off
+  when a config never set them). Clean was the default from this merge until later on Dec 10, when the course matrix
+  (doc 78) showed it washing out DK Summit and turning karts cyan; the conductor set it back to Original
+  (`w/glow-default-original`). A config that saved Clean keeps it. `bloom_strength = 0` reads as Off. Off applies at once: the bloom hook
   draws the glow at zero while the bloom step is removed (`gx_bloom.cpp` Strength), and the step itself goes at the
   next scene. Turning it back on shows from the next menu or race (the hint says so).
 - **Racer mask** is its own key, `[video] bloom_racer_mask`. When it is missing, it follows what the old setting did:
@@ -365,5 +369,5 @@ menu shown only with `debug_options` (and while solo testing is on, so it can be
   under Advanced.
 - **Test switch:** `MKW_GLOW=off|original|soft|clean|game` (game = original without the racer mask). The night
   readability captures' `GAME` bloom now sets `MKW_GLOW=original`.
-- **Visual-Check baselines:** clean settings now draw Clean glow. A baseline taken before this change differs
-  everywhere the glow shows; compare with `-ExtraEnv @{ MKW_GLOW = 'original' }` across it.
+- **Visual-Check baselines:** clean settings draw Original glow again (as before U3); only builds from the Clean-default
+  window (Dec 10) differ, and `-ExtraEnv @{ MKW_GLOW = 'original' }` compares across it.

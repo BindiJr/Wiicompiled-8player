@@ -3,6 +3,7 @@
 // here (forced screen counts, drawing each screen twice) is history in docs/8-player/05.
 
 #include "abi_bridge.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "guest_abi/guest_region.h"
 #include "guest_function_imports.h"
@@ -468,7 +469,7 @@ namespace {
 // (user playtest log, Dec 10) and so switched the race's interpolation off.
 bool InRace() {
     const uint32_t raceinfo = Memory::Read32(MKW_GADDR(809BD730));
-    return (raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < 0x94000000u);
+    return (raceinfo >= 0x80000000u && raceinfo < 0x81800000u) || (raceinfo >= 0x90000000u && raceinfo < Memory::kMem2CachedEnd);
 }
 bool MenuInterpolationKept() {
     static const bool s_kept = EnvSwitches::Get("MKW_MENU_INTERPOLATION") != nullptr;
@@ -555,7 +556,6 @@ uint32_t GameRetracesPerFrame() {
 }
 
 void EightViewRaceTick(CpuContext* ctx); // eight_view_mode.cpp
-extern "C" void PAD_HLE_NoteRaceTick(); // input/pad.cpp
 void FrameCaptureRaceStep();               // frame_capture.cpp
 void KartFlagsProbeStep();                 // kart_flags_probe.cpp (MKW_EXP_KART_FLAGS)
 

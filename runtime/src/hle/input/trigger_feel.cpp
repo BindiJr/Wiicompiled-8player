@@ -21,6 +21,7 @@
 // logs port 1's status as the game gets it and racer 0's race progress every 30 reads.
 
 #include "../mkw/guest_types.h"
+#include "hle/input/pad_hle.h"
 #include "env_switches.h"
 #include "memory.h"
 
@@ -36,7 +37,6 @@
 #include <string>
 #include <vector>
 
-extern "C" bool PAD_HLE_TestPadsActive();       // pad.cpp
 
 // A GameCube pad: its triggers are GameCube triggers, and aurora's own mapping for it is its real
 // layout (settings_overlay.cpp keeps it). The Wii U / Switch GameCube adapter, the NSO GameCube

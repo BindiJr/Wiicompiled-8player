@@ -1,5 +1,7 @@
 # 73 — One rule for the split-screen race HUD: measure, anchor, prioritise, solve per cell (design study, Dec 9, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Partly built: steps 1-2 are done (section 10; `eight_view/hud_layout.part.h`). "Design only" below was true on Dec 9.
+
 Question (user, via the conductor): every playtest note about the race HUD at 8 and 12 screens (place too far in,
 lap too big, place and lap fighting over the corner, lap clipping the black border) moved one hand-tuned constant,
 and the next capture showed a new collision. "There ought to be a more elegant way to make sure their placement
@@ -245,7 +247,7 @@ solver does not copy, which is why 1-4P keep the game's positions.
 red place, cyan lap, yellow item, white the safe rect, magenta the minimap). The drawn "10th", "7th", item and map
 are the size of their boxes; the drawn "1/3" sits in the margin, against the border the user saw it touch, where the solver puts it 10 units in.
 
-![Solved boxes on the 12-screen capture](images/73-solver-boxes-on-12.jpg)
+*(picture removed from the repo: Solved boxes on the 12-screen capture, `73-solver-boxes-on-12.jpg`)*
 
 ### The one decision left: the 3x2 middle column and the minimap
 

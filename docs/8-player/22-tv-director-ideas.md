@@ -1,5 +1,7 @@
 # 22. A TV director for the spare screen (ideas, Dec 1, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Built and in the game: the camera director and the tower (the sections dated Dec 2-3 below are headed "built"). The older status paragraph below predates that.
+
 Part of the [8-player research notes](README.md). It follows [21. Six-screen layout](21-six-screen-layout.md),
 where 5- and 7-player races get a spare "TV" screen.
 

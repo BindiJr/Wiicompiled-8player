@@ -1,5 +1,10 @@
 # 55. Graphics: realistic improvements that keep the game's look (Dec 7, 2026)
 
+> **Rules for graphics changes: [doc 78](78-graphics-principles.md).** Extend the game's own math, keep Original
+> pixel-identical, and no new default without the course matrix (`Launcher\Look-Matrix.ps1`) and pictures the
+> user has seen.
+**Status, checked Dec 10, 2026 (doc 79):** Some of these settings are on by default now (see "Defaults since Dec 8" below, and doc 77 for the F10 menu as it is today). "Nothing here is on by default" below was true on Dec 7.
+
 The user asked for graphics improvements that keep Mario Kart Wii's look: sharper and cleaner, not new
 effects. This page checks six candidates against what aurora already does, measures what can be switched,
 and adds settings only where something was missing. Nothing here is on by default.
@@ -175,7 +180,7 @@ translated code; items marked there as verified or not).
   changes nothing (off and on captures pixel-identical on Luigi Circuit and Moo Moo Meadows), and the
   real-shadow design below should write into the EFB alpha before that quad rather than into a mask copy.
 - **No fade anywhere** (`Object::UpdateShadowScale` copies the scale only). A kart shadow is hidden beyond
-  4,000 units (doc 34; `MKW_LOD_SCALE` moves this), object shadows disappear with their ClipInfo culling,
+  4,000 units (doc 34; the removed `MKW_LOD_SCALE` experiment moved this), object shadows disappear with their ClipInfo culling,
   and a kart more than ~200 units above the ground loses its shadow at once (the volume stops reaching the
   ground).
 - **No distance models.** `_4` (4-player) archives carry the same shadow as 1-player; `_2` archives carry a

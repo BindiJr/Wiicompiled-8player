@@ -30,7 +30,6 @@ struct Entry {
 // where each one is read). A switch not listed here is logged as unknown at start-up.
 constexpr Entry kSwitches[] = {
     {"MKW_AUDIO_STATS", Tier::Diagnostic},
-    {"MKW_AX_PB_PREFETCH", Tier::Kill},
     {"MKW_BLOOM_STRENGTH", Tier::Test},
     {"MKW_BLOOM_TRACE", Tier::Diagnostic},
     {"MKW_BOOT_SECTION", Tier::Test},
@@ -118,9 +117,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_HUD_SIZE", Tier::Setting},
     {"MKW_HUMAN_PLAYERS", Tier::Test},
     {"MKW_LIGHT_ICONS", Tier::OptIn},
-    {"MKW_LOD_KART_FAR", Tier::OptIn},
-    {"MKW_LOD_SCALE", Tier::OptIn},
-    {"MKW_LOD_SCALE_CULL", Tier::OptIn},
+    {"MKW_LOD_KART_FAR", Tier::Kill},
     {"MKW_LOD_STUDY", Tier::Diagnostic},
     {"MKW_LOD_STUDY_DIR", Tier::Diagnostic},
     {"MKW_MENU_BOOT", Tier::Test},

@@ -1,5 +1,7 @@
 # 59. Reusing geometry across screens and frames in aurora's FIFO processor: design (Dec 8, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Level A is built and in the game (`AURORA_GEOMETRY_REUSE` in aurora's `command_processor.cpp`); the further levels are not. "Design only, no code" below refers to the original design text.
+
 **Update, same day: level A is built as a prototype and it pays (results at the end).** The FIFO processor goes
 from 6.70 to 4.57 ms a frame at 8 screens, exact in check mode, pictures identical. The estimate table below was
 written on doc 58's first numbers; it is corrected in place.
@@ -301,7 +303,7 @@ screen was entered again.
 
 | Before (empty shader cache, skipping on) | After the fix, same run |
 |---|---|
-| ![before](images/b16-cold-shader-cache-before.jpg) | ![after](images/b16-cold-shader-cache-after.jpg) |
+| *(picture removed from the repo: before, `b16-cold-shader-cache-before.jpg`)* | *(picture removed from the repo: after, `b16-cold-shader-cache-after.jpg`)* |
 
 **Why the first verdict here was wrong.** The first round of this addendum blamed Dry Bowser's stock colours.
 The user's screenshot then showed Rosalina, with a flat black Honeycoupe (wheels included). The first round
@@ -335,7 +337,7 @@ frame; the vehicle list's are not. Aurora already waits for a capture's first 8 
 **Dry Bowser's Honeycoupe** is dark in the game's own art. In every correct run it is a textured black car with
 grey wheels, red seats and highlights, unlike the bug's flat silhouette:
 
-![Dry Bowser's vehicle list](images/b16-dry-bowser-honeycoupe.jpg)
+*(picture removed from the repo: Dry Bowser's vehicle list, `b16-dry-bowser-honeycoupe.jpg`)*
 
 It was not compared against the raw texture file from the disc.
 
