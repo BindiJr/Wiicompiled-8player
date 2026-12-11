@@ -16,6 +16,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -490,6 +491,35 @@ extern "C" void SectionPad_Update_8061af20(CpuContext* ctx) {
     EightViewPicksAfterSectionPadUpdate(pad);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x8061AF20, SectionPad_Update_8061af20, "SectionPad_Update_8061af20");
+
+// Test switch MKW_TEST_SKIP_INTRO=1 (pass/fail checks only, with --race=; never in a normal boot): the course's
+// opening is cut short. Raceinfo::Update (USA 0x8052E66C) in the intro stage (+0x28 == 0) counts its frames at +0x1E
+// and then, by the race's game type (Racedata +0xB74):
+//   - 5, the course flyover before a race from the menus (~16 s in MBRESULTS): after 60 frames it checks every
+//     local racer's pad for a new A press and sets +0x2C; set here at that point, as if player 1 had pressed A.
+//   - otherwise (the race scene; ~3 s in a boot race): it moves to the countdown once +0x2E (the opening pan's done
+//     byte) is set; set here from the intro's second frame on.
+// Either way the game's own path runs from there (the flyover's skip, the pan's end).
+extern "C" void Raceinfo_Update_805331b4(CpuContext* ctx) {
+    static const bool skip = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_SKIP_INTRO");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    const uint32_t raceinfo = ctx->gpr[3];
+    const uint32_t racedata = mkw::Racedata::Get().Address();
+    if (skip && BootRace::Requested() && IsRam(raceinfo) && IsRam(racedata) && Memory::Read32(raceinfo + 0x28) == 0) {
+        const uint32_t frames = Memory::Read16(raceinfo + 0x1E);
+        const bool flyover = Memory::Read32(racedata + 0xB74) == 5;
+        const uint32_t flag = flyover ? 0x2C : 0x2E;
+        if (frames >= (flyover ? 61u : 1u) && Memory::Read8(raceinfo + flag) == 0) {
+            Memory::Write8(raceinfo + flag, 1);
+            RT_LOGF("boot-race", "test: %s skipped at intro frame %u (MKW_TEST_SKIP_INTRO)%c",
+                    flyover ? "course flyover" : "opening pan", frames, 10);
+        }
+    }
+    MKW_GUEST_NEXT(805331B4)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x805331B4, Raceinfo_Update_805331b4, "Raceinfo_Update_805331b4");
 
 // GMDataVS::CanRaceEnd() (USA 0x8053150C): a VS race ends once every local player has finished.
 // With MKW_HUMAN_PLAYERS=N the local players from N+1 on are driven by the CPU, so the race (and
