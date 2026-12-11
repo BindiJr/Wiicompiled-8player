@@ -3,6 +3,10 @@
 The fork is WiiCompiled with 8 local players (12 is the goal), each on its own screen. These docs were written
 by many sessions over about two weeks, so some are history. This page says which are current.
 
+- **New here?** [For players](players.md) (how to play, settings, known issues) and
+  [for developers](developers.md) (where the code is, building, which notes to read first). The numbered notes
+  below are the detail behind those two pages.
+- **Next release:** [draft release notes](release-notes-draft.md).
 - **What to do next:** [40 backlog](40-backlog.md), the one list of open work.
 - **Where 12 players stands:** [66](66-twelve-player-plan.md) (plan, plus built milestones in sections 8 and 9).
 - **How to build and test:** [84](84-build-and-test.md).
@@ -115,7 +119,7 @@ state in `g_state`. Other files stand alone: `eight_view_menu.cpp`, `eight_view_
 one fragment and the whole unit rebuilds (backlog Q4 wants it split).
 
 **The screen interface (doc 66, section 8).** Counts are in `runtime/src/hle/eight_view_counts.h`: `kNativeLocals`
-4, `kMaxLocals` 8, `kBankedScreens` 8, `kMaxScreens` 12. "Which racer is on screen N" is `ScreenRacerAt(screen)`.
+4, `kMaxLocals` 12, `kBankedScreens` 8, `kMaxScreens` 12. "Which racer is on screen N" is `ScreenRacerAt(screen)`.
 "What kind of screen" comes from the race table. The grid is the `kGrids` table in `eight_view/screens.part.h`
 (`GridFor(count)`: 6 is 3x2, 8 is 4x2, 12 is 4x3). Where a screen sits is `CellInLayer` for the HUD layer, plus
 `CellInViewport` and `ScissorToCell` for the game's viewport. Use these, not literal 4s and 8s.
