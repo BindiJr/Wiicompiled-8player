@@ -1,5 +1,9 @@
 # 57. Bloom: how the game draws it, and gentler settings (Dec 8, 2026)
 
+> **Rules for graphics changes: [doc 78](78-graphics-principles.md).** Extend the game's own math, keep Original
+> pixel-identical, and no new default without the course matrix (`Launcher\Look-Matrix.ps1`) and pictures the
+> user has seen.
+
 The user finds Mario Kart Wii's bloom looks like vaseline smeared on the screen, worse in split screen, and
 asked for an in-between that keeps what the game is going for. This page studies how the game draws bloom,
 then adds three Graphics settings. Each is off by default (the game's own look) and the same on every screen.
