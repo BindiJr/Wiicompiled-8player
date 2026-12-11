@@ -610,14 +610,12 @@ void UpdateBankModels(CpuContext* ctx, uint32_t mgr) {
     }
 }
 
-uint32_t g_drawBankTurn = 0, g_drawFrame = 0; // RendererMenu::DrawModels: whose turn index 4-7 is this frame
 // MenuModelMgr::Draw(mgr, i) (USA 0x805B34E4): for i 4-7, players 5-8's slot i-4 with their kart
 // (bank 1's record i-4; players 1-4's karts hidden). MenuKartModelMgr::Draw only shows or hides its own
 // records, and the last kart shown stays visible, so for i 0-3 players 5-8's karts are hidden first.
 extern "C" void MenuModelMgr_Draw_8059e4fc(CpuContext* ctx) {
     const uint32_t mgr = ctx->gpr[3];
-    // (Index 4-7 is players 9-12's on their turn: RendererMenu::DrawModels below.)
-    const uint32_t index = ctx->gpr[4] >= kNativeLocals && ctx->gpr[4] < 2 * kNativeLocals ? ctx->gpr[4] + g_drawBankTurn * kNativeLocals : ctx->gpr[4];
+    const uint32_t index = ctx->gpr[4];
     // Index 4-7: bank 1's slot index-4 (players 5-8); 8-11: bank 2's (players 9-12).
     const uint32_t bankOfIndex = index >= kNativeLocals ? (index - kNativeLocals) / kNativeLocals : 0u;
     bool any = false;
@@ -692,31 +690,8 @@ extern "C" void RendererMenu_DrawModels_8059ed68(CpuContext* ctx) {
     // Models 4-7 (bank 1), and 8-11 when bank 2 is there (a 9-12 player game).
     const bool second = [&] { const BankScope bank(1); return Bank().mgr == mgr && !Bank().in && BankReady(); }();
     Memory::Write32(mgr + 36, Bank().textures);
-    // At most 8 pictures a frame: with 12 drawn in one frame, vehicle names inside the frame buffer's middle square
-    // (where each picture is drawn before it is copied to its texture) were cut off for some players (doc 85). So in
-    // a 9-12 player game players 5-8's and 9-12's pictures take turns, a frame each; a picture keeps its last
-    // texture in between. This frame's turn: entries 4-7 of the texture array hold the bank's, and
-    // MenuModelMgr::Draw takes index 4-7 as that bank's (g_drawBankTurn).
-    const uint32_t textures = Bank().textures;
-    const bool turn = second && (g_drawFrame++ & 1u) != 0;
-    const auto swapTurn = [&] {
-        for (uint32_t i = 0; i < kNativeLocals; ++i) {
-            const uint32_t a = textures + (kNativeLocals + i) * 4, b = textures + (2 * kNativeLocals + i) * 4;
-            const uint32_t t = Memory::Read32(a);
-            Memory::Write32(a, Memory::Read32(b));
-            Memory::Write32(b, t);
-        }
-    };
-    if (turn) {
-        swapTurn();
-        g_drawBankTurn = 1;
-    }
-    Memory::Write8(mgr + 33, static_cast<uint8_t>(kNativeLocals + std::min<uint32_t>(ExtraPlayers(), kExtraLocals)));
+    Memory::Write8(mgr + 33, static_cast<uint8_t>(kNativeLocals + 4)); // TEST: only models 5-8 drawn
     MKW_GUEST_NEXT(8059ED68)(ctx);
-    if (turn) {
-        g_drawBankTurn = 0;
-        swapTurn();
-    }
     Memory::Write8(mgr + 33, count);
     Memory::Write32(mgr + 36, Bank().gameTextures);
 }
