@@ -57,12 +57,21 @@ The vehicle, drift and course pages have no roster in the middle, so their text 
 
 - **Drift:** the buttons reach in to 20 units from the middle (`card_inner_drift`). At 12 players, 16:9, they are
   about twice the size they were.
-- **Vehicle:** the name stays at the roster's edge (`card_inner_vehicle` = 138). **Open problem:** with the name
-  nearer the middle, some players' name boxes are cut off by a vertical line: left-column boxes lose everything
-  right of about x = -145, right-column boxes everything left of about +120 (12 players, 16:9; about +-252 at
-  21:9). In test runs it hit players 6, 7, 10 and 12. The controls' places, scales, pane flags and picked state
-  are the same for cut and uncut players, so it looks like a clip rectangle (scissor) left over from drawing a
-  kart picture. Once that is fixed, set `card_inner_vehicle` to about 20 and the names double in size.
+- **Vehicle:** the name stays at the roster's edge (`card_inner_vehicle` = 138). **Open problem, parked Dec 11,
+  2026 (not verified, please playtest):** with the name nearer the middle, some players' name boxes are cut off.
+  What the test runs showed (NOCPU12, 12 players):
+  - It hits the same four players every run: 6, 7, 10 and 12. Players 1-5, 8, 9 and 11 are fine.
+  - The outer arrow stays. The name frame, its text and the inner arrow are cut by a vertical line, from the
+    middle side. How much is cut grows as the box moves in and gets bigger: nothing at 138 (scale 0.57), about a
+    third of the name at 90 (scale 0.84), all of it at 60 and at 20 (scale 1.03 and 1.19).
+  - For cut and uncut players these are all the same: the box's, up-down control's and parts' places and scales
+    (local, screen, final), the root panes' flags and sizes, the picked state, the anim group, and the draw-order
+    value (+124: models -10, boxes 0, up-down 10).
+  - It is not tied to who has picked, and the flag behind shows through where the name should be.
+  - Not checked: whether those four are the players whose test input stepped to another vehicle (the name control
+    slides between two texts on a change), and whether players 1-4 show it after stepping.
+
+  Once that is fixed, set `card_inner_vehicle` lower and the names can grow.
 
 The character page's figures come out smaller than the karts on the later pages, because standing characters are
 tall. The user is fine with that.
