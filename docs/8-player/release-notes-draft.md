@@ -1,11 +1,12 @@
 # Release notes, draft for the next release
 
-**Draft, not published.** Written Dec 11, 2026 against the `eight-player-split-screen` branch. It covers
-everything since the last published release, v0.9.6-8p.4 (Dec 8, 2026). Version number and date are left open.
+**Draft, not published.** Written Dec 11, 2026 against `eight-player-split-screen` at `0a4cdde`. It covers
+everything since the last published release, v0.9.6-8p.4 (Dec 8, 2026). Proposed version: **0.9.7-8p.1** (the
+fork's first release on upstream 0.9.7).
 
 ---
 
-## WiiCompiled 8P vNEXT: 12 players
+## WiiCompiled 8P 0.9.7-8p.1: 12 players
 
 The last release stopped at 8 players. This one goes to 12, which is every kart the game has.
 
@@ -16,8 +17,8 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
 - **VS races, Balloon Battle and Coin Runners all work with up to 12.** Every screen has its own place, lap, item
   box, name tags, sound and Lakitu, and in Coin Runners its own coin stack.
 - **New pick pages.** Everyone chooses character, vehicle and drift type at the same time, each on their own card,
-  and the pages keep the same layout from one to the next. Classic and Modern controls sit side by side on the
-  drift page.
+  and the pages keep the same layout from one to the next, with vehicle names at full size. Classic and Modern
+  controls sit side by side on the drift page.
 - **Player colours for all 12**, on the connect page, the pick cards and the results rows. In team battles,
   players 5 to 12's karts now show their team colour in the menus (they were always red).
 - **F12 takes a screenshot** (saved to `%LOCALAPPDATA%\WiiCompiled8P\Screenshots`).
@@ -42,14 +43,17 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
 
 - Each screen now draws only what is inside its own view (the game's own check let through about a fifth more).
   About 0.3 ms a frame less at 8 screens and 0.4 to 0.65 ms at 12, with identical pictures.
+- Two drawing speed-ups that the playtest builds had been running with are now on for everyone: unchanged
+  geometry is reused from one frame to the next, and unchanged display lists are recognised without re-reading
+  them. A plain install now runs the same way as the builds played at the events.
 - Faster number handling in the translated game code, with identical results.
 - A retrained build profile.
+- Based on upstream WiiCompiled 0.9.7.
 
 ### Known issues
 
 - Teams with 9 to 12 players are unfinished: no team select page, "Check Teams" lists only players 1 to 4, and
   12-player Coin Runners shows a stray team marker.
-- Some vehicle names are cut off on the vehicle page on 16:9 screens.
 - Grand Prix, Time Trials and online remain 1 to 4 players.
 - Windows only. Retro Rewind is untested. GameCube adapters and Wii Remotes are untested beyond 4 players.
 - Rumble for players 9 to 12 has not been tried on real controllers yet.
@@ -64,9 +68,8 @@ beside an ordinary WiiCompiled and does not touch it.
 
 ## Before publishing (for the maintainer, delete this section)
 
-- Fill in the version and date; the last release used the `v0.9.6-8p.N` form, the two event builds since were
-  tagged `beta-2026-12-09` and `beta-2026-12-09b`.
-- Still to land before this is true as written: `w/p14-defaults` (speed-ups on by default). If the upstream merge
-  (U2) lands first, add a line for it.
-- Not checked for this draft: whether the upgrade from v0.9.6-8p.4 keeps settings; PAL and NTSC-J installs.
-- Update the front page's "published release is older than this page" line when this ships.
+- The tag must be `v0.9.7-8p.1`, equal to `<Version>` in `Launcher/Directory.Build.props` (bumped on
+  `w/release-prep`); the release workflow refuses a tag that does not match.
+- If the upstream merge (U2) lands first, add a line for it.
+- Not checked: whether an upgrade over v0.9.6-8p.4 keeps settings; PAL and NTSC-J installs.
+- After publishing, update the front page's "published release is older than this page" line.
