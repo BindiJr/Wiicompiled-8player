@@ -366,8 +366,11 @@ SolvedElem Pin(const InkBox& b, float s, bool byLeft, float xEdge, bool byBottom
     return e;
 }
 
+// (A hair under the gap: a box pinned exactly one gap from another must not count as touching it. Rounding made the
+// battle pop-up stacked on its count "overlap" it, and the cell shrank everything instead; Dec 11, 2026.)
 bool Overlaps(const LayerBox& a, const LayerBox& b, float gap) {
-    return a.x0 < b.x1 + gap && b.x0 < a.x1 + gap && a.y0 < b.y1 + gap && b.y0 < a.y1 + gap;
+    const float g = gap - 0.01f;
+    return a.x0 < b.x1 + g && b.x0 < a.x1 + g && a.y0 < b.y1 + g && b.y0 < a.y1 + g;
 }
 bool Inside(const LayerBox& a, const LayerBox& safe) {
     return a.x0 >= safe.x0 - 0.01f && a.x1 <= safe.x1 + 0.01f && a.y0 >= safe.y0 - 0.01f && a.y1 <= safe.y1 + 0.01f;
@@ -499,11 +502,16 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         }
     }
     // Shrink: lowest priority above its floor first, 3% a round.
-    std::array<SolvedElem, 3> out = place(first);
+    // (Battle shrinks in the stacked arrangement, the pop-up on top of the count: that one only needs the count to fit
+    // its corner. Shrinking them side by side made the count, the pop-up and the item window all small in the 6-screen
+    // top-middle cell, where the minimap sits beside the count.)
+    const bool shrinkStacked = battle ? true : first;
+    std::array<SolvedElem, 3> out = place(shrinkStacked);
     for (int round = 0; round < 60; ++round) {
         const int bad = problem(out);
         if (bad < 0) {
             *fits = true;
+            *stacked = shrinkStacked;
             return out;
         }
         static constexpr HudElem kByPriority[3] = {HudElem::Lap, HudElem::Item, HudElem::Place};
@@ -518,7 +526,7 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         if (!shrunk) {
             break;
         }
-        out = place(first);
+        out = place(shrinkStacked);
     }
     *fits = problem(out) < 0;
     return out;
@@ -590,7 +598,13 @@ bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Re
     // (Battle: logged from the pop-up, which comes last, so the count and the pop-up are both in.)
     static uint32_t s_logged = 0;
     const int logFrom = battle ? static_cast<int>(HudElem::Lap) : static_cast<int>(HudElem::Item);
-    if (HudLogOn() && elem == logFrom && owner < 32 && (s_logged & (1u << owner)) == 0) {
+    static uint32_t s_loggedUnfit = 0; // (and once more the first time a cell doesn't fit or had to shrink)
+    const bool shrunk = solved[0].scale > 0.0f && base[0] > 0.0f && solved[0].scale < base[0] * ElementScale() * HudSizeFactor() * 0.99f;
+    const bool again = (!fits || shrunk) && owner < 32 && (s_loggedUnfit & (1u << owner)) == 0 && (s_logged & (1u << owner)) != 0;
+    if (HudLogOn() && elem == logFrom && owner < 32 && ((s_logged & (1u << owner)) == 0 || again)) {
+        if (again) {
+            s_loggedUnfit |= 1u << owner;
+        }
         s_logged |= 1u << owner;
         for (uint32_t k = 0; k < g_obstacleCount; ++k) {
             RT_LOGF("eight-view", "hud-solve: slot %u obstacle %u x %.0f..%.0f y %.0f..%.0f%s%c", owner, k, g_obstacles[k].x0, g_obstacles[k].x1,
