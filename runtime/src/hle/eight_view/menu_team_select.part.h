@@ -25,6 +25,7 @@
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata); // eight_view_cpu_picks.cpp: no CPU with their characters
 namespace {
 constexpr uint32_t kTypeCpuRacer = 1; // ScenarioPlayer::PlayerType: CPU (players 5-8 are CPU entries in the menus)
+constexpr uint32_t kTypeNoRacer = 5;  // ... none (CPU: None leaves the racers past the game's players empty)
 constexpr uint32_t kTeamPageBoxes = 1732, kTeamPageModels = 1736;
 constexpr uint32_t kTeamBlueMessage = 3507, kTeamRedMessage = 3506;
 
@@ -325,6 +326,13 @@ void ApplyExtraTeams(CpuContext* ctx, uint32_t page) {
     if (EightViewPicksAllDone(ExtraPick::kCharacter, &characters)) {
         for (uint32_t i = 0; i < ExtraPlayers() && i < kExtraLocals; ++i) {
             const mkw::ScenarioPlayer racer = menu.Player(kNativeLocals + i);
+            // With CPU: None the racers past the game's 4 players are empty (type 5) until the race is set up, and
+            // the team confirmation lists only racers that are there: it showed players 1-4 alone (M18, Dec 11,
+            // 2026). So an empty one becomes this player's entry now (a CPU entry, as with CPUs on: the picks and
+            // the race setup already treat those as players 5-12's).
+            if (racer.PlayerType().Get() == kTypeNoRacer) {
+                racer.PlayerType().Set(kTypeCpuRacer);
+            }
             if (racer.PlayerType().Get() == kTypeCpuRacer) {
                 racer.CharacterId().Set(characters[i]);
             }
