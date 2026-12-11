@@ -371,7 +371,54 @@ bool WidenGameDivider(CpuContext* ctx) {
     return true;
 }
 
+// L3: the 2-player race side by side: the game's divider ("+" control, its horizontal line across the middle) is drawn
+// with only its vertical line, at the layer's full height. True when it drew the page.
+bool DrawTwoVerticalDivider(CpuContext* ctx) {
+    const uint32_t page = ctx->gpr[3];
+    FindDivider(page);
+    if (page != g_dividerPage || !IsGuestPointer(g_dividerCtrl)) {
+        return false;
+    }
+    const uint32_t root = Memory::Read32(g_dividerCtrl + kCtrlRootPane);
+    const uint32_t tate = FindChildPane(root, "tate_line");
+    const uint32_t yoko = FindChildPane(root, "yoko_line");
+    if (tate == 0 || yoko == 0) {
+        return false;
+    }
+    const float halfH = g_projectionVector[3] != 0.0f ? 1.0f / std::fabs(g_projectionVector[3]) : 228.0f;
+    const float rootScale = Memory::ReadFloat32(root + kPaneScale + 4);
+    const float yokoW = Memory::ReadFloat32(yoko + 0x4C);
+    const float tateH = Pane(tate).Height().Get();
+    const uint8_t tateFlags = Pane(tate).Flags().Get();
+    Memory::WriteFloat32(yoko + 0x4C, 0.0f);
+    if (rootScale > 0.0f) {
+        Pane(tate).Height().Set(std::max(tateH, 2.0f * halfH * 1.02f / rootScale));
+    }
+    Pane(tate).Flags().Set(static_cast<uint8_t>(tateFlags | Pane::kFlagVisible));
+    MKW_GUEST_NEXT(8060235C)(ctx);
+    Memory::WriteFloat32(yoko + 0x4C, yokoW);
+    Pane(tate).Height().Set(tateH);
+    Pane(tate).Flags().Set(tateFlags);
+    return true;
+}
+
 extern "C" void Page_Draw_8060235c(CpuContext* ctx) {
+    // L3: the 2-player race side by side (hud.part.h LayoutTwoVertical, the divider above).
+    if (g_hudPage == 0 && g_inRaceScene && !g_state.active && TwoPlayerVertical()) {
+        const uint32_t scenario = RaceScenario();
+        const uint32_t screens = scenario != 0 ? mkw::RaceScenario(scenario).ScreenCount().Get() : 0u;
+        if (screens == 2) {
+            if (g_hud14Page != 0 && ctx->gpr[3] == g_hud14Page) {
+                LayoutTwoVertical(HudSizeFactor());
+                MKW_GUEST_NEXT(8060235C)(ctx);
+                RestoreHud14();
+                return;
+            }
+            if (DrawTwoVerticalDivider(ctx)) {
+                return;
+            }
+        }
+    }
     // 1-4 players: the HUD size setting (hud.part.h). Not in 8-view (g_hudPage), not at 100%.
     if (g_hudPage == 0 && g_hud14Page != 0 && ctx->gpr[3] == g_hud14Page && g_inRaceScene) {
         const float k = HudSizeFactor();
