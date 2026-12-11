@@ -207,7 +207,7 @@ foreach ($c in $Courses) {
                 Course = $course; Screens = $n; Side = $side; Dir = (Join-Path $caseDir $side); Setup = $setup
                 Exe = $(if ($side -eq 'main') { $BaseDir } else { $ExeDir })
                 Env = $(if ($side -eq 'main') { $baseEnv } else { $candEnv })
-                Config = @(if ($side -eq 'main') { $BaseConfig } else { $Config })
+                Config = @(if ($side -eq 'main') { $BaseConfig } else { $Config }); Attempt = 1
             }
         }
     }
@@ -232,11 +232,12 @@ function Start-LookCase($case, $slot) {
     $gameEnv.MKW_CAPTURE_STEPS = ($Steps -join ','); $gameEnv.MKW_CAPTURE_DIR = $case.Dir
     $proc = Start-TestGame -Dir $dir -Arguments ($case.Setup.Args + "--race=$($case.Course.Id)") -Env $gameEnv
     $last = [int]($Steps | Measure-Object -Maximum).Maximum
-    $slowdown = if ($case.Screens -ge 8) { 3 } else { 2 }
+    # Boot and loading take 20-60 s; 8 and 12 screens run slower than real time on a slow PC with two games at once.
+    $deadline = if ($case.Screens -ge 8) { 180 + 4 * $last / 60 } else { 120 + 2 * $last / 60 }
     return [pscustomobject]@{
         Case = $case; Slot = $slot; Proc = $proc; Copy = $dir
         LastFile = (Join-Path $case.Dir ('step-{0:D6}.bmp' -f $last))
-        Deadline = (Get-Date).AddSeconds(120 + $slowdown * $last / 60)
+        Deadline = (Get-Date).AddSeconds($deadline)
     }
 }
 
@@ -277,6 +278,12 @@ if (-not $CompareOnly) {
                     $got, $Steps.Count, $(if ($early) { ' (the game exited early; log: ' + $r.Copy + '\UserData\Logs)' } else { '' }))
                 $running.Remove($r)
                 $idle.Enqueue($r.Slot)
+                # A missed frame (a late step skipped past, or the deadline on a busy PC): run the case once more.
+                if ($got -lt $Steps.Count -and $r.Case.Attempt -lt 2) {
+                    $r.Case.Attempt = 2
+                    Write-Host "    missing frames: running it once more"
+                    $queue.Enqueue($r.Case)
+                }
             }
         }
     } finally {
