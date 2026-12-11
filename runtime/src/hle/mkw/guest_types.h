@@ -1182,6 +1182,18 @@ public:
         const uint32_t viaClip = Clip().PositionPointer();
         return viaClip != 0 ? viaClip : Embedded(0x44);
     }
+    // The racer a red or blue shell is homing on, -1 for none (yet). Both keep a pointer to their target at +0x280
+    // and the racer id is that object's byte +0x18; the blue shell's counts only while its byte +0x2A8 is set
+    // (the game's own GetTargetedPlayerId, USA 0x807A0BEC red / 0x807A3C08 blue, which answer 12 for none;
+    // read from the translated code, docs/8-player shell-camera-hooks). Only for those two kinds of object.
+    int32_t ShellTarget(bool blue) const {
+        const uint32_t target = PointerAt(0x280);
+        if (target == 0 || (blue && Field<uint8_t>(0x2A8).Get() == 0)) {
+            return -1;
+        }
+        const uint8_t racer = Memory::Read8(target + 0x18);
+        return racer < 12 ? static_cast<int32_t>(racer) : -1;
+    }
 };
 
 // ObjHolder, 36 bytes: +4 Object*[], +16 count, +20 how many are out (TV director's blue shell).
