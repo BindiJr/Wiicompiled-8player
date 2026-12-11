@@ -1,5 +1,7 @@
 # 66. Twelve local players: the plan (Dec 8, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Milestones 1-3 are built (sections 8-10); 12-screen races and the 9-12 player menus are in the game. "Research only: nothing here is built" below was true on Dec 8.
+
 Part of the [8-player research notes](README.md). Research only: nothing here is built, and no game was run for it.
 Branch `w/twelve-plan`. Goal from project memory: 12 local players (every racer human) at 60 fps, for group
 events; parity for players 5-8 comes first ([20](20-local-parity.md)).

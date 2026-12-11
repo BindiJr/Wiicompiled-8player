@@ -1,5 +1,7 @@
 # 39 — Controller rules (draft, Dec 6, 2026)
 
+**Status, checked Dec 10, 2026 (doc 79):** Built, no longer a draft: these rules are what the game does, and `Launcher/Test-ControllerRules.ps1` tests them. This is the current doc for which controller is which player.
+
 One model for which controller is which player, everywhere: title screen, join screen, menus,
 races, reconnect windows, F10 and the player lights.
 
