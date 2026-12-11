@@ -80,6 +80,36 @@ float EightViewFitScale(const EightViewCard& c, float w, float h);
 // Fits the figure (as EightViewFitScale) and narrows the picture box to it, giving the width it doesn't need to the
 // text area (bigger names). Returns the scale. Pages that show the same figure call it alike, so they stay alike.
 float EightViewCardFitFigure(EightViewCard& c, float w, float h);
+// The figures' measured bounds at scale 1, layout units. Measured Dec 11, 2026 from a calibration run that drew all
+// 12 test figures at one small scale with their anchors (model_null) at the cards' middles (doc 85):
+// - Characters standing: the tallest reach above the anchor is Waluigi's (75), below it Bowser's (70.5); the widest
+//   reach is Bowser's / Yoshi's (53.5 outward, 58 inward). With a few units over for the characters not in the
+//   test: 120 x 153. The anchor goes kCardCharacterLift below the card's middle so that span is centred.
+// - The vehicle select's kart with its driver: about 116 x 87, hanging below its anchor (from the anchor down to
+//   85-87 under it). With a little over: 120 x 92, its middle kCardKartDown under the anchor. The drift / course
+//   selects show the same kart drawn 77/83 as big.
+constexpr float kCardCharacterW = 120.0f, kCardCharacterH = 153.0f, kCardCharacterLift = -2.25f;
+constexpr float kCardKartW = 120.0f, kCardKartH = 92.0f, kCardKartDown = 43.5f;
+// The whole card for one page: the cell, the picture box fitted to that page's figure (the picture gives way to the
+// name tag on the character select; the kart pages share one box, so a kart never moves), the label group's place
+// right beside the picture, and the label scale. The scale is the page's own (card_text_*) times ONE factor shared
+// by the three pages: the largest (at most 1) at which the name tag, the vehicle name with its arrows and the two
+// drift buttons all fit their rooms. If one page can't fit, all three shrink together.
+enum class EightViewCardPage { Characters, Vehicles, Drift, Courses };
+bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& out);
+// The labels' sizes at the game's scale, layout units: the name tag; the vehicle name with an arrow each side
+// (arrows as tall as the name: 32 x 73 at their own size, so 15.8 wide each) and 2-unit gaps; a drift button.
+constexpr float kCardTagW = 107.0f, kCardTagH = 20.0f;
+constexpr float kCardVehicleNameW = 132.0f, kCardVehicleNameH = 36.0f, kCardArrowW = 32.0f, kCardArrowH = 73.0f;
+constexpr float kCardVehicleGap = 2.0f, kCardDriftButtonW = 152.0f, kCardDriftButtonH = 72.0f, kCardDriftGap = 4.0f;
+bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
+// Fit to the cell (docs/8-player/85-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
+// largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's
+// picture box, the same factor both ways: min(innerW / w, innerH / h).
+float EightViewFitScale(const EightViewCard& c, float w, float h);
+// Fits the figure (as EightViewFitScale) and narrows the picture box to it, giving the width it doesn't need to the
+// text area (bigger names). Returns the scale. Pages that show the same figure call it alike, so they stay alike.
+float EightViewCardFitFigure(EightViewCard& c, float w, float h);
 // The figures' measured bounds at scale 1, layout units (captures of all 12 at 12 players, 16:9 and 21:9, Dec 11,
 // 2026; Bowser / Donkey Kong are the widest and tallest). Characters stand with model_null at their middle;
 // the vehicle select's kart (with its driver) is the kart-page picture; the drift / course select show the same

@@ -284,54 +284,6 @@ void SnapshotBaseLayout(uint32_t page) {
     g_layout.ready = g_layout.baseTag[0].set && g_layout.baseTag[1].set;
 }
 
-float PlayerDriverHeight(uint32_t p); // menu_models.part.h: from the model's own bounding box (0: not known)
-void ForgetDriverHeights();           // menu_models.part.h: the models may have been loaded anew
-// The character a card's figure shows (-1 unknown): players 5-12's as requested here; players 1-4's from the
-// game's model control (+380, read from a 12-player run's log: 0, 9, 2, 3 for Mario, Donkey Kong, Waluigi, Bowser).
-constexpr uint32_t kDriverModelCharacter = 380;
-int32_t CharacterOnCard(uint32_t page, uint32_t p) {
-    if (p >= kNativeLocals) {
-        return g_names.modelCharacter[p - kNativeLocals];
-    }
-    if (kDriverModelCharacter == 0) {
-        return -1;
-    }
-    const uint32_t model = ModelControl(page, p);
-    return IsGuestPointer(model) ? static_cast<int32_t>(Memory::Read32(model + kDriverModelCharacter)) : -1;
-}
-// The scale for player p's character in the card's picture box, and how far its picture's anchor (model_null) goes
-// above the card's middle so the figure stands in the middle: by its own height, so every character stands as tall
-// as the box allows and none reaches into the next card (doc 85 step 4).
-// The height is the model's bounding box (PlayerDriverHeight) times what the menu shows per model unit, which
-// differs by size (the menu draws the big characters bigger): measured on the 12-player page, Dec 11, 2026:
-//   small (Baby Mario 108 -> 71, Toad 109 -> 68)       0.66 a unit, feet 0.87 of the height below model_null
-//   medium (Mario 144 -> 98 with his raised fist)       0.70,        feet 0.65
-//   big (Waluigi 236 -> 214, DK 213 -> 178, Bowser 191) 0.92,        feet 0.54
-// A model without a box (Koopa Troopa) or not loaded yet uses its size's usual height. Miis count as big.
-struct CharacterFit {
-    float scale = 1.0f, lift = 0.0f;
-};
-CharacterFit CharacterCardScale(const EightViewCard& card, uint32_t p, int32_t character) {
-    float perUnit = 0.92f, feet = 0.54f, usual = 200.0f;
-    switch (character) {
-    case 1: case 4: case 5: case 6: case 8: case 12: case 13: case 14: // babies, Dry Bones, Toad, Toadette, Koopa
-        perUnit = 0.66f, feet = 0.87f, usual = 74.0f;
-        break;
-    case 0: case 7: case 10: case 15: case 16: case 17: case 18: case 20: // Mario, Luigi, Yoshi, Daisy, Peach, Birdo, Diddy, Jr.
-        perUnit = 0.70f, feet = 0.65f, usual = 125.0f;
-        break;
-    default:
-        break;
-    }
-    const float model = PlayerDriverHeight(p);
-    const float height = model > 0.0f ? model * perUnit : usual;
-    CharacterFit fit;
-    // (4% over for the idle moves; a character is taken as at most 0.7 as wide as it is tall.)
-    fit.scale = std::min(card.innerH / (height * 1.04f), card.innerW / (height * 0.7f));
-    fit.lift = fit.scale * (feet - 0.5f) * height;
-    return fit;
-}
-
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     if (!g_layout.ready || page != g_layout.page || !InFiveToEightMenus()) {
         return;
@@ -341,17 +293,7 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
     const Place& left = g_layout.baseTag[0];
     const Place& right = g_layout.baseTag[1];
     if (EightViewCardsOn()) {
-        // The cards (EightViewCardFor): the character standing in the picture box, fitted to it by the measured
-        // bounds of the biggest characters (EightViewFitScale, kCardCharacterW/H), so no two ever touch; the name
-        // tag (about 107 x 20 at the game's size) fitted to the rest.
-        {
-            // The heights kept per model are this page's: a page built anew may have other models at the same places.
-            static uint32_t s_heightsPage = 0;
-            if (s_heightsPage != page) {
-                s_heightsPage = page;
-                ForgetDriverHeights();
-            }
-        }
+        // The cards (EightViewCardForPage): the character standing in the picture box, the name tag beside it.
         for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
             EightViewCard card;
             if (!EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Characters, card)) {
@@ -373,10 +315,12 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            const CharacterFit fit = CharacterCardScale(card, p, CharacterOnCard(page, p));
-            const float k = fit.scale;
+            // One scale for every character (user, Dec 11, 2026): the one at which the tallest fits the box, so
+            // nobody reaches into the next card and the characters keep their sizes against each other. The anchor
+            // (model_null) goes so the tallest's reach above and below it sits in the card's middle.
+            const float k = card.figureScale;
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
-            SetPos(model, card.pictureX - k * paneX, card.cy + fit.lift - k * paneY, k, k);
+            SetPos(model, card.pictureX - k * paneX, card.cy + k * kCardCharacterLift - k * paneY, k, k);
         }
         return;
     }

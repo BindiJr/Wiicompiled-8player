@@ -24,9 +24,8 @@ The character, vehicle, drift and course select pages share one card per player 
    (`card_pad`).
 3. **Figure scale.** `scale = min(innerW / figW, innerH / figH)` (`EightViewFitScale`), where figW and figH are
    the **measured** largest bounds at scale 1, over all characters and vehicles and their idle moves:
-   - Character standing: the picture box is sized for the big ones, 95 x 125 (`kCardCharacterW/H`); each
-     character is then fitted by its own height (step 4 below).
-   - Vehicle-page kart with its driver: 115 x 90 (`kCardKartW/H`). The drift and course pages draw the same kart
+   - Character standing: 120 x 153 (`kCardCharacterW/H`), one scale for every character (step 4 below).
+   - Vehicle-page kart with its driver: 120 x 92 (`kCardKartW/H`). The drift and course pages draw the same kart
      at 77/83 of that size, so they use the vehicle scale x 83/77. A player's kart therefore keeps its size and
      place from the vehicle page through to course select.
 
@@ -91,14 +90,23 @@ beside the picture on every page) and the label scale.
 - **Today at 16:9 the factor is about 0.73 (21 px at 1080p)**, because the vehicle name can't reach toward the
   middle (the clipped-names problem above). At 21:9 it is 1.
 
-## Figure sizes from the models (step 4)
+## Figure sizes (step 4)
 
-- **Characters:** each character's height is its model's own bounding box (`PlayerDriverHeight`,
-  `menu_models.part.h`) times what the menu shows per model unit. That differs by size, because the menu draws big
-  characters bigger: small 0.66, medium 0.70, big 0.92 (measured on the 12-player page). The figure is centred in
-  its card from where its feet are. A model without a box (Koopa Troopa) uses its size's usual height.
-- **Karts:** still the measured box of the biggest karts seen (115 x 90). Reading the kart models' boxes is not
-  done: the selected kart model wasn't set yet when the probe ran.
+Measured, not guessed: a calibration run drew all 12 test figures at one small scale with their anchors at the
+cards' middles, and a script read each one's real reach above, below and beside its anchor.
+
+- **Characters: one scale for everyone** (the user's call, Dec 11, 2026): the scale at which the tallest fits its
+  card. Tallest reach above the anchor: Waluigi, 75 units. Below: Bowser, 70.5. Widest: Bowser and Yoshi, about 55
+  each side. The box is 120 x 153 with a little over for characters not in the test. Characters keep their sizes
+  against each other, so the small ones are small.
+- **Karts:** 116 x 87 measured, hanging below the anchor; the box is 120 x 92.
+- A first try sized each character from its model's bounding box. It was dropped: the menu draws big characters
+  bigger per model unit, the anchor is not at a fixed share of the height, and it still overlapped.
+
+**The overlap check:** `python Launcher/Check-PickCards.py <capture.bmp> <players> [chars|karts]` fails when any
+figure's pixels cross the gap between two cards. The menu test cases (M8, MBCHARS, SOLO12, TEAM12) only check that
+the menus work, not how they look, so this is the check for the layout. Run it on captures of every player count
+and aspect before a sheet goes to the user.
 
 The character page's figures come out smaller than the karts on the later pages, because standing characters are
 tall. The user is fine with that.

@@ -112,7 +112,7 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
             // The cards: the kart where, and as big as, it was on the drift select (its picture is the drift
             // select's), so the course select comes in seamlessly.
             const float kc = card.figureScale * kDriftKartToVehicle;
-            SetPos(model, card.pictureX - kc * paneX, card.cy + 46.0f * kc - kc * paneY, kc, kc); // (it draws 46 below, as there)
+            SetPos(model, card.pictureX - kc * paneX, card.cy + kCardKartDown / kDriftKartToVehicle * kc - kc * paneY, kc, kc); // (its middle below the anchor, as there)
         } else {
             SetPos(model, paneX - k * paneX, y - k * paneY, k, k);
         }

@@ -532,7 +532,7 @@ struct KartCardPanes {
 KartCardPanes g_kartCards;
 void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
     constexpr float kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
-    constexpr float kPictureDown = 48.0f;
+    constexpr float kPictureDown = kCardKartDown;
     if (g_kartCards.page != page) {
         g_kartCards = {};
         g_kartCards.page = page;
