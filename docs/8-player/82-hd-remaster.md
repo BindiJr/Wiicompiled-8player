@@ -81,3 +81,33 @@ frame.
    after.
 3. Item 4 (bloom at each resolution) is a follow-up for doc 57: scale the glow's ring radii with the resolution so 4x
    looks like 1x.
+## Prototype 1 result: smooth cutouts (Dec 11, 2026)
+
+**What was built.** `AURORA_SMOOTH_CUTOUTS=1` (aurora `aurora_set_smooth_cutouts`).
+- **Which draws:** plain alpha-threshold draws. A compare that can't fail counts as "always", so MKW's own cutouts,
+  `GEQUAL 128 AND LEQUAL 255`, qualify. They qualify without blending, or blended with a mid-range reference (16-240).
+- **What it does:** with MSAA on, the alpha past the game's reference, in screen-space steps (`fwidth`), sets an MSAA
+  `sample_mask` in place of `discard`.
+- **Off:** unchanged.
+
+**Results.** One build, smooth cutouts off against on (Look-Matrix `MKW_LOOK_BASE=self`):
+
+| Run | Pixels changed | Flicker change |
+|---|---|---|
+| Course matrix: 4x resolution, MSAA 4x, 4 courses at 1/8/12 screens | 0.1-5% (all at cutout edges); brightness unchanged | — |
+| 16 consecutive frames at 4x, 1 screen: Moonview bridge truss / DK Summit trees | — | -0.9% / -0.3% |
+| 16 consecutive frames at 12 screens, 1x, MSAA 4x: Moonview / DK Summit | 0.35% | -0.25% / -0.33% |
+
+Flicker is measured on luma, each frame against the mean of its neighbours. Sheet: notes `g13/g13-smooth-cutouts.png`.
+Up close the edges are slightly softer; the car taillights' stair-steps are baked into their texture and don't change.
+
+**Verdict: not worth a setting.**
+- MKW's cutout textures are mostly near-binary alpha, so the band where alpha crosses the threshold is about one pixel
+  wide.
+- MSAA plus the higher render size already hides most of it.
+- The shimmer in motion comes from sub-pixel geometry and texture detail, not from the alpha threshold.
+
+Left on branch w/hd-remaster, unmerged in effect: the switch is off and there is no setting. Look-Matrix gained
+`MKW_LOOK_BASE=self`, `MKW_LOOK_COURSES` / `SCREENS` / `STEPS` (ranges) and a fix for two config items in one section.
+
+**Next:** finding 4. Original's glow depends on the render size: DK Summit's cyan glow, tuned at 1x, fades at 4x.
