@@ -84,6 +84,7 @@ not reused or renumbered.
 | [67](67-connect-menu-study.md) | Controller-connect screen | Matching the base game's look; layout B decided and built | done |
 | [72](72-controller-bridge-study.md) | Wireless controller bridge | Study for 12 wireless pads (40 C1); no code or hardware | design, not built |
 | [76](76-race-haptics.md) | Race haptics | Native rumble, drift charge and graded race outcomes through Intiface | design, not built |
+| [79](79-consolidation-audit.md) | Consolidation audit | Read-only audit of size, duplication, switches, portability, build and docs, with a ranked plan; seven detailed reports in `79-consolidation-audit/` | **current** (Dec 10); plan in its section 4, backlog Q8 and Q9 |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
 reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), `images/` (screenshots used by 34, 66, 67).
