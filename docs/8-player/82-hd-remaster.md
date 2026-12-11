@@ -25,7 +25,7 @@ sub-pixel detail); judging them needs short frame runs (next step).
 | 1 | **Cutout edges stay jagged at any resolution.** Fences, trusses, foliage and decal outlines are alpha-tested (TEV alpha compare, aurora `discard`), and MSAA doesn't smooth them, so they show stair-steps at 4x and shimmer in motion. | Moonview bridge truss, DK Summit snow trees and icicle fence, car taillight outlines; any course with fences or trees | high | high (distant fences become sub-pixel lattices) | highest (small cells) |
 | 2 | **Low-resolution textures magnified.** Decals and signs are 16-64 texels, so at 4x a taillight is a soft blob with a stair-stepped rim. | Moonview traffic, signs, Coconut Mall shop fronts | high | low | low |
 | 3 | **Dither and banding in texture gradients.** Wii textures (RGB565 / RGB5A3) store gradients as a speckled dither; at 4x it reads as grain on walls and skies. | Daisy Circuit walls, sky gradients | medium | low | low |
-| 4 | **Bloom looks different at each resolution.** At 1x, DK Summit's Original glow is visibly cyan; at 4x it is faint. The glow textures follow the render size, but the game's thresholds and ring sizes were set for 1x. | DK Summit and other bloomed courses | medium | medium | medium |
+| 4 | **(Retracted, see the end.)** **Bloom looks different at each resolution.** At 1x, DK Summit's Original glow is visibly cyan; at 4x it is faint. The glow textures follow the render size, but the game's thresholds and ring sizes were set for 1x. | DK Summit and other bloomed courses | medium | medium | medium |
 | 5 | Hard-clipped highlights | — | not seen in these frames (G7's cap covers the night racers) | | |
 | 6 | Object and shadow pop-in | — | needs frame runs; doc 06 already keeps karts in low detail at any distance | | |
 
@@ -111,3 +111,15 @@ Left on branch w/hd-remaster, unmerged in effect: the switch is off and there is
 `MKW_LOOK_BASE=self`, `MKW_LOOK_COURSES` / `SCREENS` / `STEPS` (ranges) and a fix for two config items in one section.
 
 **Next:** finding 4. Original's glow depends on the render size: DK Summit's cyan glow, tuned at 1x, fades at 4x.
+## Finding 4 retracted: the glow does not depend on render size (Dec 11, 2026)
+
+**The finding was a comparison error.** The study's 1x side was Mark's older main build (`C:\mkw\test\main`, the
+Look-Matrix default before `MKW_LOOK_BASE=self`), whose glow defaults differed. It was not the same build at 1x.
+
+**One build, 1x against 4x** (`MKW_LOOK_BASE=self`): DK Summit, Daisy Circuit and Coconut Mall at 1 and 8 screens.
+The mean colour matches within 0.003 at 1 screen and 0.01 at 8 screens, the same as with the Wii-size bloom copies
+switched on (`AURORA_BLOOM_NATIVE=1`, prototype). So Original's glow already looks the same at every render size, and
+the prototype is dropped: it stays only on aurora branch w/hd-remaster.
+
+**Lesson.** A look comparison runs one build against itself with `MKW_LOOK_BASE=self`. Mark's `C:\mkw\test\main` is
+only right when it is rebuilt from current main first.
