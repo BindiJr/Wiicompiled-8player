@@ -60,6 +60,7 @@ not reused or renumbered.
 | [38](38-race-screen-table.md) | One race screen table | Design: one answer to "which racer is on screen N"; cases for the checks | partly built: steps 0-5 done, 6 started, 7-8 open |
 | [39](39-controller-rules.md) | Controller rules | One model of which pad is which player; tested by `Test-ControllerRules` | **current**, built; the doc for which pad is which player |
 | [40](40-backlog.md) | Backlog | The one list of open work, by id (B, P, G, T, H, C, Q) | **current, the source of truth** |
+| [40 history](40-backlog-history.md) | Backlog history | Every backlog row in full, finished items, the old Next up list; search by id | reference |
 | [41](41-controller-layout.md) | Controller layout | Base game's GameCube controls on every pad | done |
 | [42](42-controller-layout-proposals.md) | Optional controller layouts | Proposal; Simple (now "Modern") scheme decided | done for Simple; presets still open (40 B11) |
 | [43](43-simple-controls-research.md) | "Simple" controls research | MK8-style scheme; built Dec 6 (section 8) | done |
@@ -155,4 +156,4 @@ doc 51.
 - `Test-SimDiff.ps1`: the same seeded race three times; proves the screens do not change the race itself.
 - `Visual-Check.ps1`: frame capture and compare against a baseline (doc 31).
 
-**The backlog.** [Doc 40](40-backlog.md) is the one list. User playtest feedback goes in through the conductor.
+**The backlog.** [Doc 40](40-backlog.md) is the one list. The conductor keeps it; workers grep it for their row instead of reading it whole.
