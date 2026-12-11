@@ -592,42 +592,28 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
                 }
             }
         }
-        if (IsGuestPointer(box) && p >= kNativeLocals && g_kartCardCalls % 40 == 0 && g_kartCardCalls <= 320) {
-            const KartPlayer& kq = g_kart.player[p - kNativeLocals];
-            const uint32_t groups = IsGuestPointer(kq.updown) ? Memory::Read32(kq.updown + kButtonAnimGroups) : 0;
-            const uint32_t root = IsGuestPointer(kq.updown) ? Memory::Read32(kq.updown + kCtrlRootPane) : 0;
-            RT_LOGF("eight-view", "cards: call %u p%u picked %d b529 %u f124 %.2f group0 %u pane %08X box at %.1f,%.1f x%.2f%c", g_kartCardCalls,
-                    p + 1, static_cast<int>(kq.slot.picked), IsGuestPointer(kq.updown) ? Memory::Read8(kq.updown + 529) : 9u,
-                    IsGuestPointer(kq.updown) ? Memory::ReadFloat32(kq.updown + 124) : -1.0f,
-                    IsGuestPointer(groups) ? Memory::Read32(groups + 56) : 99u, IsGuestPointer(root) ? Memory::Read32(root + 0xB8) : 0u,
-                    Memory::ReadFloat32(box + 28), Memory::ReadFloat32(box + 32), Memory::ReadFloat32(box + 40), 10);
-        }
-        if (false && IsGuestPointer(box) && g_kartCardCalls == 60 && p >= 4 && p <= 7) { // (diagnosis: the names missing)
+        if (IsGuestPointer(box) && g_kartCardCalls == 110 && p <= 7) { // (diagnosis: the names squashed)
             const uint32_t controls = Memory::Read32(box + 104), n = Memory::Read32(box + 104 + 16);
-            const auto paneState = [](uint32_t control) -> uint32_t {
-                const uint32_t root = Memory::Read32(control + kCtrlRootPane);
-                return IsGuestPointer(root) ? Memory::Read32(root + 0xB8) : 0xDEADu;
-            };
-            RT_LOGF("eight-view", "cards: p%u box %08X at %.1f,%.1f x%.2f children %u pane %08X picked %d b128 %u%c", p + 1, box,
-                    Memory::ReadFloat32(box + 28), Memory::ReadFloat32(box + 32), Memory::ReadFloat32(box + 40), n, paneState(box),
-                    p >= kNativeLocals ? static_cast<int>(g_kart.player[p - kNativeLocals].slot.picked) : -1, Memory::Read8(box + 128), 10);
-            for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 8; ++i) {
+            for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 2; ++i) {
                 const uint32_t child = Memory::Read32(controls + i * 4);
                 if (!IsGuestPointer(child)) {
                     continue;
                 }
                 const uint32_t parts = Memory::Read32(child + 104), pn = Memory::Read32(child + 104 + 16);
-                RT_LOGF("eight-view", "cards:  child %u %08X pane %08X b128 %u b529 %u alpha %.2f %.2f parts %u%c", i, child, paneState(child),
-                        Memory::Read8(child + 128), Memory::Read8(child + 529), Memory::ReadFloat32(child + 52),
-                        Memory::ReadFloat32(child + 56), pn, 10);
                 for (uint32_t j = 0; IsGuestPointer(parts) && j < pn && j < 8; ++j) {
                     const uint32_t part = Memory::Read32(parts + j * 4);
-                    if (IsGuestPointer(part)) {
-                        RT_LOGF("eight-view", "cards:   part %u %08X pane %08X b128 %u w48 %08X w52 %08X w56 %08X w60 %08X w64 %08X w68 %08X w72 %08X%c", j,
-                                part, paneState(part), Memory::Read8(part + 128), Memory::Read32(part + 48), Memory::Read32(part + 52),
-                                Memory::Read32(part + 56), Memory::Read32(part + 60), Memory::Read32(part + 64), Memory::Read32(part + 68),
-                                Memory::Read32(part + 72), 10);
+                    if (!IsGuestPointer(part)) {
+                        continue;
                     }
+                    const uint32_t root = Memory::Read32(part + kCtrlRootPane);
+                    RT_LOGF("eight-view", "cards: p%u part %u local %.1f,%.1f x%.2f,%.2f screen %.1f,%.1f x%.2f,%.2f final %.1f,%.1f x%.2f,%.2f pane t %.1f,%.1f s %.2f,%.2f size %.1f,%.1f%c",
+                            p + 1, j, Memory::ReadFloat32(part + 4), Memory::ReadFloat32(part + 8), Memory::ReadFloat32(part + 16),
+                            Memory::ReadFloat32(part + 20), Memory::ReadFloat32(part + 28), Memory::ReadFloat32(part + 32),
+                            Memory::ReadFloat32(part + 40), Memory::ReadFloat32(part + 44), Memory::ReadFloat32(part + 76),
+                            Memory::ReadFloat32(part + 80), Memory::ReadFloat32(part + 88), Memory::ReadFloat32(part + 92),
+                            IsGuestPointer(root) ? Memory::ReadFloat32(root + 0x2C) : 0.0f, IsGuestPointer(root) ? Memory::ReadFloat32(root + 0x30) : 0.0f,
+                            IsGuestPointer(root) ? Memory::ReadFloat32(root + 0x44) : 0.0f, IsGuestPointer(root) ? Memory::ReadFloat32(root + 0x48) : 0.0f,
+                            IsGuestPointer(root) ? Memory::ReadFloat32(root + 0x4C) : 0.0f, IsGuestPointer(root) ? Memory::ReadFloat32(root + 0x50) : 0.0f, 10);
                 }
             }
         }
