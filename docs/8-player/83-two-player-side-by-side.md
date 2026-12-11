@@ -27,7 +27,7 @@ through the solver's anchors; a follow-up if wanted.
 ## Captures
 
 Pictures are not kept in the repo (doc 79 D4); they are in
-`D:\\mariokart_8_player\\session-notes\\l3-two-player-side-by-side\\`. Headless boot races on the second PC, 16:9
+`D:\mariokart_8_player\session-notes\l3-two-player-side-by-side\`. Headless boot races on the second PC, 16:9
 (1920 × 1080) and 21:9 (1680 × 720), Luigi Circuit, DK Summit, Moonview Highway, race step 1500.
 
 Files: `83-<course>-<shape>.jpg` (top/bottom left, side by side right) and `83-camera-cap-fix.jpg`. The top/bottom
