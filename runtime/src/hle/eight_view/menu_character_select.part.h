@@ -288,35 +288,60 @@ void SnapshotBaseLayout(uint32_t page) {
 // control's +380 nor g_names.modelCharacter: in a test that puts picks in directly those kept where the cursors
 // started (Waluigi was sized as Koopa Troopa).
 int32_t PlayerShownCharacter(uint32_t p);
-// A standing character's reach from its anchor (model_null) at the game's size, layout units, on screen: up, down,
-// left, right. Measured Dec 11, 2026 from the calibration run (every figure at 0.22, anchors at the cards' middles;
-// one pixel is 4.5 units there, hence the bit over in the fit). The other characters aren't measured yet (doc 85).
+// A standing character's reach above and below its anchor (model_null) at the game's size, layout units, with its
+// idle and picked moves (Diddy Kong's jump, King Boo's float). Measured Dec 11, 2026: a calibration build drew every
+// figure at 0.22 with its anchor at the card's middle and cycled players 5-12 through the roster; a script read each
+// figure's reach over 5-35 frames (doc 85). Baby Daisy and Dry Bones were not caught: they take Baby Peach's and
+// Koopa Troopa's.
+// The size group is by that reach, not by the game's weight class (the user's rule B, Dec 11, 2026): one scale per
+// group, the one at which the group's tallest fits the card, so like characters look alike and nobody reaches into
+// the next card or the title bar.
+enum class CharacterGroup : uint8_t { Small, Medium, Big };
 struct CharacterInk {
     int32_t character;
-    float top, bottom, left, right;
+    float top, bottom;
+    CharacterGroup group;
 };
-const CharacterInk* CharacterInkFor(int32_t character) {
-    // (The larger of two measurings: the calibration run and the tallest-fits build's captures.)
+// Each group's tallest reach (top + bottom) and widest figure, from the table.
+struct CharacterGroupSize {
+    float height, width;
+};
+constexpr CharacterGroupSize kCharacterGroups[] = {{80.5f, 40.0f}, {122.7f, 100.0f}, {150.0f, 131.0f}};
+const CharacterInk& CharacterInkFor(int32_t character) {
+    using G = CharacterGroup;
     static constexpr CharacterInk kInk[] = {
-        {0, 36.1f, 61.4f, 26.5f, 24.4f},  // Mario
-        {1, 20.5f, 60.0f, 22.0f, 16.8f},  // Baby Peach
-        {2, 75.2f, 60.0f, 38.0f, 22.0f},  // Waluigi
-        {3, 57.4f, 70.7f, 51.1f, 53.5f},  // Bowser
-        {6, 20.5f, 60.0f, 16.8f, 19.5f},  // Baby Mario
-        {7, 39.6f, 61.4f, 26.5f, 19.5f},  // Luigi
-        {8, 7.6f, 60.0f, 16.8f, 17.1f},   // Toad
-        {9, 53.8f, 61.4f, 31.7f, 38.7f},  // Donkey Kong
-        {10, 29.5f, 61.4f, 58.3f, 24.1f}, // Yoshi (his tongue)
-        {11, 47.7f, 60.0f, 34.1f, 30.2f}, // Wario
-        {14, 7.6f, 60.0f, 14.7f, 14.4f},  // Koopa Troopa
-        {16, 61.0f, 63.6f, 25.6f, 31.7f}, // Peach
+        {0, 36.1f, 61.4f, G::Medium},  // Mario
+        {1, 20.5f, 60.0f, G::Small},   // Baby Peach
+        {2, 75.2f, 61.4f, G::Big},     // Waluigi
+        {3, 70.5f, 70.7f, G::Big},     // Bowser
+        {4, 20.5f, 60.0f, G::Small},   // Baby Daisy (as Baby Peach)
+        {5, 6.8f, 56.8f, G::Small},    // Dry Bones (as Koopa Troopa)
+        {6, 20.5f, 60.0f, G::Small},   // Baby Mario
+        {7, 39.6f, 61.4f, G::Medium},  // Luigi
+        {8, 7.6f, 60.0f, G::Small},    // Toad
+        {9, 53.8f, 61.4f, G::Medium},  // Donkey Kong
+        {10, 29.5f, 61.4f, G::Medium}, // Yoshi
+        {11, 47.7f, 61.4f, G::Medium}, // Wario
+        {12, 6.8f, 56.8f, G::Small},   // Baby Luigi
+        {13, 6.8f, 56.8f, G::Small},   // Toadette
+        {14, 7.6f, 60.0f, G::Small},   // Koopa Troopa
+        {15, 56.8f, 61.4f, G::Medium}, // Daisy
+        {16, 61.4f, 63.6f, G::Medium}, // Peach
+        {17, 47.7f, 56.8f, G::Medium}, // Birdo
+        {18, 88.6f, 61.4f, G::Big},    // Diddy Kong (his jump)
+        {19, 79.5f, 29.5f, G::Medium}, // King Boo (he floats)
+        {20, 43.2f, 56.8f, G::Medium}, // Bowser Jr.
+        {21, 75.0f, 65.9f, G::Big},    // Dry Bowser
+        {22, 61.4f, 61.4f, G::Medium}, // Funky Kong
+        {23, 79.5f, 56.8f, G::Big},    // Rosalina
     };
     for (const CharacterInk& ink : kInk) {
         if (ink.character == character) {
-            return &ink;
+            return ink;
         }
     }
-    return nullptr;
+    static constexpr CharacterInk kOther{-1, 75.0f, 61.4f, G::Big}; // (Miis and anything unknown: as a big character)
+    return kOther;
 }
 
 void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
@@ -350,19 +375,14 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
             if (pane == 0) {
                 continue;
             }
-            // A measured character fills its own card (CharacterInk: its reach each way from its anchor); one not
-            // measured yet gets the scale at which the tallest fits (the card's figureScale), so nobody ever reaches
-            // into the next card.
-            float k = card.figureScale, dx = 0.0f, dy = k * kCardCharacterLift;
-            if (const CharacterInk* ink = CharacterInkFor(PlayerShownCharacter(p))) {
-                // The standing figure's middle goes level with the card's middle (and so with its name), and the
-                // same room above and below it for the moves a still frame missed (Mario's raised fist, Donkey
-                // Kong's raised arms) and the measuring's grain.
-                constexpr float kOverW = 8.0f, kRoom = 12.0f;
-                k = std::min(card.innerW / (ink->left + ink->right + kOverW), card.innerH / (ink->top + ink->bottom + 2.0f * kRoom));
-                dx = k * (ink->left - ink->right) / 2.0f;
-                dy = k * (ink->bottom - ink->top) / 2.0f;
-            }
+            // The character's size group gives the scale (its tallest member fits the card, with a little room
+            // above and below for the measuring's grain); the character's own middle goes level with the card's
+            // middle, and so with its name. Every figure stands on the picture box's middle line.
+            const CharacterInk& ink = CharacterInkFor(PlayerShownCharacter(p));
+            const CharacterGroupSize& group = kCharacterGroups[static_cast<uint8_t>(ink.group)];
+            constexpr float kRoom = 8.0f;
+            const float k = std::min(card.innerH / (group.height + 2.0f * kRoom), card.innerW / (group.width + 4.0f));
+            const float dx = 0.0f, dy = k * (ink.bottom - ink.top) / 2.0f;
             const float paneX = Memory::ReadFloat32(pane + 44), paneY = Memory::ReadFloat32(pane + 48);
             SetPos(model, card.pictureX + dx - k * paneX, card.cy + dy - k * paneY, k, k);
         }

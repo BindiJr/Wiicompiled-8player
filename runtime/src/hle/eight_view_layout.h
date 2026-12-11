@@ -82,13 +82,12 @@ float EightViewFitScale(const EightViewCard& c, float w, float h);
 float EightViewCardFitFigure(EightViewCard& c, float w, float h);
 // The figures' measured bounds at scale 1, layout units. Measured Dec 11, 2026 from a calibration run that drew all
 // 12 test figures at one small scale with their anchors (model_null) at the cards' middles (doc 85):
-// - Characters standing: the tallest reach above the anchor is Waluigi's (75), below it Bowser's (70.5); the widest
-//   reach is Bowser's / Yoshi's (53.5 outward, 58 inward). With a few units over for the characters not in the
-//   test: 120 x 153. The anchor goes kCardCharacterLift below the card's middle so that span is centred.
+// - Characters standing: the picture box is sized for the big group (menu_character_select.part.h: the tallest
+//   reach 150 and the widest figure 131, plus a little room). Each character's scale comes from its size group.
 // - The vehicle select's kart with its driver: about 116 x 87, hanging below its anchor (from the anchor down to
 //   85-87 under it). With a little over: 120 x 92, its middle kCardKartDown under the anchor. The drift / course
 //   selects show the same kart drawn 77/83 as big.
-constexpr float kCardCharacterW = 120.0f, kCardCharacterH = 153.0f, kCardCharacterLift = -2.25f;
+constexpr float kCardCharacterW = 135.0f, kCardCharacterH = 166.0f;
 constexpr float kCardKartW = 120.0f, kCardKartH = 92.0f, kCardKartDown = 43.5f;
 struct EightViewRow {
     float x = 0;      // the column's middle (from the game's own 4-player column)

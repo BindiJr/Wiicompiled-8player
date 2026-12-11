@@ -10,7 +10,7 @@ im = Image.open(f).convert('RGB'); W, H = im.size; px = im.load()
 half = 304.0 * W / 892.0; rows = (n + 1) // 2; pitch = 318.0 / rows; h = pitch - 6
 outer = half - 7; width = outer - 138
 if page == 'chars':
-    pw = max(0, min(0.4 * width, width - 107 - 6)); k = min((pw - 4) / 120, (h - 4) / 153); pw = k * 120 + 4
+    pw = max(0, min(0.4 * width, width - 107 * 0.73 - 6)); k = min((pw - 4) / 135, (h - 4) / 166); pw = k * 135 + 4
 else:
     pw = 0.4 * width; k = min((pw - 4) / 120, (h - 4) / 92); pw = k * 120 + 4
 def X(x): return int(W / 2 + x * 892.0 / 608.0)
