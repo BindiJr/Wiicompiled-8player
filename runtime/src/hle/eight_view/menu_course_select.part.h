@@ -108,10 +108,10 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
         }
         const float y = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift;
         EightViewCard card;
-        if (EightViewCardsOn() && EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
+        if (EightViewCardsOn() && EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Courses, card)) {
             // The cards: the kart where, and as big as, it was on the drift select (its picture is the drift
             // select's), so the course select comes in seamlessly.
-            const float kc = CardKartScale(card) * kDriftKartToVehicle;
+            const float kc = card.figureScale * kDriftKartToVehicle;
             SetPos(model, card.pictureX - kc * paneX, card.cy + 46.0f * kc - kc * paneY, kc, kc); // (it draws 46 below, as there)
         } else {
             SetPos(model, paneX - k * paneX, y - k * paneY, k, k);

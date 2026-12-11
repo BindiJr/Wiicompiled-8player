@@ -498,9 +498,6 @@ void PlaceChildren(uint32_t control, uint32_t depth) {
 // from page to page: the vehicle select's kart fitted to the box by the biggest karts' measured bounds
 // (EightViewFitScale, kCardKartW/H). The drift and course selects draw the same kart 77/83 as big at the same
 // scale, so they use this times 83/77.
-float CardKartScale(EightViewCard& c) {
-    return EightViewCardFitFigure(c, kCardKartW, kCardKartH); // (and the picture box narrowed to the kart)
-}
 constexpr float kDriftKartToVehicle = 83.0f / 77.0f;
 // A picture control (its model_null pane at the picture's spot, which the game moves there) placed so the picture
 // shows at (x, y) at scale k. `pane` caches the pane; before the game has moved it (0, 0), `fallbackX/Y` is used.
@@ -545,17 +542,16 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_kart.baseBox[p % kNativeLocals];
         EightViewCard c;
-        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c)) {
+        if (!base.set || !EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Vehicles, c)) {
             continue;
         }
-        const float kartScale = CardKartScale(c);
-        EightViewCardReachIn(c, EightViewCardInnerVehicle());
+        const float kartScale = c.figureScale;
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             // The name and the arrows either side of it all as tall as the card's box (user, Dec 11, 2026: big and
             // easy to read on a TV): name scale f, arrows fa = f * name height / arrow height; fitted to the area.
-            constexpr float kGap = 2.0f;
-            const float f = std::min(c.innerH / kNameH, (c.textW - 2.0f * kGap) / (kNameW + 2.0f * kArrowW * kNameH / kArrowH));
+            constexpr float kGap = kCardVehicleGap;
+            const float f = c.textScale; // (one text size on the three pages: EightViewCardForPage)
             const float fa = f * kNameH / kArrowH;
             const float arrowW = fa * kArrowW;
             SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);

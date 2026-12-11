@@ -321,16 +321,14 @@ void ApplyEightLayout(CpuContext* ctx, uint32_t page) {
         // The cards (EightViewCardFor): the character standing in the picture box, fitted to it by the measured
         // bounds of the biggest characters (EightViewFitScale, kCardCharacterW/H), so no two ever touch; the name
         // tag (about 107 x 20 at the game's size) fitted to the rest.
-        constexpr float kTagW = 107.0f, kTagH = 20.0f;
         for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
             EightViewCard card;
-            if (!EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
+            if (!EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Characters, card)) {
                 continue;
             }
-            EightViewCardFitFigure(card, kCardCharacterW, kCardCharacterH); // (the box, alike for every player)
             const uint32_t tag = TagControl(page, p);
             if (IsGuestPointer(tag)) {
-                const float f = std::min({1.0f, card.textW / kTagW, card.h / kTagH});
+                const float f = card.textScale; // (one text size on the three pages: EightViewCardForPage)
                 SetPos(tag, card.textX, card.cy, left.sx * f, left.sy * f);
             }
             const uint32_t model = ModelControl(page, p);

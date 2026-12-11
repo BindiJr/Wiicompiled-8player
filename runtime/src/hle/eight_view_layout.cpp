@@ -79,6 +79,9 @@ void ReadTuning() {
         else if (std::strcmp(key, "card_gutter") == 0) t.cardGutter = value;
         else if (std::strcmp(key, "card_pad") == 0) t.cardPad = value;
         else if (std::strcmp(key, "card_text_min") == 0) t.cardTextMin = value;
+        else if (std::strcmp(key, "card_text_tag") == 0) t.cardTextTag = value;
+        else if (std::strcmp(key, "card_text_vehicle") == 0) t.cardTextVehicle = value;
+        else if (std::strcmp(key, "card_text_drift") == 0) t.cardTextDrift = value;
         else if (std::strcmp(key, "card_edge") == 0) t.cardEdge = value;
         else if (std::strcmp(key, "card_inner") == 0) t.cardInner = value;
         else if (std::strcmp(key, "card_inner_drift") == 0) t.cardInnerDrift = value;
@@ -159,7 +162,14 @@ bool EightViewCardsOn() {
     return on;
 }
 
+namespace {
+bool CardCell(uint32_t players, uint32_t p, float halfWidth, float textMin, EightViewCard& out);
+}
 bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out) {
+    return CardCell(players, p, halfWidth, EightViewLayoutTuningNow().cardTextMin, out);
+}
+namespace {
+bool CardCell(uint32_t players, uint32_t p, float halfWidth, float textMin, EightViewCard& out) {
     if (p >= players || players > kMaxLocals) {
         return false;
     }
@@ -174,7 +184,7 @@ bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCa
     const float dir = out.left ? -1.0f : 1.0f; // the outer side
     constexpr float kGap = 3.0f;
     // The picture takes its share, but leaves the text its least width.
-    out.pictureW = std::max(0.0f, std::min(t.cardPicture * width, width - t.cardTextMin - 2.0f * kGap));
+    out.pictureW = std::max(0.0f, std::min(t.cardPicture * width, width - textMin - 2.0f * kGap));
     out.pictureX = dir * (outer - out.pictureW / 2.0f);
     out.innerW = std::max(0.0f, out.pictureW - 2.0f * t.cardPad);
     out.innerH = std::max(0.0f, out.h - 2.0f * t.cardPad);
@@ -182,6 +192,7 @@ bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCa
     out.textX = dir * (inner + kGap + out.textW / 2.0f);
     return true;
 }
+} // namespace
 
 void EightViewCardReachIn(EightViewCard& c, float inner) {
     constexpr float kGap = 3.0f;
@@ -191,11 +202,59 @@ void EightViewCardReachIn(EightViewCard& c, float inner) {
     c.textW = outerEnd - innerEnd;
     c.textX = dir * (innerEnd + c.textW / 2.0f);
 }
-float EightViewCardInnerDrift() {
-    return EightViewLayoutTuningNow().cardInnerDrift;
+namespace {
+// One page's card before the labels: the picture box fitted, the text room reaching in as far as the page allows.
+bool PageCard(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& c) {
+    const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
+    if (page == EightViewCardPage::Characters) {
+        if (!CardCell(players, p, halfWidth, kCardTagW * t.cardTextTag, c)) { // (the picture gives way to the tag)
+            return false;
+        }
+        c.figureScale = EightViewCardFitFigure(c, kCardCharacterW, kCardCharacterH);
+    } else {
+        if (!CardCell(players, p, halfWidth, 0.0f, c)) {
+            return false;
+        }
+        c.figureScale = EightViewCardFitFigure(c, kCardKartW, kCardKartH);
+        EightViewCardReachIn(c, page == EightViewCardPage::Vehicles ? t.cardInnerVehicle
+                                : page == EightViewCardPage::Drift  ? t.cardInnerDrift
+                                                                    : t.cardInner);
+    }
+    c.areaX = c.textX;
+    c.areaW = c.textW;
+    return true;
 }
-float EightViewCardInnerVehicle() {
-    return EightViewLayoutTuningNow().cardInnerVehicle;
+} // namespace
+
+bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& out) {
+    const EightViewLayoutTuning& t = EightViewLayoutTuningNow();
+    EightViewCard cc, cv, cd;
+    if (!PageCard(players, p, halfWidth, page, out) || !PageCard(players, p, halfWidth, EightViewCardPage::Characters, cc) ||
+        !PageCard(players, p, halfWidth, EightViewCardPage::Vehicles, cv) || !PageCard(players, p, halfWidth, EightViewCardPage::Drift, cd)) {
+        return false;
+    }
+    // The labels' widths at the game's scale (the gaps don't scale), and the one factor at which all three fit.
+    const float vehicleW = kCardVehicleNameW + 2.0f * kCardArrowW * kCardVehicleNameH / kCardArrowH;
+    const float driftW = 2.0f * kCardDriftButtonW;
+    const float tag = std::max(0.01f, t.cardTextTag), vehicle = std::max(0.01f, t.cardTextVehicle), drift = std::max(0.01f, t.cardTextDrift);
+    const float shared = std::max(0.05f, std::min({1.0f,
+        cc.areaW / (kCardTagW * tag), cc.h / (kCardTagH * tag),
+        (cv.areaW - 2.0f * kCardVehicleGap) / (vehicleW * vehicle), cv.innerH / (kCardVehicleNameH * vehicle),
+        (cd.areaW - kCardDriftGap) / (driftW * drift), cd.innerH / (kCardDriftButtonH * drift)}));
+    out.textShared = shared;
+    float group = 0.0f;
+    switch (page) {
+    case EightViewCardPage::Characters: out.textScale = tag * shared; group = kCardTagW * out.textScale; break;
+    case EightViewCardPage::Vehicles: out.textScale = vehicle * shared; group = vehicleW * out.textScale + 2.0f * kCardVehicleGap; break;
+    case EightViewCardPage::Drift: out.textScale = drift * shared; group = driftW * out.textScale + kCardDriftGap; break;
+    case EightViewCardPage::Courses: return true;
+    }
+    // The label group begins right beside the picture, on every page.
+    const float dir = out.left ? -1.0f : 1.0f;
+    const float pictureEnd = out.areaX * dir + out.areaW / 2.0f;
+    out.textW = group;
+    out.textX = dir * (pictureEnd - group / 2.0f);
+    return true;
 }
 
 float EightViewFitScale(const EightViewCard& c, float w, float h) {

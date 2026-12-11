@@ -22,6 +22,11 @@ struct EightViewLayoutTuning {
     float cardGutter = 6.0f;        // the fixed gap between two cards (and half of it at the band's ends)
     float cardPad = 2.0f;           // a picture box's padding: the figure fits the box less this all round
     float cardTextMin = 92.0f;      // the text / button area's least width (names stay readable; the picture gives way)
+    // One text size on the character, vehicle and drift selects (doc 85): each page's label scale that gives the
+    // same capital height on screen (12 units = about 28 px at 1080p), times one shared factor (EightViewCardForPage).
+    float cardTextTag = 1.0f;       // the character select's name tag (its text is 12 units tall at the game's size)
+    float cardTextVehicle = 0.75f;  // the vehicle select's name label (16 units)
+    float cardTextDrift = 0.6f;     // the drift select's buttons (20 units)
     float cardEdge = 7.0f;          // the outer end from the window's edge
     float cardInner = 138.0f;       // the inner end from the middle: the character roster (at roster_scale) + a gap
     float cardInnerDrift = 20.0f;   // the drift select's buttons reach in to here (no roster there)
@@ -43,14 +48,30 @@ struct EightViewCard {
     float pictureX = 0, pictureW = 0; // the picture box's middle and width
     float innerW = 0, innerH = 0;     // the picture box less its padding: what a figure is fitted into
     float textX = 0, textW = 0;       // the name / button area's middle and width
+    // Filled by EightViewCardForPage: textX / textW above are then the page's label group (its natural width at
+    // textScale, beginning right beside the picture); areaX / areaW the whole room it was fitted into.
+    float figureScale = 0;            // the page's figure fitted to the picture box (the kart; the biggest characters)
+    float textScale = 0;              // the page's label scale: its card_text_* times the shared factor
+    float textShared = 1;             // the shared factor (1 when every page's labels fit)
+    float areaX = 0, areaW = 0;
 };
 // halfWidth: the menu layer's half width (the window's edge; 304 at 16:9).
 bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out);
 // The text area stretched in toward the middle, to `inner` from it (pages without the roster in the middle). The
 // picture box stays: a player's kart keeps its place and size on every page.
 void EightViewCardReachIn(EightViewCard& c, float inner);
-float EightViewCardInnerDrift();
-float EightViewCardInnerVehicle();
+// The whole card for one page: the cell, the picture box fitted to that page's figure (the picture gives way to the
+// name tag on the character select; the kart pages share one box, so a kart never moves), the label group's place
+// right beside the picture, and the label scale. The scale is the page's own (card_text_*) times ONE factor shared
+// by the three pages: the largest (at most 1) at which the name tag, the vehicle name with its arrows and the two
+// drift buttons all fit their rooms. If one page can't fit, all three shrink together.
+enum class EightViewCardPage { Characters, Vehicles, Drift, Courses };
+bool EightViewCardForPage(uint32_t players, uint32_t p, float halfWidth, EightViewCardPage page, EightViewCard& out);
+// The labels' sizes at the game's scale, layout units: the name tag; the vehicle name with an arrow each side
+// (arrows as tall as the name: 32 x 73 at their own size, so 15.8 wide each) and 2-unit gaps; a drift button.
+constexpr float kCardTagW = 107.0f, kCardTagH = 20.0f;
+constexpr float kCardVehicleNameW = 132.0f, kCardVehicleNameH = 36.0f, kCardArrowW = 32.0f, kCardArrowH = 73.0f;
+constexpr float kCardVehicleGap = 2.0f, kCardDriftButtonW = 152.0f, kCardDriftButtonH = 72.0f, kCardDriftGap = 4.0f;
 bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
 // Fit to the cell (docs/8-player/85-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
 // largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's

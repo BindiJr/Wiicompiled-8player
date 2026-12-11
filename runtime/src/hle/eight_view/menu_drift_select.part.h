@@ -203,7 +203,7 @@ void LayOutDriftRowSideBySide(uint32_t box, uint32_t model, const Place& base, b
 // Players 1-N's drift boxes and pictures: the vehicle select's two columns (side by side past 8 players). The picture
 // control (at 0,0; its model_null pane at the player's spot) moves with its box.
 // The drift select on the cards (EightViewCardFor): the kart in the picture box at the vehicle select's size
-// (CardKartScale; the drift select draws the kart 77/83 as big), Modern | Classic side by side in the rest
+// (the card's figureScale; the drift select draws the kart 77/83 as big), Modern | Classic side by side in the rest
 // (the box as the game builds it has two 152 x 72 buttons, middles 70 apart, one over the other).
 // MKW_DRIFT_SIDE_BY_SIDE=stacked: the cards' Modern over Classic (bigger buttons at 8 players or fewer).
 bool DriftCardsStacked() {
@@ -230,22 +230,21 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_drift.baseBox[p % kNativeLocals];
         EightViewCard c;
-        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c)) {
+        if (!base.set || !EightViewCardForPage(players, p, MenuLayerHalfWidth(), EightViewCardPage::Drift, c)) {
             continue;
         }
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
         const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
-        const float k = CardKartScale(c) * kDriftKartToVehicle; // (narrows the picture box as on the vehicle select)
-        EightViewCardReachIn(c, EightViewCardInnerDrift());
+        const float k = c.figureScale * kDriftKartToVehicle; // (the vehicle select's kart, drawn 77/83 as big here)
         if (IsGuestPointer(box)) {
             if (DriftCardsStacked()) {
-                const float f = std::min(c.textW / kButtonsW, c.innerH / kButtonsH);
-                SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
+                const float f = std::min(c.areaW / kButtonsW, c.innerH / kButtonsH);
+                SetPos(box, c.areaX, c.cy, f * base.sx, f * base.sy);
                 PlaceChildren(box);
             } else {
                 // Modern | Classic side by side (user, Dec 11, 2026: reads easier), fitted to the area.
-                constexpr float kGap = 4.0f;
-                const float f = std::min((c.textW - kGap) / (2.0f * kDriftButtonW), c.innerH / kDriftButtonH);
+                constexpr float kGap = kCardDriftGap;
+                const float f = c.textScale; // (one text size on the three pages: EightViewCardForPage)
                 const float half = (f * kDriftButtonW + kGap) / 2.0f;
                 SetPos(box, c.textX, c.cy, f * base.sx, f * base.sy);
                 PlaceChildren(box);
