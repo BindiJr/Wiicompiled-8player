@@ -130,13 +130,13 @@ $cases = @(
     @{ Name = 'M3';   Env = $short + @{ MKW_BOOT_SECTION = '23' }; Args = @('--headless', '--race-players=3', '--race-cpu'); Screens = 8 }
     @{ Name = 'B6';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $battleArgs; Screens = 6 
        Expect = @('battle end: racer \d+ placed beside') }
-    # A 9-12 player pick in battle: 8 screens, players 9-12 sit out (B24: the race heap ran out at 12 screens).
-    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 8
-       Expect = @('twelve: a battle with 12 players has 8 screens') }
-    # The same battle at 12 screens (the cap off, MKW_TWELVE_BATTLE=1): runs to time-up, and racers 9-12 get an
-    # end-of-battle point (racer 9 had none and the battle crashed at time-up, Dec 11, 2026).
-    @{ Name = 'B12X'; Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12'; MKW_TWELVE_BATTLE = '1' }; Args = $battleArgs; Screens = 12
+    # A 9-12 player pick in battle: 12 screens since Dec 11, 2026. It runs to time-up, and racers 9-12 get an
+    # end-of-battle point (racer 9 had none and the battle crashed at time-up).
+    @{ Name = 'B12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $battleArgs; Screens = 12
        Expect = @('battle end: racer 12 placed beside') }
+    # The old cap, kept as a kill switch (MKW_TWELVE_BATTLE=0): 8 screens, players 9-12 sit out.
+    @{ Name = 'B12CAP'; Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12'; MKW_TWELVE_BATTLE = '0' }; Args = $battleArgs; Screens = 8
+       Expect = @('twelve: a battle with 12 players has 8 screens') }
     @{ Name = 'B8';   Env = $short + $pads + $battle; Args = $battleArgs; Screens = 8
        Expect = @('battle end: racer \d+ placed beside') }
     # Coin Runners, 8 screens (the coin manager capped to 4 screens; build #13 ran out of heap while the race
@@ -144,6 +144,9 @@ $cases = @(
     @{ Name = 'C8';   Env = $short + $pads + $battle; Args = $raceArgs + '--race-battle=coin'; Screens = 8
        Expect = @('coin manager: per-screen 2D coin stacks for 4 screens', 'battle end: racer \d+ placed beside')
        Forbid = @('coin stacks: .*made(?s:.*)coin stacks: .*made') }
+    # Coin Runners with 12 players at 12 screens: screens 5-12 each get a coin stack (it stopped at 8).
+    @{ Name = 'C12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $raceArgs + '--race-battle=coin'; Screens = 12
+       Expect = @('coin stacks: 8 made for screens 5-12', 'battle end: racer 12 placed beside') }
     # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
     # screen but its owner's while the racer holds coins). Launcher/Test-CoinMatrix.ps1 reads the run's log. Not in -Quick.
     @{ Name = 'C8M';  Env = $race + $pads + $battle + @{ MKW_EIGHT_VIEW_COINMATRIX = '1' }; Args = $raceArgs + '--race-battle=coin'

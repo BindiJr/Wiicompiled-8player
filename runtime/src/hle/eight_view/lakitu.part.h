@@ -371,9 +371,8 @@ extern "C" void LakituManager_Init_8071e638(CpuContext* ctx) {
     g_mem2ModelAllocatorHeap = 0;
     // A spectator on screen 3 (3 local players) has a slot of its own in the game's manager (room for
     // four), so the game makes its Lakitu there: its kart counts as local for the call.
-    // (A 12-screen battle, MKW_TWELVE_BATTLE=1, still crashes in the game's own Lakitu::Player::LoadGraphics with ~450 KB
-    // of the race heap free, also with them built in MEM2 (Dec 10, 2026): not memory alone; battles with a 9-12 pick
-    // stay at 8 screens, screens.part.h TwelveBattleCapped.)
+    // (A 12-screen battle loads its Lakitus since the B33 change below; what still crashed it was time-up, racer 9's
+    // end-of-battle point, screens.part.h KMP_GetHolderMSPT. Fixed Dec 11, 2026.)
     const uint32_t gameFreeBefore = g_state.active ? HeapFreeBytes(ctx, manager) : 0u;
     if (g_state.active) {
         LogLakituHeaps(ctx, manager, "the game's own");
