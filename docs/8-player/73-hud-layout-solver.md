@@ -375,3 +375,32 @@ old placement (kept as the kill switch until a playtest on the event TV; then th
 go); `MKW_EIGHT_VIEW_HUD_LAP_TOP=1` and `MKW_EIGHT_VIEW_HUD_ROW=1` keep the tried layouts. Correction to section
 10: the variant scales (place 0.9, lap 0.6, item 1.5) are on the root at draw time (1.0 only at build); the solver
 multiplies by the live value, so the drawn sizes are today's.
+
+## Battle HUD audit (Dec 11, 2026, branch `w/battle-hud`)
+
+User report: in 12-player Coin Runners the "+1" pop-ups hugged or crossed their screen's edge. The battle HUD went
+through the same rule as the race HUD, but three things were off. All three are fixed in `hud_layout.part.h`.
+
+1. **The pop-up had no box.** `BattleAddPoint` is hidden when the HUD is measured at race start, and its one drawn
+   pane is a text box of no size (the text is drawn from a point), so its box came out empty. The solver skipped
+   it, and the old fixed offset from the count put it on the outer side of the count, over the cell's edge.
+   - It now has a measured box: 47 x 32 units at its own size, from 6 to 53 right of its root and 28 to 60 above
+     it (read from a 12-screen capture with the pop-up held on screen).
+   - In battle the count keeps the bottom outer corner and the pop-up goes beside it on the inner side, level
+     with it. If that spot is taken (the minimap, in the 6-screen top-middle cell), it stacks on top of the count.
+2. **The timer and team score were avoided in the wrong place.** Their boxes measured at race start were put at
+   the root's place read mid-frame, which came out across the middle of the screen. In the 6-screen grid that
+   phantom box covered the top-middle cell's bottom corner, and its count was shrunk to about 60%.
+   `DrawSharedHud` now notes each one's box after it has placed it, measured from the panes as they stand; the
+   solver uses last frame's notes.
+3. **Shrinking went the wrong way in battle.** When the pop-up could not sit beside the count, the cell shrank
+   the pop-up, then the item window, then the count until they fit side by side. Battle now shrinks with the
+   pop-up stacked on the count, which only needs the count to fit its corner. The overlap test also allows a
+   hair under the gap, so a box pinned exactly one gap from another does not count as touching it.
+
+Checked at 6, 8, 9 and 12 screens in Coin Runners and at 6, 8 and 12 in balloon battle, 16:9, plus 6 and 12 screens
+at 21:9: counts, pop-ups, item windows, timer and team score all inside their cells. Check cases B6, B8, B12, C6,
+C8, C9, C12 and M8 pass. `MKW_TEST_HUD_POPUP=1` keeps a pop-up shown once it has popped, for pictures.
+
+Not looked at: the balloon pictures above each kart and the name tags (drawn in the 3D scene, not by this rule).
+Not measured at other HUD sizes than 100%.

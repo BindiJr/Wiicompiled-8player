@@ -1,4 +1,4 @@
-# Pre-playtest check: headless 8-player cases on one build, PASS/FAIL per case.
+﻿# Pre-playtest check: headless 8-player cases on one build, PASS/FAIL per case.
 #
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MergePlay"
 #   .\Launcher\Pre-Playtest-Check.ps1 -ExeDir ... -Only M8,B8     # some cases only
@@ -160,6 +160,10 @@ $cases = @(
     # Coin Runners with 12 players at 12 screens: screens 5-12 each get a coin stack (it stopped at 8).
     @{ Name = 'C12';  Env = $race + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '12' }; Args = $raceArgs + '--race-battle=coin'; Screens = 12
        Expect = @('coin stacks: 8 made for screens 5-12', 'battle end: racer 12 placed beside') }
+    # Coin Runners at 6 screens (5 players + the TV screen) and with 9 players (12 screens, 3 of them TV screens): for
+    # the battle HUD pictures (doc 73's rule at every grid; Dec 11, 2026).
+    @{ Name = 'C6';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '5' }; Args = $raceArgs + '--race-battle=coin'; Screens = 6 }
+    @{ Name = 'C9';   Env = $short + $pads + $battle + @{ MKW_TEST_MENU_PLAYERS = '9' }; Args = $raceArgs + '--race-battle=coin'; Screens = 9 }
     # Coin Runners, 8 screens: every screen x racer coin-pile cell against the base game's rule (a pile shows on every
     # screen but its owner's while the racer holds coins). Launcher/Test-CoinMatrix.ps1 reads the run's log. Not in -Quick.
     @{ Name = 'C8M';  Env = $race + $pads + $battle + @{ MKW_EIGHT_VIEW_COINMATRIX = '1' }; Args = $raceArgs + '--race-battle=coin'
@@ -182,6 +186,13 @@ $cases = @(
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
        Expect = @('\[menu-boot\] page 114: A \(Team Race\)', 'menu: solo testing: player 12 joins',
                   'picks: player 12: character .* \(shared pages\)', 'picks: racers 5-12 get players 5-12''s picks') }
+    # The battle menus at 12 players (M16, Dec 11, 2026): Battle on the VS / Battle page (MKW_MENU_RULES mode=battle, or
+    # mode=coin for Coin Runners), then the pilot presses A through the pages: character select, team select (players
+    # 5-12 pick red or blue), the team confirmation. Ends when players 5-12's teams are in. Pictures with
+    # MKW_CAPTURE_FRAMES / MKW_CAPTURE_DIR.
+    @{ Name = 'MBBATTLE12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mode=battle'; MKW_TEST_MENU_PLAYERS = '12' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 400; Until = "menu: players 5-12's teams .* -> racers 1-12"
+       Expect = @('\[menu-boot\] page 128: A \(Battle\)', 'menu: team boxes for players 5-12', 'menu: player 12 picks team') }
     @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330

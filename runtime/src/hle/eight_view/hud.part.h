@@ -212,6 +212,8 @@ void DumpPaneTree(uint32_t pane, int depth); // below
 struct HudControl;
 bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Rect& cell, float baseScale); // hud_layout.part.h
 void NoteMapForSolver(uint32_t ctrl, float x, float y, float scale, float mapScale, float mapY);             // hud_layout.part.h
+void NoteTopCentreForSolver(uint32_t pane, const std::string& name); // hud_layout.part.h
+void NewFrameForSolver();                                           // hud_layout.part.h
 
 // Rect (layout units, y up) and the cells: screens.part.h.
 
@@ -564,6 +566,7 @@ void DrawSharedHud(CpuContext* ctx) {
 
     // Whether the battle timer or team score shows (the 3x2 middle cell's item window then moves down).
     g_topCentreShown = false;
+    NewFrameForSolver();
     for (const HudControl& c : g_hudControls) {
         if (c.owner < 0 && IsTopCentreShared(c.name) && UIControl(c.ctrl).Hidden().Get() == 0) {
             g_topCentreShown = true;
@@ -679,6 +682,9 @@ void DrawSharedHud(CpuContext* ctx) {
             Pane(pane).TransY().Set(halfH - (halfH - Pane(pane).TransY().Get()) * k);
             Pane(pane).ScaleX().Set(Pane(pane).ScaleX().Get() * k);
             Pane(pane).ScaleY().Set(Pane(pane).ScaleY().Get() * k);
+            if (UIControl(c.ctrl).Hidden().Get() == 0) {
+                NoteTopCentreForSolver(pane, c.name); // hud_layout.part.h: the solver's obstacle, where it is drawn
+            }
             continue;
         }
         if (c.owner < 0 && !isMap) {
