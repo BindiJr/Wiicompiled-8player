@@ -549,7 +549,26 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
             continue;
         }
         const float kartScale = CardKartScale(c);
-        EightViewCardReachIn(c, EightViewCardInnerVehicle());
+        EightViewCardReachIn(c, 60.0f); // TEST
+        {
+            static uint32_t s_calls = 0;
+            if (p == 0) ++s_calls;
+            if (s_calls == 150 || s_calls == 260) {
+                const uint32_t bx = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
+                const uint32_t md = p < kNativeLocals ? (IsGuestPointer(Memory::Read32(page + kKartPageModels)) ? Memory::Read32(page + kKartPageModels) + p * kVehicleModelSize : 0) : g_kart.player[p - kNativeLocals].model;
+                uint32_t ud = 0, nm = 0;
+                if (IsGuestPointer(bx)) {
+                    const uint32_t cs = Memory::Read32(bx + 104);
+                    ud = IsGuestPointer(cs) ? Memory::Read32(cs) : 0;
+                    const uint32_t ps = IsGuestPointer(ud) ? Memory::Read32(ud + 104) : 0;
+                    nm = IsGuestPointer(ps) ? Memory::Read32(ps + 8) : 0;
+                }
+                auto z = [](uint32_t c) { return IsGuestPointer(c) ? Memory::ReadFloat32(c + 124) : -99.0f; };
+                auto w = [](uint32_t c, uint32_t o) { return IsGuestPointer(c) ? Memory::Read32(c + o) : 0u; };
+                RT_LOGF("eight-view", "zlog: call %u p%u box %08X z %.2f w132 %08X | updown z %.2f w132 %08X | name z %.2f w132 %08X | model %08X z %.2f w132 %08X w136 %08X%c",
+                        s_calls, p + 1, bx, z(bx), w(bx, 132), z(ud), w(ud, 132), z(nm), w(nm, 132), md, z(md), w(md, 132), w(md, 136), 10);
+            }
+        }
         const uint32_t box = p < kNativeLocals ? page + kKartPageBoxes + p * kKartBoxSize : g_kart.player[p - kNativeLocals].box;
         if (IsGuestPointer(box)) {
             // The name and the arrows either side of it all as tall as the card's box (user, Dec 11, 2026: big and
