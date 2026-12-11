@@ -1337,7 +1337,8 @@ inline bool ShadowWallFade(bool fallback = false) {
 
 // Glow (F10 > Picture, U3, doc 77): one choice over the bloom keys. Off = bloom_strength 0 or
 // disabled_post_processing_paths 16; Original = strength 100, no soft threshold, no modern blur; Soft = strength 50;
-// Clean = strength 100 + soft threshold + modern blur (the default since Dec 10, 2026, the user's pick).
+// Clean = strength 100 + soft threshold + modern blur. Default: Original (Clean was the default on Dec 10, 2026, and went back
+// to Original the same day: it washes out DK Summit and turns karts cyan, doc 78).
 // MKW_GLOW=off|original|soft|clean|game (testing: game = original without the racer mask, the game's own look)
 // overrides the keys for the run and is never saved.
 enum class GlowPreset : uint32_t { Off, Original, Soft, Clean, Game };
@@ -1363,14 +1364,14 @@ inline uint32_t BloomStrength(uint32_t fallback = 100u) {
     return Get().bloomStrength.value_or(fallback);
 }
 
-inline bool BloomSoftThreshold(bool fallback = true) {
+inline bool BloomSoftThreshold(bool fallback = false) {
     if (const auto glow = GlowOverride()) {
         return *glow == GlowPreset::Clean;
     }
     return Get().bloomSoftThreshold.value_or(fallback);
 }
 
-inline bool BloomModernBlur(bool fallback = true) {
+inline bool BloomModernBlur(bool fallback = false) {
     if (const auto glow = GlowOverride()) {
         return *glow == GlowPreset::Clean;
     }
