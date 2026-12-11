@@ -388,9 +388,31 @@ uint32_t TwelveGridScreens(uint32_t players) {
     return players == kTenScreens && s_ten3232 ? kTenScreens : kMaxScreens;
 }
 
+// L2 (doc 40, user's question): 8 players in 3x3 with the ninth cell a TV screen, against the 4x2 default, on a
+// 16:9 window. MKW_EIGHT_VIEW_EIGHT_3X3=1 (test switch, for the comparison only) gives a race of 7-8 players (or the
+// boot test race, with no menu pick) nine screens; the screens past the players are TV screens.
+bool EightIn3x3() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_EIGHT_3X3");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    if (!on) {
+        return false;
+    }
+    const uint32_t players = EightViewMenuPlayers();
+    return players == 0 || players == 7 || players == kBankedScreens;
+}
+uint32_t EightIn3x3Players() {
+    const uint32_t players = EightViewMenuPlayers();
+    return players == 0 ? kBankedScreens : players;
+}
+
 uint32_t ScreensFor(uint32_t locals) {
     if (locals == 2) {
         return kNativeLocals; // the game's own 2x2
+    }
+    if (locals == kNativeLocals && !TwelveViewSwitch() && EightIn3x3()) {
+        return kNineScreens;
     }
     if (TwelveViewSwitch() && locals == kNativeLocals) {
         return TwelveGridScreens(TwelvePlayers());
@@ -508,6 +530,8 @@ void Activate() {
         if (first < state.screens) {
             g_tvFirst = first;
         }
+    } else if (state.screens == kNineScreens && !TwelveViewSwitch() && EightIn3x3()) {
+        g_tvFirst = EightIn3x3Players(); // L2: 8 players in 3x3, screen 9 (and 8 with 7 players) a TV screen
     } else if (state.screens > kBankedScreens && TwelvePlayers() < state.screens) {
         g_tvFirst = TwelvePlayers();
     }
