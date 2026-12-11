@@ -555,6 +555,30 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
             SetPos(box, c.textX, c.cy + kNameDown * f * base.sy, f * base.sx, f * base.sy);
             PlaceChildren(box);
             const uint32_t group = box + 104, controls = Memory::Read32(group), n = Memory::Read32(group + 16);
+            static bool s_logged = false; // (once: the box's parts, to place the arrows)
+            if (!s_logged && p == 0) {
+                s_logged = true;
+                RT_LOGF("eight-view", "test: vehicle box vtable %08X, %u children%c", Memory::Read32(box), n, 10);
+                for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 16; ++i) {
+                    const uint32_t child = Memory::Read32(controls + i * 4);
+                    if (!IsGuestPointer(child)) {
+                        continue;
+                    }
+                    const uint32_t gn = Memory::Read32(child + 104 + 16);
+                    RT_LOGF("eight-view", "test:  child %u vtable %08X local %.1f,%.1f x%.2f,%.2f, %u children%c", i,
+                            Memory::Read32(child), Memory::ReadFloat32(child + 4), Memory::ReadFloat32(child + 8),
+                            Memory::ReadFloat32(child + 16), Memory::ReadFloat32(child + 20), gn, 10);
+                    const uint32_t gc = Memory::Read32(child + 104);
+                    for (uint32_t j = 0; IsGuestPointer(gc) && j < gn && j < 8; ++j) {
+                        const uint32_t g = Memory::Read32(gc + j * 4);
+                        if (IsGuestPointer(g)) {
+                            RT_LOGF("eight-view", "test:   grandchild %u vtable %08X local %.1f,%.1f x%.2f,%.2f%c", j,
+                                    Memory::Read32(g), Memory::ReadFloat32(g + 4), Memory::ReadFloat32(g + 8),
+                                    Memory::ReadFloat32(g + 16), Memory::ReadFloat32(g + 20), 10);
+                        }
+                    }
+                }
+            }
             for (uint32_t i = 0; IsGuestPointer(controls) && i < n && i < 16; ++i) {
                 const uint32_t child = Memory::Read32(controls + i * 4);
                 if (!IsGuestPointer(child)) {
