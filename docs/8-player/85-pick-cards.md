@@ -68,6 +68,8 @@ The vehicle, drift and course pages have no roster in the middle, so their text 
     (local, screen, final), the root panes' flags and sizes, the picked state, the anim group, and the draw-order
     value (+124: models -10, boxes 0, up-down 10).
   - It is not tied to who has picked, and the flag behind shows through where the name should be.
+  - It already shows a little in the current build at 12 players, 21:9 (name scale 1.13 at the roster's edge):
+    players 6, 10 and 12 lose the inner edge of the frame and the inner arrow, player 7 its inner arrow.
   - Not checked: whether those four are the players whose test input stepped to another vehicle (the name control
     slides between two texts on a change), and whether players 1-4 show it after stepping.
 
