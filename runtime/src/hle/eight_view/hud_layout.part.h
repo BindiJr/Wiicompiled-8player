@@ -86,12 +86,12 @@ bool Excluded(const std::string& control, const std::string& pane, bool compactL
 }
 
 void MeasurePane(uint32_t pane, const Xform& parent, bool isRoot, const std::string& control, InkBox& box, int depth,
-                 bool log, bool compactLap) {
+                 bool log, bool compactLap, bool hiddenToo = false) {
     if (!IsGuestPointer(pane) || depth > 8) {
         return;
     }
     const Pane p(pane);
-    if ((p.Flags().Get() & Pane::kFlagVisible) == 0) {
+    if (!hiddenToo && (p.Flags().Get() & Pane::kFlagVisible) == 0) {
         return; // a hidden pane hides its children too
     }
     if (Excluded(control, ReadGuestString(p.NameAddress(), Pane::kNameLength), compactLap)) {
@@ -107,7 +107,7 @@ void MeasurePane(uint32_t pane, const Xform& parent, bool isRoot, const std::str
     }
     const std::string name = ReadGuestString(p.NameAddress(), Pane::kNameLength);
     const PaneKind kind = KindOf(pane);
-    const bool drawn = kind != PaneKind::Null && p.Alpha().Get() != 0;
+    const bool drawn = kind != PaneKind::Null && (hiddenToo || p.Alpha().Get() != 0);
     if (drawn) {
         const float w = p.Width().Get(), h = p.Height().Get();
         const uint8_t origin = Memory::Read8(pane + kPaneBasePosition);
@@ -148,15 +148,15 @@ void MeasurePane(uint32_t pane, const Xform& parent, bool isRoot, const std::str
     const uint32_t head = p.ChildListHead();
     uint32_t node = Memory::Read32(head);
     for (uint32_t i = 0; i < count && i < 32 && node != head && IsGuestPointer(node); ++i) {
-        MeasurePane(node - Pane::kLinkOffset, x, false, control, box, depth + 1, log, compactLap);
+        MeasurePane(node - Pane::kLinkOffset, x, false, control, box, depth + 1, log, compactLap, hiddenToo);
         node = Memory::Read32(node);
     }
 }
 
 // A control's drawn box in its root pane's units (section 2's rule).
-InkBox MeasureControl(uint32_t rootPane, const std::string& control, bool log, bool compactLap = false) {
+InkBox MeasureControl(uint32_t rootPane, const std::string& control, bool log, bool compactLap = false, bool hiddenToo = false) {
     InkBox box;
-    MeasurePane(rootPane, Xform{}, true, control, box, 0, log, compactLap);
+    MeasurePane(rootPane, Xform{}, true, control, box, 0, log, compactLap, hiddenToo);
     return box;
 }
 
@@ -201,7 +201,19 @@ void MeasureHudControls() {
         }
         MeasuredControl m;
         m.ctrl = c.ctrl;
-        m.box = MeasureControl(root, c.name, full);
+        // The battle "+1 / -1" pop-up is hidden until a point changes: measured as if shown. (Measured only as
+        // drawn it came out empty, the solver skipped it, and the old fixed offset put it on the cell's edge at 12
+        // screens; user, Dec 11, 2026.)
+        const bool popUp = c.name.rfind("BattleAddPoint", 0) == 0;
+        m.box = MeasureControl(root, c.name, full, false, popUp);
+        if (popUp && (m.box.Empty() || m.box.W() < 1.0f)) {
+            // Its one drawn pane is a text box of no size: the text is drawn from a point, up and to the right of it.
+            // So the box is the "+1" itself, measured in a 12-screen Coin Runners capture with the pop-up held
+            // (MKW_TEST_HUD_POPUP) against where the solver had put a centred guess: about 47 x 32 units at the
+            // control's own size, from 6 to 53 right of the root and 28 to 60 above it (Dec 11, 2026).
+            m.box.x0 = 6.0f, m.box.x1 = 53.0f, m.box.y0 = 28.0f, m.box.y1 = 60.0f;
+            m.box.panes = 1;
+        }
         m.compact = c.name.rfind("CtrlRaceLap", 0) == 0 ? MeasureControl(root, c.name, false, true) : m.box;
         g_inkBoxes.push_back(m);
         if (log) {
@@ -270,27 +282,41 @@ MapObstacle g_mapObstacle;
 // controls at the top centre, drawn where the game puts them; their measured box at their root's place).
 std::array<LayerBox, 4> g_obstacles{};
 uint32_t g_obstacleCount = 0;
+// The battle timer and team score as they were drawn last frame (noted by DrawSharedHud after it has shrunk them
+// about the top centre): each one's box measured from its panes as they stand, at its root's place and scale. (Their
+// boxes measured at race start, put at the root's place read mid-frame, came out across the middle of the screen:
+// the top-middle cell's count at 6 screens was shrunk to get out of a box that wasn't there. Dec 11, 2026.)
+struct TopCentreNotes {
+    std::array<LayerBox, 3> box{};
+    uint32_t count = 0;
+};
+TopCentreNotes g_topCentreNow, g_topCentreLast;
+void NewFrameForSolver() {
+    g_topCentreLast = g_topCentreNow;
+    g_topCentreNow.count = 0;
+}
+void NoteTopCentreForSolver(uint32_t pane, const std::string& name) {
+    if (g_topCentreNow.count >= g_topCentreNow.box.size()) {
+        return;
+    }
+    const InkBox b = MeasureControl(pane, name, false);
+    if (b.Empty() || b.W() < 1.0f) {
+        return;
+    }
+    const float x = Pane(pane).TransX().Get(), y = Pane(pane).TransY().Get();
+    const float sx = Pane(pane).ScaleX().Get(), sy = Pane(pane).ScaleY().Get();
+    g_topCentreNow.box[g_topCentreNow.count++] = {x + b.x0 * sx, x + b.x1 * sx, y + b.y0 * sy, y + b.y1 * sy};
+}
 void GatherObstacles() {
     g_obstacleCount = 0;
     if (g_mapObstacle.valid) {
         g_obstacles[g_obstacleCount++] = g_mapObstacle.box;
     }
-    for (const HudControl& c : g_hudControls) {
-        if (g_obstacleCount >= g_obstacles.size() || c.owner >= 0 || !IsTopCentreShared(c.name) || UIControl(c.ctrl).Hidden().Get() != 0) {
-            continue;
-        }
-        const MeasuredControl* m = MeasuredOf(c.ctrl);
-        const uint32_t root = UIControl(c.ctrl).RootPanePointer().Get();
-        if (m == nullptr || m->box.Empty() || !IsGuestPointer(root)) {
-            continue;
-        }
-        const float x = Pane(root).TransX().Get(), y = Pane(root).TransY().Get();
-        const float sx = Pane(root).ScaleX().Get(), sy = Pane(root).ScaleY().Get();
-        g_obstacles[g_obstacleCount++] = {x + m->box.x0 * sx, x + m->box.x1 * sx, y + m->box.y0 * sy, y + m->box.y1 * sy};
+    for (uint32_t k = 0; k < g_topCentreLast.count && g_obstacleCount < g_obstacles.size(); ++k) {
+        g_obstacles[g_obstacleCount++] = g_topCentreLast.box[k];
     }
 }
 
-// Its first frames are the intro's, parked map included; it is noted every frame, so the solver sees the race's.
 void NoteMapForSolver(uint32_t ctrl, float x, float y, float scale, float mapScale, float mapY) {
     const MeasuredControl* m = MeasuredOf(ctrl);
     if (m == nullptr || m->box.Empty()) {
@@ -340,8 +366,11 @@ SolvedElem Pin(const InkBox& b, float s, bool byLeft, float xEdge, bool byBottom
     return e;
 }
 
+// (A hair under the gap: a box pinned exactly one gap from another must not count as touching it. Rounding made the
+// battle pop-up stacked on its count "overlap" it, and the cell shrank everything instead; Dec 11, 2026.)
 bool Overlaps(const LayerBox& a, const LayerBox& b, float gap) {
-    return a.x0 < b.x1 + gap && b.x0 < a.x1 + gap && a.y0 < b.y1 + gap && b.y0 < a.y1 + gap;
+    const float g = gap - 0.01f;
+    return a.x0 < b.x1 + g && b.x0 < a.x1 + g && a.y0 < b.y1 + g && b.y0 < a.y1 + g;
 }
 bool Inside(const LayerBox& a, const LayerBox& safe) {
     return a.x0 >= safe.x0 - 0.01f && a.x1 <= safe.x1 + 0.01f && a.y0 >= safe.y0 - 0.01f && a.y1 <= safe.y1 + 0.01f;
@@ -349,7 +378,7 @@ bool Inside(const LayerBox& a, const LayerBox& safe) {
 
 // Solves slot `owner`'s cell. `have` says which elements are there (their boxes measured and base scales seen).
 std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std::array<const InkBox*, 3>& box,
-                                    const std::array<float, 3>& base, bool* fits, bool* stacked) {
+                                    const std::array<float, 3>& base, bool* fits, bool* stacked, bool battle = false) {
     const float margin = std::max(g_hudTune.marginMin, g_hudTune.marginShare * cell.h);
     const float gap = g_hudTune.gapShare * cell.h;
     const bool outerLeft = GridColumns() == 3 || ColumnSide(owner) < 0;
@@ -358,7 +387,7 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
     const float element = ElementScale() * HudSizeFactor(); // the HUD size setting (hud.part.h)
     // The compact grids' lap is "1/3" at 0.85 of the place (user, Dec 9); the 6-screen grid keeps "LAP 1/3" at the
     // element size, as before.
-    std::array<float, 3> size{element, element * (RaceGrid().compact ? g_hudTune.lapRel : 1.0f), element}; // x the 4-player scale
+    std::array<float, 3> size{element, element * (RaceGrid().compact && !battle ? g_hudTune.lapRel : 1.0f), element}; // x the 4-player scale
     const auto place = [&](bool stack) {
         std::array<SolvedElem, 3> out{};
         const float outerX = outerLeft ? safe.x0 : safe.x1;
@@ -381,6 +410,28 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
                 out[P(HudElem::Item)] = Pin(*box[P(HudElem::Item)], itemScale, outerLeft, outerX, false,
                                             g_obstacles[static_cast<uint32_t>(k)].y0 - gap);
             }
+        }
+        if (battle) {
+            // Battle: the count (balloons / coins) keeps the bottom outer corner; its "+1 / -1" pop-up goes beside
+            // it on the inner side, level with it (or on top of it when stacked), so it can't reach the cell's edge.
+            if (box[P(HudElem::Place)] != nullptr) {
+                out[P(HudElem::Place)] = Pin(*box[P(HudElem::Place)], base[P(HudElem::Place)] * size[P(HudElem::Place)], outerLeft, outerX,
+                                             true, safe.y0);
+            }
+            if (box[P(HudElem::Lap)] != nullptr) {
+                const float popScale = base[P(HudElem::Lap)] * size[P(HudElem::Lap)];
+                const float popH = box[P(HudElem::Lap)]->H() * popScale;
+                if (box[P(HudElem::Place)] == nullptr) {
+                    out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], popScale, outerLeft, outerX, true, safe.y0);
+                } else if (!stack) {
+                    const LayerBox& count = out[P(HudElem::Place)].ink;
+                    out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], popScale, outerLeft, outerLeft ? count.x1 + gap : count.x0 - gap, true,
+                                               0.5f * (count.y0 + count.y1) - 0.5f * popH);
+                } else {
+                    out[P(HudElem::Lap)] = Pin(*box[P(HudElem::Lap)], popScale, outerLeft, outerX, true, out[P(HudElem::Place)].ink.y1 + gap);
+                }
+            }
+            return out;
         }
         if (box[P(HudElem::Lap)] != nullptr) {
             const float lapScale = base[P(HudElem::Lap)] * size[P(HudElem::Lap)];
@@ -441,7 +492,7 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         return -1;
     };
     *stacked = false;
-    const bool first = !HudRowFirst(); // STACK first, the base game's
+    const bool first = battle ? false : !HudRowFirst(); // STACK first, the base game's; battle: beside the count first
     for (const bool stack : {first, !first}) {
         const auto out = place(stack);
         if (problem(out) < 0) {
@@ -451,11 +502,16 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         }
     }
     // Shrink: lowest priority above its floor first, 3% a round.
-    std::array<SolvedElem, 3> out = place(first);
+    // (Battle shrinks in the stacked arrangement, the pop-up on top of the count: that one only needs the count to fit
+    // its corner. Shrinking them side by side made the count, the pop-up and the item window all small in the 6-screen
+    // top-middle cell, where the minimap sits beside the count.)
+    const bool shrinkStacked = battle ? true : first;
+    std::array<SolvedElem, 3> out = place(shrinkStacked);
     for (int round = 0; round < 60; ++round) {
         const int bad = problem(out);
         if (bad < 0) {
             *fits = true;
+            *stacked = shrinkStacked;
             return out;
         }
         static constexpr HudElem kByPriority[3] = {HudElem::Lap, HudElem::Item, HudElem::Place};
@@ -470,10 +526,35 @@ std::array<SolvedElem, 3> SolveCell(uint32_t owner, const Rect& cell, const std:
         if (!shrunk) {
             break;
         }
-        out = place(first);
+        out = place(shrinkStacked);
     }
     *fits = problem(out) < 0;
     return out;
+}
+
+// MKW_TEST_HUD_POPUP=1 (testing, for pictures): the battle "+1 / -1" pop-up stays shown once it has popped (its panes
+// visible and opaque every frame), so a capture shows where it sits.
+bool HudPopUpShownForTest() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_TEST_HUD_POPUP");
+        return v != nullptr && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+void ForcePaneShown(uint32_t pane, int depth) {
+    if (!IsGuestPointer(pane) || depth > 8) {
+        return;
+    }
+    const Pane p(pane);
+    p.Flags().Set(static_cast<uint8_t>(p.Flags().Get() | Pane::kFlagVisible));
+    p.Alpha().Set(255);
+    const uint32_t count = p.ChildCount().Get();
+    const uint32_t head = p.ChildListHead();
+    uint32_t node = Memory::Read32(head);
+    for (uint32_t i = 0; i < count && i < 32 && node != head && IsGuestPointer(node); ++i) {
+        ForcePaneShown(node - Pane::kLinkOffset, depth + 1);
+        node = Memory::Read32(node);
+    }
 }
 
 // From DrawSharedHud, after today's placement of a control (hud.part.h): with the solver on, the place, lap and item
@@ -487,8 +568,10 @@ bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Re
     g_baseScale[owner][static_cast<size_t>(elem)] = baseScale;
     std::array<const InkBox*, 3> box{};
     std::array<float, 3> base{};
+    bool battle = false;
     for (const HudControl& o : g_hudControls) {
         const int e = o.owner == static_cast<int32_t>(owner) ? ElemOf(o.name) : -1;
+        battle |= e >= 0 && (o.name.rfind("CtrlRacePoint", 0) == 0 || o.name.rfind("BattleAddPoint", 0) == 0);
         const MeasuredControl* m = e >= 0 ? MeasuredOf(o.ctrl) : nullptr;
         if (m != nullptr && g_baseScale[owner][static_cast<size_t>(e)] > 0.0f) {
             const InkBox& b = e == static_cast<int>(HudElem::Lap) && RaceGrid().compact ? m->compact : m->box;
@@ -503,15 +586,30 @@ bool ApplyHudSolver(uint32_t pane, const HudControl& c, uint32_t owner, const Re
     }
     bool fits = false, stacked = false;
     GatherObstacles();
-    const auto solved = SolveCell(owner, cell, box, base, &fits, &stacked);
+    const auto solved = SolveCell(owner, cell, box, base, &fits, &stacked, battle);
     const SolvedElem& s = solved[static_cast<size_t>(elem)];
+    if (HudPopUpShownForTest() && c.name.rfind("BattleAddPoint", 0) == 0) {
+        ForcePaneShown(pane, 0);
+    }
     Pane(pane).TransX().Set(s.x);
     Pane(pane).TransY().Set(s.y);
     Pane(pane).ScaleX().Set(s.scale);
     Pane(pane).ScaleY().Set(s.scale);
+    // (Battle: logged from the pop-up, which comes last, so the count and the pop-up are both in.)
     static uint32_t s_logged = 0;
-    if (HudLogOn() && elem == static_cast<int>(HudElem::Item) && owner < 32 && (s_logged & (1u << owner)) == 0) {
+    const int logFrom = battle ? static_cast<int>(HudElem::Lap) : static_cast<int>(HudElem::Item);
+    static uint32_t s_loggedUnfit = 0; // (and once more the first time a cell doesn't fit or had to shrink)
+    const bool shrunk = solved[0].scale > 0.0f && base[0] > 0.0f && solved[0].scale < base[0] * ElementScale() * HudSizeFactor() * 0.99f;
+    const bool again = (!fits || shrunk) && owner < 32 && (s_loggedUnfit & (1u << owner)) == 0 && (s_logged & (1u << owner)) != 0;
+    if (HudLogOn() && elem == logFrom && owner < 32 && ((s_logged & (1u << owner)) == 0 || again)) {
+        if (again) {
+            s_loggedUnfit |= 1u << owner;
+        }
         s_logged |= 1u << owner;
+        for (uint32_t k = 0; k < g_obstacleCount; ++k) {
+            RT_LOGF("eight-view", "hud-solve: slot %u obstacle %u x %.0f..%.0f y %.0f..%.0f%s%c", owner, k, g_obstacles[k].x0, g_obstacles[k].x1,
+                    g_obstacles[k].y0, g_obstacles[k].y1, k == 0 && g_mapObstacle.valid ? " (map)" : "", 10);
+        }
         const auto& p = solved[0];
         const auto& l = solved[1];
         const auto& i = solved[2];
