@@ -87,6 +87,7 @@ void PAD_HLE_SetWirelessFriendly(bool on);
 bool PAD_HLE_WirelessFriendly();
 
 void GxApplyNightRacerLighting(uint32_t preset); // gx_bloom.cpp: night racer lighting (the F10 video menu applies a change)
+void GxApplyBloomRacerMask(bool enabled);        // gx_bloom.cpp: the glow leaves racers out (F10 > Picture > Advanced)
 
 namespace settings_overlay {
 namespace {
@@ -189,12 +190,12 @@ bool g_shadowSoftEdges = [] {
 int g_bloomStrength = static_cast<int>(RuntimeConfigFile::BloomStrength(100u));
 // Bloom threshold and blur (doc 57; aurora redraws the game's glow textures).
 bool g_bloomSoftThreshold = [] {
-    const bool enabled = RuntimeConfigFile::BloomSoftThreshold(false);
+    const bool enabled = RuntimeConfigFile::BloomSoftThreshold();
     aurora_set_bloom_soft_threshold(enabled);
     return enabled;
 }();
 bool g_bloomModernBlur = [] {
-    const bool enabled = RuntimeConfigFile::BloomModernBlur(false);
+    const bool enabled = RuntimeConfigFile::BloomModernBlur();
     aurora_set_bloom_modern_blur(enabled);
     return enabled;
 }();
@@ -202,6 +203,8 @@ bool g_bloomModernBlur = [] {
 // off), bit 2 crisp (light-map lookups per pixel), bit 4 bloom keeps racers out. gx_bloom.cpp applies the saved
 // value at the first light map; the menu applies a change at once.
 uint32_t g_nightRacerLighting = RuntimeConfigFile::NightRacerLighting(1u); // G7: 0 original, 1 balanced, 2 subtle
+// The glow leaves racers out ([video] bloom_racer_mask, U3; gx_bloom.cpp applies the saved value at start).
+bool g_bloomRacerMask = RuntimeConfigFile::BloomRacerMask();
 // Kart shadows fade out with distance and height instead of popping (doc 55; read by the shadow hook).
 bool g_shadowFade = RuntimeConfigFile::ShadowFade(false);
 // Shadows fade where they fall on walls (doc 55; aurora rebuilds the surface direction from the depth).
@@ -379,8 +382,16 @@ void SetResolutionScale(float scale) {
     RuntimeConfigFile::SetResolutionMultiplier(scale);
 }
 
+// Set when smooth motion above 60 fps lowered the sharpness (6x and 8x don't run with it); the Picture and Frame
+// rate menus show it instead of changing the setting silently (doc 77).
+std::string g_resolutionLimitNote;
+
 void LimitResolutionForFrameRate() {
     if (IsHighFrameRateMode() && IsHighResolutionScale(g_resolutionScale)) {
+        char note[160];
+        std::snprintf(note, sizeof(note), "Sharpness lowered from %gx to 4x: 6x and 8x don't run with smooth motion "
+                      "above 60 fps.", static_cast<double>(g_resolutionScale));
+        g_resolutionLimitNote = note;
         SetResolutionScale(4.0f);
     }
 }
@@ -646,29 +657,19 @@ std::string WiiRemoteLabel(const Wiimote::SlotInfo& info) {
     return label;
 }
 
-// Controller connection health (input/pad_health.cpp, doc 40 C1): per pad, its report rate, longest gap,
-// lag spikes and drops over the last 10 s, while measuring; and the wireless-friendly rumble switch.
-void DrawConnectionHealth() {
-    if (!ImGui::CollapsingHeader("Controller connection")) {
-        return;
-    }
+// Wireless-friendly rumble (input/pad_health.cpp, doc 40 C1): fewer rumble messages for Bluetooth pads. Under
+// "Controller vibration", greyed while vibration is off (doc 77). The connection measurement is in F10 > Testing.
+void DrawWirelessFriendlyRumble() {
     ImGui::Indent();
-    bool measuring = PAD_HLE_HealthMeasuring();
-    if (ImGui::Checkbox("Measure each controller's connection", &measuring)) {
-        PAD_HLE_SetHealthMeasuring(measuring);
-    }
     bool friendly = PAD_HLE_WirelessFriendly();
-    if (ImGui::Checkbox("Wireless-friendly rumble (fewer rumble messages)", &friendly)) {
+    ImGui::BeginDisabled(!g_rumbleEnabled);
+    if (ImGui::Checkbox("Fewer rumble messages (for wireless controllers)", &friendly)) {
         PAD_HLE_SetWirelessFriendly(friendly);
     }
-    if (measuring) {
-        const std::vector<std::string> lines = PAD_HLE_HealthLines();
-        if (lines.empty()) {
-            ImGui::TextDisabled("First numbers after 10 seconds.");
-        }
-        for (const std::string& line : lines) {
-            ImGui::TextUnformatted(line.c_str());
-        }
+    ImGui::EndDisabled();
+    if (!g_rumbleEnabled) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(needs Controller vibration on)");
     }
     ImGui::Unindent();
 }
@@ -679,6 +680,25 @@ void DrawWiiRemoteSetup() {
         return;
     }
     ImGui::Indent();
+    // The on/off switch first: the rest is greyed while it is off (doc 77).
+    if (ImGui::Checkbox("Use Wii Remotes", &g_wiiRemotesEnabled)) {
+        g_wiiRemotesSaveFailed = !RuntimeConfigFile::SetWiiRemotesEnabled(g_wiiRemotesEnabled);
+        if (g_wiiRemotesSaveFailed) g_wiiRemotesEnabled = !g_wiiRemotesEnabled;
+        g_restartPromptOpen = g_wiiRemotesEnabled != g_wiiRemotesAtLaunch && !g_wiiRemotesSaveFailed;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Takes effect after restarting the game. Turn this off to use a Wii U Pro Controller as a gamepad.");
+    }
+    if (g_wiiRemotesSaveFailed) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Could not save this setting to Config.toml.");
+    }
+    if (g_wiiRemotesEnabled != g_wiiRemotesAtLaunch) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Restart the game to apply this change.");
+    }
+    ImGui::BeginDisabled(!g_wiiRemotesEnabled);
+    if (!g_wiiRemotesEnabled) {
+        ImGui::TextDisabled("The options below need Use Wii Remotes on.");
+    }
     PushMenuTextWrap();
     const std::string notice = Wiimote::PlatformNotice();
     if (!notice.empty()) {
@@ -733,20 +753,7 @@ void DrawWiiRemoteSetup() {
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("The sensor bar sensitivity from the Wii settings.\nTakes effect the next time the game starts.");
     }
-    if (ImGui::Checkbox("Use Wii Remotes", &g_wiiRemotesEnabled)) {
-        g_wiiRemotesSaveFailed = !RuntimeConfigFile::SetWiiRemotesEnabled(g_wiiRemotesEnabled);
-        if (g_wiiRemotesSaveFailed) g_wiiRemotesEnabled = !g_wiiRemotesEnabled;
-        g_restartPromptOpen = g_wiiRemotesEnabled != g_wiiRemotesAtLaunch && !g_wiiRemotesSaveFailed;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Takes effect after restarting the game. Turn this off to use a Wii U Pro Controller as a gamepad.");
-    }
-    if (g_wiiRemotesSaveFailed) {
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Could not save this setting to Config.toml.");
-    }
-    if (g_wiiRemotesEnabled != g_wiiRemotesAtLaunch) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Restart the game to apply this change.");
-    }
+    ImGui::EndDisabled();
     ImGui::Unindent();
 }
 
@@ -1093,6 +1100,7 @@ void DrawRumbleSettings() {
             PAD_HLE_StopExtraMotors();
         }
     }
+    DrawWirelessFriendlyRumble();
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Applies to every player, 1-8.");
     }
@@ -1623,8 +1631,29 @@ void DrawControllerSettings() {
     controller_mapping_wizard::DrawSetupList();
     DrawWiiRemoteSetup();
     DrawRumbleSettings();
-    DrawDirectInputSetting();
-    DrawConnectionHealth();
+    if (ImGui::TreeNode("Advanced##controllers")) {
+        DrawDirectInputSetting();
+        ImGui::TreePop();
+    }
+}
+
+// Under "Mute game music while other music plays": what it sees now.
+void DrawMediaStatus() {
+    if (g_attenuateMusicWhenMediaPlays) {
+        if (MusicAttenuation::IsExternalMediaPlaying()) {
+            ImGui::TextDisabled("External media is playing; game music is muted.");
+        } else if (!MusicAttenuation::IsMediaControlInitializationComplete()) {
+            ImGui::TextDisabled("Checking external audio...");
+        } else if (!MusicAttenuation::IsMediaControlAvailable()) {
+#if defined(__APPLE__)
+            ImGui::TextDisabled("External audio detection unavailable (requires macOS 14.2 or later).");
+#else
+            ImGui::TextDisabled("Media controls are unavailable.");
+#endif
+        } else {
+            ImGui::TextDisabled("No external media is currently playing.");
+        }
+    }
 }
 
 void DrawAudioSettings() {
@@ -1639,12 +1668,12 @@ void DrawAudioSettings() {
         MusicAttenuation::SetMusicVolume(volume);
         RuntimeConfigFile::SetMusicVolume(volume);
     }
-    if (ImGui::SliderInt("Sound Effects", &g_soundEffectsVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("Sound effects", &g_soundEffectsVolumePercent, 0, 100, "%d%%")) {
         const float volume = static_cast<float>(g_soundEffectsVolumePercent) / 100.0f;
         MusicAttenuation::SetSoundEffectsVolume(volume);
         RuntimeConfigFile::SetSoundEffectsVolume(volume);
     }
-    if (ImGui::SliderInt("UI", &g_uiVolumePercent, 0, 100, "%d%%")) {
+    if (ImGui::SliderInt("Menu sounds", &g_uiVolumePercent, 0, 100, "%d%%")) {
         const float volume = static_cast<float>(g_uiVolumePercent) / 100.0f;
         MusicAttenuation::SetUiVolume(volume);
         RuntimeConfigFile::SetUiVolume(volume);
@@ -1663,19 +1692,7 @@ void DrawAudioSettings() {
     DrawKeyBinding("Mute shortcut", g_muteHotkey, RebindKind::MuteHotkey, 0,
                    std::max(60.0f, labelColumn - ImGui::GetCursorPosX()));
     ImGui::Separator();
-    if (ImGui::Checkbox("Mix audio on a worker thread", &g_audioMixWorker)) {
-        // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
-        // before switching, so the change never lands mid-frame.
-        AxDspHle::SetMixWorkerEnabled(g_audioMixWorker);
-        RuntimeConfigFile::SetAudioMixWorker(g_audioMixWorker);
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
-            "suspect an audio problem; the mix then runs inline as it used to.");
-    }
-    ImGui::Separator();
-    if (ImGui::Checkbox("Mute game music while external media is playing",
+    if (ImGui::Checkbox("Mute game music while other music plays",
                         &g_attenuateMusicWhenMediaPlays)) {
         MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
         RuntimeConfigFile::SetAttenuateMusicWhenMediaPlays(g_attenuateMusicWhenMediaPlays);
@@ -1687,52 +1704,61 @@ void DrawAudioSettings() {
             "Apps that keep an output stream running silently may keep game music muted.");
     }
 #endif
-    if (g_attenuateMusicWhenMediaPlays) {
-        if (MusicAttenuation::IsExternalMediaPlaying()) {
-            ImGui::TextDisabled("External media is playing; game music is muted.");
-        } else if (!MusicAttenuation::IsMediaControlInitializationComplete()) {
-            ImGui::TextDisabled("Checking external audio...");
-        } else if (!MusicAttenuation::IsMediaControlAvailable()) {
-#if defined(__APPLE__)
-            ImGui::TextDisabled("External audio detection unavailable (requires macOS 14.2 or later).");
-#else
-            ImGui::TextDisabled("Media controls are unavailable.");
-#endif
-        } else {
-            ImGui::TextDisabled("No external media is currently playing.");
-        }
+    DrawMediaStatus();
+    if (!ImGui::TreeNode("Advanced##audio")) {
+        return;
     }
+    if (ImGui::Checkbox("Mix sound on its own thread", &g_audioMixWorker)) {
+        // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
+        // before switching, so the change never lands mid-frame.
+        AxDspHle::SetMixWorkerEnabled(g_audioMixWorker);
+        RuntimeConfigFile::SetAudioMixWorker(g_audioMixWorker);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Runs the AX/DSP voice mix off the game thread. Turn this off if you "
+            "suspect an audio problem; the mix then runs inline as it used to.");
+    }
+    ImGui::TreePop();
 }
 
-// The F10 bar's "8 players" menu: the 8-player mode's saved settings (Config.toml [eight_player]).
-// They apply from the next race. An MKW_EIGHT_VIEW* environment variable, when set, wins over them.
 extern "C" bool PAD_HLE_SoloTesting();    // hle/input/pad.cpp: solo testing as in effect this run
 extern "C" bool PAD_HLE_SoloTestingSetting(); // hle/input/pad.cpp: as set now (a race keeps its own)
 extern "C" bool PAD_HLE_TestPadsActive(); // hle/input/pad.cpp: MKW_TEST_PADS virtual controllers
 
-void DrawEightPlayerSettings() {
+// Hint lines under a control: greyed, wrapped at the menu's width.
+void Hint(const char* text) {
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 400.0f);
+    ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
+}
+
+// A checkbox that does nothing while another option is off (or on): greyed, with the reason.
+bool DependentCheckbox(const char* label, bool* value, bool available, const char* reason) {
+    ImGui::BeginDisabled(!available);
+    const bool changed = ImGui::Checkbox(label, value);
+    ImGui::EndDisabled();
+    if (!available) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s)", reason);
+    }
+    return changed;
+}
+
+// The F10 bar's "Players" menu (doc 77): the multi-player screens' saved settings (Config.toml [eight_player], and
+// unlock_all). They apply from the next race. An MKW_EIGHT_VIEW* environment variable, when set, wins over them.
+void DrawPlayersSettings() {
     const auto row = [](const char* label, bool value, bool (*save)(bool), const char* help, const char* env) {
         bool on = value;
         if (ImGui::Checkbox(label, &on)) {
             save(on);
         }
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("%s", help);
+        Hint(help);
         const char* set = EnvSwitches::Get(env);
         if (set != nullptr && *set != 0) {
             ImGui::TextDisabled("Overridden this run by %s=%s.", env, set);
         }
-        ImGui::PopTextWrapPos();
     };
-    row("Six-screen layout for 5-6 players", RuntimeConfigFile::EightPlayerSixScreen(),
-        &RuntimeConfigFile::SetEightPlayerSixScreen,
-        "5 or 6 players race on a 3x2 grid; with 5, the spare screen is a TV view. Off: the 4x2 grid with "
-        "chase cameras on the spare screens.",
-        "MKW_EIGHT_VIEW_SIX");
-    row("Battle for 5-8 players", RuntimeConfigFile::EightPlayerBattle(), &RuntimeConfigFile::SetEightPlayerBattle,
-        "Balloon Battle and Coin Runners get the 8-player screens (on by default). Off: battle with 5-8 "
-        "players falls back to the game's 4-screen battle.",
-        "MKW_EIGHT_VIEW_BATTLE");
     {
         // Race HUD size (doc 40 H1): one factor on the item, lap and place sizes at every player count; applies at once.
         static const uint32_t kSizes[] = {85, 100, 120, 140};
@@ -1754,49 +1780,38 @@ void DrawEightPlayerSettings() {
             ImGui::EndCombo();
         }
         ImGui::EndDisabled();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("The item box, lap and place, at any player count; at 6-12 screens a size that does not fit is "
-                            "shrunk to fit. 100%% is the default size.");
+        Hint("The item box, lap and place, at any player count. With 6-12 screens, a size that doesn't fit is "
+             "shrunk to fit.");
         if (sizeLocked) {
             ImGui::TextDisabled("Set for this run by MKW_HUD_SIZE=%s (not saved).", sizeEnv);
         }
-        ImGui::PopTextWrapPos();
-        // Debug: the HUD solver's margin, gap and lap size and each grid's element size, live (doc 40 T7).
-        if (ImGui::TreeNode("HUD tuning (debug, not saved)")) {
-            EightViewHudTuning* t = EightViewHudTune();
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::SliderFloat("Margin (share of cell height)", &t->marginShare, 0.0f, 0.2f, "%.3f");
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::SliderFloat("Least margin (units)", &t->marginMin, 0.0f, 30.0f, "%.1f");
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::SliderFloat("Gap (share of cell height)", &t->gapShare, 0.0f, 0.1f, "%.3f");
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::SliderFloat("Lap size (of the place)", &t->lapRel, 0.5f, 1.2f, "%.2f");
-            for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
-                char label[48];
-                std::snprintf(label, sizeof(label), "Element, %u-screen grid##%u", t->gridScreens[i], i);
-                ImGui::SetNextItemWidth(220.0f);
-                ImGui::SliderFloat(label, &t->element[i], 0.3f, 1.2f, "%.2f");
-            }
-            if (ImGui::Button("Copy values")) {
-                std::string text;
-                char line[96];
-                std::snprintf(line, sizeof(line), "margin share %.3f, least margin %.1f, gap share %.3f, lap %.2f\n",
-                              t->marginShare, t->marginMin, t->gapShare, t->lapRel);
-                text += line;
-                for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
-                    std::snprintf(line, sizeof(line), "element %u screens: %.2f\n", t->gridScreens[i], t->element[i]);
-                    text += line;
-                }
-                ImGui::SetClipboardText(text.c_str());
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Reset")) {
-                EightViewHudTuneReset();
-            }
-            ImGui::TreePop();
-        }
     }
+    ImGui::Separator();
+    row("5-6 players on six screens", RuntimeConfigFile::EightPlayerSixScreen(),
+        &RuntimeConfigFile::SetEightPlayerSixScreen,
+        "5 or 6 players race on a 3x2 grid; with 5, the spare screen is a TV view. Off: the 8-screen grid with "
+        "chase cameras on the spare screens.",
+        "MKW_EIGHT_VIEW_SIX");
+    row("Battle with 5-8 players", RuntimeConfigFile::EightPlayerBattle(), &RuntimeConfigFile::SetEightPlayerBattle,
+        "Balloon Battle and Coin Runners on the 8-player screens. Off: the game's 4-screen battle.",
+        "MKW_EIGHT_VIEW_BATTLE");
+    ImGui::Separator();
+    // (2-4 player races always use the game's own split screen since Dec 6, 2026: the old "Spectator
+    // screens in 2-4 player races" and "Pads 5-8 drive the spectator screens' racers" rows are gone.
+    // MKW_EIGHT_VIEW / MKW_EIGHT_VIEW_PADS remain as test switches for the headless checks.)
+    row("Unlock everything", RuntimeConfigFile::UnlockAll(), &RuntimeConfigFile::SetUnlockAll,
+        "Every cup, course, character and vehicle can be picked. Your save isn't changed: turn this off and "
+        "only what you've earned is unlocked again.",
+        "MKW_UNLOCK_ALL");
+}
+
+// The Testing menu (doc 77): developer and test tools, shown with `[video] debug_options = true`, and while solo
+// testing is on (so it can be turned off; the banner at the top left points here).
+bool TestingMenuShown() {
+    return g_debugOptions || PAD_HLE_SoloTesting() || PAD_HLE_SoloTestingSetting() || g_debugOverlay;
+}
+
+void DrawTestingSettings() {
     {
         // Solo testing and its player: the boxes show what is in effect. While MKW_SOLO_TESTING or
         // MKW_SOLO_PLAYER sets it for this run they are locked, so a run's override is never saved to
@@ -1806,15 +1821,13 @@ void DrawEightPlayerSettings() {
         const bool soloLocked = soloEnv != nullptr && *soloEnv != 0;
         bool solo = PAD_HLE_SoloTestingSetting();
         ImGui::BeginDisabled(soloLocked || PAD_HLE_TestPadsActive());
-        if (ImGui::Checkbox("Solo testing: CPUs play players 2-8", &solo)) {
+        if (ImGui::Checkbox("Solo testing: the CPU plays the other players", &solo)) {
             RuntimeConfigFile::SetEightPlayerSoloTesting(solo);
         }
         ImGui::EndDisabled();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("For testing the 8-player menus and races alone: players 2-8 join on their own, pick "
-                            "as soon as player 1 has picked on a page, and the CPU drives them in races (they "
-                            "stay players). Turning it on or off applies at once on the menus; a race under way "
-                            "keeps going as it started.");
+        Hint("For testing the multi-player menus and races alone: the other players join on their own, pick "
+             "as soon as player 1 has picked on a page, and the CPU drives them in races (they stay players). "
+             "Turning it on or off applies at once on the menus; a race under way keeps going as it started.");
         if (solo != PAD_HLE_SoloTesting()) {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "The race under way keeps solo testing %s until it ends.",
                                solo ? "off" : "on");
@@ -1824,7 +1837,6 @@ void DrawEightPlayerSettings() {
         } else if (PAD_HLE_TestPadsActive()) {
             ImGui::TextDisabled("Off this run: MKW_TEST_PADS scripts every pad.");
         }
-        ImGui::PopTextWrapPos();
 
         // Which player the solo tester races as (with solo testing on): any of 1-12 (2-4 in a 2-4 player
         // game, 5-8 in a 5-8 player game, 5-12 in a 9-12 player game).
@@ -1849,30 +1861,235 @@ void DrawEightPlayerSettings() {
             ImGui::EndCombo();
         }
         ImGui::EndDisabled();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("Your controller drives this player's kart in races, and the CPU drives every other "
-                            "player, player 1 too. Pick one the race has (2-4 in a 2-4 player game, 5-8 in a "
-                            "5-8 player game, 5-12 in a 9-12 player game); otherwise you drive player 1. The menus stay on your controller. "
-                            "Applies from the next race.");
+        if (!solo) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(needs Solo testing on)");
+        }
+        Hint("Your controller drives this player's kart in races, and the CPU drives every other player, player 1 "
+             "too. Pick one the race has (2-4 in a 2-4 player game, 5-8 in a 5-8 player game, 5-12 in a 9-12 "
+             "player game); otherwise you drive player 1. The menus stay on your controller. Applies from the next "
+             "race.");
         if (playerLocked) {
             ImGui::TextDisabled("Set for this run by MKW_SOLO_PLAYER=%s (not saved).", playerEnv);
         }
-        ImGui::PopTextWrapPos();
         ImGui::Unindent();
     }
     ImGui::Separator();
-    // (2-4 player races always use the game's own split screen since Dec 6, 2026: the old "Spectator
-    // screens in 2-4 player races" and "Pads 5-8 drive the spectator screens' racers" rows are gone.
-    // MKW_EIGHT_VIEW / MKW_EIGHT_VIEW_PADS remain as test switches for the headless checks.)
-    row("Unlock everything", RuntimeConfigFile::UnlockAll(), &RuntimeConfigFile::SetUnlockAll,
-        "Every cup, course, character and vehicle can be picked. Your save isn't changed: turn this off and "
-        "only what you've earned is unlocked again.",
-        "MKW_UNLOCK_ALL");
+    // Debug: the HUD solver's margin, gap and lap size and each grid's element size, live (doc 40 T7).
+    if (ImGui::TreeNode("HUD tuning (not saved)")) {
+        EightViewHudTuning* t = EightViewHudTune();
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SliderFloat("Margin (share of cell height)", &t->marginShare, 0.0f, 0.2f, "%.3f");
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SliderFloat("Least margin (units)", &t->marginMin, 0.0f, 30.0f, "%.1f");
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SliderFloat("Gap (share of cell height)", &t->gapShare, 0.0f, 0.1f, "%.3f");
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SliderFloat("Lap size (of the place)", &t->lapRel, 0.5f, 1.2f, "%.2f");
+        for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+            char label[48];
+            std::snprintf(label, sizeof(label), "Element, %u-screen grid##%u", t->gridScreens[i], i);
+            ImGui::SetNextItemWidth(220.0f);
+            ImGui::SliderFloat(label, &t->element[i], 0.3f, 1.2f, "%.2f");
+        }
+        if (ImGui::Button("Copy values")) {
+            std::string text;
+            char line[96];
+            std::snprintf(line, sizeof(line), "margin share %.3f, least margin %.1f, gap share %.3f, lap %.2f\n",
+                          t->marginShare, t->marginMin, t->gapShare, t->lapRel);
+            text += line;
+            for (uint32_t i = 0; i < EightViewHudTuning::kGrids; ++i) {
+                std::snprintf(line, sizeof(line), "element %u screens: %.2f\n", t->gridScreens[i], t->element[i]);
+                text += line;
+            }
+            ImGui::SetClipboardText(text.c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset")) {
+            EightViewHudTuneReset();
+        }
+        ImGui::TreePop();
+    }
+    // Controller connection health (input/pad_health.cpp, doc 40 C1): per pad, its report rate, longest gap,
+    // lag spikes and drops over the last 10 s, while measuring.
+    bool measuring = PAD_HLE_HealthMeasuring();
+    if (ImGui::Checkbox("Measure each controller's connection", &measuring)) {
+        PAD_HLE_SetHealthMeasuring(measuring);
+    }
+    if (measuring) {
+        ImGui::Indent();
+        const std::vector<std::string> lines = PAD_HLE_HealthLines();
+        if (lines.empty()) {
+            ImGui::TextDisabled("First numbers after 10 seconds.");
+        }
+        for (const std::string& line : lines) {
+            ImGui::TextUnformatted(line.c_str());
+        }
+        ImGui::Unindent();
+    }
+    if (g_debugOptions) {
+        ImGui::Separator();
+        if (ImGui::Checkbox("Advanced debug overlay", &g_debugOverlay)) {
+            PerfStats::SetOverlayEnabled(g_debugOverlay);
+            RuntimeConfigFile::SetDebugOverlay(g_debugOverlay);
+        }
+        Hint("Frame time graphs for game frames and for every presented frame (interpolated included), "
+             "interpolation health and renderer stats. Forces Show FPS on.");
+    }
 }
 
-void DrawGraphicsSettings() {
+// Glow (doc 77): one choice over the bloom keys. The separate keys stay under "Advanced picture"; a mix that
+// matches no preset shows as Custom.
+enum class Glow { Off, Original, Soft, Clean, Custom };
+
+Glow CurrentGlow() {
+    if ((g_disabledPostProcessingPaths & 0x10u) != 0) {
+        return Glow::Off;
+    }
+    if (g_bloomStrength >= 100 && !g_bloomSoftThreshold && !g_bloomModernBlur) {
+        return Glow::Original;
+    }
+    if (g_bloomStrength == 50 && !g_bloomSoftThreshold && !g_bloomModernBlur) {
+        return Glow::Soft;
+    }
+    if (g_bloomStrength >= 100 && g_bloomSoftThreshold && g_bloomModernBlur) {
+        return Glow::Clean;
+    }
+    return Glow::Custom;
+}
+
+void SetGlowOff(bool off) {
+    if (off) {
+        g_disabledPostProcessingPaths |= 0x10u;
+    } else {
+        g_disabledPostProcessingPaths &= ~0x10u;
+        if (g_bloomStrength == 0) {
+            // An old "None" (strength 0) reads as Off; turning the glow on brings the game's strength back.
+            g_bloomStrength = 100;
+            RuntimeConfigFile::SetBloomStrength(100u);
+        }
+    }
+    RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
+    RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
+}
+
+void SetBloomSoft(bool on) {
+    g_bloomSoftThreshold = on;
+    GX_SYNC_INLINE();
+    aurora_set_bloom_soft_threshold(on);
+    RuntimeConfigFile::SetBloomSoftThreshold(on);
+}
+
+void SetBloomModern(bool on) {
+    g_bloomModernBlur = on;
+    GX_SYNC_INLINE();
+    aurora_set_bloom_modern_blur(on);
+    RuntimeConfigFile::SetBloomModernBlur(on);
+}
+
+void SetGlow(Glow glow) {
+    if (glow == Glow::Off || glow == Glow::Custom) {
+        SetGlowOff(glow == Glow::Off);
+        return;
+    }
+    SetGlowOff(false);
+    g_bloomStrength = glow == Glow::Soft ? 50 : 100;
+    RuntimeConfigFile::SetBloomStrength(static_cast<uint32_t>(g_bloomStrength));
+    SetBloomSoft(glow == Glow::Clean);
+    SetBloomModern(glow == Glow::Clean);
+}
+
+// Shadows (doc 77): Original (the game's) or Smooth (fade with distance, soft edges, fade on walls).
+enum class Shadows { Original, Smooth, Custom };
+
+Shadows CurrentShadows() {
+    if (!g_shadowFade && !g_shadowSoftEdges && !g_shadowWallFade) {
+        return Shadows::Original;
+    }
+    if (g_shadowFade && g_shadowSoftEdges && g_shadowWallFade) {
+        return Shadows::Smooth;
+    }
+    return Shadows::Custom;
+}
+
+void SetShadowSoft(bool on) {
+    g_shadowSoftEdges = on;
+    GX_SYNC_INLINE();
+    aurora_set_shadow_soft_edges(on ? kShadowSoftRadius : 0.f);
+    RuntimeConfigFile::SetShadowSoftEdges(on);
+}
+
+void SetShadowWall(bool on) {
+    g_shadowWallFade = on;
+    GX_SYNC_INLINE();
+    aurora_set_shadow_wall_fade(on);
+    RuntimeConfigFile::SetShadowWallFade(on);
+}
+
+void SetShadowDistanceFade(bool on) {
+    g_shadowFade = on;
+    RuntimeConfigFile::SetShadowFade(on);
+}
+
+void DrawSharpness() {
+    const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
+        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
+    });
+    const std::string resolutionLabel =
+        resolutionIt != kResolutions.end() ? ResolutionLabelWithSize(*resolutionIt) : std::string("Custom");
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::BeginCombo("Sharpness", resolutionLabel.c_str())) {
+        const float recommendedScale = RecommendedResolutionScale();
+        for (const auto& resolution : kResolutions) {
+            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
+            const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
+            const bool recommended = std::fabs(resolution.scale - recommendedScale) < 0.001f;
+            std::string itemLabel = ResolutionLabelWithSize(resolution);
+            if (recommended) {
+                itemLabel += "  recommended";
+            }
+            if (disabled) {
+                itemLabel += "  (not with smooth motion above 60 fps)";
+            }
+            itemLabel += "###";
+            itemLabel += resolution.label;
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::Selectable(itemLabel.c_str(), selected)) {
+                SetResolutionScale(resolution.scale);
+                g_resolutionLimitNote.clear();
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 400.0f);
+    ImGui::TextDisabled("How large the game is drawn. Higher is sharper and costs more; split screen shares it. "
+                        "Auto: the window's size.");
+    if (const std::string note = ResolutionShownNote(g_resolutionScale); !note.empty()) {
+        ImGui::TextDisabled("%s", note.c_str());
+    }
+    if (!g_resolutionLimitNote.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", g_resolutionLimitNote.c_str());
+    }
+    ImGui::PopTextWrapPos();
+}
+
+// The F10 bar's "Picture" menu (doc 77): sharpness, edges, shape and window, then the look, then Advanced.
+void DrawPictureSettings() {
     g_displayMode = static_cast<int>(aurora_get_display_mode());
-    if (ImGui::BeginCombo("Aspect ratio", g_widescreen ? "16:9" : "4:3")) {
+    DrawSharpness();
+    {
+        static constexpr const char* kMsaaNames[] = {"Off", "2x", "4x", "8x"};
+        static constexpr uint32_t kMsaaSamples[] = {1, 2, 4, 8};
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::Combo("Smooth edges", &g_msaaChoice, kMsaaNames, IM_ARRAYSIZE(kMsaaNames))) {
+            RuntimeConfigFile::SetMsaa(kMsaaSamples[g_msaaChoice]);
+            g_liveMsaaRequest.store(kMsaaSamples[g_msaaChoice], std::memory_order_release);
+        }
+        Hint("Removes jagged edges and shimmer on distant floors. 4x is a good choice. (MSAA)");
+    }
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::BeginCombo("Screen shape", g_widescreen ? "16:9" : "4:3")) {
         if (ImGui::Selectable("16:9", g_widescreen)) {
             g_widescreen = true;
             RuntimeConfigFile::SetWidescreen(true);
@@ -1886,73 +2103,19 @@ void DrawGraphicsSettings() {
         ImGui::EndCombo();
     }
     if (g_widescreen != MkwWidescreenInUse()) {
-        ImGui::TextDisabled("Applies at the next menu or race.");
+        Hint("Applies at the next menu or race.");
     }
-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
+    if (ImGui::Checkbox("Black bars if the window is another shape", &g_forceAspect)) {
         SetMkwForceAspect(g_forceAspect);
         RuntimeConfigFile::SetForceAspect(g_forceAspect);
     }
-    ImGui::TextDisabled("Keep the current aspect ratio with black bars when the window has another shape.");
-    ImGui::Separator();
-    struct EffectFlag {
-        const char* label;
-        uint32_t flag;
-    };
-    static constexpr std::array<EffectFlag, 1> kEffectFlags = {{
-        {"Disable bloom", 0x10u},
-    }};
-
-    for (const auto& effect : kEffectFlags) {
-        bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
-        if (ImGui::Checkbox(effect.label, &disabled)) {
-            if (disabled) {
-                g_disabledPostProcessingPaths |= effect.flag;
-            } else {
-                g_disabledPostProcessingPaths &= ~effect.flag;
-            }
-            RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
-            RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
-        }
-    }
-    ImGui::TextDisabled("Applied when the next scene renderer is created.");
-    {
-        static constexpr const char* kBloomStrengths[] = {"Game's own", "Half", "None"};
-        static constexpr int kBloomPercents[] = {100, 50, 0};
-        int choice = g_bloomStrength >= 100 ? 0 : g_bloomStrength > 0 ? 1 : 2;
-        if (ImGui::Combo("Bloom strength", &choice, kBloomStrengths, static_cast<int>(std::size(kBloomStrengths)))) {
-            g_bloomStrength = kBloomPercents[choice];
-            RuntimeConfigFile::SetBloomStrength(static_cast<uint32_t>(g_bloomStrength));
-        }
-        ImGui::TextDisabled("How much the game's glow around bright things shows; same on every screen.");
-        if (ImGui::Checkbox("Bloom only on real highlights (soft threshold)", &g_bloomSoftThreshold)) {
-            GX_SYNC_INLINE();
-            aurora_set_bloom_soft_threshold(g_bloomSoftThreshold);
-            RuntimeConfigFile::SetBloomSoftThreshold(g_bloomSoftThreshold);
-        }
-        if (ImGui::Checkbox("Smoother bloom blur, sized to each screen", &g_bloomModernBlur)) {
-            GX_SYNC_INLINE();
-            aurora_set_bloom_modern_blur(g_bloomModernBlur);
-            RuntimeConfigFile::SetBloomModernBlur(g_bloomModernBlur);
-        }
-        static constexpr const char* kNightRacerLighting[] = {"Original", "Balanced", "Subtle"};
-        int nightLighting = static_cast<int>(std::min(g_nightRacerLighting, 2u));
-        if (ImGui::Combo("Night racer lighting", &nightLighting, kNightRacerLighting,
-                         static_cast<int>(std::size(kNightRacerLighting)))) {
-            g_nightRacerLighting = static_cast<uint32_t>(nightLighting);
-            GX_SYNC_INLINE();
-            ::GxApplyNightRacerLighting(g_nightRacerLighting);
-            RuntimeConfigFile::SetNightRacerLighting(g_nightRacerLighting);
-        }
-        ImGui::TextDisabled("How drivers are lit on night courses. Original: the game's warm light on every racer.");
-        ImGui::TextDisabled("Balanced: a moonlit white, no brighter than in daylight, kept out of the bloom. Subtle: dimmer.");
-    }
-    ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
         "Windowed",
         "Borderless fullscreen",
         "Exclusive fullscreen",
     };
-    if (ImGui::Combo("Display mode", &g_displayMode, kDisplayModes, static_cast<int>(std::size(kDisplayModes)))) {
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::Combo("Window", &g_displayMode, kDisplayModes, static_cast<int>(std::size(kDisplayModes)))) {
         const auto mode = static_cast<AuroraDisplayMode>(g_displayMode);
         aurora_set_display_mode(mode);
         const AuroraDisplayMode activeMode = aurora_get_display_mode();
@@ -1963,17 +2126,188 @@ void DrawGraphicsSettings() {
         }
     }
     if (g_displayMode == AURORA_DISPLAY_MODE_EXCLUSIVE) {
-        ImGui::TextDisabled(
-            "Requests the closest native-resolution display mode to the output frame "
-            "rate (60 Hz, or the frame interpolation target).");
+        Hint("Sets the monitor to the refresh rate closest to the game's (60 Hz, or the smooth motion rate).");
     }
+
+    ImGui::SeparatorText("Look");
+    {
+        const char* glowEnv = std::getenv("MKW_GLOW");
+        const bool glowLocked = RuntimeConfigFile::GlowOverride().has_value();
+        static constexpr const char* kGlowNames[] = {"Off", "Original", "Soft", "Clean", "Custom"};
+        const Glow glow = CurrentGlow();
+        ImGui::BeginDisabled(glowLocked);
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::BeginCombo("Glow", kGlowNames[static_cast<int>(glow)])) {
+            for (int i = 0; i < 4; ++i) {
+                if (ImGui::Selectable(kGlowNames[i], static_cast<int>(glow) == i)) {
+                    SetGlow(static_cast<Glow>(i));
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        Hint("The halo around bright things. Original: the game's. Soft: half as strong. Clean: only real "
+             "highlights glow, in a tighter halo. Off applies at once; turning it back on shows from the next "
+             "menu or race.");
+        if (glow == Glow::Custom) {
+            Hint("Custom: set under Advanced picture.");
+        }
+        if (glowLocked) {
+            ImGui::TextDisabled("Set for this run by MKW_GLOW=%s (not saved).", glowEnv != nullptr ? glowEnv : "");
+        }
+    }
+    {
+        static constexpr const char* kNightRacerLighting[] = {"Original", "Balanced", "Subtle"};
+        int nightLighting = static_cast<int>(std::min(g_nightRacerLighting, 2u));
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::Combo("Racers at night", &nightLighting, kNightRacerLighting,
+                         static_cast<int>(std::size(kNightRacerLighting)))) {
+            g_nightRacerLighting = static_cast<uint32_t>(nightLighting);
+            GX_SYNC_INLINE();
+            ::GxApplyNightRacerLighting(g_nightRacerLighting);
+            RuntimeConfigFile::SetNightRacerLighting(g_nightRacerLighting);
+        }
+        Hint("How drivers are lit on night courses. Original: the game's warm orange. Balanced: a moonlit white, "
+             "no brighter than in daylight. Subtle: dimmer still.");
+    }
+    {
+        static constexpr const char* kShadowNames[] = {"Original", "Smooth", "Custom"};
+        const Shadows shadows = CurrentShadows();
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::BeginCombo("Shadows", kShadowNames[static_cast<int>(shadows)])) {
+            for (int i = 0; i < 2; ++i) {
+                if (ImGui::Selectable(kShadowNames[i], static_cast<int>(shadows) == i)) {
+                    const bool smooth = i == 1;
+                    SetShadowDistanceFade(smooth);
+                    SetShadowSoft(smooth);
+                    SetShadowWall(smooth);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        Hint(g_msaaChoice != 0
+                 ? "Smooth: shadows fade out instead of popping. (Their softer edges and the fade on walls are "
+                   "off with Smooth edges.)"
+                 : "Smooth: shadows fade out instead of popping, with softer edges, and fade on walls.");
+    }
+    if (ImGui::Checkbox("Sharper floors and walls at an angle", &g_forceAnisotropy)) {
+        GX_SYNC_INLINE();
+        aurora_set_force_texture_anisotropy(g_forceAnisotropy);
+        RuntimeConfigFile::SetForceAnisotropy(g_forceAnisotropy);
+    }
+    Hint("(16x anisotropic filtering)");
+    if (ImGui::Checkbox("Smoother shading on karts and drivers", &g_perPixelLighting)) {
+        RuntimeConfigFile::SetPerPixelLighting(g_perPixelLighting);
+        g_livePerPixelLightingRequest.store(g_perPixelLighting ? 1 : 0, std::memory_order_release);
+    }
+    Hint("(per-pixel lighting)");
+
+    if (ImGui::TreeNode("Advanced picture")) {
+        const bool glowOn = (g_disabledPostProcessingPaths & 0x10u) == 0;
+        ImGui::BeginDisabled(!glowOn || RuntimeConfigFile::GlowOverride().has_value());
+        {
+            static constexpr const char* kStrengths[] = {"Game's own", "Half"};
+            int choice = g_bloomStrength >= 100 ? 0 : 1;
+            ImGui::SetNextItemWidth(160.0f);
+            if (ImGui::Combo("Glow strength", &choice, kStrengths, 2)) {
+                g_bloomStrength = choice == 0 ? 100 : 50;
+                RuntimeConfigFile::SetBloomStrength(static_cast<uint32_t>(g_bloomStrength));
+            }
+        }
+        bool soft = g_bloomSoftThreshold;
+        if (ImGui::Checkbox("Only real highlights glow", &soft)) {
+            SetBloomSoft(soft);
+        }
+        bool modern = g_bloomModernBlur;
+        if (ImGui::Checkbox("Tighter glow, sized to each screen", &modern)) {
+            SetBloomModern(modern);
+        }
+        ImGui::EndDisabled();
+        if (DependentCheckbox("Keep racers out of the glow", &g_bloomRacerMask, glowOn, "needs Glow on")) {
+            GX_SYNC_INLINE();
+            ::GxApplyBloomRacerMask(g_bloomRacerMask);
+            RuntimeConfigFile::SetBloomRacerMask(g_bloomRacerMask);
+        }
+        if (!glowOn) {
+            Hint("These need Glow on.");
+        }
+        ImGui::Separator();
+        bool fade = g_shadowFade;
+        if (ImGui::Checkbox("Shadows fade with distance", &fade)) {
+            SetShadowDistanceFade(fade);
+        }
+        bool softEdges = g_shadowSoftEdges;
+        if (DependentCheckbox("Softer shadow edges", &softEdges, g_msaaChoice == 0, "not with Smooth edges")) {
+            SetShadowSoft(softEdges);
+        }
+        bool wall = g_shadowWallFade;
+        if (DependentCheckbox("Shadows fade on walls", &wall, g_msaaChoice == 0, "not with Smooth edges")) {
+            SetShadowWall(wall);
+        }
+        ImGui::Separator();
+        // disable_copy_filter, shown the positive way round: ticked = the Wii's filter is on.
+        bool copyFilter = !g_disableCopyFilter;
+        if (ImGui::Checkbox("The Wii's slight vertical blur", &copyFilter)) {
+            g_disableCopyFilter = !copyFilter;
+            GX_SYNC_INLINE();
+            aurora_set_disable_copy_filter(g_disableCopyFilter);
+            RuntimeConfigFile::SetDisableCopyFilter(g_disableCopyFilter);
+        }
+        Hint("The console's anti-flicker filter on screen copies. Off is sharper. (copy filter)");
+        if (ImGui::Checkbox("Hide new objects until they're ready", &g_skipUnreadyPipelines)) {
+            GX_SYNC_INLINE();
+            aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
+            RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
+        }
+        Hint("Instead of a hitch while a new shader compiles, the object shows a few frames late. "
+             "(skip draws while shaders compile)");
+#if defined(__APPLE__)
+        const bool metalFxSupported = aurora_is_metalfx_spatial_supported();
+        ImGui::BeginDisabled(!metalFxSupported);
+        if (ImGui::Checkbox("MetalFX spatial upscaling", &g_metalFxSpatialUpscaling)) {
+            aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
+            RuntimeConfigFile::SetMetalFxSpatialUpscaling(g_metalFxSpatialUpscaling);
+        }
+        ImGui::EndDisabled();
+        switch (aurora_get_metalfx_status()) {
+        case AURORA_METALFX_ACTIVE:
+            ImGui::TextDisabled("Active: upscaling the game image before the overlay.");
+            break;
+        case AURORA_METALFX_NOT_UPSCALING:
+            ImGui::TextDisabled("Choose a lower Sharpness to use MetalFX.");
+            break;
+        case AURORA_METALFX_UNSUPPORTED:
+            ImGui::TextDisabled("Requires macOS 13+, Metal, and a MetalFX-capable GPU.");
+            break;
+        case AURORA_METALFX_ERROR:
+            ImGui::TextDisabled("Unavailable after a renderer error; toggle off and on to retry.");
+            break;
+        case AURORA_METALFX_DISABLED:
+            if (metalFxSupported) {
+                ImGui::TextDisabled("Render below output resolution for sharper lower-cost output.");
+            } else {
+                ImGui::TextDisabled("MetalFX spatial upscaling is unavailable on this device.");
+            }
+            break;
+        }
+#endif
+        ImGui::Separator();
+        ImGui::TextDisabled("Graphics API: %s", GraphicsApiDisplayName());
+        ImGui::TreePop();
+    }
+}
+
+// The F10 bar's "Frame rate" menu (doc 77): smooth motion, the split-screen rate, VSync, input lag, the FPS readout.
+// The hints say how the first two combine (split_screen_experiment.cpp overrides the interpolation in its races).
+void DrawFrameRateSettings() {
     constexpr std::array<const char*, kFrameInterpolationTargetFps.size()> kFrameInterpolationModes{
-        "Off", "120 FPS", "180 FPS", "240 FPS", "300 FPS", "360 FPS",
+        "Off", "120 fps", "180 fps", "240 fps", "300 fps", "360 fps",
     };
     const char* currentFrameInterpolationMode =
         kFrameInterpolationModes[static_cast<size_t>(g_frameInterpolationMode)];
     bool frameInterpolationModeChanged = false;
-    if (ImGui::BeginCombo("Race frame interpolation (experimental)", currentFrameInterpolationMode)) {
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::BeginCombo("Smooth motion in races", currentFrameInterpolationMode)) {
         for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
             const bool selected = g_frameInterpolationMode == mode;
             if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
@@ -1996,25 +2330,44 @@ void DrawGraphicsSettings() {
             aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
         }
     }
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-    ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
-    ImGui::PopTextWrapPos();
+    Hint("Adds in-between frames so motion looks smoother (frame interpolation; experimental, you may see "
+         "artifacts). Off on the menus.");
+    const double refreshRate = aurora_get_display_refresh_rate();
+    const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
+    if (refreshRate > 0.0) {
+        char line[160];
+        if (targetFps > 0 && targetFps > refreshRate + 1.0) {
+            std::snprintf(line, sizeof(line), "Your monitor runs at %.0f Hz: above that, frames come unevenly%s.",
+                          refreshRate, g_vsync ? "" : " (VSync is off)");
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 400.0f);
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", line);
+            ImGui::PopTextWrapPos();
+        } else {
+            std::snprintf(line, sizeof(line), "Your monitor runs at %.0f Hz.", refreshRate);
+            Hint(line);
+        }
+    }
+    if (!g_resolutionLimitNote.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 400.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", g_resolutionLimitNote.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Separator();
     {
         // Races with 3 or more screens (the game draws those at 30 fps); split_screen_experiment.cpp.
         constexpr std::array<const char*, 4> kValues{"auto", "60", "60i", "30"};
         constexpr std::array<const char*, 4> kLabels{
-            "Auto", "Native 60", "60 (30 interpolated)", "30 (game default)",
+            "Auto", "60", "60 smoothed (game at 30)", "30 (the game's own)",
         };
         const auto saved = RuntimeConfigFile::SplitScreenFrameRate();
-        int current = -1;
+        int current = 0; // not set = Auto (every split-screen race since U3)
         for (size_t i = 0; i < kValues.size(); ++i) {
             if (saved && *saved == kValues[i]) {
                 current = static_cast<int>(i);
             }
         }
-        const char* preview = current >= 0 ? kLabels[static_cast<size_t>(current)]
-                                            : "Default (Auto for 5-8 players, 30 for 3-4)";
-        if (ImGui::BeginCombo("Split-screen frame rate (3+ screens)", preview)) {
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::BeginCombo("Split-screen frame rate", kLabels[static_cast<size_t>(current)])) {
             for (size_t i = 0; i < kValues.size(); ++i) {
                 const bool selected = current == static_cast<int>(i);
                 if (ImGui::Selectable(kLabels[i], selected)) {
@@ -2026,89 +2379,27 @@ void DrawGraphicsSettings() {
             }
             ImGui::EndCombo();
         }
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled("Auto runs native 60 while this PC keeps up, 30 interpolated to 60 when it "
-                            "doesn't, and plain 30 as a last resort. It tries 60 again by itself.");
-        ImGui::PopTextWrapPos();
+        static constexpr const char* kHints[] = {
+            "Races with 3-12 screens. Auto: 60 while this PC keeps up, else 30 smoothed to 60, else 30; it tries "
+            "60 again by itself. Smooth motion above applies at 60 and at least 60 when smoothed; at 30 it is off.",
+            "Races with 3-12 screens run at 60. Smooth motion above applies.",
+            "Races with 3-12 screens: the game runs at 30, shown at 60 (or the smooth motion rate if higher).",
+            "Races with 3-12 screens run at the game's own 30. Smooth motion is off in them.",
+        };
+        Hint(kHints[current]);
     }
-#if defined(__APPLE__)
-    const bool metalFxSupported = aurora_is_metalfx_spatial_supported();
-    ImGui::BeginDisabled(!metalFxSupported);
-    if (ImGui::Checkbox("MetalFX spatial upscaling", &g_metalFxSpatialUpscaling)) {
-        aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
-        RuntimeConfigFile::SetMetalFxSpatialUpscaling(g_metalFxSpatialUpscaling);
-    }
-    ImGui::EndDisabled();
-    switch (aurora_get_metalfx_status()) {
-    case AURORA_METALFX_ACTIVE:
-        ImGui::TextDisabled("Active: upscaling the game image before the overlay.");
-        break;
-    case AURORA_METALFX_NOT_UPSCALING:
-        ImGui::TextDisabled("Choose a lower internal resolution to use MetalFX.");
-        break;
-    case AURORA_METALFX_UNSUPPORTED:
-        ImGui::TextDisabled("Requires macOS 13+, Metal, and a MetalFX-capable GPU.");
-        break;
-    case AURORA_METALFX_ERROR:
-        ImGui::TextDisabled("Unavailable after a renderer error; toggle off and on to retry.");
-        break;
-    case AURORA_METALFX_DISABLED:
-        if (metalFxSupported) {
-            ImGui::TextDisabled("Render below output resolution for sharper lower-cost output.");
-        } else {
-            ImGui::TextDisabled("MetalFX spatial upscaling is unavailable on this device.");
-        }
-        break;
-    }
-#endif
-    if (ImGui::Checkbox("Disable copy filter", &g_disableCopyFilter)) {
-        GX_SYNC_INLINE();
-        aurora_set_disable_copy_filter(g_disableCopyFilter);
-        RuntimeConfigFile::SetDisableCopyFilter(g_disableCopyFilter);
-    }
-    if (ImGui::Checkbox("Skip draws while shaders compile", &g_skipUnreadyPipelines)) {
-        GX_SYNC_INLINE();
-        aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
-        RuntimeConfigFile::SetSkipUnreadyPipelines(g_skipUnreadyPipelines);
-    }
-    if (ImGui::Checkbox("VSync", &g_vsync)) {
+    ImGui::Separator();
+    if (ImGui::Checkbox("Wait for the monitor (VSync)", &g_vsync)) {
         aurora_enable_vsync(g_vsync);
         RuntimeConfigFile::SetVsync(g_vsync);
     }
-    {
-        static constexpr const char* kMsaaNames[] = {"Off", "2x MSAA", "4x MSAA", "8x MSAA"};
-        static constexpr uint32_t kMsaaSamples[] = {1, 2, 4, 8};
-        ImGui::SetNextItemWidth(160.0f);
-        if (ImGui::Combo("Anti-aliasing", &g_msaaChoice, kMsaaNames, IM_ARRAYSIZE(kMsaaNames))) {
-            RuntimeConfigFile::SetMsaa(kMsaaSamples[g_msaaChoice]);
-            g_liveMsaaRequest.store(kMsaaSamples[g_msaaChoice], std::memory_order_release);
-        }
-        if (g_msaaChoice == 0) {
-            ImGui::TextDisabled("Off: edges and distant floors shimmer. 4x MSAA smooths them.");
-        }
+    Hint("Even frame pacing and no tearing; may add a little input lag.");
+    if (ImGui::Checkbox("Lower input lag (about 10 ms)", &g_lateTickStart)) {
+        VI_HLE_SetLateTickStart(g_lateTickStart);
+        RuntimeConfigFile::SetLateTickStart(g_lateTickStart);
     }
-    if (ImGui::Checkbox("Sharper textures (16x anisotropic filtering)", &g_forceAnisotropy)) {
-        GX_SYNC_INLINE();
-        aurora_set_force_texture_anisotropy(g_forceAnisotropy);
-        RuntimeConfigFile::SetForceAnisotropy(g_forceAnisotropy);
-    }
-    if (ImGui::Checkbox("Per-pixel lighting (smoother shading on karts and characters)", &g_perPixelLighting)) {
-        RuntimeConfigFile::SetPerPixelLighting(g_perPixelLighting);
-        g_livePerPixelLightingRequest.store(g_perPixelLighting ? 1 : 0, std::memory_order_release);
-    }
-    if (ImGui::Checkbox("Softer shadow edges (not with MSAA)", &g_shadowSoftEdges)) {
-        GX_SYNC_INLINE();
-        aurora_set_shadow_soft_edges(g_shadowSoftEdges ? kShadowSoftRadius : 0.f);
-        RuntimeConfigFile::SetShadowSoftEdges(g_shadowSoftEdges);
-    }
-    if (ImGui::Checkbox("Shadows fade out instead of popping", &g_shadowFade)) {
-        RuntimeConfigFile::SetShadowFade(g_shadowFade);
-    }
-    if (ImGui::Checkbox("Shadows fade on walls (not with MSAA)", &g_shadowWallFade)) {
-        GX_SYNC_INLINE();
-        aurora_set_shadow_wall_fade(g_shadowWallFade);
-        RuntimeConfigFile::SetShadowWallFade(g_shadowWallFade);
-    }
+    Hint("Reads your input just before each frame instead of right after the last one. A frame that doesn't "
+         "finish in time is shown one frame late, so turn this off if you see stutter.");
     // The debug overlay builds on the FPS readout, so it holds the checkbox on without
     // touching the saved show_fps value.
     bool showFps = g_showFps || g_debugOverlay;
@@ -2118,31 +2409,6 @@ void DrawGraphicsSettings() {
         RuntimeConfigFile::SetShowFps(g_showFps);
     }
     ImGui::EndDisabled();
-    ImGui::Separator();
-    if (ImGui::Checkbox("Low-latency input (may stutter on slower PCs)", &g_lateTickStart)) {
-        VI_HLE_SetLateTickStart(g_lateTickStart);
-        RuntimeConfigFile::SetLateTickStart(g_lateTickStart);
-    }
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-    ImGui::TextDisabled("Reads your input just before each frame instead of right after the last one, cutting "
-                        "input lag by about 10 ms. A frame that does not finish in time is shown one frame "
-                        "late, so turn this off if you see stutter.");
-    ImGui::PopTextWrapPos();
-    if (g_debugOptions) {
-        ImGui::Separator();
-        ImGui::TextUnformatted("Advanced");
-        if (ImGui::Checkbox("Advanced debug overlay", &g_debugOverlay)) {
-            PerfStats::SetOverlayEnabled(g_debugOverlay);
-            RuntimeConfigFile::SetDebugOverlay(g_debugOverlay);
-        }
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        ImGui::TextDisabled(
-            "Frame time graphs for game frames and for every presented frame (interpolated included), "
-            "interpolation health and renderer stats. Forces Show FPS on.");
-        ImGui::PopTextWrapPos();
-    }
-    ImGui::Separator();
-    ImGui::Text("Graphics API: %s", GraphicsApiDisplayName());
 }
 
 // The problem report's progress and result (problem_report.h), bottom left, for 8 seconds.
@@ -2164,7 +2430,7 @@ void DrawSoloTestingBanner() {
                                         ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::Begin("Solo testing banner", nullptr, kFlags)) {
         if (solo) {
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Solo testing: the CPU drives players 2-8 (F10 > 8 players)");
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "Solo testing: the CPU drives the other players (F10 > Testing)");
         }
         if (!switches.empty()) {
             std::string line = "Test switches: ";
@@ -2770,50 +3036,25 @@ void DrawTopBar() {
 
     ImGui::TextUnformatted(RuntimeProduct::Active().displayName.data());
     ImGui::Separator();
-    const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
-        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-    });
-    const std::string resolutionLabel =
-        resolutionIt != kResolutions.end() ? ResolutionLabelWithSize(*resolutionIt) : std::string("Custom");
-    // "###" keeps the menu's id the same while the size in its label changes with the window.
-    const std::string resolutionMenuLabel = "Resolution: " + resolutionLabel + "###Resolution";
-    if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
-        const float recommendedScale = RecommendedResolutionScale();
-        for (const auto& resolution : kResolutions) {
-            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
-            const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
-            ImGui::BeginDisabled(disabled);
-            const bool recommended = std::fabs(resolution.scale - recommendedScale) < 0.001f;
-            const std::string itemLabel = ResolutionLabelWithSize(resolution) + "###" + resolution.label;
-            const bool clicked = ImGui::MenuItem(itemLabel.c_str(), recommended ? "recommended" : nullptr, selected);
-            ImGui::EndDisabled();
-            if (clicked) {
-                SetResolutionScale(resolution.scale);
-            }
-        }
-        ImGui::Separator();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-        if (const std::string note = ResolutionShownNote(g_resolutionScale); !note.empty()) {
-            ImGui::TextDisabled("%s", note.c_str());
-        }
-        ImGui::TextDisabled("Auto draws at the window's size. Higher choices are sharper and cost more; "
-                            "split screen shares the size between the screens.");
-        ImGui::PopTextWrapPos();
+    // The bar (doc 77): Picture, Frame rate, Players, Controllers, Audio; Testing only with debug_options (or while
+    // solo testing is on).
+    if (ImGui::BeginMenu("Picture")) {
+        DrawPictureSettings();
         ImGui::EndMenu();
     }
 
-    if (ImGui::BeginMenu("Graphics")) {
-        DrawGraphicsSettings();
+    if (ImGui::BeginMenu("Frame rate")) {
+        DrawFrameRateSettings();
         ImGui::EndMenu();
     }
 
-    if (ImGui::BeginMenu("8 players")) {
-        DrawEightPlayerSettings();
+    if (ImGui::BeginMenu("Players")) {
+        DrawPlayersSettings();
         ImGui::EndMenu();
     }
 
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, viewport->Size.y * 0.75f));
-    if (ImGui::BeginMenu("Controller settings")) {
+    if (ImGui::BeginMenu("Controllers")) {
         DrawControllerSettings();
         // Nest capture under this menu so opening/closing the modal preserves
         // the settings popup and its current port and scroll position.
@@ -2831,6 +3072,11 @@ void DrawTopBar() {
     if (ImGui::BeginMenu(audioMenuLabel.c_str())) {
         DrawAudioSettings();
         DrawRebindPrompt();
+        ImGui::EndMenu();
+    }
+
+    if (TestingMenuShown() && ImGui::BeginMenu("Testing")) {
+        DrawTestingSettings();
         ImGui::EndMenu();
     }
 
