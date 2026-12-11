@@ -230,12 +230,13 @@ void LayOutDriftPageCards(CpuContext* ctx, uint32_t page) {
     for (uint32_t p = 0; p < players && p < kMaxLocals; ++p) {
         const Place& base = g_drift.baseBox[p % kNativeLocals];
         EightViewCard c;
-        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c, EightViewCardInnerKarts())) {
+        if (!base.set || !EightViewCardFor(players, p, MenuLayerHalfWidth(), c)) {
             continue;
         }
         const uint32_t box = p < kNativeLocals ? (IsGuestPointer(boxes) ? boxes + p * kKartBoxSize : 0) : g_drift.player[p - kNativeLocals].box;
         const uint32_t model = p < kNativeLocals ? (IsGuestPointer(models) ? models + p * kNoteModelSize : 0) : g_drift.player[p - kNativeLocals].model;
         const float k = CardKartScale(c) * kDriftKartToVehicle; // (narrows the picture box as on the vehicle select)
+        EightViewCardReachIn(c, EightViewCardInnerDrift());
         if (IsGuestPointer(box)) {
             if (DriftCardsStacked()) {
                 const float f = std::min(c.textW / kButtonsW, c.innerH / kButtonsH);

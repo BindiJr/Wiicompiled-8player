@@ -24,7 +24,9 @@ struct EightViewLayoutTuning {
     float cardTextMin = 92.0f;      // the text / button area's least width (names stay readable; the picture gives way)
     float cardEdge = 7.0f;          // the outer end from the window's edge
     float cardInner = 138.0f;       // the inner end from the middle: the character roster (at roster_scale) + a gap
-    float cardInnerKarts = 20.0f;   // ... on the vehicle, drift and course selects (no roster: the names reach in)
+    float cardInnerDrift = 20.0f;   // the drift select's buttons reach in to here (no roster there)
+    float cardInnerVehicle = 90.0f; // the vehicle select's name reaches in to here (nearer the middle some players'
+                                    // names collapse: not understood yet, doc 81)
     float cardPicture = 0.4f;       // the picture box's share of the card (outer end); the rest is text / buttons
     float rosterScale = 0.75f;      // the character select's roster against the game's (room for the cards)
 };
@@ -42,10 +44,12 @@ struct EightViewCard {
     float textX = 0, textW = 0;       // the name / button area's middle and width
 };
 // halfWidth: the menu layer's half width (the window's edge; 304 at 16:9).
-// inner: the card's inner end from the middle (< 0: card_inner, the character select's; the kart pages pass
-// EightViewCardInnerKarts()).
-bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out, float inner = -1.0f);
-float EightViewCardInnerKarts();
+bool EightViewCardFor(uint32_t players, uint32_t p, float halfWidth, EightViewCard& out);
+// The text area stretched in toward the middle, to `inner` from it (pages without the roster in the middle). The
+// picture box stays: a player's kart keeps its place and size on every page.
+void EightViewCardReachIn(EightViewCard& c, float inner);
+float EightViewCardInnerDrift();
+float EightViewCardInnerVehicle();
 bool EightViewCardsOn(); // MKW_PICK_CARDS=0 puts the older per-page layouts back
 // Fit to the cell (docs/8-player/81-pick-cards.md): the scale that fits a figure of the given MEASURED size (its
 // largest on-screen bounds at scale 1, over all characters / vehicles and their idle moves) into the card's

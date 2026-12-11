@@ -108,7 +108,7 @@ void LayOutCoursePage(CpuContext* ctx, CoursePage& cp) {
         }
         const float y = t.bandTop - pitch * (static_cast<float>(p / 2) + 0.5f) + t.kartRowLift;
         EightViewCard card;
-        if (EightViewCardsOn() && EightViewCardFor(players, p, MenuLayerHalfWidth(), card, EightViewCardInnerKarts())) {
+        if (EightViewCardsOn() && EightViewCardFor(players, p, MenuLayerHalfWidth(), card)) {
             // The cards: the kart where, and as big as, it was on the drift select (its picture is the drift
             // select's), so the course select comes in seamlessly.
             const float kc = CardKartScale(card) * kDriftKartToVehicle;
