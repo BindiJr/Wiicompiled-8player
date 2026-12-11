@@ -57,6 +57,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_EIGHT_VIEW_DRIVER_NEAR", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_RANDOM", Tier::Kill},
     {"MKW_EIGHT_VIEW_DRIVER_RINGS", Tier::Kill},
+    {"MKW_EIGHT_VIEW_EIGHT_3X3", Tier::Test},
     {"MKW_EIGHT_VIEW_HUDLOG", Tier::Diagnostic}, // ('L' sorts before '_': the table is binary-searched)
     {"MKW_EIGHT_VIEW_HUD_LAP_TOP", Tier::Test},
     {"MKW_EIGHT_VIEW_HUD_ROW", Tier::Test},
