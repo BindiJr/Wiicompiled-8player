@@ -526,7 +526,7 @@ void PlaceCardPicture(CpuContext* ctx, uint32_t model, uint32_t& pane, float x, 
 // the game's two arrows either side of it (user, Dec 11, 2026: the name to the right of the kart, as the drift
 // buttons, so the kart can be bigger). At the game's size the kart picture draws 1.17 times the drift select's
 // (as tall as a 83-unit-wide drift kart) and 48 units below its model_null; the name label 132 x 36 shows 45 below
-// its control, each arrow 32 x 73 30 above (the children +-90 out). Measured from captures, Dec 11, 2026.
+// its control, each arrow 32 x 73 18 below its control (the children +-90 out). Measured from captures, Dec 11, 2026.
 struct KartCardPanes {
     uint32_t page = 0;
     std::array<uint32_t, kMaxLocals> pane{};
@@ -534,7 +534,7 @@ struct KartCardPanes {
 KartCardPanes g_kartCards;
 void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
     constexpr float kKartW = 83.0f, kNameW = 132.0f, kNameH = 36.0f, kArrowW = 32.0f, kArrowH = 73.0f;
-    constexpr float kNameDown = 45.0f, kArrowUp = 30.0f, kPictureDown = 48.0f;
+    constexpr float kNameDown = 45.0f, kArrowLift = 18.0f, kPictureDown = 48.0f; // (arrow: measured at 12 players, Dec 11)
     if (g_kartCards.page != page) {
         g_kartCards = {};
         g_kartCards.page = page;
@@ -564,7 +564,7 @@ void LayOutKartPageCards(CpuContext* ctx, uint32_t page) {
                 if (std::fabs(lx) > 50.0f) { // an arrow: at the area's end, the name's height
                     const float side = lx < 0.0f ? -1.0f : 1.0f;
                     Memory::WriteFloat32(child + 28, c.textX + side * (c.textW / 2.0f - arrowW / 2.0f));
-                    Memory::WriteFloat32(child + 32, c.cy - kArrowUp * fa * base.sy);
+                    Memory::WriteFloat32(child + 32, c.cy + kArrowLift * fa * base.sy);
                     Memory::WriteFloat32(child + 40, Memory::ReadFloat32(child + 16) * fa * base.sx);
                     Memory::WriteFloat32(child + 44, Memory::ReadFloat32(child + 20) * fa * base.sy);
                     PlaceChildren(child);
