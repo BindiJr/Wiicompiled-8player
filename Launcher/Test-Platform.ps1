@@ -36,11 +36,13 @@ if ($code -ne 0) { 'PLATFORM TESTS FAILED'; exit 1 }
 # GX performance paths (recomp-test.yml "Test GX performance paths"): the workspace's native build configured with the
 # aurora tests, then the same five targets and ctest filter as GitHub. Dec 11, 2026: the texture-detail merge broke
 # their link (command_processor.cpp called a gx.cpp function the test stubs lacked) and only GitHub saw it.
+# LocalBuild configures workspaces with MKW_BUILD_PLATFORM_TESTS=OFF (it sets that again on its next run); the
+# runtime's GX test targets need it ON, as in GitHub's build.
 $nb = Join-Path $GxWorkspace 'native-build'
 if ($NoGx) { 'GX TESTS SKIPPED (-NoGx)'; exit 0 }
 if (-not (Test-Path (Join-Path $nb 'CMakeCache.txt'))) { "GX TESTS SKIPPED (no built workspace at $GxWorkspace)"; exit 0 }
 $env:PATH = "$nb;$env:PATH"
-cmake -S (Join-Path $GxWorkspace 'runtime') -B $nb -DMKW_BUILD_AURORA_TESTS=ON -DFETCHCONTENT_FULLY_DISCONNECTED=OFF *> "$nb-gxtests-configure.log"
+cmake -S (Join-Path $GxWorkspace 'runtime') -B $nb -DMKW_BUILD_AURORA_TESTS=ON -DMKW_BUILD_PLATFORM_TESTS=ON -DFETCHCONTENT_FULLY_DISCONNECTED=OFF *> "$nb-gxtests-configure.log"
 if ($LASTEXITCODE -ne 0) { "GX TESTS CONFIGURE FAILED (see $nb-gxtests-configure.log)"; exit 1 }
 cmake --build $nb --parallel 6 --target gx_fifo_tests shader_module_cache_tests mkw_gx_texture_binding_tests mkw_gx_sync_tests mkw_gx_dl_cache_tests *> "$nb-gxtests-build.log"
 if ($LASTEXITCODE -ne 0) {
