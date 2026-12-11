@@ -13,6 +13,7 @@
 
 #include "abi_bridge.h"
 #include "env_switches.h"
+#include "game_graphics_options.h"
 #include "gx_worker.h"
 #include "guest_function_imports.h"
 #include "memory.h"
@@ -83,12 +84,16 @@ void LogObjects(uint32_t self) {
                            << HexDump(obj, 0xC0) << std::endl;
     }
 }
-// Bloom strength: [video] bloom_strength, or MKW_BLOOM_STRENGTH=<percent> (testing, captures).
+// Bloom strength: [video] bloom_strength, or MKW_BLOOM_STRENGTH=<percent> (testing, captures). Glow Off (F10, bloom
+// removed) draws the glow at 0 at once: the game drops its bloom step only when the next scene starts (U3).
 uint32_t Strength() {
     static const int env = [] {
         const char* v = EnvSwitches::Get("MKW_BLOOM_STRENGTH");
         return v != nullptr ? std::atoi(v) : -1;
     }();
+    if ((RuntimeGameGraphicsOptions::DisabledPostProcessingPaths() & 0x10u) != 0) {
+        return 0u;
+    }
     return env >= 0 ? static_cast<uint32_t>(env) : RuntimeConfigFile::BloomStrength(100u);
 }
 } // namespace
@@ -114,26 +119,33 @@ void GxApplyRacerLight(uint32_t style) {
 
 extern "C" void aurora_set_racer_key_light(float gain, float saturation, float cap, float cool); // aurora bloom.cpp
 
-// Night racer lighting ([video] night_racer_lighting, G7): one setting over the night-racer pieces. On night
-// courses the course's light set lights every driver's light map with a strong warm key light (Moonview:
-// 1.0/1.0/0.59): the orange glow on caps and heads, which bloom then spreads.
-//   0 Original: the game's look (no racer light, no mask, key light as the course has it).
-//   1 Balanced: the key light capped at a daylight level and made a neutral moonlit white; racers kept out of
-//     the bloom.
-//   2 Subtle: the key light dimmer still and nearly grey, the soft racer light on top, racers out of the bloom.
+// Night racer lighting ([video] night_racer_lighting, G7): the light on the drivers at night. On night courses the
+// course's light set lights every driver's light map with a strong warm key light (Moonview: 1.0/1.0/0.59): the
+// orange glow on caps and heads, which bloom then spreads.
+//   0 Original: the game's look (no racer light, key light as the course has it).
+//   1 Balanced: the key light capped at a daylight level and made a neutral moonlit white.
+//   2 Subtle: the key light dimmer still and nearly grey, the soft racer light on top.
+// Keeping racers out of the bloom (the racer mask) was part of Balanced and Subtle; since U3 it is its own setting in
+// the Glow group ([video] bloom_racer_mask, GxApplyBloomRacerMask), so the presets no longer touch it.
 struct NightPreset {
-    uint32_t racerLight; // racer_light bits: 1 soft, 2 crisp, 4 racers out of bloom
+    uint32_t racerLight; // racer_light bits: 1 soft, 2 crisp (bit 4, the mask, is bloom_racer_mask now)
     float keyGain, keySaturation, keyCap, keyCool;
 };
 constexpr NightPreset kNightPresets[3] = {
     {0u, 1.f, 1.f, 0.f, 0.f},
-    {4u, 1.f, 0.f, 0.55f, 1.f},
-    {5u, 0.6f, 0.2f, 0.45f, 1.f},
+    {0u, 1.f, 0.f, 0.55f, 1.f},
+    {1u, 0.6f, 0.2f, 0.45f, 1.f},
 };
 void GxApplyNightRacerLighting(uint32_t preset) {
     const NightPreset& p = kNightPresets[preset > 2u ? 1u : preset];
-    GxApplyRacerLight(p.racerLight);
+    aurora_set_lightmap_mode((p.racerLight & 1u) != 0 ? 5 : 0);
+    aurora_set_lightmap_pixel((p.racerLight & 2u) != 0);
     aurora_set_racer_key_light(p.keyGain, p.keySaturation, p.keyCap, p.keyCool);
+}
+
+// Glow: keep racers out of it ([video] bloom_racer_mask, U3). The settings menu calls this when it changes.
+void GxApplyBloomRacerMask(bool enabled) {
+    aurora_set_bloom_racer_mask(enabled);
 }
 
 namespace {
@@ -143,7 +155,7 @@ namespace {
 const bool s_racerLightAtStart = [] {
     const NightPreset& p = kNightPresets[std::min(RuntimeConfigFile::NightRacerLighting(1u), 2u)];
     aurora_set_lightmap_mode((p.racerLight & 1u) != 0 ? 5 : 0);
-    aurora_set_bloom_racer_mask((p.racerLight & 4u) != 0);
+    aurora_set_bloom_racer_mask(RuntimeConfigFile::BloomRacerMask());
     return true;
 }();
 } // namespace

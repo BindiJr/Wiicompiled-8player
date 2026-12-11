@@ -104,6 +104,7 @@ constexpr Entry kSwitches[] = {
     {"MKW_FRAME_TRACE", Tier::Diagnostic},
     {"MKW_GLITCH_DARK_FRAMES", Tier::Kill},
     {"MKW_GLITCH_RECORDER", Tier::Kill},
+    {"MKW_GLOW", Tier::Test},
     {"MKW_GUEST_HEAP_CHECK", Tier::Diagnostic},
     {"MKW_GX_DL_DIGEST", Tier::OptIn},
     {"MKW_GX_FIFO_FAST", Tier::Kill},
