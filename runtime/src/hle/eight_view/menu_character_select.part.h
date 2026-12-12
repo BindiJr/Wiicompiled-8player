@@ -618,6 +618,32 @@ void SetMiiNameTag(CpuContext* ctx, uint32_t i, uint32_t mii, uint32_t index) {
     MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
     *ctx = saved;
 }
+// Player 5+i's Mii face in their figure's picture pane: LayoutUIControl::SetMiiPane(control, "model_set_p",
+// MiiGroup, slot, 2) (USA 0x8060CFBC; 2 = the store's 48 px face picture), after the control's own update has put
+// the figure's texture there (DriverModelControl::OnUpdate, USA 0x80636688, does each frame, so moving off the Mii
+// puts the figure back by itself).
+bool ShowMiiFace(CpuContext* ctx, uint32_t i) {
+    const uint32_t control = g_names.model[i];
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    if (!IsGuestPointer(control) || !params.Valid() || ExtraMii(i) == 0) {
+        return false;
+    }
+    static constexpr char kPane[] = "model_set_p";
+    const CpuContext saved = *ctx;
+    const uint32_t name = (ctx->gpr[1] - 0x200u) & ~0xFu;
+    for (uint32_t k = 0; k < sizeof(kPane); ++k) {
+        Memory::Write8(name + k, static_cast<uint8_t>(kPane[k]));
+    }
+    ctx->gpr[1] = name - 0x100u;
+    ctx->gpr[3] = control;
+    ctx->gpr[4] = name;
+    ctx->gpr[5] = params.Address() + kParamsMiiGroup;
+    ctx->gpr[6] = kNativeLocals + i;
+    ctx->gpr[7] = 2;
+    MKW_GUEST_FUNC(8063E3DC)(ctx); // LayoutUIControl::SetMiiPane
+    *ctx = saved;
+    return true;
+}
 bool Selectable(int32_t index) {
     const uint32_t button = GridButton(index);
     if (Memory::Read32(button + kButtonCharacter) >= kFirstMiiCharacter && !ExtraMiisOn()) {
@@ -1241,9 +1267,10 @@ void UpdateExtraCursors(CpuContext* ctx) {
         }
         c.shown = c.button;
         if (onMii) {
-            // A Mii has no figure on the card yet (doc 90 step 4): its name once choosing, else the outfit's.
-            ShowExtraModel(i, false);
+            // A Mii: its face in the card's picture (no 3D figure yet, doc 90 step 4) and its name, once choosing;
+            // before that the outfit's name and an empty picture.
             const uint32_t mii = c.choosing || c.slot.picked ? ExtraMii(i) : 0;
+            ShowExtraModel(i, mii != 0 && ShowMiiFace(ctx, i));
             if (mii != 0) {
                 SetMiiNameTag(ctx, i, mii, c.mii);
             } else {
