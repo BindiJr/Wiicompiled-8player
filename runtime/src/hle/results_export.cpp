@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -248,6 +249,7 @@ std::string ModeName(const mkw::Settings& s, bool teams) {
 }
 
 void OnPointsUpdated(uint32_t scenarioAddress) {
+    const auto start = std::chrono::steady_clock::now();
     const mkw::RaceScenario race(scenarioAddress);
     const mkw::Settings settings = race.Settings();
     const bool teams = (settings.ModeFlags().Get() & mkw::Settings::kModeFlagTeams) != 0;
@@ -317,9 +319,11 @@ void OnPointsUpdated(uint32_t scenarioAddress) {
     g_set.lastRaceNumber = raceNumber;
     result.number = static_cast<uint32_t>(g_set.races.size()) + 1;
     g_set.races.push_back(std::move(result));
-    RT_LOGF("results", "race %u (game's #%u) %s on %s, %u racers:%s%c", g_set.races.back().number, raceNumber,
-            mode.c_str(), NameOf(kCourses, g_set.races.back().course).c_str(), racers, diag.c_str(), 10);
     std::thread(Write, g_set, newSet).detach();
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
+    RT_LOGF("results", "race %u (game's #%u) %s on %s, %u racers (game thread %lld us):%s%c",
+            g_set.races.back().number, raceNumber, mode.c_str(), NameOf(kCourses, g_set.races.back().course).c_str(),
+            racers, static_cast<long long>(us.count()), diag.c_str(), 10);
 }
 
 } // namespace
