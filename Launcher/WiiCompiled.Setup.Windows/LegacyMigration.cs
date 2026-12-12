@@ -14,8 +14,7 @@ namespace WiiCompiled.Setup.Windows;
 /// </summary>
 internal static class LegacyMigration
 {
-    private static string LocalAppData =>
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static string LocalAppData => SetupSandbox.LocalApplicationData;
 
     public static string LegacyDefaultInstallDirectory =>
         Path.Combine(LocalAppData, "Programs", ProductIdentity.LegacyInstallDirectoryName);
@@ -26,8 +25,8 @@ internal static class LegacyMigration
     public static string LegacyDataDirectory =>
         Path.Combine(LocalAppData, ProductIdentity.LegacyApplicationDataDirectoryName);
 
-    private const string LegacyUninstallKey =
-        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + ProductIdentity.LegacyUninstallKeyName;
+    private static string LegacyUninstallKey =>
+        SetupSandbox.UninstallRegistryRoot + ProductIdentity.LegacyUninstallKeyName;
 
     /// <summary>Whether an install under the old default folder would be moved by a default install.</summary>
     public static bool LegacyDefaultInstallPending =>

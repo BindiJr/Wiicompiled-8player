@@ -200,6 +200,9 @@ internal static class ConsoleCommands
         var installed = false;
         try
         {
+            if (SetupSandbox.Root is { } sandbox)
+                reporter.Diagnostic($"{SetupSandbox.Variable} is set: this account's folders and uninstall entry " +
+                                    $"are taken to be under {sandbox}.");
             // An ordinary install brings along what an earlier release left under the product's old
             // name (LegacyMigration). A portable installation has its own UserData and is left alone.
             if (!command.Portable && PortableRoot.TryFind(installDirectory) is null)

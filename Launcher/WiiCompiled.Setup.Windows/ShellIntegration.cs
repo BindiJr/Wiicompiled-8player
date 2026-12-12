@@ -93,8 +93,8 @@ internal static class ShellIntegration
 
     private static string[] ShortcutFolders() =>
     [
-        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs"),
+        SetupSandbox.Desktop,
+        SetupSandbox.StartMenuPrograms,
     ];
 
     private static IEnumerable<string> LegacyShortcutPaths(IReadOnlyList<string> folders) =>
