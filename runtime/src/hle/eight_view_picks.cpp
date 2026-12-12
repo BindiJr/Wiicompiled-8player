@@ -469,12 +469,57 @@ void WritePicksToMenuScenario(uint32_t racedata, const char* when) {
         racer.CharacterId().Set(picks.character[i]);
         racer.KartId().Set(picks.vehicle[i]);
     }
+    // Players 5-12's Miis into their racers, by the game's own copy (SectionParams::CopyMiisToRacedata, USA
+    // 0x805CDBFC: Mii store slot r -> menu racer r, all 12, empty slots skipped; it runs for players 1-4 on each
+    // of their picks).
+    bool anyMii = false;
+    for (uint32_t i = 0; i < picks.count; ++i) {
+        anyMii = anyMii || picks.character[i] >= 24;
+    }
+    if (anyMii) {
+        CpuContext* ctx = TryGetCpuContext();
+        const mkw::SectionParams params = mkw::SectionParams::Get();
+        if (ctx != nullptr && params.Valid()) {
+            const CpuContext saved = *ctx;
+            ctx->gpr[3] = params.Address();
+            MKW_GUEST_FUNC(805E39D8)(ctx);
+            *ctx = saved;
+        }
+    }
     static const char* s_lastWhen = nullptr;
     if (s_lastWhen != when) {
         s_lastWhen = when;
         RT_LOGF("eight-view", "picks: racers 5-%u get players 5-%u's picks (%s)%c", kNativeLocals + picks.count, kNativeLocals + picks.count,
                 when, 10);
     }
+}
+
+// Player 5+i's Mii in the game's Mii store: slot 4+i of the MiiGroup at SectionParams +392 (+4 the Mii* array, +40
+// its capacity, 12), valid byte at Mii +164.
+bool ExtraMiiLoaded(uint32_t i) {
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    if (!params.Valid()) {
+        return false;
+    }
+    const uint32_t group = params.Address() + 392;
+    const uint32_t slots = Memory::Read32(group + 4);
+    if (!IsGuestPointer(slots) || Memory::Read32(group + 40) <= kNativeLocals + i) {
+        return false;
+    }
+    const uint32_t mii = Memory::Read32(slots + (kNativeLocals + i) * 4);
+    return IsGuestPointer(mii) && Memory::Read8(mii + 164) != 0;
+}
+// Miis among players 1-4 (their SectionParams characters) and players 5..4+i (their race picks so far).
+uint32_t MiisBefore(const Picks& picks, uint32_t i) {
+    uint32_t n = 0;
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    for (uint32_t p = 0; params.Valid() && p < kNativeLocals; ++p) {
+        n += params.Character(p).Get() >= 24 ? 1u : 0u;
+    }
+    for (uint32_t k = 0; k < i; ++k) {
+        n += picks.character[k] >= 24 ? 1u : 0u;
+    }
+    return n;
 }
 
 // Players 5+first .. 5+first+n-1's race picks (all of players 5-N's when n is 0), and each as their last pick (their
@@ -487,17 +532,22 @@ void SetRacePicks(const std::array<uint32_t, kExtraLocals>& characters, const st
     picks.count = end;
     for (uint32_t i = first; i < end; ++i) {
         picks.character[i] = characters[i];
-        // A Mii id (24+) must never reach racers 5-12: they have no Mii slot (SectionParams +340 and the MiiGroup hold
-        // four), and a race built with one crashes or never starts (forced in a test build, Dec 11, 2026; doc 90). The
-        // pages don't offer one; if one arrives anyway the player races the starter of the Mii's weight class, so the
-        // vehicle picked still fits, and the log says so.
+        // A Mii id (24+) for players 5-12 (doc 90): fine when the player's Mii is loaded in the game's Mii store (slot
+        // 5-12 of the MiiGroup at SectionParams +392; the character select's chooser put it there), and the game has
+        // four Miis at most (its Mii voice table's size). A Mii id with no Mii crashes the race build or stops it
+        // loading (forced in a test build, Dec 11, 2026), so otherwise the player races the starter of the Mii's
+        // weight class: the vehicle picked still fits, and the log says so.
         if (picks.character[i] >= 24) {
-            static constexpr uint32_t kStandIn[3] = {6, 0, 11}; // Baby Mario, Mario, Wario
             const uint32_t id = picks.character[i];
-            const uint32_t weight = id < 42 ? (id - 24) / 6 : id == 43 ? 0u : id == 44 ? 2u : 1u;
-            picks.character[i] = kStandIn[weight];
-            RT_LOGF("eight-view", "picks: player %u had Mii character %u; races as character %u (players 5-12 have no Mii slot)%c",
-                    kNativeLocals + 1 + i, id, picks.character[i], 10);
+            const bool loaded = ExtraMiiLoaded(i);
+            const uint32_t before = MiisBefore(picks, i);
+            if (!loaded || before >= 4) {
+                static constexpr uint32_t kStandIn[3] = {6, 0, 11}; // Baby Mario, Mario, Wario
+                const uint32_t weight = id < 42 ? (id - 24) / 6 : id == 43 ? 0u : id == 44 ? 2u : 1u;
+                picks.character[i] = kStandIn[weight];
+                RT_LOGF("eight-view", "picks: player %u had Mii character %u; races as character %u (%s)%c", kNativeLocals + 1 + i, id,
+                        picks.character[i], loaded ? "four Miis in the game already" : "no Mii loaded for them", 10);
+            }
         }
         picks.vehicle[i] = vehicles[i];
         picks.drift[i] = drifts[i];
