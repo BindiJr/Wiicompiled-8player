@@ -356,6 +356,29 @@ exact model/firmware/mode and the button used to enter pairing mode. Confirm whe
 connects, reports input, disconnects cleanly, and reconnects after a board reboot. Do not change the project
 protocol until this stock example proves the library and board work together.
 
+**Stage 1A result (Dec 12, 2026): passed with the user's first controller.** Bluepad32's stock `examples/pico_w`
+on the user's Pico 2 W, one Xbox pad.
+
+| Item | Value |
+|---|---|
+| Board | Raspberry Pi Pico 2 W (RP2350; `PICO_BOARD=pico2_w`); after flashing it enumerates as a USB serial device, VID 2E8A PID 0009 (COM3 here), the example's console |
+| Tools (all under `D:\mariokart_8_player\pico-tools`, nothing system-wide) | Pico SDK 2.3.1 with its submodules; Arm GNU Toolchain 14.2.rel1 (arm-none-eabi, mingw zip); prebuilt picotool 2.3.1 and pioasm (raspberrypi/pico-sdk-tools v2.3.1-0); the build toolkit's CMake and Ninja |
+| Bluepad32 | `main` at d49ff7a (Nov 23, 2026). The last stable tag 4.2.0 does not compile against SDK 2.3.1's BTstack (`hids_client_*` became `hids_host_*`); `main` does. Pin this commit for 1B |
+| Build | `cmake -S bluepad32/examples/pico_w -B build-example -G Ninja -DPICO_BOARD=pico2_w -DCMAKE_BUILD_TYPE=Release -Dpicotool_DIR=<pico-tools>/picotool/picotool -Dpioasm_DIR=<pico-tools>/sdk-tools/pioasm` with `PICO_SDK_PATH` set and the Arm `bin` on PATH; 450 steps, well under a minute; output `bluepad32_picow_example_app.uf2` (1.26 MB) |
+| Flash | Pico in BOOTSEL mode (drive H:), copy the `.uf2` onto it; it reboots into the firmware by itself |
+| Controller | Xbox Wireless Controller, USB VID 045E PID 02FD: **model 1708** (Xbox One S era, 2 face buttons beside the Xbox button, no Share button) |
+| Mode and firmware | **Bluetooth Classic (BR/EDR)**, found by inquiry (class of device 0x000508), not LE. Bluepad32 logs "Assuming it is firmware v4.8" for this PID over BR/EDR, so the pad's firmware is a 3.x / 4.x one; the exact version was not read (the Xbox Accessories app shows it). Updating it to 5.x would move it to Bluetooth LE |
+| Pairing steps | Pad on (Xbox button), hold the pair button on the top edge about 3 s until the Xbox button blinks fast; the example scans all the time. Found at +0 s, link up at +8 s, "device ready" at +10 s; secure simple pairing auto-accepted by the example |
+| Input | Left and right stick, A, B, X, Y seen in the console output; reports every 7-15 ms while a stick moves. Not exercised: triggers, bumpers, D-pad, the menu buttons |
+| Rumble | Works: the example plays a 250 ms rumble on A and on B, and the pad rumbled (the user noticed it). X / Y drive player LEDs / light bar, which this pad lacks |
+| Disconnect | Pad turned off (Xbox button held): both L2CAP channels closed, "device disconnected", device deleted, no errors |
+| Reconnect after a Pico reboot | Pico unplugged and replugged (port back after 4 s); one press of the Xbox button and the pad connected by itself 3 s after the port came back, ready 8 s after, **without the pair button**. The log shows a new pairing confirmation on that reconnect (auto-accepted), so whether the Pico kept its link key over the power cycle is not settled; check it in 1C |
+| Side effect | The pad is now paired to the Pico, not to the PC's own Bluetooth; it has to be re-paired to use it on the PC directly |
+
+The full console log is in `D:\mariokart_8_player\session-notes\bridge-1a\serial-xbox1708-dec12.log`. The example's
+console is text on USB CDC; the project protocol (1B) needs binary frames only on that port, so its diagnostics go
+elsewhere, as the wire-format notes already say.
+
 **Stage 1B - one-controller wire path.** Add the project firmware callback, canonical state mapping, CDC
 framing, and PC monitor. Prove PAD_UP / PAD_STATE / PAD_DOWN, CRC recovery, host receipt gaps, and one rumble
 command. Keep Bluetooth callbacks short: Bluepad32/BTstack are not thread-safe, and raw-API callbacks run on
