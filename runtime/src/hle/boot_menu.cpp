@@ -13,6 +13,7 @@
 //   MKW_MENU_BOOT=results     the race (end it with MKW_TEST_END_RACE), then stops on the results
 //   MKW_MENU_RULES=cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D,mode=teams
 //   (mode=teams: Team Race instead of Solo Race; the team page is confirmed with A like any other page;
+//   mii=1: player 1 walks to the first Mii button on the character select and picks the Mii page's first Mii;
 //   mode=battle / mode=coin: Battle on the VS / Battle page, then Balloon Battle / Coin Runners, for looking at the
 //   battle menus: the pilot presses A through the pages after, it doesn't know the arena pages)
 //
@@ -76,6 +77,8 @@ constexpr uint32_t kPageStateActive = 4;
 constexpr uint16_t kButtonA = 0x0100;
 constexpr uint16_t kButtonUp = 0x0008;
 constexpr uint16_t kButtonDown = 0x0004;
+constexpr uint16_t kButtonLeft = 0x0001;
+constexpr uint16_t kButtonRight = 0x0002;
 
 // Save: RKSYS::SaveManager* (kSaveManagerInstance, USA 0x809B8F88); s16 current license at +0x36, licenses
 // from +0x38, 0x93F0 bytes each; VS rules at license + 0x9128.
@@ -93,6 +96,8 @@ struct Config {
     bool teams = false; // mode=teams: Team Race on the Solo / Team Race page
     bool battle = false; // mode=battle (Balloon Battle) or mode=coin (Coin Runners): Battle on the VS / Battle page
     bool coin = false;
+    bool miiLate = false; // mii=late: the same, once players 5-12 have had time to pick (7 s on the page)
+    bool mii = false; // mii=1: player 1 picks the first Mii button on the character select (needs the Mii buttons unlocked)
 };
 
 int RuleValue(uint32_t row, std::string_view v) {
@@ -145,6 +150,11 @@ const Config& Get() {
                 c.teams = value == "teams";
                 c.coin = value == "coin";
                 c.battle = c.coin || value == "battle";
+                continue;
+            }
+            if (key == "mii") {
+                c.mii = value != "0";
+                c.miiLate = value == "late";
                 continue;
             }
             if (key == "course") {
@@ -234,6 +244,7 @@ struct Pilot {
     uint32_t hold = 0;          // ticks left of the current press
     uint16_t buttons = 0;
     uint32_t sinceRelease = 0;
+    uint32_t miiSteps = 0;          // mii=1: presses done of player 1's walk to the Mii button
     bool battlePicked = false;      // A pressed on Battle (mode=battle / mode=coin)
     uint32_t battleModePage = 0;    // the page after it: Balloon Battle / Coin Runners
 };
@@ -304,7 +315,22 @@ uint16_t Tick() {
     }
     // A page is pressed once it has been up and active for half a second, and again every 3 s while it stays
     // (a press a page ignored: still loading, or waiting for the stand-ins).
-    if (p.ticks < 30 || p.sinceRelease < 30 || (p.presses > 0 && p.sinceRelease < 180)) {
+    // (mii=1: player 1's walk to the Mii button is a quick run of presses, half a second apart.)
+    const bool miiWalk = c.mii && id == kPageCharacterSelect && p.miiSteps < 7;
+    if (p.ticks < 30 || p.sinceRelease < 30 || (p.presses > 0 && p.sinceRelease < 180 && !miiWalk)) {
+        return 0;
+    }
+    if (miiWalk && c.miiLate && p.ticks < 420) {
+        return 0;
+    }
+    if (miiWalk) {
+        // From Mario (the cursor's place on opening, with the full roster: row 3 of 7, first column) to the first
+        // Mii button (last row, third column): right twice, down four times, then A. The Mii page that opens takes
+        // the default A (its first Mii).
+        static constexpr uint16_t kWalk[7] = {kButtonRight, kButtonRight, kButtonDown, kButtonDown, kButtonDown, kButtonDown, kButtonA};
+        static constexpr const char* kWalkText[7] = {"RIGHT (to the Mii button)", "RIGHT", "DOWN", "DOWN", "DOWN", "DOWN", "A (Mii button)"};
+        Press(kWalk[p.miiSteps], kWalkText[p.miiSteps]);
+        ++p.miiSteps;
         return 0;
     }
     switch (id) {
