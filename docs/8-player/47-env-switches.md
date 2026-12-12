@@ -86,7 +86,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | Tier | Count |
 | --- | --- |
 | setting | 10 |
-| kill | 28 |
+| kill | 29 |
 | opt-in | 9 |
 | test | 42 |
 | diagnostic | 31 |
@@ -139,6 +139,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_DRIFT_SIDE_BY_SIDE` | kill |  | `runtime/src/hle/eight_view/menu_drift_select.part.h` (with the cards: `stacked` = Modern over Classic instead of side by side; with MKW_PICK_CARDS=0: `old` = side by side past 8 players only) |
 | `MKW_WIPE_TWELVE_FIX` | kill |  | `runtime/src/hle/eight_view/wipe.part.h` (0 = screens 9-12 update their wipe from players 1-8's HUD ids again) |
 | `MKW_TWELVE_BATTLE` | kill | yes | `runtime/src/hle/eight_view/screens.part.h` (`TwelveBattleCapped`). Since Dec 11, 2026 a 9-12 player battle has 12 screens; `=0` puts the 8-screen cap back (players 9-12 sit out). Before that it was a test switch and `=1` meant 12 screens |
+| `MKW_RESULTS_EXPORT` | kill |  | `runtime/src/hle/results_export.cpp` (0 = no Results folder files after each race; doc 94) |
 | `MKW_PAD_WIRELESS_FRIENDLY` | opt-in |  | `runtime/src/hle/input/pad_health.cpp` |
 | `MKW_SND_NATIVE_VOICE` | opt-in |  | `runtime/src/hle/audio/snd_voice_native.cpp:54` |
 | `MKW_BOOT_SECTION` | test | yes | `runtime/src/hle/boot_race.cpp:80` |
