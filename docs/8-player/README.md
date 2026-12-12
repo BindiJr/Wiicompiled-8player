@@ -106,6 +106,7 @@ not reused or renumbered.
 | [88](88-broadcast-camera-review.md) | Broadcast camera review | Codex review of the TV director and tower against the code, with an order of work | review; three findings fixed Dec 11, the rest open |
 | [89](89-shell-camera-hooks.md) | Blue and red shell camera hooks | Codex study: where a camera pose could be installed, shell states, red shell launch; check script in `research/` | study (static evidence; target layout confirmed at run time) |
 | [90](90-mii-audit.md) | Miis and players 5-12 | Audit of the Mii pick, storage, card figures and race setup; test cases MII8 / MII12 | audit; report not reproduced, one guard added |
+| [91](91-dual-display.md) | Players split across two displays | Double-wide race image, left half on the player window, right half on the mirror window; pictures, timing, what is untested; switch `MKW_DUAL_DISPLAY` | prototype, off by default (backlog L5) |
 | [92](92-two-screen-menus.md) | Menus for two TVs | How the base game builds its multiplayer menus, the flow and mockups for two TVs (How many screens?, Screen Settings, per-TV pick pages with the other TV's strip, waiting), what is new, open questions; pictures in `92-two-screen-menus/` | design, not built (doc 91 is the race split) |
 | [93](93-event-mode-study.md) | Running a Mario Kart local with this mod | Study: how competitive MK is run (formats, points, rulesets, start.gg, Smash locals), what the game gives at 12, the event-mode plan E0-E9, legal and hardware risks | study; nothing built, [org] decisions open |
 
