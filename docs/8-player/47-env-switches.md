@@ -26,7 +26,7 @@ Every switch belongs to one of five tiers. The full list is below.
 | --- | --- | --- |
 | **setting** | Overrides a saved F10 setting for a run (`MKW_EIGHT_VIEW`, `MKW_SOLO_TESTING`, `MKW_FRAMERATE`, ...) | Allowed, logged |
 | **kill** | Turns off a default-on fix or optimisation (`=0`), for comparisons and bisecting | Allowed, logged, a warning line |
-| **opt-in** | Turns on an experimental path (`MKW_DRAW_REPLAY`, `MKW_LOD_*`, ...) | Allowed, logged, a warning line |
+| **opt-in** | Turns on an experimental path (`MKW_LOD_*`, ...) | Allowed, logged, a warning line |
 | **test** | Changes the race for a test: boot section, CPU-driven humans, forced items, test pads, end-race timer, determinism, race files | **Ignored unless `MKW_ALLOW_TEST_SWITCHES=1`** (see below) |
 | **diagnostic** | Logging, traces, profiling and checks only | Allowed, logged |
 
@@ -131,7 +131,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_HUD_GROUP_NATIVE` | kill |  | `runtime/src/hle/hud_control_group.cpp:37` |
 | `MKW_VIEW_MATRIX_BATCH` | opt-in |  | `runtime/src/hle/eight_view/stale_view.part.h` (doc 70) |
 | `MKW_VI_DISPLAY_LOCK` | kill |  | `runtime/src/hle/vi.cpp:169` |
-| `MKW_DRAW_REPLAY` | opt-in |  | `runtime/src/hle/draw_replay.cpp:91` |
+| `MKW_DRAW_REPLAY` | kill |  | `runtime/src/hle/draw_replay.cpp:96` (default on since D1, Dec 12, 2026: about 0.66 ms less game time per frame at 8 screens; `0` turns it off; `check` and `survey` compare instead of replaying) |
 | `MKW_GX_DL_DIGEST` | kill |  | `runtime/src/hle/gx/gx_dl.cpp:942` (default `generation` since P14, Dec 12, 2026: unchanged display lists are not hashed; `0` hashes every call as before; `check` counts stale skips) |
 | `MKW_LOD_KART_FAR` | kill |  | `runtime/src/hle/eight_view/far_karts.part.h` |
 | `MKW_EXTRA_MIIS` | kill |  | `runtime/src/hle/eight_view/menu_character_select.part.h` (0 = the Mii buttons are for players 1-4 only, as before doc 90) |
