@@ -166,23 +166,61 @@ ids as `menu_texts.part.h` does and the game's font would draw them.
 ## 7. Getting from mockup to the game faster (the user's question, Dec 12)
 
 The wall today: every new menu element is C++ that builds the game's controls by hand and places them in layout
-units, and every change but the tuning file's numbers needs a rebuild. A new kind of element (a panel, a strip, an
-icon, a new word) has no home: the game's look lives in its layout files, which we don't edit.
+units, and every change except the tuning file's numbers needs a rebuild. A new kind of element (a panel, a strip, an
+icon, a new word) has no home, because the game's look lives in its archives, which we don't edit.
 
-What would keep the base-game look and remove the wall, all on things that already exist:
+The study below says the game's own data format already is the "page description" we want, and the runtime can
+already load changed archives without a rebuild.
 
-1. **New layout files as data, not code.** The game builds every page from `.brlyt` / `.brctr` layouts, `.tpl`
-   textures and `.bmg` text in `.szs` archives. The runtime already layers folders over the disc
-   (`[paths] overlay_roots`, Riivolution `<file>` / `<folder>`, doc 51), and Pulsar packs (Retro Rewind) prove that
-   new Nintendo-style pages built this way look native. A Screen Settings panel or a TV icon would be a layout file
-   made with the existing Wii layout tools, using the game's own textures and font, loaded by the same constructors
-   we call today.
-2. **A page description instead of placement code.** Generalise `eight_view_layout.txt` (already re-read when it
-   changes) into a per-page file: which control and variant, where, how big, per-player rules. The C++ keeps the
-   behaviour (input, picks, holds); the file holds the look, and the game redraws as it is edited.
-3. **A preview boot.** `MKW_MENU_BOOT` walks to a page; add "hold page X with N players in these states" so a page
-   can be shown, captured and compared with a mockup without walking the menus. Mockups then become captures of
-   the game itself, as section 3 already is for the existing pages.
+### 7.1 How the game describes a page (found Dec 12)
+
+- **Archives.** Each menu section loads a pair from `Scene/UI/`: `MenuMulti.szs` (layouts, controls, animations,
+  textures; 1081 entries) and `MenuMulti_U.szs` (US English text and its message files; `_M` and `_Q` are the
+  other American languages). The same pairs exist for `Title`, `MenuSingle`, `MenuOther`, `Race`, `Award`,
+  `Channel`, `Event`, `Globe`, `Present`, plus `Font.szs`. Inside: `<dir>/blyt/*.brlyt` (layouts),
+  `<dir>/anim/*.brlan` (animations), `<dir>/ctrl/*.brctr` (controls), `<dir>/timg/*.tpl` (textures), with `<dir>`
+  one of `bg`, `button`, `control`, `pad_recognize`, and so on.
+- **A control file (`.brctr`) is a small page description.** `button/ctrl/TeamSelect_4.brctr` (1021 bytes) names
+  its layout (`common_w112_team_select_multi_4P`), its animation groups (`Loop`, `Select`, `Free`, `FreeToSelect`,
+  `OK`, ...) and its **variants**: `ButtonRed` at x -40, y 0, scale 1, with message 3502, and `ButtonBlue` at x +40,
+  with 3501. Each variant holds the position twice (one for 4:3, one for 16:9). Code asks for a control by
+  directory, file and variant: `PushButton::Load(button, "button", "TeamSelect_4", "ButtonRed", ...)`
+  (`main_menu.part.h`). Our players 5-12 controls already load this way.
+- **Text** is BMG message files in the `_U` archive; a variant names its message ids.
+- **Tools.** Wiimm's SZS tools (`wszst` 2.23a, on this PC under `D:\wiimmfi-patcher-v7.5\bin\cygwin64`) list,
+  extract and rebuild archives, decode textures to PNG and back, and decode BMG text. They don't decode layouts or
+  controls, but `.brctr` is simple (header, groups, variants of position / scale / message ids, a string table), and
+  `.brlyt` is documented and used by every Mario Kart Wii mod. A small Python reader and writer for both is a few
+  hundred lines.
+- **Loading changed archives needs no code.** `MKW_MODS_DIR` (doc 51 section 4) replaces or adds whole disc files:
+  `<mods>/<mod>/Scene/UI/MenuMulti.szs` replaces the disc's. Retro Rewind ships its whole menu this way.
+
+### 7.2 Proof (Dec 12): a layout change with no rebuild
+
+`e1-data-only-flags.jpg`: the Team Settings page at 6 players, top as shipped, bottom with one edited archive. In a
+copy of `MenuMulti.szs` the four position floats of `TeamSelect_4.brctr` were changed from +-40 to +-120 (offsets
+0xC0, 0xD4, 0xFC, 0x110). The archive was rebuilt with `wszst create`, put in `<mods>/flags-test/Scene/UI/` and run
+with `MKW_MODS_DIR` on the **unchanged MergePlay build** (Mark, TEAM12 case at `MKW_TEST_MENU_PLAYERS=6`, frame
+1350). Every player's flag moved outward, including players 5 and 6, whose controls our code builds. So the
+game's own data decides where our controls go too.
+
+### 7.3 What it would take
+
+1. **A UI asset build step** (`tools/ui-assets/`, Python): read the user's own disc archives, add or change our
+   files, write `Scene/UI/*.szs` into a mods folder. Nintendo's files never go in the repo; only our changes do:
+   new `.brctr` variants, new `.brlyt` layouts made from the game's own textures, new `.tpl` textures and our BMG
+   text. Run at install or first start, like the shader cache.
+2. **New pages as data.** Screen Settings, for example, becomes `ScreenSettings.brctr`. It would reuse
+   `EntryPlayerPad`'s layout, with variants `S1_0`..`S1_5` and `S2_0`..`S2_5` carrying the positions from section 3,
+   and a panel layout built from the game's window parts. The C++ keeps only the behaviour: which variant each
+   player's box takes, input, the hold.
+3. **Our text as BMG**, instead of the synthetic message ids answered in code today (`main_menu.part.h`), so the
+   game's font and shadow draw it.
+4. **A preview boot**: `MKW_MENU_BOOT=page:<id>` with players in set states. Mockups become captures of the game
+   with the edited archive, with no rebuild between tries.
+
+What stays code: anything with behaviour (counts, holds, which player a box belongs to), and drawing on two TVs at
+once (section 5).
 
 Not recommended: a separate UI layer drawn by the runtime (ImGui-style). It is fast to build but would never look
 like the game.
