@@ -3,14 +3,18 @@
 #include "hle/hollywood_gpio.h"
 #include "isa/ppc_isa_float.h"
 #include "isa/ppc_isa_fpenv.h"
+#include "isa/ppc_isa_quantized.h"
 #include "system_bridge.h"
 
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <vector>
 
 // Link with memory.cpp and the platform's real guest_flat_memory implementation.
 namespace RecompMod {
@@ -195,6 +199,11 @@ void TestDeferredRanges() {
             "deferred registration accepted an empty range");
     Require(Memory::RegisterDeferredRead(0x80000100u, 4, nullptr, &calls) == 0,
             "deferred registration accepted no callback");
+    Require(Memory::RegisterDeferredRead(0xCC008000u, 32, CountRead, &calls) == 0,
+            "deferred registration accepted the GX gather window");
+    Require(Memory::RegisterDeferredRead(0xCBFFFFFCu, 8, CountRead, &calls) == 0 &&
+                Memory::RegisterDeferredRead(0xCDFFFFFCu, 8, CountRead, &calls) == 0,
+            "deferred registration accepted a range overlapping the MMIO window");
     Require(Memory::RegisterDeferredRead(0x80000100u, 4, CountRead, &calls) != 0,
             "valid deferred registration failed");
     Require(!MemoryInline::ResolveDeferredReads(0x80000001u, SIZE_MAX) && calls == 0,
@@ -422,15 +431,381 @@ void TestSingleLoads() {
         }
     }
 }
+// The pre-split decisions, kept verbatim so the new inline tiers can be compared against them.
+bool OldSpanNeedsPolicy(uint32_t address, uint32_t length) {
+    return address > UINT32_MAX - (length - 1) || MemoryInline::FlatWriteNeedsPolicy(address) ||
+           MemoryInline::FlatWriteNeedsPolicy(address + (length - 1));
+}
+
+uint8_t* OldResolveRangeHost(uint32_t start, uint32_t length, bool needsWrite) {
+    if (length == 0 || length > MemoryInline::kPageSize || start > UINT32_MAX - (length - 1)) return nullptr;
+    // Hosts with pages larger than 4 KiB keep every resolved access on the checked path.
+    if (GuestFlat::RequiresCheckedAccess()) return nullptr;
+    if (needsWrite && (MemoryInline::FlatWriteNeedsPolicy(start) ||
+                       MemoryInline::FlatWriteNeedsPolicy(start + (length - 1))))
+        return nullptr;
+    return MKW_FLAT_GUEST_BASE + start;
+}
+
+void CheckSpanAndRange(uint32_t address, uint32_t length, uint64_t& mismatches) {
+    mismatches += MemoryInline::FlatWriteSpanNeedsPolicy(address, length) != OldSpanNeedsPolicy(address, length);
+    for (bool needsWrite : {false, true}) {
+        mismatches += MemoryInline::ResolveRangeHost(address, 0, length, true, needsWrite) !=
+                      OldResolveRangeHost(address, length, needsWrite);
+    }
+}
+
+void TestSpanPolicy() {
+    // Both forms only change value next to these edges, so sweep around each one for every
+    // width the translator and psq helpers use, then stride the whole space.
+    uint64_t mismatches = 0;
+    const uint32_t lengths[] = {1u, 2u, 3u, 4u, 7u, 8u, 16u, 24u, 4096u, MemoryInline::kPageSize - 1,
+                                MemoryInline::kPageSize};
+    for (uint32_t length : lengths) {
+        for (uint32_t edge : {0u, 0xCC000000u, 0xCE000000u}) {
+            for (uint32_t offset = 0; offset < 0x4000u; ++offset) {
+                CheckSpanAndRange(edge - 0x2000u + offset, length, mismatches);
+                CheckSpanAndRange(edge - length - 0x10u + (offset & 0x3Fu), length, mismatches);
+            }
+        }
+        for (uint64_t address = 0; address <= UINT32_MAX; address += 65521u)
+            CheckSpanAndRange(static_cast<uint32_t>(address), length, mismatches);
+    }
+    Require(mismatches == 0, "span policy check differs from the wrap and both-endpoint checks");
+    Require(MemoryInline::ResolveRangeHost(0x80000000u, 0, 0u, true, true) == nullptr &&
+                MemoryInline::ResolveRangeHost(0x80000000u, 0, MemoryInline::kPageSize + 1, true, false) == nullptr,
+            "range lengths outside 1..kPageSize must stay unresolved");
+}
+
+// Old Memory::Write* bodies: every tier inline, then the policy path.
+template <typename T>
+void OldWriteGuest(uint32_t address, T value) {
+    if (!MemoryInline::TryWriteGuestScalar(address, value)) MemoryInline::WriteScalarSlow(address, value);
+}
+
+void OldWriteGuestFloat32(uint32_t address, double value) {
+    if (!MemoryInline::TryWriteGuestScalar(address, MemoryInline::ConvertPpcDoubleToSingleBits(value)))
+        MemoryInline::WriteFloat32Slow(address, value);
+}
+
+void OldWriteGuestFloat64(uint32_t address, double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if (!MemoryInline::TryWriteGuestScalar(address, bits)) MemoryInline::WriteFloat64Slow(address, value);
+}
+
+// Old WriteStack* bodies: both TryGetPointerFast tiers inline, then Memory::Write*.
+template <typename T>
+void OldWriteStack(uint32_t address, T value) {
+    if (!MemoryInline::WriteStackScalarFast(address, value)) MemoryInline::WriteGuestScalar(address, value);
+}
+
+void OldPsqStorePairFloatStack(uint32_t address, double value) {
+    uint8_t* host = nullptr;
+    if (MemoryInline::TryGetPointerFast(address, sizeof(uint64_t), host)) {
+        PpcStorePairPsqFloatToHostInline(host, value);
+        return;
+    }
+    Memory::Write64(address, PpcStorePairPsqFloatBitsPackedInline(PpcBitCastToU64Inline(value)));
+}
+
+struct WriteOutcome {
+    bool threw = false;
+    std::array<int, 24> bytes{};  // -1 marks an unmapped byte
+    bool operator==(const WriteOutcome& other) const { return threw == other.threw && bytes == other.bytes; }
+};
+
+template <typename Write>
+WriteOutcome RunWrite(uint32_t address, Write write) {
+    WriteOutcome outcome;
+    const uint32_t first = address - 8u;
+    for (uint32_t i = 0; i < outcome.bytes.size(); ++i) {
+        if (Memory::Contains(first + i, 1)) *Memory::GetPointer(first + i, 1) = 0x5A;
+    }
+    try {
+        write();
+    } catch (const Memory::AccessViolation&) {
+        outcome.threw = true;
+    }
+    for (uint32_t i = 0; i < outcome.bytes.size(); ++i)
+        outcome.bytes[i] = Memory::Contains(first + i, 1) ? *Memory::GetPointer(first + i, 1) : -1;
+    return outcome;
+}
+
+template <typename NewWrite, typename OldWrite>
+void CompareWrite(uint32_t address, NewWrite newWrite, OldWrite oldWrite, const char* what) {
+    const WriteOutcome expected = RunWrite(address, oldWrite);
+    const WriteOutcome actual = RunWrite(address, newWrite);
+    if (!(actual == expected)) {
+        // std::cerr may be silenced here, so the case travels in the exception.
+        char where[16];
+        std::snprintf(where, sizeof(where), "0x%08X", address);
+        throw std::runtime_error(std::string(what) + " split store differs from the original tiers at " + where);
+    }
+}
+
+std::vector<uint32_t> StoreBoundaryAddresses(uint32_t executable) {
+    std::vector<uint32_t> addresses;
+    const auto around = [&](uint32_t edge) {
+        for (uint32_t delta = 0; delta <= 9u; ++delta) {
+            addresses.push_back(edge - delta);
+            addresses.push_back(edge + delta);
+        }
+    };
+    for (uint32_t base : kBanks) {
+        around(base + 0x100u);
+        around(base + MemoryInline::kPageSize);
+        around(base + 2 * MemoryInline::kPageSize);
+        around(base + static_cast<uint32_t>(kBankSize));
+    }
+    around(kSmallBase);
+    around(kSmallBase + 0x1000u);
+    around(executable);
+    around(executable + 0x1000u);
+    around(0u);  // top of the space: the "top" region ends exactly at 4 GiB
+    around(0xCC000000u);
+    around(0xCE000000u);
+    return addresses;
+}
+
+void TestSplitStores() {
+    // A mixed 1 MiB page (one executable 4 KiB page) zeroes the coarse bias and forces the
+    // sparse tier, exactly the THP-buffer shape the outlined path must keep native.
+    const uint32_t executable = 0x80004000u;
+    RecompMod::g_executableWriteGuardPages[executable >> 12].store(1);
+    RecompMod::g_executableWriteGuardCoarsePages[executable >> 20].store(1);
+    Memory::RefreshWritableFastPathsForExecutableRanges();
+    Require(MemoryInline::g_sparseWritablePageTables[executable >> 20] != nullptr,
+            "split store test did not reach the sparse writable tier");
+
+    std::cerr.setstate(std::ios::failbit);  // unmapped slow paths dump a host stack each time
+    struct RestoreCerr { ~RestoreCerr() { std::cerr.clear(); } } restoreCerr;
+    for (uint32_t address : StoreBoundaryAddresses(executable)) {
+        if (MemoryInline::IsGpuFifoAddress(address) || MemoryInline::IsGpuFifoAddress(address + 7u)) continue;
+        const uint8_t v8 = 0xA1;
+        const uint16_t v16 = 0xB2C3;
+        const uint32_t v32 = 0xD4E5F607u;
+        const uint64_t v64 = 0x1122334455667788ull;
+        const double f = -1.5e-3;
+        CompareWrite(address, [&] { Memory::Write8(address, v8); }, [&] { OldWriteGuest(address, v8); }, "Write8");
+        CompareWrite(address, [&] { Memory::Write16(address, v16); }, [&] { OldWriteGuest(address, v16); }, "Write16");
+        CompareWrite(address, [&] { Memory::Write32(address, v32); }, [&] { OldWriteGuest(address, v32); }, "Write32");
+        CompareWrite(address, [&] { Memory::Write64(address, v64); }, [&] { OldWriteGuest(address, v64); }, "Write64");
+        CompareWrite(address, [&] { Memory::WriteFloat32(address, f); }, [&] { OldWriteGuestFloat32(address, f); },
+                     "WriteFloat32");
+        CompareWrite(address, [&] { Memory::WriteFloat64(address, f); }, [&] { OldWriteGuestFloat64(address, f); },
+                     "WriteFloat64");
+        CompareWrite(address, [&] { MemoryInline::WriteStack8(address, v8); }, [&] { OldWriteStack(address, v8); },
+                     "WriteStack8");
+        CompareWrite(address, [&] { MemoryInline::WriteStack16(address, v16); }, [&] { OldWriteStack(address, v16); },
+                     "WriteStack16");
+        CompareWrite(address, [&] { MemoryInline::WriteStack32(address, v32); }, [&] { OldWriteStack(address, v32); },
+                     "WriteStack32");
+        CompareWrite(address, [&] { MemoryInline::WriteStack64(address, v64); }, [&] { OldWriteStack(address, v64); },
+                     "WriteStack64");
+        CompareWrite(address, [&] { MemoryInline::WriteStackFloat32(address, f); },
+                     [&] { OldWriteStack(address, MemoryInline::ConvertPpcDoubleToSingleBits(f)); },
+                     "WriteStackFloat32");
+        CompareWrite(address, [&] { MemoryInline::WriteStackFloat64(address, f); },
+                     [&] { OldWriteStack(address, PpcBitCastToU64Inline(f)); }, "WriteStackFloat64");
+        const double paired = PpcMakePairedResultInline(1.25f, -3.5f).d;
+        CompareWrite(address, [&] { PpcStorePairPsqFloatStackInline(address, paired); },
+                     [&] { OldPsqStorePairFloatStack(address, paired); }, "psq stack pair store");
+    }
+
+    RecompMod::g_executableWriteGuardPages[executable >> 12].store(0);
+    RecompMod::g_executableWriteGuardCoarsePages[executable >> 20].store(0);
+    Memory::RefreshWritableFastPathsForExecutableRanges();
+}
+
+void TestFlatWriteAfterRead() {
+    // Where FlatWriteNeedsPolicy is false the store-after-read family writes what FlatWrite* writes.
+    for (uint32_t address : {0x80000300u, 0x90000301u, kSmallBase + 0x10u}) {
+        (void)MemoryInline::FlatRead32(address);
+        MemoryInline::FlatWriteAfterRead32(address, 0x01020304u);
+        Require(Memory::Read32(address) == 0x01020304u, "FlatWriteAfterRead32 stored the wrong bytes");
+        MemoryInline::FlatWriteAfterRead16(address, 0xA0B0u);
+        MemoryInline::FlatWriteAfterRead8(address + 2u, 0xC0u);
+        Require(Memory::Read32(address) == 0xA0B0C004u, "FlatWriteAfterRead8/16 stored the wrong bytes");
+        MemoryInline::FlatWriteAfterReadFloat64(address, 2.0);
+        Require(Memory::Read64(address) == PpcBitCastToU64Inline(2.0), "FlatWriteAfterReadFloat64 stored the wrong bytes");
+        MemoryInline::FlatWriteAfterReadFloat32(address, 0.5);
+        MemoryInline::FlatWriteAfterReadFloat32KnownSingle(address + 4u, 0.25);
+        Require(Memory::Read32(address) == 0x3F000000u && Memory::Read32(address + 4u) == 0x3E800000u,
+                "FlatWriteAfterReadFloat32 stored the wrong bytes");
+    }
+}
+
+// Each D-form helper must equal its plain helper applied to the 32-bit-wrapped guest address
+// base + D, including when base + D wraps past 4 GiB or below 0, where a displacement-folding host
+// accesses a wrap alias instead of the guest block itself.
+template <int32_t D>
+void CheckDisplacementRoundTrip(uint32_t base, uint32_t seed) {
+    const uint32_t address = base + static_cast<uint32_t>(D);
+    Memory::Write32(address, seed);
+    Require(MemoryInline::FlatRead32D<D>(base) == seed, "FlatRead32D read the wrong address");
+    Require(MemoryInline::FlatRead16D<D>(base) == (seed >> 16), "FlatRead16D read the wrong address");
+    Require(MemoryInline::FlatRead8D<D>(base) == (seed >> 24), "FlatRead8D read the wrong address");
+
+    MemoryInline::FlatWrite32D<D>(base, seed ^ 0x11111111u);
+    Require(Memory::Read32(address) == (seed ^ 0x11111111u), "FlatWrite32D wrote the wrong address");
+    MemoryInline::FlatWrite16D<D>(base, 0xBEEFu);
+    MemoryInline::FlatWrite8D<D + 2>(base, 0x5Au);
+    Require(Memory::Read32(address) == (0xBEEF0000u | 0x5A00u | ((seed ^ 0x11111111u) & 0xFFu)),
+            "FlatWrite16D/FlatWrite8D wrote the wrong bytes");
+    MemoryInline::FlatWriteRam32D<D>(base, seed + 1u);
+    Require(Memory::Read32(address) == seed + 1u, "FlatWriteRam32D wrote the wrong address");
+    MemoryInline::FlatWriteRam16D<D>(base, 0x1234u);
+    MemoryInline::FlatWriteRam8D<D + 3>(base, 0x77u);
+    Require((Memory::Read32(address) >> 8) == ((0x1234u << 8) | (((seed + 1u) >> 8) & 0xFFu)) &&
+                (Memory::Read32(address) & 0xFFu) == 0x77u,
+            "FlatWriteRam16D/FlatWriteRam8D wrote the wrong bytes");
+    (void)MemoryInline::FlatRead32D<D>(base);
+    MemoryInline::FlatWriteAfterRead32D<D>(base, seed + 2u);
+    MemoryInline::FlatWriteAfterRead16D<D>(base, 0x4321u);
+    MemoryInline::FlatWriteAfterRead8D<D + 2>(base, 0x99u);
+    Require(Memory::Read32(address) == ((0x4321u << 16) | 0x9900u | ((seed + 2u) & 0xFFu)),
+            "FlatWriteAfterRead*D wrote the wrong bytes");
+
+    MemoryInline::FlatWriteFloat64D<D>(base, -3.25);
+    Require(Memory::Read64(address) == PpcBitCastToU64Inline(-3.25), "FlatWriteFloat64D wrote the wrong bytes");
+    Require(MemoryInline::FlatReadFloat64D<D>(base) == -3.25, "FlatReadFloat64D read the wrong address");
+    MemoryInline::FlatWriteRamFloat64D<D>(base, 6.5);
+    Require(Memory::Read64(address) == PpcBitCastToU64Inline(6.5), "FlatWriteRamFloat64D wrote the wrong bytes");
+    MemoryInline::FlatWriteAfterReadFloat64D<D>(base, 0.125);
+    Require(Memory::Read64(address) == PpcBitCastToU64Inline(0.125),
+            "FlatWriteAfterReadFloat64D wrote the wrong bytes");
+    MemoryInline::FlatWriteFloat32D<D>(base, 0.5);
+    MemoryInline::FlatWriteFloat32KnownSingleD<D + 4>(base, 0.25);
+    Require(Memory::Read32(address) == 0x3F000000u && Memory::Read32(address + 4u) == 0x3E800000u,
+            "FlatWriteFloat32D/KnownSingleD wrote the wrong bytes");
+    Require(MemoryInline::FlatReadFloat32D<D>(base) == 0.5 && MemoryInline::FlatReadFloat32D<D + 4>(base) == 0.25,
+            "FlatReadFloat32D read the wrong address");
+    MemoryInline::FlatWriteRamFloat32D<D>(base, 1.5);
+    MemoryInline::FlatWriteRamFloat32KnownSingleD<D + 4>(base, -1.0);
+    Require(Memory::Read32(address) == 0x3FC00000u && Memory::Read32(address + 4u) == 0xBF800000u,
+            "FlatWriteRamFloat32D/KnownSingleD wrote the wrong bytes");
+    MemoryInline::FlatWriteAfterReadFloat32D<D>(base, 2.0);
+    MemoryInline::FlatWriteAfterReadFloat32KnownSingleD<D + 4>(base, -2.0);
+    Require(Memory::Read32(address) == 0x40000000u && Memory::Read32(address + 4u) == 0xC0000000u,
+            "FlatWriteAfterReadFloat32D/KnownSingleD wrote the wrong bytes");
+}
+
+void TestDisplacementForms() {
+    // No wrap: ordinary banks, both displacement signs and the 16-bit limits.
+    CheckDisplacementRoundTrip<4>(0x80000400u, 0xA1B2C3D4u);
+    CheckDisplacementRoundTrip<-8>(0x90000408u, 0x01020304u);
+    CheckDisplacementRoundTrip<32767 - 8>(0x80000000u, 0x55AA55AAu);
+    CheckDisplacementRoundTrip<-32768>(0xC0010000u, 0xDEADBEEFu);
+    // Wrap past 4 GiB onto guest 0x00000000.. (bank 0) from the top block.
+    CheckDisplacementRoundTrip<0x20>(0xFFFFFFF0u, 0x13579BDFu);
+    CheckDisplacementRoundTrip<32767 - 8>(0xFFFFFFFFu, 0x2468ACE0u);
+    CheckDisplacementRoundTrip<8>(0xFFFFFFFCu, 0x0F1E2D3Cu);
+    // Wrap below 0 onto guest 0xFFFF....: the top block.
+    CheckDisplacementRoundTrip<-16>(0x00000008u, 0xCAFEF00Du);
+    CheckDisplacementRoundTrip<-32768>(0x00000000u, 0x76543210u);
+    CheckDisplacementRoundTrip<-12>(0x00000004u, 0x89ABCDEFu);
+
+    // Where accesses fold their displacement a wrapping access lands in a wrap alias 4 GiB away;
+    // everywhere else it addresses the 32-bit-wrapped guest address like the plain helpers.
+    if constexpr (GuestFlat::kFlatFoldsDisplacement) {
+        Require(MemoryInline::FlatDispHost<0x20>(0xFFFFFFF0u) == MKW_FLAT_GUEST_BASE + GuestFlat::kGuestSpaceSize + 0x10u &&
+                    MemoryInline::FlatDispHost<-16>(0x8u) == MKW_FLAT_GUEST_BASE - 0x8,
+                "a folded wrapping access did not address its wrap alias");
+    } else {
+        Require(MemoryInline::FlatDispHost<0x20>(0xFFFFFFF0u) == MKW_FLAT_GUEST_BASE + 0x10u &&
+                    MemoryInline::FlatDispHost<-16>(0x8u) == MKW_FLAT_GUEST_BASE + 0xFFFFFFF8u,
+                "an unfolded wrapping access did not wrap its guest address in 32 bits");
+    }
+
+    if constexpr (GuestFlat::kFlatFoldsDisplacement) {
+        // A protection change on a wrap block applies to its alias too: a deferred read in guest page
+        // 0 materializes when a wrapping access reaches it, exactly as a direct access would. These
+        // raw accesses fault for real, so they also rely on the in-process handler the folding
+        // (Windows) mapping installs; without aliases a D-form access is the plain one.
+        unsigned calls = 0;
+        Require(Memory::RegisterDeferredRead(0x100u, 4, CountRead, &calls) != 0,
+                "deferred registration in the low wrap block failed");
+        volatile uint32_t sink = MemoryInline::FlatRead32D<0x200>(0xFFFFFF00u);
+        Require(calls == 1, "a wrapping read did not materialize the deferred read of its guest page");
+        sink = MemoryInline::FlatRead32D<0x200>(0xFFFFFF00u);
+        (void)sink;
+        Require(calls == 1, "a materialized deferred read fired again through the wrap alias");
+        Require(Memory::RegisterDeferredRead(0xFFFFFFF0u, 4, CountRead, &calls) != 0,
+                "deferred registration in the high wrap block failed");
+        MemoryInline::FlatWriteRam32D<-0x20>(0x10u, 0x600DF00Du);
+        Require(calls == 2, "a wrapping store did not materialize the deferred read of its guest page");
+        Require(Memory::Read32(0xFFFFFFF0u) == 0x600DF00Du, "the wrapping store was lost to materialization");
+        Memory::ClearDeferredReads();
+
+        // The handler maps an alias fault onto the guest address it stands for.
+        Require(Memory::RegisterDeferredRead(0x40u, 4, CountRead, &calls) != 0,
+                "deferred registration for the alias handler check failed");
+        Require(GuestFlat::HandleAccessViolation(MKW_FLAT_GUEST_BASE + GuestFlat::kGuestSpaceSize + 0x40u, false),
+                "an upper wrap alias fault was not handled");
+        Require(calls == 3, "an upper wrap alias fault did not resolve guest 0x40");
+        Require(!GuestFlat::HandleAccessViolation(
+                    MKW_FLAT_GUEST_BASE + GuestFlat::kGuestSpaceSize + GuestFlat::kFlatWrapGuardSize, false),
+                "a fault past the upper wrap alias was claimed as guest memory");
+        Require(!GuestFlat::HandleAccessViolation(MKW_FLAT_GUEST_BASE - GuestFlat::kFlatWrapGuardSize - 1u, false),
+                "a fault below the lower wrap alias was claimed as guest memory");
+        Memory::ClearDeferredReads();
+
+        // A deferred range the guest mapping cannot protect (it runs into an uncommitted
+        // placeholder) must not leave the alias trapping: the wrapping read just reads.
+        const unsigned before = calls;
+        (void)Memory::RegisterDeferredRead(0x100u, 0x220000u, CountRead, &calls);
+        sink = MemoryInline::FlatRead32D<0x200>(0xFFFFFF00u);
+        (void)sink;
+        Require(calls == before, "an unprotectable deferred range trapped through the wrap alias");
+        Memory::ClearDeferredReads();
+    }
+}
+
+// Runs in its own process with neither wrap block mapped: a first touch through either the alias
+// or the block commits one zero-filled store both views share, as an unmapped touch did before.
+void TestWrapUnmapped() {
+#if !defined(__APPLE__)
+    if constexpr (!GuestFlat::kFlatFoldsDisplacement) return;
+    const auto before = GuestFlat::Counters();
+    // Low block, first touched through the upper alias.
+    Require(MemoryInline::FlatRead32D<0x20>(0xFFFFFFF0u) == 0u, "an unmapped wrap block did not read as zero");
+    MemoryInline::FlatWriteRam32D<0x20>(0xFFFFFFF0u, 0x0BADCAFEu);
+    Require(MemoryInline::FlatRead32(0x10u) == 0x0BADCAFEu, "the low wrap block and its alias do not share storage");
+    MemoryInline::FlatWrite32(0x14u, 0x12345678u);
+    Require(MemoryInline::FlatRead32D<0x24>(0xFFFFFFF0u) == 0x12345678u,
+            "a direct store to the low wrap block is not visible through its alias");
+    // High block, first touched directly.
+    MemoryInline::FlatWrite32(0xFFFFFFF8u, 0xFEEDFACEu);
+    Require(MemoryInline::FlatRead32D<-16>(0x8u) == 0xFEEDFACEu,
+            "a direct store to the high wrap block is not visible through its alias");
+    MemoryInline::FlatWriteAfterRead32D<-16>(0x8u, 0x01234567u);
+    Require(MemoryInline::FlatRead32(0xFFFFFFF8u) == 0x01234567u,
+            "a store through the lower alias is not visible in the high wrap block");
+    const auto after = GuestFlat::Counters();
+    Require(after.unmappedRegions == before.unmappedRegions + 2u,
+            "each unmapped wrap block must be committed and reported exactly once");
+#endif
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        Memory::Init(TestConfig());
         const std::string_view selection = argc > 1 ? argv[1] : "all";
+        if (selection == "wrap-unmapped") {
+            // Neither wrap block is mapped: drop bank 0 and the top region.
+            Memory::Config config;
+            for (uint32_t base : kBanks)
+                if (base != 0u) config.regions.push_back({"bank", base, kBankSize});
+            Memory::Init(config);
+            TestWrapUnmapped();
+            Memory::Reset();
+            return 0;
+        }
+        Memory::Init(TestConfig());
         Require(selection == "all" || selection == "ranges" || selection == "single-loads" ||
-                    selection == "deferred-endpoint",
-                "expected all, ranges, single-loads or deferred-endpoint");
+                    selection == "deferred-endpoint" || selection == "stores",
+                "expected all, ranges, single-loads, deferred-endpoint, stores or wrap-unmapped");
         if (selection == "all" || selection == "ranges") {
             TestRanges();
             TestWritableRanges();
@@ -439,6 +814,12 @@ int main(int argc, char** argv) {
             TestInvalidConfig();
         }
         if (selection == "all" || selection == "deferred-endpoint") TestDeferredEndpoint();
+        if (selection == "all" || selection == "stores") {
+            TestSpanPolicy();
+            TestSplitStores();
+            TestFlatWriteAfterRead();
+            TestDisplacementForms();
+        }
         if (selection == "all" || selection == "single-loads") TestSingleLoads();
         Memory::Reset();
         return 0;

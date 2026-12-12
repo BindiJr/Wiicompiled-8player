@@ -90,16 +90,30 @@ add_executable(mkw_memory_access_tests
 target_include_directories(mkw_memory_access_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
 target_compile_features(mkw_memory_access_tests PRIVATE cxx_std_20)
 target_compile_options(mkw_memory_access_tests PRIVATE -fno-fast-math -ffp-contract=off)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    # The psq stack-store comparison includes the SSSE3 psq helpers.
+    target_compile_options(mkw_memory_access_tests PRIVATE -march=x86-64-${MKW_X86_CPU_PROFILE})
+endif()
 if(MKW_PLATFORM_WINDOWS)
     target_link_libraries(mkw_memory_access_tests PRIVATE dbghelp)
 endif()
 add_test(NAME mkw_memory_access_tests COMMAND mkw_memory_access_tests)
 set_tests_properties(mkw_memory_access_tests PROPERTIES TIMEOUT 60)
+add_test(NAME mkw_memory_access_wrap_unmapped_tests COMMAND mkw_memory_access_tests wrap-unmapped)
+set_tests_properties(mkw_memory_access_wrap_unmapped_tests PROPERTIES TIMEOUT 60)
 
 add_executable(mkw_nand_save_tests "${MKW_TEST_RUNTIME_DIR}/tests/nand_save_tests.cpp")
 target_include_directories(mkw_nand_save_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
 target_compile_features(mkw_nand_save_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_nand_save_tests COMMAND mkw_nand_save_tests)
+
+add_executable(mkw_nand_commit_tests
+    "${MKW_TEST_RUNTIME_DIR}/tests/nand_commit_tests.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/hle/storage/nand_commit.cpp")
+target_include_directories(mkw_nand_commit_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
+target_compile_features(mkw_nand_commit_tests PRIVATE cxx_std_17)
+target_link_libraries(mkw_nand_commit_tests PRIVATE Threads::Threads)
+add_test(NAME mkw_nand_commit_tests COMMAND mkw_nand_commit_tests)
 
 add_executable(mkw_nand_guest_path_tests "${MKW_TEST_RUNTIME_DIR}/tests/nand_guest_path_tests.cpp")
 target_include_directories(mkw_nand_guest_path_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
@@ -139,6 +153,35 @@ if(MKW_PLATFORM_WINDOWS)
     target_compile_options(mkw_state_free_abi_tests PRIVATE -O2 -mno-red-zone)
     add_test(NAME mkw_state_free_abi_tests COMMAND mkw_state_free_abi_tests)
 endif()
+
+add_executable(mkw_direct_indirect_dispatch_tests "${MKW_TEST_RUNTIME_DIR}/tests/direct_indirect_dispatch_tests.cpp")
+target_include_directories(mkw_direct_indirect_dispatch_tests PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/include" "${MKW_TEST_RUNTIME_DIR}/src")
+target_compile_features(mkw_direct_indirect_dispatch_tests PRIVATE cxx_std_17)
+add_test(NAME mkw_direct_indirect_dispatch_tests COMMAND mkw_direct_indirect_dispatch_tests)
+
+add_executable(mkw_fpr_guard_tests "${MKW_TEST_RUNTIME_DIR}/tests/fpr_guard_tests.cpp")
+target_include_directories(mkw_fpr_guard_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
+target_compile_features(mkw_fpr_guard_tests PRIVATE cxx_std_17)
+add_test(NAME mkw_fpr_guard_tests COMMAND mkw_fpr_guard_tests)
+
+add_executable(mkw_indirect_dispatch_registry_tests
+    "${MKW_TEST_RUNTIME_DIR}/tests/indirect_dispatch_registry_tests.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/abi_bridge.cpp")
+target_include_directories(mkw_indirect_dispatch_registry_tests PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/include" "${MKW_TEST_RUNTIME_DIR}/src")
+target_compile_features(mkw_indirect_dispatch_registry_tests PRIVATE cxx_std_17)
+set_target_properties(mkw_indirect_dispatch_registry_tests PROPERTIES UNITY_BUILD OFF)
+add_test(NAME mkw_indirect_dispatch_registry_tests COMMAND mkw_indirect_dispatch_registry_tests)
+add_executable(mkw_indirect_dispatch_registry_crosscheck_tests
+    "${MKW_TEST_RUNTIME_DIR}/tests/indirect_dispatch_registry_tests.cpp"
+    "${MKW_TEST_RUNTIME_DIR}/src/abi_bridge.cpp")
+target_include_directories(mkw_indirect_dispatch_registry_crosscheck_tests PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/include" "${MKW_TEST_RUNTIME_DIR}/src")
+target_compile_features(mkw_indirect_dispatch_registry_crosscheck_tests PRIVATE cxx_std_17)
+target_compile_definitions(mkw_indirect_dispatch_registry_crosscheck_tests PRIVATE MKW_INDIRECT_DISPATCH_CROSSCHECK)
+set_target_properties(mkw_indirect_dispatch_registry_crosscheck_tests PROPERTIES UNITY_BUILD OFF)
+add_test(NAME mkw_indirect_dispatch_registry_crosscheck_tests COMMAND mkw_indirect_dispatch_registry_crosscheck_tests)
 
 add_executable(mkw_u8_archive_tests "${MKW_TEST_RUNTIME_DIR}/tests/u8_archive_tests.cpp")
 target_include_directories(mkw_u8_archive_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
@@ -374,19 +417,19 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     endif()
 endif()
 
-# The exhaustive proofs that the float fast paths and the shadow singles in ppc_isa_float.h give the old forms'
+# The exhaustive proof that upstream #461's shadow singles in ppc_isa_float.h (U2) give the old forms'
 # bits (docs/8-player/50-float-emulation.md): all 2^32 singles and billions of doubles, in both FPSCR[NI] host
-# modes. About two minutes and one minute at -O2, so they carry the "exhaustive" label (ctest -LE exhaustive
+# modes. A few minutes at -O2, so they carry the "exhaustive" label (ctest -LE exhaustive
 # skips them). x86-64 only: they compare the host fast arms, which other ISAs do not have.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
-    foreach(_mkw_float_proof ppc_float_fast_path ppc_float_shadow_single)
+    foreach(_mkw_float_proof ppc_float_upstream_single)
         add_executable(mkw_${_mkw_float_proof}_tests "${MKW_TEST_RUNTIME_DIR}/tests/${_mkw_float_proof}_tests.cpp")
         target_include_directories(mkw_${_mkw_float_proof}_tests PRIVATE "${MKW_TEST_RUNTIME_DIR}/include")
         target_compile_features(mkw_${_mkw_float_proof}_tests PRIVATE cxx_std_20)
         target_compile_options(mkw_${_mkw_float_proof}_tests PRIVATE -O2 -march=x86-64-v3 -fno-fast-math)
     endforeach()
-    target_compile_options(mkw_ppc_float_fast_path_tests PRIVATE -ffp-contract=off) # as its hand-run command
-    foreach(_mkw_float_proof ppc_float_fast_path ppc_float_shadow_single)
+    target_compile_options(mkw_ppc_float_upstream_single_tests PRIVATE -ffp-contract=off) # as its hand-run command
+    foreach(_mkw_float_proof ppc_float_upstream_single)
         set_target_properties(mkw_${_mkw_float_proof}_tests PROPERTIES UNITY_BUILD OFF)
         if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
             add_test(NAME mkw_${_mkw_float_proof}_tests COMMAND mkw_${_mkw_float_proof}_tests)

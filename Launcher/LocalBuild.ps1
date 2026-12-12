@@ -52,7 +52,10 @@ param(
     # install workspace has no translator\ source and keeps the toolkit's bundled one. -Translator names an
     # exe to use instead of either; -TranslatorSource a translator\ folder elsewhere.
     [string]$Translator = '',
-    [string]$TranslatorSource = ''
+    [string]$TranslatorSource = '',
+    # Extra options for the translate commands (translate-recursive and translate-mod), e.g.
+    # --no-indirect-call-cache to build a comparison variant. The step provenance records them.
+    [string[]]$TranslatorOptions = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -238,6 +241,7 @@ foreach ($required in @(
     @((Join-Path $assets 'main.dol'), 'Extracted main.dol'), @((Join-Path $assets 'StaticR.rel'), 'Extracted StaticR.rel')
 )) { Assert-File $required[0] $required[1] }
 Write-Host ("MKWCBUILD: translator {0}: {1} (exe sha256 {2})" -f $translatorOrigin, $translator, (Get-MkwFileSha256 $translator))
+if ($TranslatorOptions.Count -gt 0) { Write-Host "MKWCBUILD: translator options: $($TranslatorOptions -join ' ')" }
 
 # Everything Mario-Kart-specific this script needs is read from the project file rather than
 # restated here: the translation entry point below, and (through the retro-rewind profile the
@@ -449,7 +453,7 @@ try {
                 '--outdir', $functions, '--output-metadata', $baseMetadata,
                 '--production-source-bundle', (Join-Path $generated 'base_translation_sources.bin'),
                 '--no-function-files', '--prune-stale', '--threads', $translatorThreads
-            )
+            ) + $TranslatorOptions
             if ($fuseBuildShards) {
                 $translateArguments += @('--emit-build-shards', $shards,
                     '--native-source-dir', (Join-Path $Workspace 'runtime\src'))
@@ -479,7 +483,7 @@ try {
                 '--code-pul', $codePul, '--mod-root', $retroRoot, '--mod-name', 'Retro Rewind',
                 '--region', $pins.Region, '--out', $retroOut, '--prefer-cached-inputs', '--emit-cpp',
                 '--threads', $translatorThreads
-            )
+            ) + $TranslatorOptions
             if ($SkipRetroWfcPayload) {
                 $translateModArguments += '--skip-retro-wfc'
             } elseif (-not [string]::IsNullOrWhiteSpace($RetroWfcOfflineDirectory)) {

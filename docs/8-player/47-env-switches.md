@@ -226,9 +226,8 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 
 ## Build-time switches (not environment variables)
 
-Some kill switches change the generated code, so they are set when the game is built, not when it runs:
+Some kill switches change the generated code, so they are set when the game is built, not when it runs. (Our float passes 1 and 2 and their switches, `-DMKW_FLOAT_FAST_PATHS=0` and `--no-shadow-singles`, were replaced on Dec 10 by upstream #461's single-precision forms, which have no switch; doc 50.)
 
 | Switch | Turns off | Where |
 | --- | --- | --- |
-| `--no-shadow-singles` (translator option on `translate-recursive` / `translate-mod`) | float pass 2: translated single-precision chains kept in float (doc 50) | `translator/src/Translator.Cli/Program.cs`, `CxxLinearCodeGenerator.KnownSingleFpr.cs` |
-| `-DMKW_FLOAT_FAST_PATHS=0` (compiler define) | float pass 1: the `lfs` widening and single-rounding fast paths (doc 50) | `runtime/include/isa/ppc_isa_float.h` |
+| `--no-indirect-call-cache` (translator option on `translate-recursive` / `translate-mod`) | the indirect call site inline caches (doc 50, "Translator: the next win") | `translator/src/Translator.Cli/Program.cs`, `CxxLinearCodeGenerator.IndirectCallCache.cs` |

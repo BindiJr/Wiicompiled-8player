@@ -121,15 +121,26 @@ public sealed partial class CxxLinearCodeGenerator
                         ? "PPC_PsqStKnownStackInline"
                         : "PPC_PsqStKnownInline";
                     var value = WrapForPaired(1);
+                    // An FPR held as a scalar double reaches psq_st through PPC_PsFromScalarInline,
+                    // which puts one single in both lanes; the Scalar helpers take the double and
+                    // store that same pair without building it (prologue saves of f14..f31).
+                    var knownHelperCall = $"{helper}<{knownW}u, {knownI}u, 0x{knownGqr:X8}u>(ctx, {address}, {value})";
+                    if (call.Arguments.Count > 1 && !IsPairedFloatValue(call.Arguments[1], localPaired))
+                    {
+                        var scalarHelper = stack
+                            ? "PPC_PsqStKnownStackScalarInline"
+                            : "PPC_PsqStKnownScalarInline";
+                        knownHelperCall = $"{scalarHelper}<{knownW}u, {knownI}u, 0x{knownGqr:X8}u>(ctx, {address}, {WrapForScalar(1)})";
+                    }
                     if (guardedKnown)
                     {
                         var fallback = hoistedFallback
                             ? $"PPC_PsqStGqrInline<{knownW}u, {knownI}u>(ctx, {HoistedGqrName(knownI)}, {address}, {value})"
                             : $"{(stack ? "PPC_PsqStStackInline" : "PPC_PsqStInline")}<{knownW}u, {knownI}u>(ctx, {address}, {value})";
-                        sb.AppendLine($"{pad}if ({GqrEntryGuardName((uint)knownI, knownGqr)}) {helper}<{knownW}u, {knownI}u, 0x{knownGqr:X8}u>(ctx, {address}, {value});");
+                        sb.AppendLine($"{pad}if ({GqrEntryGuardName((uint)knownI, knownGqr)}) {knownHelperCall};");
                         sb.AppendLine($"{pad}else {fallback};");
                     }
-                    else sb.AppendLine($"{pad}{helper}<{knownW}u, {knownI}u, 0x{knownGqr:X8}u>(ctx, {address}, {value});");
+                    else sb.AppendLine($"{pad}{knownHelperCall};");
                     return true;
                 }
             }
@@ -170,35 +181,20 @@ public sealed partial class CxxLinearCodeGenerator
                         ? call.Arguments[scalarSpec.ArgumentOrder[position]]
                         : null;
 
-                // Both operands rounded singles: host float arithmetic. Otherwise a known-single
-                // multiplier (argument position 1) only skips its 25-bit rounding.
-                var knownSingleHelper =
+                // Both operands known as floats (rounded in this function, or lfs values with
+                // their shadows): host float arithmetic. Otherwise a known-single multiplier
+                // (argument position 1) only skips its 25-bit rounding.
+                string? leftFloat = null, rightFloat = null;
+                var floatEvaluated =
                     scalarSpec.KnownSingleHelper is not null &&
-                    Argument(0) is { } left && IsRoundedSingleOperand(left, localPaired) &&
-                    Argument(1) is { } right && IsRoundedSingleOperand(right, localPaired)
-                        ? scalarSpec.KnownSingleHelper
-                        : scalarSpec.SingleMultiplierHelper is not null &&
-                          Argument(1) is { } multiplier && IsKnownSingleOperand(multiplier, localPaired)
-                            ? scalarSpec.SingleMultiplierHelper
-                            : null;
-                // Shadow singles (KnownSingleFpr.cs): both operands known single, so the op runs in float
-                // on the shadows; the FPR gets the plain widening of the rounded result.
-                if (ShadowSinglesActive &&
-                    ShadowSingleHelpers.TryGetValue(target, out var shadowHelper) &&
-                    ShadowSingleOf(call.Destination) is not null &&
-                    Argument(0) is { } shadowLeft && IsShadowedSingleOperand(shadowLeft, localPaired) &&
-                    Argument(1) is { } shadowRight && IsShadowedSingleOperand(shadowRight, localPaired))
-                {
-                    TryEmitShadowSingleDefinition(
-                        sb, pad, call.Destination, dest!,
-                        $"{shadowHelper}({ShadowSingleOf(shadowLeft.RegisterName)}, {ShadowSingleOf(shadowRight.RegisterName)})",
-                        exactWiden: false);
-                    return true;
-                }
-
-                var expression = knownSingleHelper is not null
-                    ? $"{knownSingleHelper}({string.Join(", ", arguments)})"
-                    : scalarSpec.Kind switch
+                    Argument(0) is { } left && (leftFloat = SingleOperandFloatExpression(left, arguments[0], localPaired)) is not null &&
+                    Argument(1) is { } right && (rightFloat = SingleOperandFloatExpression(right, arguments[1], localPaired)) is not null;
+                var expression = floatEvaluated
+                    ? $"{scalarSpec.KnownSingleHelper}({arguments[0]}, {arguments[1]}, {leftFloat}, {rightFloat})"
+                    : scalarSpec.SingleMultiplierHelper is not null &&
+                      Argument(1) is { } multiplier && IsKnownSingleOperand(multiplier, localPaired)
+                        ? $"{scalarSpec.SingleMultiplierHelper}({string.Join(", ", arguments)})"
+                        : scalarSpec.Kind switch
                 {
                     ScalarInlineKind.HelperCall =>
                         $"{scalarSpec.Helper}({string.Join(", ", arguments)})",
@@ -209,25 +205,6 @@ public sealed partial class CxxLinearCodeGenerator
                     _ => throw new InvalidOperationException(
                         $"Unknown scalar inline kind '{scalarSpec.Kind}'.")
                 };
-                // With shadows on, a single-precision result also defines its shadow, from the float the
-                // helper rounded (the *ToSingleInline forms) so no second conversion is needed.
-                if (ShadowSinglesActive && KnownSingleProducerTargets.Contains(target) && ShadowSingleOf(call.Destination) is not null)
-                {
-                    var singleExpression = knownSingleHelper is not null
-                        ? knownSingleHelper == scalarSpec.SingleMultiplierHelper
-                            ? $"{knownSingleHelper.Replace("Inline", "ToSingleInline", StringComparison.Ordinal)}({string.Join(", ", arguments)})"
-                            : $"static_cast<float>({knownSingleHelper}({string.Join(", ", arguments)}))"
-                        : scalarSpec.Kind switch
-                        {
-                            ScalarInlineKind.HelperCall =>
-                                $"{scalarSpec.Helper!.Replace("Inline", "ToSingleInline", StringComparison.Ordinal)}({string.Join(", ", arguments)})",
-                            _ => scalarSpec.NoNiVariant
-                                ? $"static_cast<float>({arguments[0]} {scalarSpec.Operator} {arguments[1]})"
-                                : $"PpcForceSingleValueInline({arguments[0]} {scalarSpec.Operator} {arguments[1]})"
-                        };
-                    TryEmitShadowSingleDefinition(sb, pad, call.Destination, dest!, singleExpression, exactWiden: false);
-                    return true;
-                }
                 sb.AppendLine($"{pad}{dest} = {expression};");
             }
 
@@ -423,8 +400,9 @@ public sealed partial class CxxLinearCodeGenerator
         int[] ArgumentOrder);
 
     /// <param name="KnownSingleHelper">
-    /// Replacement emitted when both operands are rounded single-precision results (see
-    /// <c>CxxLinearCodeGenerator.KnownSingleFpr.cs</c>), taking the same arguments.
+    /// Float-evaluated replacement emitted when both operands are known as floats (rounded
+    /// single-precision results or shadowed lfs values, see
+    /// <c>CxxLinearCodeGenerator.KnownSingleFpr.cs</c>), taking the two doubles and then the two floats.
     /// </param>
     /// <param name="SingleMultiplierHelper">
     /// Replacement emitted when the multiplier (argument position 1) is known single.
@@ -599,10 +577,10 @@ public sealed partial class CxxLinearCodeGenerator
             specs, "PPC_FMULS", "PPC_FMULSNONI",
             "PpcFmulsInline", "PpcFmulsNoNiInline", 0, 1);
         AddRoundedBinary(specs, "PPC_FDIVS", "PPC_FDIVSNONI", "/");
-        AddKnownSingle(specs, "PPC_FADDS", "PpcFaddsKnownSingleInline", null);
-        AddKnownSingle(specs, "PPC_FSUBS", "PpcFsubsKnownSingleInline", null);
-        AddKnownSingle(specs, "PPC_FMULS", "PpcFmulsKnownSingleInline", "PpcFmulsSingleMultiplierInline");
-        AddKnownSingle(specs, "PPC_FDIVS", "PpcFdivsKnownSingleInline", null);
+        AddKnownSingle(specs, "PPC_FADDS", "PpcFaddsSingleInline", null);
+        AddKnownSingle(specs, "PPC_FSUBS", "PpcFsubsSingleInline", null);
+        AddKnownSingle(specs, "PPC_FMULS", "PpcFmulsSingleInline", "PpcFmulsSingleMultiplierInline");
+        AddKnownSingle(specs, "PPC_FDIVS", "PpcFdivsSingleInline", null);
 
         AddHelper(specs, "PPC_FSQRT", "std::sqrt", 0);
         AddHelper(specs, "PPC_FMADD", "PpcFmaddInline", 0, 1, 2);

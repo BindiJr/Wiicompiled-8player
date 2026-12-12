@@ -5,6 +5,18 @@ calls cheaper, bit for bit the same, with identical pictures and race traces. Do
 of the samples of one hot function (`0x80064F30`) in float emulation; the share of the whole game thread was not
 known.
 
+> **Dec 10, 2026 (U2, branch `w/upstream-dec10b`): passes 1 and 2 below were replaced by upstream #461**
+> ("faster single precision loads and arithmetic"), which does the same thing independently: a float shadow per
+> known-single FPR (NaN = unknown, so a subnormal `lfs` value never reaches the float ops), single ops in float with
+> a two-compare result check, and an `lfs` widening with a cold exact path. Later upstream PRs (#463, #464) build on
+> it, so keeping ours would have meant re-merging it every time (user: option A). Their helpers pass our exhaustive
+> old-vs-new bit test, adapted (`runtime/tests/ppc_float_upstream_single_tests.cpp`): 0 mismatches over all 2^32 lfs
+> patterns and 1.4 billion operand checks per FPSCR[NI] mode, except one class it counts apart: fadds/fmuls of two NaN
+> operands return the other operand's payload (1,657 / 1,662 pairs per operand kind). x86 returns the first source's NaN
+> and the compiler may commute + and *, so the old generic form is exposed the same way (and neither matches the
+> PowerPC, which returns frA's). The kill switches
+> `MKW_FLOAT_FAST_PATHS` and `--no-shadow-singles` are gone with our code. What follows is the history.
+
 ## Result in short
 
 - **Float emulation is 10% of the busy game thread** at 8 screens (M8 race), so the 5% bar for going ahead is

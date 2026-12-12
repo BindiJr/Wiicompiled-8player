@@ -48,7 +48,7 @@ template uint16_t MemoryInline::ReadResolvedFallback<uint16_t>(uint32_t);
 template uint32_t MemoryInline::ReadResolvedFallback<uint32_t>(uint32_t);
 template uint64_t MemoryInline::ReadResolvedFallback<uint64_t>(uint32_t);
 double MemoryInline::ReadResolvedFallbackFloat32(uint32_t addr) {
-    return PpcConvertToDoubleInline(Memory::Read32(addr));
+    return PpcWidenSingleBitsInline(Memory::Read32(addr));
 }
 double MemoryInline::ReadResolvedFallbackFloat64(uint32_t addr) { return Memory::ReadFloat64(addr); }
 template <typename T>
@@ -152,6 +152,12 @@ uint64_t Memory::RegisterDeferredRead(uint32_t addr, size_t length,
                                       DeferredReadCallback callback, void* user) {
     if (length == 0 || callback == nullptr ||
         length > GuestFlat::kGuestSpaceSize - addr) {
+        return 0;
+    }
+    // The MMIO window has no backing store. Opening it for a deferred read would let a load
+    // there complete, and FlatWriteAfterRead* takes a completed load as proof that the
+    // address is not MMIO, so the paired store would skip GX HLE and land in memory.
+    if (addr < 0xCE000000u && static_cast<uint64_t>(addr) + length > 0xCC000000u) {
         return 0;
     }
 

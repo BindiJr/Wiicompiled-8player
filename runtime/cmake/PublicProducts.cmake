@@ -51,6 +51,9 @@ elseif(NOT MKW_TRANSLATED_PGO_USE STREQUAL "")
     set(MKW_TRANSLATED_PGO_OPTIONS "-fprofile-instr-use=${MKW_TRANSLATED_PGO_USE}"
         -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
 endif()
+# Upstream #464's TranslatedPgo.cmake (its shipped runtime/pgo/translated.profdata) is not included: LocalBuild
+# passes our own trained profile to every compile, and both would give each translated TU two -fprofile-instr-use
+# (ccache refuses that). U2 notes (upstream-dec10b.md); P13 retrains ours.
 
 function(mkw_apply_translated_compile_options target)
     target_compile_options(${target} PRIVATE
@@ -59,6 +62,9 @@ function(mkw_apply_translated_compile_options target)
     # state-free bodies are System V on Windows, and Windows writes exception frames below RSP
     if(MKW_PLATFORM_WINDOWS)
         target_compile_options(${target} PRIVATE -mno-red-zone)
+    endif()
+    if(MKW_TRANSLATED_PGO_COMPILE_OPTIONS)
+        target_compile_options(${target} PRIVATE ${MKW_TRANSLATED_PGO_COMPILE_OPTIONS})
     endif()
 endfunction()
 
@@ -210,6 +216,12 @@ function(mkw_configure_product target)
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${MKW_RUNTIME_PREBUILT_STAMP}")
     endif()
     target_sources(${target} PRIVATE $<TARGET_OBJECTS:mkw_game_data>)
+    if(MKW_TRANSLATED_PGO_GENERATE)
+        set(_dumper "${MKW_RUNTIME_SOURCE_DIR}/cmake/translated_pgo_dumper.cpp")
+        target_sources(${target} PRIVATE "${_dumper}")
+        set_source_files_properties("${_dumper}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON SKIP_UNITY_BUILD_INCLUSION ON)
+        target_link_options(${target} PRIVATE -fprofile-generate)
+    endif()
     # Startup CPU check. Must stay a separate object library so it keeps the
     # plain baseline ISA while everything around it is built for x86-64-v3.
     if(MKW_HOST_IS_X86_64)
