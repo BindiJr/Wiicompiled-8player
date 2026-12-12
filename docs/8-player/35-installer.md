@@ -50,7 +50,6 @@ The fork installs beside an ordinary WiiCompiled install and never touches it:
 | Data, config, NAND, caches, logs | `%LOCALAPPDATA%\WiiCompiled` | `%LOCALAPPDATA%\WiiCompiled12P` |
 | Uninstall key | `HKCU\...\Uninstall\WiiCompiled` | `HKCU\...\Uninstall\WiiCompiled12P` |
 | Shortcut (desktop, Start menu) | `wiicompiled (base) (beta).lnk` | `WiiCompiled 12-Player.lnk` (a first install creates both and removes `WiiCompiled 8P.lnk`; an upgrade replaces an old-name one where it stands; a portable install creates none) |
-
 | Setup file | `WiiCompiled-Setup.exe` | `WiiCompiled12P-Setup.exe` |
 | Setup logs (`%TEMP%`) | `WiiCompiled-setup.log` | `WiiCompiled12P-setup.log` |
 | Version | `0.9.5` | `0.9.5-8p.1` |
