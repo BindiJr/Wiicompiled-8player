@@ -264,6 +264,14 @@ byte for byte** through JSON, and every archive rebuilds with the same files in 
 made through the JSON form is the same file the game loaded in 7.4. `build_ui_assets.py` now uses the same code.
 Unpacked game files are the user's: they stay in a work folder, never in the repo.
 
+### 7.6 Preview boot (w/menu-preview-boot, Dec 12)
+
+`MKW_MENU_BOOT=page:<id>`, or by name `vsbattle`, `mode`, `teams` (with `MKW_MENU_RULES=mode=teams`), `checkteams`,
+`drift`, `courses`: port 1 walks the menus to that page and stops there; the stand-ins make their picks, so the page
+holds with everyone else done. Checked on Mark at 12 players: `drift` is up and holding from frame 2400 to 4000 (of
+4000 captured). Together with 7.5: edit a file, pack it into the mods folder, boot straight to its page, capture.
+No rebuild between tries.
+
 What stays code: anything with behaviour (counts, holds, which player a box belongs to), and drawing on two TVs at
 once (section 5).
 
