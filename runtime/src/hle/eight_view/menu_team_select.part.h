@@ -23,6 +23,12 @@
 // 4-7 as players and balances only racers 8-11. MKW_EIGHT_VIEW_SHARED_TEAMS=0 leaves the page as the
 // game's (players 5-8 then get CPU teams).
 void EightViewCpuPicksAfterExtraPicks(uint32_t racedata); // eight_view_cpu_picks.cpp: no CPU with their characters
+#include "menu_layout_data.h"
+// MKW_MENU_LAYOUT_DATA (doc 92 section 7): players 5-12's team buttons from our own control file when the menu
+// archive has it (tools/ui-assets/build_ui_assets.py), with the places that file gives; else the game's TeamSelect_4.
+bool TeamButtonsFromLayoutData() {
+    return MenuLayoutDataHas("/Scene/UI/MenuMulti.szs", "button/ctrl/TeamSelect_12.brctr");
+}
 namespace {
 constexpr uint32_t kTypeCpuRacer = 1; // ScenarioPlayer::PlayerType: CPU (players 5-8 are CPU entries in the menus)
 constexpr uint32_t kTypeNoRacer = 5;  // ... none (CPU: None leaves the racers past the game's players empty)
@@ -75,7 +81,7 @@ uint32_t TeamStrings(CpuContext* ctx) {
     PutString(s + kTsControl, "control");
     PutString(s + kTsMultiNull, "MultiNULL4S");
     PutString(s + kTsButton, "button");
-    PutString(s + kTsLayout, "TeamSelect_4");
+    PutString(s + kTsLayout, TeamButtonsFromLayoutData() ? "TeamSelect_12" : "TeamSelect_4");
     PutString(s + kTsBlue, "ButtonBlue");
     PutString(s + kTsRed, "ButtonRed");
     PutString(s + kTsText, "text");
@@ -234,7 +240,7 @@ void LayOutTeamPage(CpuContext* ctx, uint32_t page) {
             } else {
                 SetPos(box, nx, ny, k * base.sx, k * base.sy);
             }
-            if (p >= kNativeLocals && IsGuestPointer(boxes)) {
+            if (p >= kNativeLocals && IsGuestPointer(boxes) && !TeamButtonsFromLayoutData()) {
                 // Players 5-8's Blue/Red buttons where the game's own box has them (Blue on the right):
                 // built alike, they came out the other way round (user, Dec 3: "blue and red are swapped").
                 // Each child's own place (+4, +8) from player (p & 3)'s box, child for child (group +104).
