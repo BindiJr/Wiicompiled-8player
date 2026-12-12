@@ -51,6 +51,11 @@ The fork installs beside an ordinary WiiCompiled install and never touches it:
 | Uninstall key | `HKCU\...\Uninstall\WiiCompiled` | `HKCU\...\Uninstall\WiiCompiled12P` |
 | Shortcut (desktop, Start menu) | `wiicompiled (base) (beta).lnk` | `WiiCompiled 12-Player.lnk` (a first install creates both and removes `WiiCompiled 8P.lnk`; an upgrade replaces an old-name one where it stands; a portable install creates none) |
 
+| Setup file | `WiiCompiled-Setup.exe` | `WiiCompiled12P-Setup.exe` |
+| Setup logs (`%TEMP%`) | `WiiCompiled-setup.log` | `WiiCompiled12P-setup.log` |
+| Version | `0.9.5` | `0.9.5-8p.1` |
+| Releases | patchzyy/Wiicompiled, found by Wheel Wizard | `BindiJr/Wiicompiled-8player` releases |
+
 **Old names (before Dec 11, 2026).** Up to 0.9.7-8p.1 the product was "WiiCompiled 8P": install folder
 `Programs\WiiCompiled8P`, data folder `%LOCALAPPDATA%\WiiCompiled8P`, uninstall key `WiiCompiled8P`. An ordinary
 install by a newer setup moves these once (`LegacyMigration.cs`): a folder moves only when the old one exists and
@@ -59,11 +64,6 @@ dropped; the old uninstall entry and shortcuts are replaced. If that install the
 back so the old game still finds its settings. The game moves the data folder itself at startup when it runs
 before setup has (`MigrateLegacyApplicationData` in `runtime_config.h`); if the folder is in use it keeps using
 the old one for that run. Portable installs are not touched.
-
-| Setup file | `WiiCompiled-Setup.exe` | `WiiCompiled12P-Setup.exe` |
-| Setup logs (`%TEMP%`) | `WiiCompiled-setup.log` | `WiiCompiled12P-setup.log` |
-| Version | `0.9.5` | `0.9.5-8p.1` |
-| Releases | patchzyy/Wiicompiled, found by Wheel Wizard | `BindiJr/Wiicompiled-8player` releases |
 | Double-click the setup | "install through Wheel Wizard" | asks for the disc image and installs |
 
 Where each one lives:
