@@ -12,13 +12,17 @@ internal static class InteractiveInstall
     public static int Run()
     {
         Console.Out.WriteLine($"{ProductInfo.Name} setup {ProductInfo.Version}");
-        Console.Out.WriteLine("Mario Kart Wii with up to 8 players in split screen.");
+        Console.Out.WriteLine("Mario Kart Wii with up to 12 players in split screen.");
         Console.Out.WriteLine();
         Console.Out.WriteLine("This setup contains no game. It builds the game on this PC from your own");
         Console.Out.WriteLine("Mario Kart Wii disc image. The first build takes several minutes.");
         Console.Out.WriteLine();
         var updating = new Installation(ProductInfo.DefaultInstallDirectory).IsPresent;
-        Console.Out.WriteLine(updating
+        var renaming = !updating && LegacyMigration.LegacyDefaultInstallPending;
+        Console.Out.WriteLine(renaming
+            ? $"Updating the install in {LegacyMigration.LegacyDefaultInstallDirectory}. It moves to " +
+              $"{ProductInfo.DefaultInstallDirectory} (the mod's new name). Settings and saves are kept."
+            : updating
             ? $"Updating the install in {ProductInfo.DefaultInstallDirectory}. Settings and saves are kept."
             : $"Install folder: {ProductInfo.DefaultInstallDirectory}");
         Console.Out.WriteLine("(An ordinary WiiCompiled install, if you have one, is left alone.)");
@@ -43,7 +47,7 @@ internal static class InteractiveInstall
         {
             Console.Out.WriteLine();
             Console.Out.WriteLine("Setup failed: " + ex.Message);
-            Console.Out.WriteLine("The full log is " + Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log"));
+            Console.Out.WriteLine("The full log is " + Path.Combine(Path.GetTempPath(), "WiiCompiled12P-setup.log"));
             return 1;
         }
 
@@ -54,7 +58,7 @@ internal static class InteractiveInstall
                 $"Done. Start the game from the \"{ProductInfo.Name}\" shortcut on your desktop or in the Start menu.");
         else
             Console.Out.WriteLine("Setup did not finish. The full log is " +
-                                  Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log"));
+                                  Path.Combine(Path.GetTempPath(), "WiiCompiled12P-setup.log"));
         return exitCode;
     }
 
@@ -63,13 +67,18 @@ internal static class InteractiveInstall
     private static string RememberedDiscFile => Path.Combine(
         Path.GetDirectoryName(RuntimeConfiguration.ApplicationDataConfigPath)!, "setup-disc-image.txt");
 
+    /// <summary>The same file under the data folder's old name, read before the install has moved it.</summary>
+    private static string LegacyRememberedDiscFile =>
+        Path.Combine(LegacyMigration.LegacyDataDirectory, "setup-disc-image.txt");
+
     private static string? RememberedDiscImage()
     {
         string path;
         try
         {
-            if (!File.Exists(RememberedDiscFile)) return null;
-            path = File.ReadAllText(RememberedDiscFile).Trim();
+            var file = File.Exists(RememberedDiscFile) ? RememberedDiscFile : LegacyRememberedDiscFile;
+            if (!File.Exists(file)) return null;
+            path = File.ReadAllText(file).Trim();
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }

@@ -1,4 +1,4 @@
-name: Branch checks (8-player)
+name: Branch checks (12-player)
 
 # The 8-player fork's own push checks (doc 40, Q2): every push to eight-player-split-screen builds and runs the
 # Windows host-platform tests (as Launcher/Test-Platform.ps1 does locally) and the translator's tests. No game disc

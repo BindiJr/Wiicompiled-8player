@@ -2,4 +2,4 @@ blank_issues_enabled: false
 contact_links:
   - name: Problem that also happens in regular WiiCompiled (1-4 players)
     url: https://github.com/patchzyy/Wiicompiled/issues
-    about: WiiCompiled 8P is built on WiiCompiled. If the same problem happens there too, the original project may already know about it.
+    about: WiiCompiled 12-Player is built on WiiCompiled. If the same problem happens there too, the original project may already know about it.

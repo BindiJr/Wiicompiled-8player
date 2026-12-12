@@ -5,7 +5,7 @@ namespace RuntimeProduct {
 const Descriptor& Active() noexcept {
     static constexpr Descriptor descriptor{
         Kind::BaseGame,
-        "WiiCompiled 8P",
+        "WiiCompiled 12-Player",
     };
     return descriptor;
 }

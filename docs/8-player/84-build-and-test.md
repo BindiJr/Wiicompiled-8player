@@ -11,7 +11,7 @@ and has not been run yet, so whether the fork compiles elsewhere is unknown (doc
 | Thing | Where it comes from |
 |---|---|
 | Your own Mario Kart Wii disc image (PAL, NTSC-U or NTSC-J) | you |
-| The toolkit: LLVM-MinGW, CMake, Ninja, `nodtool` | an installed WiiCompiled 8P (`%LOCALAPPDATA%\Programs\WiiCompiled\Toolkit`), see [doc 35](35-installer.md) |
+| The toolkit: LLVM-MinGW, CMake, Ninja, `nodtool` | an installed WiiCompiled 12-Player (`%LOCALAPPDATA%\Programs\WiiCompiled\Toolkit`), see [doc 35](35-installer.md) |
 | .NET 8 SDK | the translator is built from `translator\` when the workspace carries it |
 | ccache (optional) | found in `<Toolkit>\ccache`, `%LOCALAPPDATA%\Programs\WiiCompiled\ccache` or `MKW_COMPILER_CACHE`; builds work without it |
 | The aurora submodule | `git submodule update --init aurora-main` in every fresh clone or worktree |

@@ -58,8 +58,10 @@ if (-not (Test-Path -LiteralPath $Exe)) { throw "No executable at $Exe" }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 if ($Exe -match '\\native-build\\') { throw 'Copy the build to a test folder; never run from native-build.' }
 # The runtime's data folder (kApplicationDirectoryName in runtime_config.h); builds from before the
-# 8-player fork got its own product name log to WiiCompiled\Logs instead.
-$logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'
+# fork got its own product name log to WiiCompiled\Logs instead. The folder was WiiCompiled8P until the game's
+# first run after the rename to 12-Player moved it; a PC where that hasn't happened yet still has the old one.
+$logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled12P\Logs'
+if (-not (Test-Path $logRoot) -and (Test-Path (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'))) { $logRoot = Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs' }
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $env:TEMP ("wiicompiled-bench-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }

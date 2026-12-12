@@ -1,8 +1,8 @@
 # For players
 
-How to play WiiCompiled 8P with 5 to 12 people, what the settings do, and what is known to be wrong. Installing is
+How to play WiiCompiled 12-Player with 5 to 12 people, what the settings do, and what is known to be wrong. Installing is
 on the [front page](../../README.md#install). This page describes the `eight-player-split-screen` branch on
-Dec 11, 2026; the latest release, v0.9.7-8p.1, has 5 to 12 players.
+Dec 11, 2026; the latest release, v0.9.7-12p.1, has 5 to 12 players.
 
 ## Starting a game
 
@@ -48,7 +48,7 @@ Press **F10** in the game. Changes are saved at once.
 | Controllers | Which pad is which player, button mapping, vibration, "Right bumper does tricks", "Shake to trick", Wii Remote setup. |
 | Audio | Volume, mute, music ducking. |
 
-Other keys: **F12** saves a screenshot to `%LOCALAPPDATA%\WiiCompiled8P\Screenshots`. **F8** writes a problem
+Other keys: **F12** saves a screenshot to `%LOCALAPPDATA%\WiiCompiled12P\Screenshots`. **F8** writes a problem
 report.
 
 **Classic or Modern controls** are chosen per player on the drift page, next to Automatic and Manual.
@@ -68,6 +68,6 @@ The full list is the [backlog](40-backlog.md).
 ## When something goes wrong
 
 - Press **F8** right after it happens, or use **F10 > Report on GitHub**.
-- Logs are in `%LOCALAPPDATA%\WiiCompiled8P\Logs`. Attach the newest one to an
+- Logs are in `%LOCALAPPDATA%\WiiCompiled12P\Logs`. Attach the newest one to an
   [issue in this repository](https://github.com/BindiJr/Wiicompiled-8player/issues), not upstream's.
 - Say how many players, which mode and which course.

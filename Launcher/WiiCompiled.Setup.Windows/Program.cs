@@ -144,9 +144,9 @@ internal static class ProductInfo
     /// </summary>
     public const string SetupCopyName = "WiiCompiled-Setup.exe";
 
-    public const string UninstallKey =
-        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + ProductIdentity.UninstallKeyName;
+    public static string UninstallKey =>
+        SetupSandbox.UninstallRegistryRoot + ProductIdentity.UninstallKeyName;
     public static string DefaultInstallDirectory =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Path.Combine(SetupSandbox.LocalApplicationData,
             "Programs", ProductIdentity.InstallDirectoryName);
 }

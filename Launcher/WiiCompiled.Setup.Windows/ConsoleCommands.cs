@@ -182,7 +182,7 @@ internal static class ConsoleCommands
 
     public static async Task<int> Install(CommandLine command, CancellationToken cancellationToken = default)
     {
-        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log");
+        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled12P-setup.log");
         var logLock = new object();
         void Log(string message)
         {
@@ -196,8 +196,20 @@ internal static class ConsoleCommands
         var ndjson = command.ProgressJson ? new NdjsonInstallReporter(ProductInfo.Version, Log) : null;
         IInstallReporter reporter = ndjson ?? (IInstallReporter)new ConsoleInstallReporter(Log);
         var installDirectory = Path.GetFullPath(command.InstallDirectory!);
+        var movedData = false;
+        var installed = false;
         try
         {
+            if (SetupSandbox.Root is { } sandbox)
+                reporter.Diagnostic($"{SetupSandbox.Variable} is set: this account's folders and uninstall entry " +
+                                    $"are taken to be under {sandbox}.");
+            // An ordinary install brings along what an earlier release left under the product's old
+            // name (LegacyMigration). A portable installation has its own UserData and is left alone.
+            if (!command.Portable && PortableRoot.TryFind(installDirectory) is null)
+            {
+                movedData = LegacyMigration.MigrateDataDirectory(reporter.Diagnostic);
+                LegacyMigration.MigrateDefaultInstall(installDirectory, reporter);
+            }
             var engine = new InstallerEngine(reporter);
             await engine.InstallAsync(new InstallOptions
             {
@@ -207,6 +219,7 @@ internal static class ConsoleCommands
                 InstallDirectory = installDirectory,
                 Portable = command.Portable
             }, cancellationToken);
+            installed = true;
             ndjson?.Success(installDirectory);
             return 0;
         }
@@ -220,6 +233,10 @@ internal static class ConsoleCommands
         }
         finally
         {
+            // The game still installed is the old one unless this setup's state reached the folder.
+            if (movedData && !installed &&
+                new Installation(installDirectory).ReadInstallState()?.SetupVersion != ProductInfo.Version)
+                LegacyMigration.RollBackDataDirectory(installDirectory, Log);
             // Nothing - not a cancellation, not a process-level abort path - may leave the caller
             // without the one line it waits for.
             ndjson?.EnsureFinished("The installer stopped before it reached a result.");
@@ -274,7 +291,7 @@ internal static class ConsoleCommands
     public static async Task<int> RepairProducts(CommandLine command,
         CancellationToken cancellationToken = default)
     {
-        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled8P-repair.log");
+        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled12P-repair.log");
         var logLock = new object();
         void Log(string message)
         {

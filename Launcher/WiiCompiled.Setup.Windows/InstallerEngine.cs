@@ -706,15 +706,19 @@ internal sealed class InstallerEngine
             if (PortableRoot.TryFind(installDirectory) is not null)
             {
                 _reporter.Diagnostic(
-                    "Portable installation: no Windows uninstall entry was registered. Remove the folder, " +
+                    "Portable installation: no Windows uninstall entry or shortcuts were created. Remove the folder, " +
                     "or run the copied setup with --uninstall, to uninstall it.");
             }
             else
             {
                 ShellIntegration.RegisterUninstaller(installDirectory, state.RetroRewindInstalled);
+                // The shortcuts are this account's too, and there is one set of them: a portable
+                // installation creating them would repoint a normal installation's shortcuts at itself.
+                if (createShortcuts)
+                    ShellIntegration.CreateShortcuts(installDirectory);
+                else
+                    ShellIntegration.ReplaceLegacyShortcuts(installDirectory);
             }
-            if (createShortcuts)
-                ShellIntegration.CreateShortcuts(installDirectory);
         }
         catch (Exception ex)
         {

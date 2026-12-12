@@ -10,13 +10,13 @@ body:
 
         **Fastest:** press **F8** in the game. It saves a `WiiCompiled-report-....zip` on your desktop with every log and your settings. Drag that zip into the **Logs** box below.
 
-        **By hand:** the logs are in `%LOCALAPPDATA%\WiiCompiled8P\Logs` (paste that into the File Explorer address bar), or in `UserData\Logs` next to `WiiCompiled.exe` if you play from a copied folder. Each run has its own folder: attach `console.log` from the newest one.
+        **By hand:** the logs are in `%LOCALAPPDATA%\WiiCompiled12P\Logs` (paste that into the File Explorer address bar), or in `UserData\Logs` next to `WiiCompiled.exe` if you play from a copied folder. Each run has its own folder: attach `console.log` from the newest one.
   - type: checkboxes
     id: preflight
     attributes:
       label: Before you continue
       options:
-        - label: I'm on the latest release of WiiCompiled 8P.
+        - label: I'm on the latest release of WiiCompiled 12-Player.
           required: true
         - label: I searched the existing issues and nobody has reported this yet.
           required: true
@@ -25,9 +25,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: WiiCompiled 8P version
+      label: WiiCompiled 12-Player version
       description: Filled in for you by *Report on GitHub*. Otherwise it's the first line of `console.log`, after `[runtime] WiiCompiled`.
-      placeholder: "e.g. 0.9.6-8p.3 (a80ceca)"
+      placeholder: "e.g. 0.9.7-12p.1 (a80ceca)"
     validations:
       required: true
   - type: dropdown

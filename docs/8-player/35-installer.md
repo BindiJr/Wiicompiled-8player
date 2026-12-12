@@ -5,7 +5,7 @@ setup under a separate product identity. No new installer was written.
 
 ## 1. What the setup ships
 
-`Launcher/Build-Installer.ps1` makes one file, `Launcher/dist/WiiCompiled8P-Setup.exe`: the .NET setup host
+`Launcher/Build-Installer.ps1` makes one file, `Launcher/dist/WiiCompiled12P-Setup.exe`: the .NET setup host
 (`Launcher/WiiCompiled.Setup.Windows`) with a zip payload appended (trailer `MKWCPAY1`, offset, length). The payload
 holds only tools and source code:
 
@@ -45,26 +45,35 @@ The fork installs beside an ordinary WiiCompiled install and never touches it:
 
 | | Upstream WiiCompiled | 8-player fork |
 | --- | --- | --- |
-| Name (Add/Remove Programs, window title, F10 bar) | WiiCompiled | WiiCompiled 8P |
-| Default install folder | `%LOCALAPPDATA%\Programs\WiiCompiled` | `%LOCALAPPDATA%\Programs\WiiCompiled8P` |
-| Data, config, NAND, caches, logs | `%LOCALAPPDATA%\WiiCompiled` | `%LOCALAPPDATA%\WiiCompiled8P` |
-| Uninstall key | `HKCU\...\Uninstall\WiiCompiled` | `HKCU\...\Uninstall\WiiCompiled8P` |
-| Shortcut (desktop, Start menu) | `wiicompiled (base) (beta).lnk` | `WiiCompiled 8P.lnk` |
-| Setup file | `WiiCompiled-Setup.exe` | `WiiCompiled8P-Setup.exe` |
-| Setup logs (`%TEMP%`) | `WiiCompiled-setup.log` | `WiiCompiled8P-setup.log` |
+| Name (Add/Remove Programs, window title, F10 bar) | WiiCompiled | WiiCompiled 12-Player |
+| Default install folder | `%LOCALAPPDATA%\Programs\WiiCompiled` | `%LOCALAPPDATA%\Programs\WiiCompiled12P` |
+| Data, config, NAND, caches, logs | `%LOCALAPPDATA%\WiiCompiled` | `%LOCALAPPDATA%\WiiCompiled12P` |
+| Uninstall key | `HKCU\...\Uninstall\WiiCompiled` | `HKCU\...\Uninstall\WiiCompiled12P` |
+| Shortcut (desktop, Start menu) | `wiicompiled (base) (beta).lnk` | `WiiCompiled 12-Player.lnk` (a first install creates both and removes `WiiCompiled 8P.lnk`; an upgrade replaces an old-name one where it stands; a portable install creates none) |
+| Setup file | `WiiCompiled-Setup.exe` | `WiiCompiled12P-Setup.exe` |
+| Setup logs (`%TEMP%`) | `WiiCompiled-setup.log` | `WiiCompiled12P-setup.log` |
 | Version | `0.9.5` | `0.9.5-8p.1` |
 | Releases | patchzyy/Wiicompiled, found by Wheel Wizard | `BindiJr/Wiicompiled-8player` releases |
+
+**Old names (before Dec 11, 2026).** Up to 0.9.7-8p.1 the product was "WiiCompiled 8P": install folder
+`Programs\WiiCompiled8P`, data folder `%LOCALAPPDATA%\WiiCompiled8P`, uninstall key `WiiCompiled8P`. An ordinary
+install by a newer setup moves these once (`LegacyMigration.cs`): a folder moves only when the old one exists and
+the new one does not (never a merge); the moved install's state adopts the new path and its native build cache is
+dropped; the old uninstall entry and shortcuts are replaced. If that install then fails, the data folder is moved
+back so the old game still finds its settings. The game moves the data folder itself at startup when it runs
+before setup has (`MigrateLegacyApplicationData` in `runtime_config.h`); if the folder is in use it keeps using
+the old one for that run. Portable installs are not touched.
 | Double-click the setup | "install through Wheel Wizard" | asks for the disc image and installs |
 
 Where each one lives:
 
 - `Launcher/WiiCompiled.Setup.Common/ProductIdentity.cs`: the names above, in one place.
-- `runtime/include/runtime_config.h`: `kApplicationDirectoryName = "WiiCompiled8P"`, the runtime's data folder
+- `runtime/include/runtime_config.h`: `kApplicationDirectoryName = "WiiCompiled12P"`, the runtime's data folder
   (Config.toml, NAND, `Cache\`, `Logs\`, controller database, `eight_view_layout.txt`; aurora's user and cache paths
   are set from it in `main.cpp`). `Launcher/Test-PinnedFacts.ps1` fails the build if it and
   `ProductIdentity.ApplicationDataDirectoryName` disagree: setup writes the disc path (`dvd_root`) into that
   folder's Config.toml.
-- `runtime/src/product/base_product.cpp`: the display name `WiiCompiled 8P` (window title, startup screen, F10 bar).
+- `runtime/src/product/base_product.cpp`: the display name `WiiCompiled 12-Player` (window title, startup screen, F10 bar).
 - `runtime/src/hle/eight_view_layout.cpp`: now reads `eight_view_layout.txt` from the data folder above (it read
   `%LOCALAPPDATA%\WiiCompiled` directly).
 - `Launcher/WiiCompiled.Setup.Windows/InteractiveInstall.cs`: the double-click path. It asks for the disc image (drag
@@ -78,7 +87,7 @@ hash these paths), the game executable's name `WiiCompiled.exe`, and the Linux/m
 ### Updates
 
 1. You push a change, bump `<Version>` (`0.9.5-8p.1` to `0.9.5-8p.2`) and push the tag `v0.9.5-8p.2` to `mine`. The
-   workflow builds `WiiCompiled8P-Setup.exe` and publishes the release (section 5).
+   workflow builds `WiiCompiled12P-Setup.exe` and publishes the release (section 5).
 2. The next time a player starts the game from the shortcut, the launcher (`UpdateCheck.cs`) asks GitHub for the
    latest release (`api.github.com/repos/BindiJr/Wiicompiled-8player/releases/latest`, 4-second timeout). If it is
    newer than the installed setup, the launcher passes its version and download page to the game
@@ -98,24 +107,24 @@ hash these paths), the game executable's name `WiiCompiled.exe`, and the Linux/m
    (that is how it knows which release's inputs to expect), but it reuses the game files it already extracted, and the
    toolchain when that didn't change. It translates and compiles again from the new sources, a few minutes.
 4. The update is the setup's own transactional one (the same Wheel Wizard drives): an interrupted update leaves the
-   previous version working. Settings and saves in `%LOCALAPPDATA%\WiiCompiled8P` stay.
+   previous version working. Settings and saves in `%LOCALAPPDATA%\WiiCompiled12P` stay.
 
-Versions compare as the upstream base first, then the fork number (`0.9.6-8p.1` is newer than `0.9.5-8p.7`); the
+Versions compare as the upstream base first, then the series (`12p` is newer than `8p`; the product was renamed from "WiiCompiled 8P" to "WiiCompiled 12-Player" on Dec 11, 2026, moving its folders and uninstall key from `WiiCompiled8P` to `WiiCompiled12P`), then the fork number (`0.9.6-8p.1` is newer than `0.9.5-8p.7`, `0.9.7-12p.1` is newer than `0.9.7-8p.9`); the
 self-test "Update version order" covers this.
 
 ### What this means for the dev builds on this PC
 
 Every build of this branch, including the dev builds in `%LOCALAPPDATA%\Programs\WiiCompiled\BuildWorkspace`, uses
-`%LOCALAPPDATA%\WiiCompiled8P` once this change is merged. That folder doesn't have the dev setup's Config.toml, so a
+`%LOCALAPPDATA%\WiiCompiled12P` once this change is merged. That folder doesn't have the dev setup's Config.toml, so a
 dev build would start without `dvd_root`, controller bindings, the 8-player settings or the NAND (unlocks). Copy them
 once, with every game closed:
 
 ```powershell
-robocopy "$env:LOCALAPPDATA\WiiCompiled" "$env:LOCALAPPDATA\WiiCompiled8P" /E /XD Logs Cache
+robocopy "$env:LOCALAPPDATA\WiiCompiled" "$env:LOCALAPPDATA\WiiCompiled12P" /E /XD Logs Cache
 ```
 
-`Launcher/Bench-Race.ps1` reads logs from `WiiCompiled8P\Logs` now. If an installed 8P product is also on the PC, it
-and the dev builds share `WiiCompiled8P` and its `dvd_root` points at whichever installed last; both are the same game
+`Launcher/Bench-Race.ps1` reads logs from `WiiCompiled12P\Logs` now. If an installed 8P product is also on the PC, it
+and the dev builds share `WiiCompiled12P` and its `dvd_root` points at whichever installed last; both are the same game
 data, so either works.
 
 ## 3. Building the setup
@@ -129,7 +138,7 @@ Windows PowerShell 5.1 works. It needs .NET 8 SDK and Visual Studio's C++ redist
 `vswhere`, or pass `-VcRuntimeDirectory`). The portable tools and pinned dependencies download into
 `Launcher\artifacts\` on the first run (copying them from another checkout's `Launcher\artifacts` saves the
 downloads). The first run after a runtime or aurora change rebuilds `native_prebuilt` (step 0/6). Output:
-`Launcher\dist\WiiCompiled8P-Setup.exe`.
+`Launcher\dist\WiiCompiled12P-Setup.exe`.
 
 On this PC several sessions share `%LOCALAPPDATA%\Programs\WiiCompiled\BuildWorkspace`. The setup build doesn't use
 that folder, but it loads every core for a while, so take `BUILD_LOCK.txt` for its duration anyway (benchmarks wait
@@ -137,8 +146,8 @@ for no compiler to be running).
 
 ## 4. Test install (Dec 4, 2026)
 
-On the user's PC, with `--silent --game <NTSC-U .wbfs> --install-dir D:\mariokart_8_player\8p-install-test\WiiCompiled8P`
-(the call Wheel Wizard and the double-click path make), from `WiiCompiled8P-Setup.exe` 0.9.5-8p.1 (277 MiB).
+On the user's PC, with `--silent --game <NTSC-U .wbfs> --install-dir D:\mariokart_8_player\8p-install-test\WiiCompiled12P`
+(the call Wheel Wizard and the double-click path make), from `WiiCompiled12P-Setup.exe` 0.9.5-8p.1 (277 MiB).
 
 | Check | Result |
 | --- | --- |
@@ -146,10 +155,10 @@ On the user's PC, with `--silent --game <NTSC-U .wbfs> --install-dir D:\mariokar
 | Native dependency audit, payload inventory | passed |
 | A modified disc (`Mario Kart Wii (USA) (En,Fr,Es).iso` in the user's games folder, Wiimmfi-patched) | refused, as designed: `main.dol`/`StaticR.rel` don't match the pinned clean revision |
 | Clean NTSC-U disc | installed: game files extracted, translated, compiled with PGO and thin LTO, published |
-| Add/Remove Programs | "WiiCompiled 8P", 0.9.5-8p.1, link to the fork's releases |
-| Shortcuts | "WiiCompiled 8P" on the desktop and in the Start menu, `--launch-base` from the 8P folder |
-| Data | Config.toml, NAND, Cache, Logs all in `%LOCALAPPDATA%\WiiCompiled8P`; `dvd_root` = the 8P install's `GameAssets\DATA` |
-| Launch through the shortcut | boots; window title "WiiCompiled 8P"; log "WiiCompiled 0.9.5-8p.1"; no update box (the fork had no releases yet) |
+| Add/Remove Programs | "WiiCompiled 12-Player", 0.9.5-8p.1, link to the fork's releases |
+| Shortcuts | "WiiCompiled 12-Player" on the desktop and in the Start menu, `--launch-base` from the 8P folder |
+| Data | Config.toml, NAND, Cache, Logs all in `%LOCALAPPDATA%\WiiCompiled12P`; `dvd_root` = the 8P install's `GameAssets\DATA` |
+| Launch through the shortcut | boots; window title "WiiCompiled 12-Player"; log "WiiCompiled 0.9.5-8p.1"; no update box (the fork had no releases yet) |
 | 5-8 Players menu and a race | the user played it: works |
 | Existing install (`%LOCALAPPDATA%\Programs\WiiCompiled`) | `install-state.json`, `toolkit-state.json` and `WiiCompiled-Setup.exe` byte-identical to before; its uninstall entry, shortcut and `dvd_root` unchanged |
 
@@ -174,7 +183,7 @@ To catch the next one early, GitHub builds the setup from a clean checkout on ev
 
 `.github/workflows/package.yml`:
 
-- **Every push to `eight-player-split-screen`** (docs-only pushes excepted) builds `WiiCompiled8P-Setup.exe` from a clean
+- **Every push to `eight-player-split-screen`** (docs-only pushes excepted) builds `WiiCompiled12P-Setup.exe` from a clean
   checkout and runs the synthetic recompilation test (no game needed). Nothing is published; the setup is kept as a
   workflow artifact. A red build means a clean checkout no longer builds: fix it before anything else lands on top.
 - **A `v*` tag** does the same, checks the tag against `Launcher/Directory.Build.props`, and publishes a release with
