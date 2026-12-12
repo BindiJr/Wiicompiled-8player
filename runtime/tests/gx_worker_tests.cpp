@@ -96,10 +96,10 @@ TEST(GxWorkerLayout, SharedRingStateKeepsItsOwnCacheLines) {
             EXPECT_NE(lines[i], lines[j]) << i << " and " << j;
         }
     }
-    // Every producer field sits on the producer line(s), before the head.
+    // Every producer field sits on the producer line(s), before the head. (Upstream #462 also keeps its gather-pipe
+    // bytes here; ours live in g_hleGxState, gx_fifo.cpp.)
     for (const void* p : {static_cast<const void*>(&s.write), static_cast<const void*>(&s.published),
-                          static_cast<const void*>(&s.tailSeen), static_cast<const void*>(&s.fifoUsed),
-                          static_cast<const void*>(&s.fifoBytes)}) {
+                          static_cast<const void*>(&s.tailSeen)}) {
         EXPECT_LT(line(p), line(&s.head));
     }
     EXPECT_EQ(reinterpret_cast<uintptr_t>(&s) % 64, 0u);
