@@ -44,6 +44,7 @@ and their own controller. It was built for game nights with a room full of peopl
 
 ## Good to know
 
+- **Latest release:** [v0.9.7-8p.1](https://github.com/BindiJr/Wiicompiled-8player/releases/tag/v0.9.7-8p.1) (Dec 11, 2026), with 5 to 12 players.
 - **Grand Prix and Time Trials** are 1 player and **online** is 1 to 2 players on one PC, as in the original
   game. The extra players are for VS races, Balloon Battle and Coin Runners.
 
@@ -54,7 +55,6 @@ and their own controller. It was built for game nights with a room full of peopl
 - **Windows only.** The Linux and macOS notes further down are upstream's and have not been tried with the fork.
 - **Retro Rewind** has not been tested with the fork.
 - **GameCube adapters and Wii Remotes** have not been checked beyond 4 players.
-- **Latest release:** [v0.9.7-8p.1](https://github.com/BindiJr/Wiicompiled-8player/releases/tag/v0.9.7-8p.1) (Dec 11, 2026), with 5 to 12 players.
 
 Smaller known issues are on the [players page](docs/8-player/players.md#known-issues).
 
