@@ -289,8 +289,15 @@ hook hand out the real ids; otherwise nothing changes. The wording is the same, 
 - Checks (Mark, 12 players): M8 and M12 pass. With the switch off, connect page (frames 420-660), Characters, Team
   Settings, Vehicles and Drift are pixel-identical to MergePlay's. With it on, the log shows the marker found in all
   three archives and the players 5-12 lines asked for as messages 12045-12052; Drift's Modern / Classic labels are
-  the same pixels. Elsewhere the animations run about a frame later (the archive check reads three archives at the
-  first text; a later change can do it at boot). The main menu was not captured (the menu boot starts past it).
+  the same pixels. The main menu was not captured (the menu boot starts past it).
+- **Faster check (w/menu-data-check-fast).** The check first unpacked whole archives, and with the switch on the
+  animations ran about a frame later. It now unpacks only the archive's file list, at the start of the archive:
+  0.1-2.5 ms for all four checks (Mark's log). With the switch on, the 12-player frames match the switch-off ones
+  except Team Settings (our button places) and the connect page's line below.
+- **Found: the players 5-12 connect line never showed.** With the switch off, "Press the A Button on the fifth
+  player's controller." is set (the log says so) but the bottom band stays empty, in MergePlay too. The code-made
+  text's index is read as "not found" and the line is hidden, the same thing round 8 hit on the drift buttons. As a
+  game message it shows (`g2-fifth-player-line.jpg`: frame 480, top switch off, bottom on).
 
 What stays code: anything with behaviour (counts, holds, which player a box belongs to), and drawing on two TVs at
 once (section 5).
