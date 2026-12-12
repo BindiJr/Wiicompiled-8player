@@ -5,7 +5,92 @@ PC and one TV is a whole 12-player "setup". Docs only; nothing here is built. Ou
 end of the line; things nobody has checked are marked *unverified*. Items that need the user's or the org's decision
 are marked **[org]**.
 
-SECTION1
+## 1. How competitive Mario Kart is run today
+
+Researched Dec 12, 2026. Several primary pages (the table maker, the MKW lounge site, two Nintendo rulesets) would
+not load; those points are marked *unconfirmed*.
+
+### Formats and points
+
+- **Points tables, 12 racers.** Mario Kart Wii's own: 15-12-10-8-7-6-5-4-3-2-1-0 (73 points a race; the 8-racer
+  games used 10-8-6-4-3-2-1-0). MK8 / MK8 Deluxe: 15-12-10-9-8-7-6-5-4-3-2-1 (82 a race).
+  [mariowiki: MK point spread](https://www.mariowiki.com/Template:MK_point_spread)
+- **Wars:** 6v6, 12 races unless the organisers say otherwise; 984 points on offer (82 x 12: the MK8DX table),
+  493 wins. [MKCentral new player guide](https://www.mariokartcentral.com/wp/mkcentral-new-player-guide/)
+- **Lounge / mogi:** ranked by MMR in tiers; when 12 gather, the players vote the format: FFA, 2v2 (x6), 3v3 (x4),
+  4v4 (x3) or 6v6. Same source. MKCentral itself runs MK8DX and Tour, not Wii.
+- **Which table Wii wars and lounges use: *unconfirmed*.** No source said whether they score with the game's own
+  15...0 table or the 82-point MK8 table. **[org]** decides for its events in any case.
+
+### Mario Kart Wii rulesets
+
+- **Retro Rewind lounge rules** (a Wii mogi ruleset; marked outdated by its own banner): a mogi is 12 races, 12
+  players, no split-screen; unranked if fewer than 6 races are played. FFA, 2v2/3v3/4v4 with random teams, 6v6
+  drafted by two captains, chosen by vote. Repicking a track already played that mogi costs a strike and the race
+  doesn't count; six tracks are banned. Out-of-bounds and checkpoint exploits are corrected to 12th; ultra shortcuts
+  can be penalised under a common-sense clause. Vehicles are limited to a few bikes with inside drift. Tags are
+  required in team formats. Results go in as a table (the table makers below) with photos of each race.
+  [RR Lounge Rules](https://docs.google.com/document/d/1CEgx3bxHefnNC4fTG7KMByty2wrwtU2ZUSEwPpqxvi4)
+- **The game's own VS options** (from a search snippet of tcrf's regional-differences page; the page itself was
+  not read): items Balanced / Aggressive / Strategic / None in the US release (Recommended / Frantic / Basic / None
+  in Europe), CPU vehicles all / karts / bikes, three CPU skill levels and None.
+  [tcrf: settings](https://tcrf.net/Mario_Kart_Wii/Regional_Differences/English_Translation_Differences/Settings)
+- **Not confirmed:** the game's exact list of race counts, whether it uses a smaller points table with fewer than
+  12 racers, CTGP competitive track lists, the MKW Lounge (mkwlounge.gg) rules, controller rules.
+
+### In-person events: heats and advancement
+
+- **LVL UP Expo 2025 (MK8):** qualifiers in four waves, top 3 of each wave to a 12-player grand final; another day
+  was 12-player FFA. [start.gg rules page](https://www.start.gg/tournament/lvl-up-expo-2025/event/mario-kart-8-sunday-tournament/overview/rules)
+  (search snippet)
+- **Nintendo AU/NZ MK8DX Championship 2024:** top 2 of each online qualifier, 12 in all, to in-person finals.
+  [terms](https://nintendo.com/au/tournaments/mario-kart-8-deluxe-2024/terms-and-conditions) (search snippet)
+- **Smash-event side brackets:** rounds of 3-4 players, top 2 advance.
+  [Clash at Carleton](https://www.start.gg/tournament/clash-at-carleton-21/event/side-bracket-mario-kart-singles/overview)
+  (search snippet)
+- **PlayVS College League (MK8DX):** 4v4, best of 3 games of 6 races, 150cc, normal items, each player picks a
+  track, no repeats in a match (15-point penalty; Random exempt), one extra race on a tie, captain reports at once.
+  [PlayVS rulebook](https://help.playvs.com/en/articles/16192684-playvs-college-league-mario-kart-8-deluxe-competition-rulebook)
+- The pattern: **heats of 12 (or 4), top K to a 12-player final.** With one setup = 12 players, a heat *is* one
+  setup's set.
+
+### Brackets and results
+
+- **start.gg** has free-for-all "elimination round" brackets for any game (Custom Format): max players per group,
+  how many advance, games per group, results per group or per game, snake seeding. No phases or waves in them.
+  [start.gg help](https://help.start.gg/en/articles/13813572-elimination-brackets-and-free-for-all-setup)
+  Many Mario Kart events on start.gg show "No standings available": FFA results often never get entered
+  ([example](https://www.start.gg/tournament/jafax-2025/event/mario-kart-world-ffa)).
+- **Table makers** (Lorenzi's, gb.hlorenzi.com/table) are what the community posts results with: a line per
+  player, tag, name, optional country, score, e.g. `ARC mikkel [fi] 89`; it flags missing points.
+  [MKCentral table maker guide](https://www.mariokartcentral.com/wp/table-maker-guide/) Per-race scores joined
+  with `+`, team header lines and a `#title` line are *unconfirmed* (the tool would not load).
+- Toornament also has FFA brackets ([help](https://help.toornament.com/structures/introducing-the-ffa-brackets)).
+
+### What makes Smash locals work
+
+- **Setups come from attendees.** Fees are split venue / pot (e.g. $12 = $6 + $6), and the venue fee is waived for
+  anyone who brings a setup (console, game, sometimes TV).
+  [start.gg event rules](https://start.gg/tournament/waypoint-warriors-186/event/smash-ultimate-singles/overview/rules) (search snippet)
+- **One standard ruleset and format** the community knows (double elimination, best of 3, best of 5 at the top),
+  registration on start.gg, a TO who runs the bracket and calls sets to setups. Same source;
+  [SteelSeries: organising a local](https://steelseries.com/de-de/blog/how-organize-local-esports-tournament-1-151).
+- **Start small:** a bracket at home first, then a venue. A 16-player double elimination is about thirty matches
+  ([Smashboards TO guide](https://SMASHBOARDS.COM/threads/a-guide-to-helping-your-community-as-a-to.210672/), snippet).
+- *Unconfirmed:* setups per entrant, cadence, stream norms.
+- **What carries over:** a known ruleset (3.2), a TO who calls sets to setups (3.4, 3.5), results that go somewhere
+  (3.3), and setups that can come from attendees, which here means a PC, which is the hard part (section 4).
+
+### Nintendo's Community Tournament Guidelines
+
+US version, effective Nov 15, 2023
+([Nintendo support](https://en-americas-support.nintendo.com/app/answers/detail/a_id/63433/~/community-tournament-guidelines);
+UK/EU [here](https://nintendo.com/en-gb/Legal-information/Community-Tournament-Guidelines-2467744.html)):
+at most 200 people in person; no prize over US$5,000, cash prizes capped at $10,000 a year per organiser; entry up to
+$20, spectator fee up to $15, costs only; no sponsors, nothing for profit; organisations and legal entities need a
+licence first (school events are exempt only when closed to the public, between at most two schools, and not
+ranking or qualifying). And: **"Pirated or modified versions of Nintendo Games must not be used"**; unlicensed
+consoles, accessories and software are barred too. See section 4.
 
 ## 2. What the game already gives us
 
@@ -15,7 +100,14 @@ The game's own rules page (Pages::VSSettings, page 115, reached from Solo Race /
 choice per row in the license: **class**, **CPUs**, **vehicles**, **courses**, **items**, for VS and battle
 separately (`RKSYS::LicenseMgr::GetCC` and neighbours). With them:
 
-VSRULES
+- **Class:** 50, 100, 150cc, Mirror (Mirror once unlocked; "Unlock everything" in F10 > Players).
+- **CPUs:** three skill levels and None. With None the race has only the players (B20 fixed Dec 10: None at 5-8
+  players had fallen back to the 4-player split). At 12 players there are no CPUs anyway.
+- **Vehicles:** all, karts only, bikes only.
+- **Courses:** choose, in order, random.
+- **Items:** the four item modes (section 1: Balanced / Aggressive / Strategic / None in the US release).
+- **Race count:** the game's own choices; the exact list was not confirmed for this study (section 1). Whether 12
+  is among them decides how much of 3.1 is free.
 
 These are saved per license, so a setup keeps its rules between sets. `MKW_MENU_RULES` (doc 47) can already write
 them at boot for tests; the same path is the natural seat for a ruleset preset (section 3.2).
@@ -25,7 +117,9 @@ them at boot for tests; the same path is the natural seat for a ruleset preset (
 - After each VS race the game shows the race results (12 rows; doc 11, doc 66 row "Results rows") and then the
   **total standings** (`GPVSLeaderboardTotal::FillRows`, `0x8085A458`; sort `ComparePlayers`, `0x8085A5F4`: ties on
   points go to local racers, then by racer index). Points per place come from the game's table.
-  VSPOINTS
+  For 12 racers that is **15-12-10-8-7-6-5-4-3-2-1-0** (section 1), the Wii's own table. Whether the game uses a
+  smaller table with fewer racers (e.g. 8 players, CPUs None) was not confirmed; read the table in the game's data
+  before building 3.1.
 - After the last race of the set the **award scene** shows the winners (`Racedata::InitAwards`, `0x80530864`). The
   mod already makes players 5-8 count as local there (screens.part.h `AwardsRacersLocal`); up to 8 local players
   have been seen on the VS award. Players 9-12 on the award are *unverified*.
@@ -65,9 +159,9 @@ the community recognises.
 - **Race count**: offer the community length on the game's own race-count row (or a preset that sets it). The
   game's grand total then runs over the whole set with no new page. *Unverified:* whether the game's total
   standings and award flow hold for a set longer than its own choices; check before promising 12.
-- **Points table**: an Event choice "Game's points / Lounge points" that swaps the table the game reads, so the
-  standings page shows the community's numbers in the game's own font and rows. Nothing new on screen. **[org]**
-  which table (section 1 gives the options).
+- **Points table**: the game already uses the Wii's own 12-racer table (15...0). An Event choice "Wii points /
+  MK8 points (15...1)" would swap the table the game reads, so the standings page shows the other numbers in the
+  game's own font and rows. Nothing new on screen. **[org]** which table; keeping the Wii's own needs no work.
 - **Standings between races**: the game's own total standings page is the between-race screen. With 12 rows on a
   TV it is readable today; if not, the row text size follows the pick-page rule (one text size, fit to the cell).
 - **Tie-breaks**: the game breaks ties for local racers then by index (`ComparePlayers`). An event needs a written
@@ -98,8 +192,9 @@ The one piece with nothing to extend in the game: nothing leaves the game today.
 - At the end of each race and set, write a plain file per set to `%LOCALAPPDATA%\WiiCompiled12P\Results\`: one
   line per racer (player number, the name shown in game (license or Mii name), team, place per race, points per
   race, total), plus course and time. Formats: **CSV** (spreadsheets), and **table-maker text** as section 1
-  describes (paste straight into the community's table maker and Discord). start.gg has no free-for-all
-  points result to upload into (section 1), so for start.gg the TO enters who advanced; the file is their record.
+  describes (paste straight into the community's table maker and Discord). start.gg's FFA brackets take
+  results per group or per game but have no file upload (section 1), so the TO types the group's order in;
+  the file is what they type from, and the event's record.
 - A "copy to clipboard" in F10 for the last set.
 - Names: the game's player names are licenses and Miis; an event wants the entrant's tag. Option: an F10 field per
   player number for the tag, written only to the export (the game keeps its names). **[org]** whether tags matter.
@@ -192,10 +287,12 @@ even before E2-E4.
 ## 4. Risks, honestly
 
 - **Ownership and the law.** This runs Mario Kart Wii from a disc image. Each setup needs a legitimately owned copy
-  of the game, dumped by its owner; the mod ships no game data. For public events this is the TO's to check, and
-  even with owned copies, running a modified game at a public event is a grey area that Nintendo's tournament
-  guidelines do not bless (section 1). Keep events small, free or at cost, and unsponsored, as the guidelines ask;
-  for anything bigger, ask Nintendo or a lawyer first. **[org]**
+  of the game, dumped by its owner; the mod ships no game data. Even then, Nintendo's Community Tournament
+  Guidelines say modified versions of its games must not be used (section 1), so **an event run on this mod is
+  outside those guidelines; following the other rules does not bring it inside.** What that means for a student
+  org (a closed members' night vs. a public, ranked, fee-charging local) is a question for the org and, before
+  anything public, for the university's legal office or a lawyer, not for this doc. Lowest-risk shape: closed to
+  members, free, no prizes, no stream monetisation. **[org]**
 - **Hardware per setup.** One gaming PC able to hold 12 screens at 60 (doc 66 and the performance track), one TV,
   12 controllers (the largest cost; wired pads need 12 USB ports or hubs, wireless need radios, doc 72), and seats
   for 12 at one TV. That is about the cost of three or four Switch setups and one TV instead of 12 consoles/TVs, but
