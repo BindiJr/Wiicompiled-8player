@@ -487,12 +487,24 @@ void SetRacePicks(const std::array<uint32_t, kExtraLocals>& characters, const st
     picks.count = end;
     for (uint32_t i = first; i < end; ++i) {
         picks.character[i] = characters[i];
+        // A Mii id (24+) must never reach racers 5-12: they have no Mii slot (SectionParams +340 and the MiiGroup hold
+        // four), and a race built with one crashes or never starts (forced in a test build, Dec 11, 2026; doc 90). The
+        // pages don't offer one; if one arrives anyway the player races the starter of the Mii's weight class, so the
+        // vehicle picked still fits, and the log says so.
+        if (picks.character[i] >= 24) {
+            static constexpr uint32_t kStandIn[3] = {6, 0, 11}; // Baby Mario, Mario, Wario
+            const uint32_t id = picks.character[i];
+            const uint32_t weight = id < 42 ? (id - 24) / 6 : id == 43 ? 0u : id == 44 ? 2u : 1u;
+            picks.character[i] = kStandIn[weight];
+            RT_LOGF("eight-view", "picks: player %u had Mii character %u; races as character %u (players 5-12 have no Mii slot)%c",
+                    kNativeLocals + 1 + i, id, picks.character[i], 10);
+        }
         picks.vehicle[i] = vehicles[i];
         picks.drift[i] = drifts[i];
-        picks.last[static_cast<uint32_t>(ExtraPick::kCharacter)][i] = static_cast<int32_t>(characters[i]);
+        picks.last[static_cast<uint32_t>(ExtraPick::kCharacter)][i] = static_cast<int32_t>(picks.character[i]);
         picks.last[static_cast<uint32_t>(ExtraPick::kVehicle)][i] = static_cast<int32_t>(vehicles[i]);
         picks.last[static_cast<uint32_t>(ExtraPick::kDrift)][i] = static_cast<int32_t>(drifts[i]);
-        RT_LOGF("eight-view", "picks: player %u: character %u, vehicle %u, drift %s (%s)%c", kNativeLocals + 1 + i, characters[i],
+        RT_LOGF("eight-view", "picks: player %u: character %u, vehicle %u, drift %s (%s)%c", kNativeLocals + 1 + i, picks.character[i],
                 vehicles[i], drifts[i] == mkw::SectionParams::kDriftFirstButton ? "first button" : "second button", how, 10);
     }
 }

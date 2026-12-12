@@ -193,6 +193,14 @@ $cases = @(
     @{ Name = 'MBBATTLE12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mode=battle'; MKW_TEST_MENU_PLAYERS = '12' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 400; Until = "menu: players 5-12's teams .* -> racers 1-12"
        Expect = @('\[menu-boot\] page 128: A \(Battle\)', 'menu: team boxes for players 5-12', 'menu: player 12 picks team') }
+    # Player 1 picks a Mii with players 5-8 on the shared pages (Mii audit, Dec 11, 2026): the menu boot walks port 1 to
+    # the first Mii button (mii=1; the Mii buttons need MKW_UNLOCK_ALL), the others pick as usual, and the race starts.
+    @{ Name = 'MII8'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mii=1'; MKW_TEST_MENU_PLAYERS = '8'; MKW_UNLOCK_ALL = '1' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 400
+       Expect = @('\[menu-boot\] page 107: A \(Mii button\)') }
+    @{ Name = 'MII12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mii=1'; MKW_TEST_MENU_PLAYERS = '12'; MKW_UNLOCK_ALL = '1' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
+       Expect = @('\[menu-boot\] page 107: A \(Mii button\)') }
     @{ Name = 'SOLO12'; Env = $short + @{ MKW_BOOT_SECTION = '54'; MKW_TEST_MENU_PLAYERS = '12'; MKW_SOLO_TESTING = '1'
                                          MKW_EXP_PAD1_SCRIPT = $soloScript }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 330
