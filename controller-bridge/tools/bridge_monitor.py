@@ -69,6 +69,12 @@ class FrameDecoder:
         return frames
 
 
+def encode(kind: int, payload: bytes = b"") -> bytes:
+    """One frame for the module (the same framing as its own)."""
+    body = bytes([len(payload) + 1, kind]) + payload
+    return bytes([SYNC]) + body + bytes([crc8(body)])
+
+
 def _need(payload: bytes, size: int, kind: int) -> bool:
     if len(payload) != size:
         print(f"type=0x{kind:02x}: malformed payload ({len(payload)} bytes, expected {size})")
@@ -130,7 +136,7 @@ class Controller:
     max_host_gap_ms: float = 0.0
 
 
-def _read_port(port: str, baud: int, events: queue.Queue[tuple]) -> None:
+def _read_port(port: str, baud: int, events: queue.Queue[tuple], outgoing: queue.Queue[bytes]) -> None:
     try:
         import serial  # type: ignore[import-not-found]
     except ImportError:
@@ -142,6 +148,8 @@ def _read_port(port: str, baud: int, events: queue.Queue[tuple]) -> None:
         with serial.Serial(port, baudrate=baud, timeout=0.05) as stream:
             events.put(("opened", port))
             while True:
+                while not outgoing.empty():
+                    stream.write(outgoing.get_nowait())
                 chunk = stream.read(512)
                 for frame in decoder.feed(chunk):
                     events.put(("frame", port, frame, time.monotonic()))
@@ -152,9 +160,13 @@ def _read_port(port: str, baud: int, events: queue.Queue[tuple]) -> None:
         events.put(("error", port, f"serial error: {error}"))
 
 
-def run(ports: list[str], baud: int, show_states: bool, summary_interval: float) -> int:
+def run(ports: list[str], baud: int, show_states: bool, summary_interval: float,
+        show_buttons: bool = False, rumble_on_south: bool = False, seconds: float = 0.0) -> int:
     events: queue.Queue[tuple] = queue.Queue()
-    threads = [threading.Thread(target=_read_port, args=(port, baud, events), daemon=True)
+    outgoing: dict[str, queue.Queue[bytes]] = {port: queue.Queue() for port in ports}
+    last_buttons: dict[tuple[str, int], int] = {}
+    stop_at = time.monotonic() + seconds if seconds > 0 else None
+    threads = [threading.Thread(target=_read_port, args=(port, baud, events, outgoing[port]), daemon=True)
                for port in ports]
     for thread in threads:
         thread.start()
@@ -196,6 +208,7 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float)
                         if controller is not None and controller.port == port:
                             controllers.pop(address, None)
                         sequences.pop(key, None)
+                        last_buttons.pop(key, None)
                     print(f"[{port}] {message}", file=sys.stderr, flush=True)
                 elif event[0] == "opened":
                     _, port = event
@@ -254,7 +267,14 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float)
                         sequences[key] = (sequence, now)
                         if controller is not None and (controller.port, controller.handle) == key:
                             controller.last_seen = now
-                        if not show_states:
+                        buttons = struct.unpack_from("<I", frame.payload, 7)[0]
+                        before = last_buttons.get(key, 0)
+                        last_buttons[key] = buttons
+                        if rumble_on_south and (buttons & 1) and not (before & 1):
+                            # RUMBLE: handle, weak, strong, duration ms
+                            outgoing[port].put(encode(0x81, struct.pack("<BBBH", handle, 128, 128, 250)))
+                            print(f"[{module_label(port)}/{port}] -> RUMBLE handle={handle} (South pressed)", flush=True)
+                        if not show_states and not (show_buttons and buttons != before):
                             line = ""
                     elif frame.kind == 0x04 and len(frame.payload) == 2:
                         handle = frame.payload[0]
@@ -264,11 +284,15 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float)
                         if controller is not None and (controller.port, controller.handle) == key:
                             controllers.pop(address, None)
                         sequences.pop(key, None)
+                        last_buttons.pop(key, None)
 
                     if line:
                         print(f"[{module_label(port)}/{port}] {line}", flush=True)
 
             now = time.monotonic()
+            if stop_at is not None and now >= stop_at:
+                print_summary()
+                return 0
             if now >= next_summary:
                 print_summary()
                 next_summary = now + summary_interval
@@ -284,10 +308,17 @@ def main() -> int:
                         help="print every PAD_STATE frame (high-volume diagnostic output)")
     parser.add_argument("--summary-interval", type=float, default=5.0,
                         help="seconds between combined controller summaries (default: 5)")
+    parser.add_argument("--buttons", action="store_true",
+                        help="print a PAD_STATE frame whenever its buttons change")
+    parser.add_argument("--rumble-on-south", action="store_true",
+                        help="send RUMBLE to a pad when its South button goes down (tests the PC-to-module path)")
+    parser.add_argument("--seconds", type=float, default=0.0,
+                        help="stop after this many seconds (default: run until Ctrl+C)")
     args = parser.parse_args()
     if args.summary_interval <= 0:
         parser.error("--summary-interval must be positive")
-    return run(args.ports, args.baud, args.states, args.summary_interval)
+    return run(args.ports, args.baud, args.states, args.summary_interval, args.buttons, args.rumble_on_south,
+               args.seconds)
 
 
 if __name__ == "__main__":
