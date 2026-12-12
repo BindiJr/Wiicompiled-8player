@@ -225,6 +225,14 @@ game's own data decides where our controls go too.
   own Yaz0 and U8 code, no outside tools, about 7 s), adds `button/ctrl/TeamSelect_12.brctr` (the game's
   `TeamSelect_4` with Red above Blue, scale 0.8) and writes `<mods>/12p-menu-data/Scene/UI/MenuMulti.szs`.
   `wszst` reads the result.
+- To use it:
+
+  ```powershell
+  python tools\ui-assets\build_ui_assets.py --data "$env:LOCALAPPDATA\Programs\WiiCompiled\GameAssets\DATA" --out D:\mkw-mods
+  ```
+
+  then run the game with `MKW_MODS_DIR=D:\mkw-mods` and `MKW_MENU_LAYOUT_DATA=1`. `--data` is the extracted disc's
+  `DATA` folder (`[paths] dvd_root`). The script holds no game data: it reads the disc's own archive.
 - `MKW_MENU_LAYOUT_DATA=1` (opt-in, doc 47): `menu_layout_data.cpp` checks that the archive the game will read
   holds that file. If it does, players 5-12's team buttons load from it and keep its places
   (`menu_team_select.part.h`, 2 lines); if not, it logs and the game's own file is used.
