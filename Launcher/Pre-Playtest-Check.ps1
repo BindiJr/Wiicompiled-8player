@@ -198,6 +198,25 @@ $cases = @(
     @{ Name = 'MII8'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mii=1'; MKW_TEST_MENU_PLAYERS = '8'; MKW_UNLOCK_ALL = '1' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 400
        Expect = @('\[menu-boot\] page 107: A \(Mii button\)') }
+    # Player 5 races as a Mii (doc 90 milestone 1): the character select starts them choosing Mii 0 (the first guest
+    # Mii on the test NAND), their test pad's A takes it, and the race is built with that Mii on racer 5.
+    @{ Name = 'MIIP5'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '8'; MKW_UNLOCK_ALL = '1'; MKW_TEST_EXTRA_MII = '0' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 400
+       Expect = @('menu: player 5 picks character (2[4-9]|3[0-9]|4[01])\b', 'picks: player 5: character (2[4-9]|3[0-9]|4[01]),') }
+    # The same at 12 screens with player 1 on a Mii too (two Mii heads in the tightest race heap).
+    @{ Name = 'MIIP5X12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mii=1'; MKW_TEST_MENU_PLAYERS = '12'; MKW_UNLOCK_ALL = '1'; MKW_TEST_EXTRA_MII = '1' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
+       Expect = @('\[menu-boot\] page 107: A \(Mii button\)', 'picks: player 5: character (2[4-9]|3[0-9]|4[01]),') }
+    # Player 5 a Mii in battle, in Coin Runners, and through to the results (doc 90 milestone 1, the rest of it).
+    @{ Name = 'MIIP5B'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mode=battle'; MKW_TEST_MENU_PLAYERS = '8'; MKW_UNLOCK_ALL = '1'; MKW_TEST_EXTRA_MII = '0' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 400
+       Expect = @('picks: player 5: character (2[4-9]|3[0-9]|4[01]),') }
+    @{ Name = 'MIIP5C'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mode=coin'; MKW_TEST_MENU_PLAYERS = '8'; MKW_UNLOCK_ALL = '1'; MKW_TEST_EXTRA_MII = '0' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 8; Timeout = 400
+       Expect = @('picks: player 5: character (2[4-9]|3[0-9]|4[01]),') }
+    @{ Name = 'MIIP5R'; Env = @{ MKW_EIGHT_VIEW = '1'; MKW_GUEST_HEAP_CHECK = '300'; MKW_TEST_SKIP_INTRO = '1'; MKW_MENU_BOOT = 'results'; MKW_MENU_RULES = 'cpu=none'; MKW_TEST_MENU_PLAYERS = '8'; MKW_TEST_END_RACE = '5'; MKW_UNLOCK_ALL = '1'; MKW_TEST_EXTRA_MII = '0' }
+       Args = @('--headless', '--race-players=4', '--race=0x0D'); Timeout = 330
+       Until = '\[menu-boot\] reached results'; Expect = @('picks: player 5: character (2[4-9]|3[0-9]|4[01]),', 'test: ending the race') }
     @{ Name = 'MII12'; Env = $short + @{ MKW_MENU_BOOT = 'race'; MKW_MENU_RULES = 'cpu=none,mii=1'; MKW_TEST_MENU_PLAYERS = '12'; MKW_UNLOCK_ALL = '1' }
        Args = @('--headless', '--race-players=4', '--race=0x0D'); Screens = 12; Timeout = 400
        Expect = @('\[menu-boot\] page 107: A \(Mii button\)') }

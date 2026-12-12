@@ -507,6 +507,8 @@ struct ExtraCursor {
     uint32_t character = 0;
     int32_t shown = -1;  // the button last shown as this player's
     bool stacked = false; // started on a button someone is on: not shown until the first move (as 2-4)
+    bool choosing = false; // on a Mii button, A pressed once: left / right steps through the Miis, A takes one
+    uint32_t mii = 0;      // the Mii shown while choosing: an index over the console's Miis, then the six guests
 };
 struct CharacterScreen {
     uint32_t page = 0;
@@ -523,9 +525,128 @@ uint32_t GridCount() {
     const uint32_t n = Memory::Read32(g_chars.grid + kGridButtonCount);
     return n <= 64 ? n : 0;
 }
+// Miis for players 5-12 (doc 90, Dec 11, 2026). The game's Mii store (the MiiGroup at SectionParams +392) has 12
+// slots and its copy into the race (SectionParams::CopyMiisToRacedata) covers all 12 racers; only the pick pages
+// stop at four. So player 5+i chooses on their own card: on a Mii button, A starts choosing, left / right steps
+// through the console's Miis and then the six guests (each loaded into slot 4+i, its name on the card), A takes it,
+// B leaves. No figure is shown for a Mii yet. MKW_EXTRA_MIIS=0 turns it off (the Mii buttons are players 1-4's).
+constexpr uint32_t kParamsMiiGroup = 392; // MiiGroup: +4 Mii* array, +40 capacity (12)
+constexpr uint32_t kMiiValid = 164, kMiiSex = 156, kMiiSize = 168;
+constexpr uint32_t kGuestMiis = 6;
+bool ExtraMiisOn() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_EXTRA_MIIS");
+        return v == nullptr || v[0] != '0';
+    }();
+    return on;
+}
+bool IsMiiButton(int32_t index) {
+    return Memory::Read32(GridButton(index) + kButtonCharacter) >= kFirstMiiCharacter;
+}
+// Player 5+i's Mii in the game's store (0 when none is loaded there).
+uint32_t ExtraMii(uint32_t i) {
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    if (!params.Valid()) {
+        return 0;
+    }
+    const uint32_t group = params.Address() + kParamsMiiGroup;
+    const uint32_t slots = Memory::Read32(group + 4);
+    if (!IsGuestPointer(slots) || Memory::Read32(group + 40) <= kNativeLocals + i) {
+        return 0;
+    }
+    const uint32_t mii = Memory::Read32(slots + (kNativeLocals + i) * 4);
+    return IsGuestPointer(mii) && Memory::Read8(mii + kMiiValid) != 0 ? mii : 0;
+}
+uint32_t ConsoleMiis() {
+    const uint32_t mgr = Memory::Read32(MKW_GADDR(809BD710)); // MiiManager (USA 0x809B8F50): +724 u8 the console's Miis
+    return IsGuestPointer(mgr) ? Memory::Read8(mgr + 724) : 0;
+}
+// Loads Mii `index` into player 5+i's slot, as CharacterSelect::OnInit does for players 1-4 (USA 0x80822AFC):
+// MiiGroup::LoadOfficialMii / LoadDefaultMii(group, slot, index). False when it didn't load.
+bool LoadExtraMii(CpuContext* ctx, uint32_t i, uint32_t index) {
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    if (!params.Valid() || Memory::Read32(params.Address() + kParamsMiiGroup + 40) <= kNativeLocals + i) {
+        return false;
+    }
+    const uint32_t console = ConsoleMiis();
+    const CpuContext saved = *ctx;
+    ctx->gpr[3] = params.Address() + kParamsMiiGroup;
+    ctx->gpr[4] = kNativeLocals + i;
+    if (index < console) {
+        ctx->gpr[5] = index;
+        MKW_GUEST_FUNC(805FA678)(ctx); // MiiGroup::LoadOfficialMii (USA 0x805D9D94)
+    } else {
+        ctx->gpr[5] = index - console;
+        MKW_GUEST_FUNC(805FA748)(ctx); // MiiGroup::LoadDefaultMii (USA 0x805D9E64)
+    }
+    *ctx = saved;
+    const bool ok = ExtraMii(i) != 0;
+    RT_LOGF("eight-view", "menu: player %u's Mii slot: Mii %u of %u%s%c", 5 + i, index, console + kGuestMiis, ok ? "" : " (not loaded)", 10);
+    return ok;
+}
+// The character id of a Mii on a Mii button, as the game works it out (USA 0x8084E7CC, then +2 for outfit B):
+// size (1 small, 0 medium, 2 large), sex, and the button's outfit (the roster's buttons are ids 30 and 32).
+uint32_t MiiCharacter(uint32_t mii, uint32_t buttonCharacter) {
+    const uint32_t size = Memory::Read32(mii + kMiiSize);
+    const uint32_t base = size == 1 ? 24u : size == 2 ? 36u : 30u;
+    const uint32_t female = Memory::Read32(mii + kMiiSex) >> 31;
+    const uint32_t outfitB = (buttonCharacter - kFirstMiiCharacter) % 6 >= 2 ? 2u : 0u;
+    return base + female + outfitB;
+}
+// Miis in the game so far: players 1-4's picked characters and players 5-12's picks. The game's Mii voice table
+// holds four (doc 90), so a fifth is refused until that is widened.
+constexpr uint32_t kMaxLocalMiis = 4;
+uint32_t LocalMiisPicked();
+// The Mii's name on player 5+i's tag: message 9501 with the Mii in the text info's first Mii slot (+72), as the
+// results rows do (CtrlRaceResult::FillName USA 0x807EACCC).
+void SetMiiNameTag(CpuContext* ctx, uint32_t i, uint32_t mii, uint32_t index) {
+    const uint32_t tag = g_names.tag[i];
+    const int32_t key = 1000 + static_cast<int32_t>(index);
+    if (!IsGuestPointer(tag) || g_names.shownCharacter[i] == key) {
+        return;
+    }
+    g_names.shownCharacter[i] = key;
+    const CpuContext saved = *ctx;
+    const uint32_t info = (ctx->gpr[1] - 0x400u) & ~0xFu;
+    ctx->gpr[1] = info - 0x100u;
+    ctx->gpr[3] = info;
+    MKW_GUEST_FUNC(805CD94C)(ctx); // Text::Info::__ct
+    Memory::Write32(info + 72, mii);
+    ctx->gpr[3] = tag;
+    ctx->gpr[4] = 9501;
+    ctx->gpr[5] = info;
+    MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
+    *ctx = saved;
+}
+// Player 5+i's Mii face in their figure's picture pane: LayoutUIControl::SetMiiPane(control, "model_set_p",
+// MiiGroup, slot, 2) (USA 0x8060CFBC; 2 = the store's 48 px face picture), after the control's own update has put
+// the figure's texture there (DriverModelControl::OnUpdate, USA 0x80636688, does each frame, so moving off the Mii
+// puts the figure back by itself).
+bool ShowMiiFace(CpuContext* ctx, uint32_t i) {
+    const uint32_t control = g_names.model[i];
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    if (!IsGuestPointer(control) || !params.Valid() || ExtraMii(i) == 0) {
+        return false;
+    }
+    static constexpr char kPane[] = "model_set_p";
+    const CpuContext saved = *ctx;
+    const uint32_t name = (ctx->gpr[1] - 0x200u) & ~0xFu;
+    for (uint32_t k = 0; k < sizeof(kPane); ++k) {
+        Memory::Write8(name + k, static_cast<uint8_t>(kPane[k]));
+    }
+    ctx->gpr[1] = name - 0x100u;
+    ctx->gpr[3] = control;
+    ctx->gpr[4] = name;
+    ctx->gpr[5] = params.Address() + kParamsMiiGroup;
+    ctx->gpr[6] = kNativeLocals + i;
+    ctx->gpr[7] = 2;
+    MKW_GUEST_FUNC(8063E3DC)(ctx); // LayoutUIControl::SetMiiPane
+    *ctx = saved;
+    return true;
+}
 bool Selectable(int32_t index) {
     const uint32_t button = GridButton(index);
-    if (Memory::Read32(button + kButtonCharacter) >= kFirstMiiCharacter) {
+    if (Memory::Read32(button + kButtonCharacter) >= kFirstMiiCharacter && !ExtraMiisOn()) {
         return false;
     }
     const uint32_t root = Memory::Read32(button + kCtrlRootPane);
@@ -793,6 +914,9 @@ bool MenuPlayerOn(uint32_t button); // below
 // Whether another player's cursor is on a button: one of players 1-4 (the game's), or another of
 // players 5-8. As in the game, a cursor passes over buttons another player is on.
 bool Occupied(int32_t index, int32_t self) {
+    if (IsMiiButton(index)) {
+        return false; // several players can be Miis
+    }
     for (uint32_t k = 0; k < g_chars.cursor.size(); ++k) {
         if (static_cast<int32_t>(k) != self && g_chars.cursor[k].button == index && !g_chars.cursor[k].stacked) {
             return true;
@@ -971,6 +1095,19 @@ void ShowExtraModel(uint32_t i, bool shown) {
     }
 }
 
+uint32_t LocalMiisPicked() {
+    uint32_t n = 0;
+    const mkw::SectionParams params = mkw::SectionParams::Get();
+    for (uint32_t p = 0; params.Valid() && p < kNativeLocals; ++p) {
+        n += params.Character(p).Get() >= kFirstMiiCharacter ? 1u : 0u;
+    }
+    for (uint32_t i = 0; i < ExtraPlayers(); ++i) {
+        const ExtraCursor& c = g_chars.cursor[i];
+        n += c.choosing || (c.slot.picked && c.character >= kFirstMiiCharacter) ? 1u : 0u;
+    }
+    return n;
+}
+
 void UpdateExtraCursors(CpuContext* ctx) {
     const uint32_t extras = ExtraPlayers();
     for (uint32_t i = 0; i < extras; ++i) {
@@ -1012,9 +1149,33 @@ void UpdateExtraCursors(CpuContext* ctx) {
             }
             c.stacked = Occupied(c.button, static_cast<int32_t>(i));
             c.shown = -1;
+            // (Test, MKW_TEST_EXTRA_MII=N: player 5 starts on the first Mii button, already choosing Mii N, so the
+            // test pad's A takes it.)
+            if (const char* test = i == 0 ? EnvSwitches::Get("MKW_TEST_EXTRA_MII") : nullptr; test != nullptr && ExtraMiisOn()) {
+                for (int32_t k = 0; k < static_cast<int32_t>(GridCount()); ++k) {
+                    if (IsMiiButton(k) && Selectable(k)) {
+                        c.button = k;
+                        c.stacked = false;
+                        c.mii = static_cast<uint32_t>(std::atoi(test)) % (ConsoleMiis() + kGuestMiis);
+                        c.choosing = LoadExtraMii(ctx, i, c.mii);
+                        break;
+                    }
+                }
+            }
         }
         bool moved = false;
-        if (step.tick && !c.slot.picked) {
+        if (c.choosing && !IsMiiButton(c.button)) {
+            c.choosing = false;
+        }
+        if (step.tick && c.choosing && !c.slot.picked && (step.dirBits & 12u) != 0) {
+            // Choosing a Mii: left / right steps through them.
+            const uint32_t total = ConsoleMiis() + kGuestMiis;
+            c.mii = (c.mii + ((step.dirBits & 4u) != 0 ? 1u : total - 1u)) % total;
+            LoadExtraMii(ctx, i, c.mii);
+            ExtraMoved(c.slot, step);
+            ButtonSound(ctx, c.button, 7, i);
+            moved = true;
+        } else if (step.tick && !c.slot.picked && !c.choosing) {
             const int32_t next = Neighbour(c.button, step.dirBits, static_cast<int32_t>(i));
             if (next >= 0) {
                 const int32_t old = c.button;
@@ -1036,16 +1197,38 @@ void UpdateExtraCursors(CpuContext* ctx) {
             continue;
         }
         ShowExtraModel(i, true);
-        if (press.a && !c.slot.picked) {
+        const bool onMii = IsMiiButton(c.button);
+        if (press.a && !c.slot.picked && onMii && !c.choosing) {
+            // First A on a Mii button: start choosing, on the Mii this player last looked at.
+            if (LocalMiisPicked() >= kMaxLocalMiis) {
+                ButtonSound(ctx, c.button, 6, i);
+                RT_LOGF("eight-view", "menu: player %u: no more Miis this game (%u at most)%c", 5 + i, kMaxLocalMiis, 10);
+            } else {
+                c.mii %= ConsoleMiis() + kGuestMiis;
+                c.choosing = LoadExtraMii(ctx, i, c.mii);
+                ButtonSound(ctx, c.button, c.choosing ? 7 : 6, i);
+            }
+        } else if (press.b && c.choosing && !c.slot.picked) {
+            c.choosing = false;
+            ButtonSound(ctx, c.button, 6, i);
+        } else if (press.a && !c.slot.picked && onMii && ExtraMii(i) == 0) {
+            c.choosing = false; // (the Mii went away: choose again)
+        } else if (press.a && !c.slot.picked) {
             c.slot.picked = true;
+            c.choosing = false;
             c.character = Memory::Read32(GridButton(c.button) + kButtonCharacter);
+            if (onMii) {
+                c.character = MiiCharacter(ExtraMii(i), c.character);
+            }
             EightViewPickSet(ExtraPick::kCharacter, i, c.character);
             ButtonSound(ctx, c.button, Memory::Read32(GridButton(c.button) + 592), i); // its click sound
             // As PushButton::HandleClick: the click animations (groups 2 and 3), and the model
             // "decided" as OnButtonDriverClick sets it.
             PlayGroupAnim(ctx, GridButton(c.button), 2, 0);
             PlayGroupAnim(ctx, GridButton(c.button), 3, 0);
-            SwitchExtraModel(ctx, i, 1);
+            if (!onMii) {
+                SwitchExtraModel(ctx, i, 1);
+            }
             {
                 const CpuContext saved = *ctx;
                 ctx->gpr[3] = GridButton(c.button);
@@ -1056,13 +1239,18 @@ void UpdateExtraCursors(CpuContext* ctx) {
                 MKW_GUEST_FUNC(8063DDB4)(ctx); // LayoutUIControl::SetMessage
                 *ctx = saved;
             }
-            PlayPickVoice(ctx, c.character, i % kNativeLocals);
+            if (!onMii) {
+                PlayPickVoice(ctx, c.character, i % kNativeLocals); // (a Mii's voice: later, doc 90 step 3)
+            }
             RT_LOGF("eight-view", "menu: player %u picks character %u%c", 5 + i, c.character, 10);
         } else if (press.b && c.slot.picked) {
             c.slot.picked = false;
             EightViewPickUndo(ExtraPick::kCharacter, i);
             ButtonSound(ctx, c.button, 6, i); // as the page's B
-            SwitchExtraModel(ctx, i, 0);
+            c.choosing = onMii && ExtraMii(i) != 0; // (a Mii: back to choosing)
+            if (!onMii) {
+                SwitchExtraModel(ctx, i, 0);
+            }
             ShowPickedOk(ctx, GridButton(c.button), false);
         }
         // (B with nothing picked does nothing, as for players 2-4: only player 1's goes back a page,
@@ -1078,8 +1266,20 @@ void UpdateExtraCursors(CpuContext* ctx) {
             ShowPickedOk(ctx, GridButton(c.button), clickAnim == 1);
         }
         c.shown = c.button;
-        SetNameTag(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
-        SetModel(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
+        if (onMii) {
+            // A Mii: its face in the card's picture (no 3D figure yet, doc 90 step 4) and its name, once choosing;
+            // before that the outfit's name and an empty picture.
+            const uint32_t mii = c.choosing || c.slot.picked ? ExtraMii(i) : 0;
+            ShowExtraModel(i, mii != 0 && ShowMiiFace(ctx, i));
+            if (mii != 0) {
+                SetMiiNameTag(ctx, i, mii, c.mii);
+            } else {
+                SetNameTag(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
+            }
+        } else {
+            SetNameTag(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
+            SetModel(ctx, i, Memory::Read32(GridButton(c.button) + kButtonCharacter));
+        }
     }
     MarkExtraButtons();
     TestLogGamePicks(ctx, g_chars.page, "characters");
