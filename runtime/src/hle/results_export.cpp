@@ -41,9 +41,6 @@ namespace results_export {
 namespace {
 
 // RacedataPlayer (race scenario +0x8 + racer * 0xF0), beside the fields in mkw/guest_types.h.
-constexpr uint32_t kPlayerMii = 0x14;       // Mii, 0xB8 bytes (RacedataPlayer::SetMii PAL 0x80530F30)
-constexpr uint32_t kMiiName = 0x1A;         // wchar_t name[10], big-endian UTF-16 (checked in a race: doc 94)
-constexpr uint32_t kMiiNameChars = 10;
 constexpr uint32_t kPlayerPrevScore = 0xD8; // u16 total before this race
 constexpr uint32_t kPlayerScore = 0xDA;     // u16 total after it (UpdatePoints writes both)
 // RaceinfoPlayer: Timer* finish time.
@@ -84,7 +81,6 @@ std::string NameOf(const std::array<const char*, N>& table, uint32_t id) {
 struct Row {
     uint32_t racer = 0;
     uint32_t player = 0; // 1-12 = the screen number, 0 = CPU
-    std::string mii;     // UTF-8, empty when the racer has none
     uint32_t character = 0, vehicle = 0;
     uint32_t place = 0;
     int32_t finishMs = -1; // -1: no finish time (battle)
@@ -111,34 +107,6 @@ bool Enabled() {
         return v == nullptr || std::strcmp(v, "0") != 0;
     }();
     return on;
-}
-
-void AppendUtf8(std::string& out, uint32_t c) {
-    if (c < 0x80) {
-        out += static_cast<char>(c);
-    } else if (c < 0x800) {
-        out += static_cast<char>(0xC0 | (c >> 6));
-        out += static_cast<char>(0x80 | (c & 0x3F));
-    } else {
-        out += static_cast<char>(0xE0 | (c >> 12));
-        out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (c & 0x3F));
-    }
-}
-
-std::string MiiName(uint32_t player) {
-    std::string name;
-    for (uint32_t i = 0; i < kMiiNameChars; ++i) {
-        const uint32_t c = Memory::Read16(player + kPlayerMii + kMiiName + i * 2);
-        if (c == 0) {
-            break;
-        }
-        if (c < 0x20 || (c >= 0xD800 && c < 0xE000)) {
-            return {}; // not a name
-        }
-        AppendUtf8(name, c);
-    }
-    return name;
 }
 
 // The player number of a racer: its screen + 1, for racers the race treats as players (8-view race table when
@@ -175,11 +143,9 @@ std::string TimeText(int32_t ms) {
     return text;
 }
 
-// The name on a racer's lines: the Mii's, else "Player N" / the CPU's character.
+// The name on a racer's lines: "Player N" / "CPU <character>". (The race scenario's Mii holds no name: the
+// Mii names stay a follow-up, doc 94.)
 std::string DisplayName(const Row& r) {
-    if (!r.mii.empty()) {
-        return r.mii;
-    }
     return r.player != 0 ? "Player " + std::to_string(r.player) : "CPU " + NameOf(kCharacters, r.character);
 }
 
@@ -193,7 +159,8 @@ std::string CsvRow(const std::string& mode, const Race& race, const Row& r) {
     return line + "\n";
 }
 
-// The table maker's text: one line per racer, "name 15+12+10", by total; teams under a "Blue" / "Red" line.
+// The table maker's text (gb.hlorenzi.com/table, checked Dec 12, 2026): "#title", then one line per racer,
+// "name 15+12+10", by total.
 std::string TableText(const Set& set) {
     if (set.races.empty()) {
         return {};
@@ -223,10 +190,15 @@ std::string TableText(const Set& set) {
     std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.total > b.total; });
     std::string out = "#title " + set.csv.stem().string() + " (" + std::to_string(set.races.size()) +
                       (set.races.size() == 1 ? " race" : " races") + ")\n";
+    // The tool reads a word before a space as a team tag ("Player 1" -> team "Player"); a "-" line first makes it
+    // a free-for-all, as its own FFA example does. Teams: a header line with the team colour, a blank line between.
     const bool teams = lines[0].team >= 0;
+    if (!teams) {
+        out += "-\n";
+    }
     for (int32_t team = teams ? 0 : -1; team <= (teams ? 1 : -1); ++team) {
         if (teams) {
-            out += team == 0 ? "Blue\n" : "Red\n";
+            out += team == 0 ? "Blue #3070ff\n" : "\nRed #e03030\n";
         }
         for (const Line& l : lines) {
             if (l.team == team) {
@@ -247,8 +219,7 @@ void Write(Set set, bool newFile) {
     {
         std::ofstream csv(set.csv, std::ios::binary | std::ios::app);
         if (newFile) {
-            csv << "\xEF\xBB\xBF" // UTF-8 mark: spreadsheet apps then read Mii names right
-                << "race,course,mode,player,racer,name,character,vehicle,place,time,points,total,team\n";
+            csv << "race,course,mode,player,racer,name,character,vehicle,place,time,points,total,team\n";
         }
         const Race& race = set.races.back();
         for (const Row& r : race.rows) {
@@ -299,7 +270,6 @@ void OnPointsUpdated(uint32_t scenarioAddress) {
         Row row;
         row.racer = r;
         row.player = PlayerNumber(p, r);
-        row.mii = MiiName(p.Address());
         row.character = p.CharacterId().Get();
         row.vehicle = p.KartId().Get();
         row.team = teams ? static_cast<int32_t>(p.Team().Get() & 1) : -1;
@@ -349,33 +319,6 @@ void OnPointsUpdated(uint32_t scenarioAddress) {
     g_set.races.push_back(std::move(result));
     RT_LOGF("results", "race %u (game's #%u) %s on %s, %u racers:%s%c", g_set.races.back().number, raceNumber,
             mode.c_str(), NameOf(kCourses, g_set.races.back().course).c_str(), racers, diag.c_str(), 10);
-    static bool s_dumped = false; // TEMP: offsets check (doc 94)
-    if (!s_dumped) {
-        s_dumped = true;
-        for (uint32_t r = 0; r < racers; ++r) {
-            const uint32_t a = race.Player(r).Address();
-            std::string hex;
-            char b[4];
-            for (uint32_t i = 0; i < 0xDC; ++i) {
-                std::snprintf(b, sizeof(b), "%02X", Memory::Read8(a + i));
-                hex += b;
-            }
-            const mkw::RaceinfoPlayer ip = info.Valid() ? info.Player(r) : mkw::RaceinfoPlayer();
-            std::string t;
-            for (uint32_t off = 0x3C; ip.Valid() && off <= 0x44; off += 4) {
-                const uint32_t ptr = Memory::Read32(ip.Address() + off);
-                char one[80];
-                std::snprintf(one, sizeof(one), " +%X=%08X", off, ptr);
-                t += one;
-                if (mkw::IsGuestPointer(ptr)) {
-                    std::snprintf(one, sizeof(one), "(%u:%u.%u)", Memory::Read16(ptr + 4), Memory::Read8(ptr + 6),
-                                  Memory::Read16(ptr + 8));
-                    t += one;
-                }
-            }
-            RT_LOGF("results", "dump racer %u:%s player %s%c", r + 1, t.c_str(), hex.c_str(), 10);
-        }
-    }
     std::thread(Write, g_set, newSet).detach();
 }
 
