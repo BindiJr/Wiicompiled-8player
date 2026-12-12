@@ -272,6 +272,26 @@ holds with everyone else done. Checked on Mark at 12 players: `drift` is up and 
 4000 captured). Together with 7.5: edit a file, pack it into the mods folder, boot straight to its page, capture.
 No rebuild between tries.
 
+### 7.7 Our texts as game messages (w/menu-bmg-texts, Dec 12)
+
+`menu_bmg_texts.h` lists our menu texts with ids 12005-12061: the main menu's 5-12, "5-8" and "9-12" Players
+buttons and their instruction lines, the connect page's "Press the A Button on the fifth ... twelfth player's
+controller.", and Modern / Classic. `build_ui_assets.py` reads that table and adds each text to `message/Menu.bmg` of
+the Title, MenuMulti and MenuSingle text archives (`_U`, `_M`, `_Q`) with its style message's attributes, plus the
+marker file `message/WiiCompiled12P-texts.txt`. The buttons are the game's own "4 Players" message with the digit
+changed, so they keep its size tag and come out in French and Spanish too (`5 joueurs`). With
+`MKW_MENU_LAYOUT_DATA=1` and the marker in all three `_U` archives, `CustomMessage` and the main menu's `GetMsgId`
+hook hand out the real ids; otherwise nothing changes. The wording is the same, so the pages look the same.
+
+- **The size tag.** The game's "4 Players" message carries `[1a:080000000046]`: the text after it at 70% (French
+  and Spanish 50%). Messages can therefore set their own text size. That's the way to bring our texts to the drift
+  page's size where a text box is too big, without touching the layout.
+- Checks (Mark, 12 players): M8 and M12 pass. With the switch off, connect page (frames 420-660), Characters, Team
+  Settings, Vehicles and Drift are pixel-identical to MergePlay's. With it on, the log shows the marker found in all
+  three archives and the players 5-12 lines asked for as messages 12045-12052; Drift's Modern / Classic labels are
+  the same pixels. Elsewhere the animations run about a frame later (the archive check reads three archives at the
+  first text; a later change can do it at boot). The main menu was not captured (the menu boot starts past it).
+
 What stays code: anything with behaviour (counts, holds, which player a box belongs to), and drawing on two TVs at
 once (section 5).
 
