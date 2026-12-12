@@ -107,6 +107,7 @@ not reused or renumbered.
 | [89](89-shell-camera-hooks.md) | Blue and red shell camera hooks | Codex study: where a camera pose could be installed, shell states, red shell launch; check script in `research/` | study (static evidence; target layout confirmed at run time) |
 | [90](90-mii-audit.md) | Miis and players 5-12 | Audit of the Mii pick, storage, card figures and race setup; test cases MII8 / MII12 | audit; report not reproduced, one guard added |
 | [93](93-event-mode-study.md) | Running a Mario Kart local with this mod | Study: how competitive MK is run (formats, points, rulesets, start.gg, Smash locals), what the game gives at 12, the event-mode plan E0-E9, legal and hardware risks | study; nothing built, [org] decisions open |
+| [94](94-results-export.md) | Results export (E1) | CSV and table-maker text in the Results folder after every finished race; files, offsets, checks | built (w/results-export) |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
 reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), no `images/` folder: game screenshots are kept out of the repo since Dec 10, 2026 (docs name the picture that was there).
