@@ -241,6 +241,29 @@ game's own data decides where our controls go too.
 - Checks (Mark): M8 and M12 pass with the switch off; TEAM12 passes with it on; with it off, frames 660, 1560,
   1890, 2250 and 2490 of the 12-player menus are pixel-identical to MergePlay's.
 
+### 7.5 Editing the game's menu files as text (w/ui-assets-tools, Dec 12)
+
+`tools/ui-assets/` turns the menu archives into files a person can edit and packs them back. Plain Python, no
+outside tools:
+
+```powershell
+python tools\ui-assets\ui_assets.py unpack "$env:LOCALAPPDATA\Programs\WiiCompiled\GameAssets\DATA\files\Scene\UI\MenuMulti.szs" work\MenuMulti
+python tools\ui-assets\ui_assets.py pack work\MenuMulti D:\mkw-mods\my-mod\Scene\UI\MenuMulti.szs
+python tools\ui-assets\roundtrip.py --data "$env:LOCALAPPDATA\Programs\WiiCompiled\GameAssets\DATA"
+```
+
+| File | Comes out as | What can be edited |
+|---|---|---|
+| `.brctr` (control) | JSON | Layout name; animation groups (pane, animations); animations (file, the one that plays next, speed); **variants**: name, place and scale for 4:3 and 16:9, their message ids and pictures. Adding a variant is adding an entry |
+| `.brlyt` (layout) | JSON | Every pane's name, place, rotation, scale, size, alpha, visibility; text boxes' text shown. Other sections (materials, textures, fonts, groups) kept as they are. A new pane is a copied section with a new name |
+| `.bmg` (messages) | JSON | Every message's text, with the game's control codes kept as `[1a:...]`. `bmg_add` adds our words under new ids, in id order |
+| textures, animations, fonts | as they are | (textures: `wszst` makes PNGs; not needed yet) |
+
+Checks (`roundtrip.py`, all 41 archives in `Scene/UI`): **all 841 control, 656 layout and 72 message files come back
+byte for byte** through JSON, and every archive rebuilds with the same files in the same order. `TeamSelect_12`
+made through the JSON form is the same file the game loaded in 7.4. `build_ui_assets.py` now uses the same code.
+Unpacked game files are the user's: they stay in a work folder, never in the repo.
+
 What stays code: anything with behaviour (counts, holds, which player a box belongs to), and drawing on two TVs at
 once (section 5).
 
