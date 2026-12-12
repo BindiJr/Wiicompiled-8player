@@ -384,6 +384,27 @@ framing, and PC monitor. Prove PAD_UP / PAD_STATE / PAD_DOWN, CRC recovery, host
 command. Keep Bluetooth callbacks short: Bluepad32/BTstack are not thread-safe, and raw-API callbacks run on
 the BTstack thread. Copy callback data to a queue; do not log or block on USB there.
 
+**Stage 1B result (Dec 12, 2026): the one-controller wire path works.**
+Project firmware `controller-bridge/firmware` (0.1.0, protocol 1) on the same Pico 2 W and Xbox 1708 pad, read by
+`controller-bridge/tools/bridge_monitor.py` (pyserial 3.5). How the firmware is built is in
+`controller-bridge/README.md`.
+
+| Check | Result |
+|---|---|
+| Frames | `HELLO` (module ID 707C669FAF0C490C, 4 pads, radio 2C:CF:67:E7:93:52), `PAD_UP`, `PAD_STATE`, `PAD_DOWN`, `HEARTBEAT` (4/s), `LINK_STATS` (1/s) all decoded; a program that opens the port gets `HELLO` and the connected pads first |
+| USB link | 2,225 state frames in one session: 0 sequence gaps, 0 bad CRC, 0 bad length |
+| Inputs | A, B, X, Y, both bumpers, both trigger clicks, both stick clicks, D-pad in all four directions, View, Menu: each on its canonical bit. Both sticks reach -512..511 on both axes; both triggers 0..1023 |
+| Not received | **The Xbox button** (bit 14): with this pad's 3.x / 4.x firmware it arrives on a HID page Bluepad32 does not parse (its log: "Unsupported page: 0x000c, usage: 0x0223"). Controller firmware 5.x (Bluetooth LE) is the likely fix; not tried |
+| Report rate | 100-124 reports a second while a stick moves (the module's count); gap between reports: median 7.5 ms, 95% under 22.5 ms, 99% under 30 ms. The pad sends nothing while nothing changes |
+| Rumble from the PC | `--rumble-on-south`: 5 A presses, 5 `RUMBLE` frames sent, executed in the BTstack context. Whether the user felt all five was not confirmed |
+| Pad off / on | `PAD_DOWN`, then `PAD_UP` with the same address and handle about 20 frames later, twice |
+| Pico unplug / replug | The user: one press of the Xbox button and the pad was back, no pair button; the monitor showed the pad connected afterwards. The firmware keeps its bonds (the stock example deleted them at start), but the monitor was not recording at that moment, so key reuse against a silent re-pair is not shown by a log |
+| Longer run | About 3 minutes of ordinary play instead of 10 (the user judged 10 unnecessary): 4,885 state frames, 5,774 frames in all, 0 sequence gaps, 0 bad CRC. Up to 123 reports a second; gap between reports median 7.5 ms, 95% under 67 ms, largest 97 ms (the pad sends nothing while nothing changes, so long gaps under a held trigger are the pad's, not losses). Two `PAD_DOWN` / `PAD_UP` pairs, reason unknown (`PAD_DOWN` has no reason yet): the pad timing out or the user turning it off; not a lost USB frame |
+| Not done | A second pad; `PLAYER`, `PAIRING`, `FORGET` are written and not exercised; RSSI |
+
+Logs: `D:\mariokart_8_player\session-notes\bridge-1a\monitor-1b-*.log`. The game does not see the pad yet: that
+is Stage 2 (the user tried it in the game on Dec 12 and asked).
+
 **Stage 1C - radio capacity and reliability.** First run one pad for 30 minutes including disconnect/reconnect
 and Pico reboot. Then test 2 and 4 pads, including the highest-report-rate models available. Record per-pad
 report rate, gap distribution, disconnects, and whether bonds/identities survive reboot. Compare the same pad
