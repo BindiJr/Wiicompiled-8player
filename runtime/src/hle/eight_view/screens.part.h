@@ -105,7 +105,23 @@ float SurfaceAspectNow() {
     AuroraGetSurfaceSize(&w, &h);
     return w != 0 && h != 0 ? static_cast<float>(w) / static_cast<float>(h) : 16.0f / 9.0f;
 }
+// L5 dual display (docs/8-player/91-dual-display.md): MKW_DUAL_DISPLAY=1 (opt-in, off by default) splits a race's
+// screens across two displays. The race renders one double-wide image (aurora's dual canvas, two window-shaped
+// halves side by side); the player window shows the left half and the mirror window (doc 86) the right half,
+// on the other display when there is one. Screens 1 to N/2 are on the left, the rest on the right, each half
+// in that count's grid (12 screens: 3x2 a half; 8: 2x2). Menus stay one image (the mirror shows it whole).
+bool DualDisplay() {
+    static const bool on = [] {
+        const char* v = EnvSwitches::Get("MKW_DUAL_DISPLAY");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+extern "C" void AuroraSetDualCanvas(bool on); // aurora GXAurora.h
 bool WideGrids() {
+    if (DualDisplay()) {
+        return true; // the double-wide canvas is 32:9-class (it is switched on at Activate, after the grid is picked)
+    }
     static const bool s_off = [] {
         const char* v = EnvSwitches::Get("MKW_EIGHT_VIEW_WIDE_GRIDS");
         return v != nullptr && std::strcmp(v, "0") == 0;
@@ -162,6 +178,13 @@ struct CellPos {
     uint32_t col = 0, row = 0, rows = 1;
 };
 CellPos CellAt(const GridShape& g, uint32_t screen) {
+    if (DualDisplay() && g.columns % 2 == 0 && g.screens % 2 == 0 && g_state.screens == g.screens) {
+        // Dual display: half-major order. Screens 1 to N/2 fill the left half's columns row by row, the rest the
+        // right half's (columnRows grids here, 6x2, have equal columns).
+        const uint32_t perHalf = g.screens / 2, halfCols = g.columns / 2;
+        const uint32_t half = screen / perHalf, i = screen % perHalf;
+        return CellPos{half * halfCols + i % halfCols, i / halfCols, g.rows};
+    }
     if (g.columnRows == nullptr) {
         return CellPos{screen % g.columns, screen / g.columns, g.rows};
     }
@@ -334,6 +357,9 @@ void Deactivate(const char* why) {
     // next race starts.
     RetireRaceTable(why);
     g_state = {};
+    if (DualDisplay()) {
+        AuroraSetDualCanvas(false); // menus and results: one image, shown whole on both windows
+    }
     g_tvFirst = 0xFF;
     ClearHudControls();
     RT_LOGF("eight-view", "deactivated (%s)\n", why);
@@ -382,6 +408,9 @@ uint32_t TwelveGridScreens(uint32_t players) {
         const char* v = EnvSwitches::Get("MKW_TWELVE_TEN");
         return v != nullptr && std::strcmp(v, "3232") == 0;
     }();
+    if (DualDisplay()) {
+        return kMaxScreens; // 6x2: 3x2 a display; 9-11 players get TV screens on the right (doc 91)
+    }
     if (WideGrids()) {
         return players <= kTenScreens ? kTenScreens : kMaxScreens; // 5x2 or 6x2 (doc 74)
     }
@@ -421,7 +450,8 @@ uint32_t ScreensFor(uint32_t locals) {
         return TwelveGridScreens(TwelvePlayers());
     }
     const uint32_t players = EightViewMenuPlayers();
-    if (SixScreenSwitch() && locals == kNativeLocals && players > kNativeLocals && players <= kSixScreens) {
+    if (SixScreenSwitch() && !DualDisplay() && locals == kNativeLocals && players > kNativeLocals &&
+        players <= kSixScreens) { // dual display: 3 columns don't split in two, so 5-6 players race in 4x2
         return kSixScreens;
     }
     return kBankedScreens;
@@ -525,6 +555,11 @@ void Activate() {
     raceScenario.ScreenCount().Set(static_cast<uint8_t>(state.screens));
     state.active = true;
     g_state = state;
+    if (DualDisplay()) {
+        AuroraSetDualCanvas(true); // from the next frame: double-wide render, halves on the two windows
+        RT_LOGF("eight-view", "dual display: %u screens, %u-%u left, %u-%u right%c", state.screens, 1u,
+                state.screens / 2, state.screens / 2 + 1, state.screens, 10);
+    }
     // The TV screens: with the six-screen switch, every screen past players 5-N's. Past 8 screens, every screen
     // past the 9-12 pick's players (10 players on 12 screens: 2, 11 players: 1).
     g_tvFirst = 0xFF;
