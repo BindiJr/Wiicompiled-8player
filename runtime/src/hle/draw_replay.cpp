@@ -4,11 +4,12 @@
 // draw code and send the tape again with that screen's camera data.
 //
 // MKW_DRAW_REPLAY:
-//   unset/0  off (default): the wrapper only forwards
+//   0        off: the wrapper only forwards
 //   check    draw everything as usual; for every repeat, first do a dry run of the replay (nothing
 //            is sent) and compare what it would have sent with what the real draw sends
 //   survey   check, plus which GX calls the draws make and which guest memory a draw changes
-//   1        replay: a repeat is replayed once its model has passed enough checks; every so often
+//   unset/1  replay (default since Dec 12, timing doc 33: about 0.66 ms less game time per frame at
+//            8 screens): a repeat is replayed once its model has passed enough checks; every so often
 //            a repeat is checked again instead
 // MKW_DRAW_REPLAY_PROFILE=1 adds where a replay's time goes, by kind of op, to the log.
 // MKW_DRAW_REPLAY_NATIVE=0: a replay calls the game's per-shape matrix code again, as before
@@ -94,8 +95,11 @@ using Clock = std::chrono::steady_clock;
 Mode GetMode() {
     static const Mode mode = [] {
         const char* v = EnvSwitches::Get("MKW_DRAW_REPLAY");
-        if (v == nullptr || *v == 0 || std::strcmp(v, "0") == 0) {
+        if (v != nullptr && std::strcmp(v, "0") == 0) {
             return Mode::Off;
+        }
+        if (v == nullptr || *v == 0) {
+            v = "1"; // the default
         }
         if (GuestRegion::Current() != GuestRegion::Id::NtscU) {
             RT_LOGF("draw-replay", "draw replay: USA build only (G3DState's small-data layout); off\n");

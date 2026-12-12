@@ -96,8 +96,9 @@ try {
     if ($LASTEXITCODE -ne 0) { Fail 'build' }
     # The playtest switches: Pre-Playtest-Check gives its games a clean environment and takes switches only from
     # -Switch or MKW_CHECK_SWITCHES (Remote-Check passes this one on to the second PC). Geometry reuse and the
-    # display-list digest by generation are the game's defaults since P14 (Dec 12, 2026) and no longer listed.
-    $env:MKW_CHECK_SWITCHES = 'MKW_DRAW_REPLAY=1'
+    # display-list digest by generation are the game's defaults since P14 (Dec 12, 2026), draw replay since D1 (same
+    # day), so the checks run the game as shipped: no playtest switches left.
+    Remove-Item Env:MKW_CHECK_SWITCHES -ErrorAction SilentlyContinue
     $exeDir = Join-Path $env:LOCALAPPDATA 'Programs\WiiCompiled\PlaytestCheck'
     $where = 'here'
     if (-not $Local) {

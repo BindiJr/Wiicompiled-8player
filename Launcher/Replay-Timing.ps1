@@ -123,7 +123,7 @@ try {
         MKW_BOOT_SECTION = '27'; MKW_RACE_DETERMINISTIC = '1'; MKW_CORE_PLACEMENT = 'log'
         AURORA_GEOMETRY_REUSE = '1'; MKW_GX_DL_DIGEST = 'generation'
     }
-    $configs = [ordered]@{ off = @{}; replay = @{ MKW_DRAW_REPLAY = '1' } }
+    $configs = [ordered]@{ off = @{ MKW_DRAW_REPLAY = '0' }; replay = @{ MKW_DRAW_REPLAY = '1' } }   # on by default since D1
     $all = @(); $batch = 0; $pairs = 0
     $slot = Enter-TestSlot -Kind Timing
     try {
