@@ -19,6 +19,15 @@ internal static class PortableInstallHealing
         // Guard: an ordinary installation that disagrees with its state file is a real problem for
         // the operation to report, not something to silently rewrite.
         if (PortableRoot.TryFind(installation.Root) is null) return false;
+        return HealRelocatedInstall(installation, reporter);
+    }
+
+    /// <summary>
+    /// The same reconciliation without the portable guard, for the one move setup makes itself: an
+    /// ordinary installation renamed from its old default folder (<see cref="LegacyMigration"/>).
+    /// </summary>
+    internal static bool HealRelocatedInstall(Installation installation, IInstallReporter? reporter = null)
+    {
 
         var state = installation.ReadInstallState();
         if (state is not { SchemaVersion: 1 } || string.IsNullOrWhiteSpace(state.InstallDir)) return false;
@@ -48,7 +57,7 @@ internal static class PortableInstallHealing
         JsonState.Write(installation.InstallStatePath, state);
 
         reporter?.Diagnostic(
-            $"This portable installation moved from {previous} to {installation.Root}. " +
+            $"This installation moved from {previous} to {installation.Root}. " +
             "The recorded location was updated" +
             (hadNativeBuild ? " and the location-bound native build cache was discarded." : "."));
         return true;

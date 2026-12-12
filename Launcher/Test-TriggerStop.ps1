@@ -50,7 +50,7 @@ function Invoke-Race([string]$Name, [string]$Hold, [hashtable]$Extra, [int]$Stop
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
     }
     Write-Host "$Name run: pid $($proc.Id)"
-    $roots = @((Join-Path $ExeDir 'UserData\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled\Logs'))
+    $roots = @((Join-Path $ExeDir 'UserData\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled12P\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled\Logs'))
     $since = ([DateTimeOffset]$t0).ToUnixTimeSeconds() - 5
     $log = $null
     $deadline = $t0.AddSeconds($Timeout)

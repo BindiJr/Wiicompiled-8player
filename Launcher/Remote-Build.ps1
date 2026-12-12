@@ -83,7 +83,8 @@ try {
   }
   robocopy 'C:\mkw\ws\projects' "`$W\projects" /E /XC /XN /XO /NFL /NDL /NJH /NJS /NP | Out-Null   # the installer's per-disc files the repo doesn't carry
   Copy-Item "`$X\Launcher\LocalBuild.ps1", "`$X\Launcher\NativeBuildFlags.ps1" `$W -Force
-  `$env:MKW_COMPILER_CACHE = "`$env:LOCALAPPDATA\Programs\WiiCompiled8P\ccache\ccache.exe"
+  # the installed product's ccache: under its new folder name, or the old one until that install is updated
+  `$env:MKW_COMPILER_CACHE = @("`$env:LOCALAPPDATA\Programs\WiiCompiled12P\ccache\ccache.exe", "`$env:LOCALAPPDATA\Programs\WiiCompiled8P\ccache\ccache.exe") | Where-Object { Test-Path `$_ } | Select-Object -First 1
   `$args2 = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"`$W\LocalBuild.ps1",'-Workspace',`$W,'-Toolkit','C:\mkw\toolkit','-Profile','base','-OutputDirectory',`$O)
   `$t0 = Get-Date; & powershell @args2 *> "`$W\build.log"; `$code = `$LASTEXITCODE
   "build exit `$code in `$([int]((Get-Date)-`$t0).TotalMinutes) min"

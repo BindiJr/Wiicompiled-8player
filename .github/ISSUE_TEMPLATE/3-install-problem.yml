@@ -8,7 +8,7 @@ body:
       value: |
         **The setup log:** press `Win+R`, type `%TEMP%`, press Enter, and attach `WiiCompiled12P-setup.log` below (`WiiCompiled12P-repair.log` too if you ran a repair).
 
-        If setup finished but the game won't start, also attach `console.log` from the newest folder in `%LOCALAPPDATA%\WiiCompiled8P\Logs`.
+        If setup finished but the game won't start, also attach `console.log` from the newest folder in `%LOCALAPPDATA%\WiiCompiled12P\Logs`.
   - type: checkboxes
     id: preflight
     attributes:

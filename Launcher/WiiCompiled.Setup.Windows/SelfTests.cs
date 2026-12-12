@@ -94,6 +94,7 @@ internal static partial class SelfTests
         Test("Install scratch recovery", TestInstallScratchRecovery, failures);
         Test("Shortcut cleanup is best effort", TestShortcutCleanupIsBestEffort, failures);
         Test("Old-name shortcuts are replaced where they stand", TestLegacyShortcutsReplaced, failures);
+        Test("Old-name folders move once and never merge", TestLegacyFoldersMove, failures);
         Test("Canonical Retro Rewind resolution", TestCanonicalRetroRewindResolution, failures);
         Test("Retro Rewind compile-inputs golden vector",
             TestCompileInputsFingerprintGoldenVector, failures);
@@ -700,6 +701,59 @@ internal static partial class SelfTests
                 throw new Exception("A failed portable install left its UserData directory behind.");
             if (PortableRoot.TryFind(options.InstallDirectory) is not null)
                 throw new Exception("A failed portable install captured later installs under its parent.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void TestLegacyFoldersMove()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "mkwc-legacy-folders-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var log = new List<string>();
+            var legacy = Path.Combine(root, "Old");
+            var current = Path.Combine(root, "New");
+            Directory.CreateDirectory(Path.Combine(legacy, "NAND"));
+            File.WriteAllText(Path.Combine(legacy, "Config.toml"), "kept = true");
+            File.WriteAllText(Path.Combine(legacy, "NAND", "save.bin"), "save");
+
+            if (LegacyMigration.MoveIfOnlyLegacyExists(Path.Combine(root, "Absent"), current, "data", log.Add))
+                throw new Exception("A missing old folder was reported as moved.");
+            if (!LegacyMigration.MoveIfOnlyLegacyExists(legacy, current, "data", log.Add))
+                throw new Exception("The old folder was not moved.");
+            if (Directory.Exists(legacy) || File.ReadAllText(Path.Combine(current, "Config.toml")) != "kept = true" ||
+                File.ReadAllText(Path.Combine(current, "NAND", "save.bin")) != "save")
+                throw new Exception("The moved folder lost its contents or left the old one behind.");
+
+            // An old folder that reappears beside the new one is never merged over it.
+            Directory.CreateDirectory(legacy);
+            File.WriteAllText(Path.Combine(legacy, "Config.toml"), "stale = true");
+            if (LegacyMigration.MoveIfOnlyLegacyExists(legacy, current, "data", log.Add))
+                throw new Exception("An old folder was moved over an existing new one.");
+            if (File.ReadAllText(Path.Combine(current, "Config.toml")) != "kept = true" || !Directory.Exists(legacy))
+                throw new Exception("The existing new folder was changed.");
+
+            // An installation that moves adopts its new location in install-state.json.
+            var oldInstall = Path.Combine(root, "Programs", "OldName");
+            var newInstall = Path.Combine(root, "Programs", "NewName");
+            Directory.CreateDirectory(Path.Combine(oldInstall, "Base"));
+            File.WriteAllText(Path.Combine(oldInstall, "Base", "WiiCompiled.exe"), "exe");
+            JsonState.Write(new Installation(oldInstall).InstallStatePath,
+                new InstallState { InstallDir = oldInstall, SetupVersion = "0.9.6-8p.4", ProductVersion = "0.9.6-8p.4" });
+            if (!new Installation(oldInstall).IsPresent)
+                throw new Exception("The test's old installation does not count as present.");
+            var moved = LegacyMigration.MoveInstallation(oldInstall, newInstall, new DelegatingInstallReporter(_ => { }));
+            if (moved is null || Directory.Exists(oldInstall))
+                throw new Exception("The installation was not moved.");
+            if (!FileSystemUtilities.NormalizePath(moved.InstallDir).Equals(
+                    FileSystemUtilities.NormalizePath(newInstall), StringComparison.OrdinalIgnoreCase) ||
+                moved.SetupVersion != "0.9.6-8p.4")
+                throw new Exception("The moved installation's state does not describe its new folder.");
+            if (LegacyMigration.MoveInstallation(oldInstall, newInstall, new DelegatingInstallReporter(_ => { })) is not null)
+                throw new Exception("A second run moved something again.");
         }
         finally
         {

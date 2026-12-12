@@ -46,10 +46,20 @@ The fork installs beside an ordinary WiiCompiled install and never touches it:
 | | Upstream WiiCompiled | 8-player fork |
 | --- | --- | --- |
 | Name (Add/Remove Programs, window title, F10 bar) | WiiCompiled | WiiCompiled 12-Player |
-| Default install folder | `%LOCALAPPDATA%\Programs\WiiCompiled` | `%LOCALAPPDATA%\Programs\WiiCompiled8P` |
-| Data, config, NAND, caches, logs | `%LOCALAPPDATA%\WiiCompiled` | `%LOCALAPPDATA%\WiiCompiled8P` |
-| Uninstall key | `HKCU\...\Uninstall\WiiCompiled` | `HKCU\...\Uninstall\WiiCompiled8P` |
+| Default install folder | `%LOCALAPPDATA%\Programs\WiiCompiled` | `%LOCALAPPDATA%\Programs\WiiCompiled12P` |
+| Data, config, NAND, caches, logs | `%LOCALAPPDATA%\WiiCompiled` | `%LOCALAPPDATA%\WiiCompiled12P` |
+| Uninstall key | `HKCU\...\Uninstall\WiiCompiled` | `HKCU\...\Uninstall\WiiCompiled12P` |
 | Shortcut (desktop, Start menu) | `wiicompiled (base) (beta).lnk` | `WiiCompiled 12-Player.lnk` (a first install creates both and removes `WiiCompiled 8P.lnk`; an upgrade replaces an old-name one where it stands; a portable install creates none) |
+
+**Old names (before Dec 11, 2026).** Up to 0.9.7-8p.1 the product was "WiiCompiled 8P": install folder
+`Programs\WiiCompiled8P`, data folder `%LOCALAPPDATA%\WiiCompiled8P`, uninstall key `WiiCompiled8P`. An ordinary
+install by a newer setup moves these once (`LegacyMigration.cs`): a folder moves only when the old one exists and
+the new one does not (never a merge); the moved install's state adopts the new path and its native build cache is
+dropped; the old uninstall entry and shortcuts are replaced. If that install then fails, the data folder is moved
+back so the old game still finds its settings. The game moves the data folder itself at startup when it runs
+before setup has (`MigrateLegacyApplicationData` in `runtime_config.h`); if the folder is in use it keeps using
+the old one for that run. Portable installs are not touched.
+
 | Setup file | `WiiCompiled-Setup.exe` | `WiiCompiled12P-Setup.exe` |
 | Setup logs (`%TEMP%`) | `WiiCompiled-setup.log` | `WiiCompiled12P-setup.log` |
 | Version | `0.9.5` | `0.9.5-8p.1` |
@@ -59,7 +69,7 @@ The fork installs beside an ordinary WiiCompiled install and never touches it:
 Where each one lives:
 
 - `Launcher/WiiCompiled.Setup.Common/ProductIdentity.cs`: the names above, in one place.
-- `runtime/include/runtime_config.h`: `kApplicationDirectoryName = "WiiCompiled8P"`, the runtime's data folder
+- `runtime/include/runtime_config.h`: `kApplicationDirectoryName = "WiiCompiled12P"`, the runtime's data folder
   (Config.toml, NAND, `Cache\`, `Logs\`, controller database, `eight_view_layout.txt`; aurora's user and cache paths
   are set from it in `main.cpp`). `Launcher/Test-PinnedFacts.ps1` fails the build if it and
   `ProductIdentity.ApplicationDataDirectoryName` disagree: setup writes the disc path (`dvd_root`) into that
@@ -98,24 +108,24 @@ hash these paths), the game executable's name `WiiCompiled.exe`, and the Linux/m
    (that is how it knows which release's inputs to expect), but it reuses the game files it already extracted, and the
    toolchain when that didn't change. It translates and compiles again from the new sources, a few minutes.
 4. The update is the setup's own transactional one (the same Wheel Wizard drives): an interrupted update leaves the
-   previous version working. Settings and saves in `%LOCALAPPDATA%\WiiCompiled8P` stay.
+   previous version working. Settings and saves in `%LOCALAPPDATA%\WiiCompiled12P` stay.
 
-Versions compare as the upstream base first, then the series (`12p` is newer than `8p`; the product was renamed from "WiiCompiled 8P" to "WiiCompiled 12-Player" on Dec 11, 2026, keeping its folders and uninstall key), then the fork number (`0.9.6-8p.1` is newer than `0.9.5-8p.7`, `0.9.7-12p.1` is newer than `0.9.7-8p.9`); the
+Versions compare as the upstream base first, then the series (`12p` is newer than `8p`; the product was renamed from "WiiCompiled 8P" to "WiiCompiled 12-Player" on Dec 11, 2026, moving its folders and uninstall key from `WiiCompiled8P` to `WiiCompiled12P`), then the fork number (`0.9.6-8p.1` is newer than `0.9.5-8p.7`, `0.9.7-12p.1` is newer than `0.9.7-8p.9`); the
 self-test "Update version order" covers this.
 
 ### What this means for the dev builds on this PC
 
 Every build of this branch, including the dev builds in `%LOCALAPPDATA%\Programs\WiiCompiled\BuildWorkspace`, uses
-`%LOCALAPPDATA%\WiiCompiled8P` once this change is merged. That folder doesn't have the dev setup's Config.toml, so a
+`%LOCALAPPDATA%\WiiCompiled12P` once this change is merged. That folder doesn't have the dev setup's Config.toml, so a
 dev build would start without `dvd_root`, controller bindings, the 8-player settings or the NAND (unlocks). Copy them
 once, with every game closed:
 
 ```powershell
-robocopy "$env:LOCALAPPDATA\WiiCompiled" "$env:LOCALAPPDATA\WiiCompiled8P" /E /XD Logs Cache
+robocopy "$env:LOCALAPPDATA\WiiCompiled" "$env:LOCALAPPDATA\WiiCompiled12P" /E /XD Logs Cache
 ```
 
-`Launcher/Bench-Race.ps1` reads logs from `WiiCompiled8P\Logs` now. If an installed 8P product is also on the PC, it
-and the dev builds share `WiiCompiled8P` and its `dvd_root` points at whichever installed last; both are the same game
+`Launcher/Bench-Race.ps1` reads logs from `WiiCompiled12P\Logs` now. If an installed 8P product is also on the PC, it
+and the dev builds share `WiiCompiled12P` and its `dvd_root` points at whichever installed last; both are the same game
 data, so either works.
 
 ## 3. Building the setup
@@ -137,7 +147,7 @@ for no compiler to be running).
 
 ## 4. Test install (Dec 4, 2026)
 
-On the user's PC, with `--silent --game <NTSC-U .wbfs> --install-dir D:\mariokart_8_player\8p-install-test\WiiCompiled8P`
+On the user's PC, with `--silent --game <NTSC-U .wbfs> --install-dir D:\mariokart_8_player\8p-install-test\WiiCompiled12P`
 (the call Wheel Wizard and the double-click path make), from `WiiCompiled12P-Setup.exe` 0.9.5-8p.1 (277 MiB).
 
 | Check | Result |
@@ -148,7 +158,7 @@ On the user's PC, with `--silent --game <NTSC-U .wbfs> --install-dir D:\mariokar
 | Clean NTSC-U disc | installed: game files extracted, translated, compiled with PGO and thin LTO, published |
 | Add/Remove Programs | "WiiCompiled 12-Player", 0.9.5-8p.1, link to the fork's releases |
 | Shortcuts | "WiiCompiled 12-Player" on the desktop and in the Start menu, `--launch-base` from the 8P folder |
-| Data | Config.toml, NAND, Cache, Logs all in `%LOCALAPPDATA%\WiiCompiled8P`; `dvd_root` = the 8P install's `GameAssets\DATA` |
+| Data | Config.toml, NAND, Cache, Logs all in `%LOCALAPPDATA%\WiiCompiled12P`; `dvd_root` = the 8P install's `GameAssets\DATA` |
 | Launch through the shortcut | boots; window title "WiiCompiled 12-Player"; log "WiiCompiled 0.9.5-8p.1"; no update box (the fork had no releases yet) |
 | 5-8 Players menu and a race | the user played it: works |
 | Existing install (`%LOCALAPPDATA%\Programs\WiiCompiled`) | `install-state.json`, `toolkit-state.json` and `WiiCompiled-Setup.exe` byte-identical to before; its uninstall entry, shortcut and `dvd_root` unchanged |

@@ -10,7 +10,7 @@ body:
 
         **Fastest:** press **F8** in the game. It saves a `WiiCompiled-report-....zip` on your desktop with every log and your settings. Drag that zip into the **Logs** box below.
 
-        **By hand:** the logs are in `%LOCALAPPDATA%\WiiCompiled8P\Logs` (paste that into the File Explorer address bar), or in `UserData\Logs` next to `WiiCompiled.exe` if you play from a copied folder. Each run has its own folder: attach `console.log` from the newest one.
+        **By hand:** the logs are in `%LOCALAPPDATA%\WiiCompiled12P\Logs` (paste that into the File Explorer address bar), or in `UserData\Logs` next to `WiiCompiled.exe` if you play from a copied folder. Each run has its own folder: attach `console.log` from the newest one.
 
         For anything visual, a screenshot or short clip helps a lot.
   - type: checkboxes

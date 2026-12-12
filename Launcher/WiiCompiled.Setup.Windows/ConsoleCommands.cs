@@ -196,8 +196,17 @@ internal static class ConsoleCommands
         var ndjson = command.ProgressJson ? new NdjsonInstallReporter(ProductInfo.Version, Log) : null;
         IInstallReporter reporter = ndjson ?? (IInstallReporter)new ConsoleInstallReporter(Log);
         var installDirectory = Path.GetFullPath(command.InstallDirectory!);
+        var movedData = false;
+        var installed = false;
         try
         {
+            // An ordinary install brings along what an earlier release left under the product's old
+            // name (LegacyMigration). A portable installation has its own UserData and is left alone.
+            if (!command.Portable && PortableRoot.TryFind(installDirectory) is null)
+            {
+                movedData = LegacyMigration.MigrateDataDirectory(reporter.Diagnostic);
+                LegacyMigration.MigrateDefaultInstall(installDirectory, reporter);
+            }
             var engine = new InstallerEngine(reporter);
             await engine.InstallAsync(new InstallOptions
             {
@@ -207,6 +216,7 @@ internal static class ConsoleCommands
                 InstallDirectory = installDirectory,
                 Portable = command.Portable
             }, cancellationToken);
+            installed = true;
             ndjson?.Success(installDirectory);
             return 0;
         }
@@ -220,6 +230,10 @@ internal static class ConsoleCommands
         }
         finally
         {
+            // The game still installed is the old one unless this setup's state reached the folder.
+            if (movedData && !installed &&
+                new Installation(installDirectory).ReadInstallState()?.SetupVersion != ProductInfo.Version)
+                LegacyMigration.RollBackDataDirectory(installDirectory, Log);
             // Nothing - not a cancellation, not a process-level abort path - may leave the caller
             // without the one line it waits for.
             ndjson?.EnsureFinished("The installer stopped before it reached a result.");

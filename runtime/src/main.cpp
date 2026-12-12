@@ -1520,7 +1520,18 @@ int RuntimeMain(int argc, char** argv) {
 #else
     InstallPosixMemoryFaultHandler();
 #endif
+    // Before the transcript opens its log there: the data folder's one-time move to its new name.
+    const int legacyDataMove = RuntimeConfigFile::MigrateLegacyApplicationData();
     InitializeProcessTranscript(argc, argv);
+    if (legacyDataMove > 0) {
+        RT_LOG(RT_TAG_RUNTIME) << "data folder: moved " << RuntimeConfigFile::kLegacyApplicationDirectoryName
+                               << " to " << RuntimeConfigFile::kApplicationDirectoryName << " (one time)"
+                               << std::endl;
+    } else if (legacyDataMove < 0) {
+        RT_LOG(RT_TAG_RUNTIME) << "data folder: could not move " << RuntimeConfigFile::kLegacyApplicationDirectoryName
+                               << " to " << RuntimeConfigFile::kApplicationDirectoryName
+                               << " (in use?); using the old folder for this run" << std::endl;
+    }
     // Every MKW_* switch that is set, in the log; test switches dropped outside --headless unless
     // MKW_ALLOW_TEST_SWITCHES=1 (env_switches.h). Before anything else reads a switch.
     EnvSwitches::Apply(std::any_of(argv + 1, argv + argc,

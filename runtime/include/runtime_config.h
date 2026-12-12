@@ -156,9 +156,19 @@ inline std::filesystem::path PathFromUtf8(std::string_view text) {
 }
 
 inline constexpr const char* kConfigFileName = "Config.toml";
-// The 8-player fork is its own product: its config, NAND, caches and logs live apart from an ordinary
+// The 12-player fork is its own product: its config, NAND, caches and logs live apart from an ordinary
 // WiiCompiled install's, so neither one changes the other (docs/8-player/35-installer.md).
-inline constexpr const char* kApplicationDirectoryName = "WiiCompiled8P";
+inline constexpr const char* kApplicationDirectoryName = "WiiCompiled12P";
+// The folder's name up to 0.9.7-8p.1, when the product was "WiiCompiled 8P". MigrateLegacyApplicationData
+// moves it to the name above once; setup does the same (Launcher, LegacyMigration.cs).
+inline constexpr const char* kLegacyApplicationDirectoryName = "WiiCompiled8P";
+
+// True for this run when the old-name data folder exists and could not be moved (another copy of the game has
+// it open): the run keeps using it, so no empty new folder is made and the next start tries the move again.
+inline bool& UsingLegacyApplicationData() noexcept {
+    static bool value = false;
+    return value;
+}
 
 // Portable layout. A directory holding kPortableMarkerFileName is a portable root; every piece of
 // runtime user state (Config.toml, NAND, Cache, Logs) lives in <root>/UserData instead of
@@ -295,7 +305,8 @@ inline std::filesystem::path ApplicationDataDirectory() {
 #ifdef _WIN32
     PWSTR rawPath = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &rawPath)) && rawPath) {
-        const std::filesystem::path directory = std::filesystem::path(rawPath) / kApplicationDirectoryName;
+        const std::filesystem::path directory = std::filesystem::path(rawPath) /
+            (UsingLegacyApplicationData() ? kLegacyApplicationDirectoryName : kApplicationDirectoryName);
         CoTaskMemFree(rawPath);
         return directory;
     }
@@ -312,6 +323,38 @@ inline std::filesystem::path ApplicationDataDirectory() {
     }
 #endif
     return std::filesystem::current_path() / kApplicationDirectoryName;
+}
+
+// Once, at the very start of a run and before anything reads or writes user data: a non-portable game whose
+// data folder still has the old name (%LOCALAPPDATA%\WiiCompiled8P) and no new one moves it to the new name,
+// so settings, saves, NAND and logs follow the rename even when the game starts before setup has run.
+// Returns what happened for the log: 0 nothing to do, 1 moved, -1 could not move (the run uses the old folder).
+inline int MigrateLegacyApplicationData() {
+#ifdef _WIN32
+    if (PortableRootDirectory()) {
+        return 0;
+    }
+    PWSTR rawPath = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &rawPath)) || !rawPath) {
+        return 0;
+    }
+    const std::filesystem::path base(rawPath);
+    CoTaskMemFree(rawPath);
+    std::error_code error;
+    const auto current = base / kApplicationDirectoryName;
+    const auto legacy = base / kLegacyApplicationDirectoryName;
+    if (std::filesystem::exists(current, error) || !std::filesystem::is_directory(legacy, error)) {
+        return 0;
+    }
+    std::filesystem::rename(legacy, current, error);
+    if (error) {
+        UsingLegacyApplicationData() = true;
+        return -1;
+    }
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 inline std::filesystem::path ResolveConfigPath() {

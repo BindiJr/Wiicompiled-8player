@@ -191,7 +191,7 @@ if ($Only.Count -gt 0) {
     if ($cases.Count -eq 0) { throw "No case named $($Only -join ', ')" }
 }
 
-$logRoots = @((Join-Path $ExeDir 'UserData\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'))
+$logRoots = @((Join-Path $ExeDir 'UserData\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled12P\Logs'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P\Logs'))
 function Find-RunFolder([int]$ProcessId) {
     foreach ($root in $logRoots) {
         if (-not (Test-Path -LiteralPath $root)) { continue }

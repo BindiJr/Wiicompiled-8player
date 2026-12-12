@@ -68,9 +68,9 @@ Smaller known issues are on the [players page](docs/8-player/players.md#known-is
 3. Start **WiiCompiled 12-Player**, connect the controllers, and pick "5-8 Players" or "9-12 Players" in the multiplayer
    menu.
 
-It installs beside an ordinary WiiCompiled (`%LOCALAPPDATA%\Programs\WiiCompiled8P`, data in
-`%LOCALAPPDATA%\WiiCompiled8P`) and does not touch it. The folders keep the mod's earlier name, "WiiCompiled 8P",
-so an older install upgrades in place with its settings. Wheel Wizard installs upstream, not this fork.
+It installs beside an ordinary WiiCompiled (`%LOCALAPPDATA%\Programs\WiiCompiled12P`, data in
+`%LOCALAPPDATA%\WiiCompiled12P`) and does not touch it. The mod was called "WiiCompiled 8P" until Dec 11, 2026; the
+setup moves an install made under that name, with its settings and saves, to the new folders. Wheel Wizard installs upstream, not this fork.
 
 ## Requirements
 
