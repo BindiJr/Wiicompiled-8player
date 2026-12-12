@@ -1,0 +1,188 @@
+# 92. Menus for two TVs: design study and mockups
+
+Status: **design, not built** (Dec 12, 2026). Pictures: `92-two-screen-menus/` (start with `a0-flow.jpg`; the
+base game's own pages are on `base-pages.jpg`). The race split itself is doc 91
+(`MKW_DUAL_DISPLAY`, branch `w/dual-display`); this doc is about the menus around it.
+
+The goal (user, Dec 12): with two TVs, the whole game flow should work and feel like the base game, "constructed how
+Nintendo was constructing GUI on the Wii at the time". Pick 8 or 12 players, then choose how many screens. Controller
+pairing can't know which TV a controller is at, so pairing stays shared. Each TV's character, vehicle and drift pages
+show only that TV's own players, and players can still see what the other TV is hovering over and picking.
+
+## 1. How the base game builds these menus
+
+All of the multiplayer menus are one section (0x54). The main menu's Multiplayer box sets the player count (our fork
+adds 5-8 and 9-12 buttons there, `main_menu.part.h`); there is no separate player-count page. Page by page, with the
+page ids the code uses (`mkw/guest_types.h`, `boot_menu.cpp`):
+
+| Page | Id | What Nintendo puts on it | On `base-pages.jpg` |
+|---|---|---|---|
+| Controller Registration | 98 / 100 | One box per player in the player's colour (yellow, blue, red, green) with a controller picture and lamps; "press A" panel; then **OK / Revise** | 1, 2 |
+| Multiplayer (VS / Battle) | 128 | Two big **picture buttons** (a race screenshot fading into the flag, a word on it), the chosen one framed in yellow and larger | 3 |
+| Solo / Team Race | 114 | The same two picture buttons, Rules at the top right | 4 |
+| Characters | 107 | Players' figures with a **name tag** (a glow bar in their colour) at the sides, the **2 x 6 roster** in the middle; a picked button shows **OK** in the picker's colour | 5 |
+| Team Settings | 131 | Per player: figure plus two tall **flag buttons** (Red Team / Blue Team) framed in the player's colour | 6 |
+| Check Teams | 116 | Two columns of **plates** (character face, name; red / blue), at most **6 a team**; a long **OK bar**; hint text in the bottom band | 7 |
+| Vehicles | 129 | Kart with a **name box** over its wheels, arrows on both sides while choosing, box framed in the player's colour | 8 |
+| Drift | 130 | Kart plus two buttons (Modern / Classic in our fork), the picked one lit in the player's colour | 9 |
+| Cups / Courses | 110 / 111 | Shared; players' karts at the edges | 10 |
+| Start Race | 75 | One OK | - |
+
+What every page shares, and what we reuse as is:
+
+- **Frame:** white title bar with the page name in grey at the top left. The black striped field with the waving
+  chequered flag. The white bottom bar with **Back** at the left and the checker corner at the right. On pages that
+  explain themselves, an **instruction band** in the bottom bar with white outlined text, right-aligned.
+- **Player colour** frames everything a player owns: their box, cursor, name tag, name box, lit buttons. Players 5-12
+  use the fork's colours (purple, orange, teal, pink, brown, lime, white, black; doc 67).
+- **Picture buttons** for a choice between two modes (VS / Battle, Solo / Team).
+- **Plates in two columns** for "who is on which side", with 6 a side (Check Teams).
+- **Picked = lit**, **choosing = dark with arrows** (Vehicles, Drift, team flags).
+- **One text size** on the pick pages (doc 85): 12 layout units of capital height, about 28 px at 1080p.
+
+Layout space: menus are 608 x 456 units, origin in the middle. At 16:9 the menu layer is still +-304 units wide and
+panes are drawn about 0.73 as wide; above 16:9 the layer grows (to +-608 at 32:9, `MenuLayerHalfWidth`). One unit
+is 2.37 px of height at 1080p.
+
+Not found in the code or docs: the online lobby and vote rows. The nearest rows the code knows are the race results'
+`CtrlRaceResult` (`result/ctrl/ResultVS.brctr`: place, face, name, player-coloured highlight) and Check Teams' plates.
+The mockups use Check Teams plates.
+
+### How our 5-12 pages already reuse them
+
+- Players 5-12 get the page's own controls, built natively with the page's constructors and recoloured; the page's
+  "next page" call is held until everyone has picked (`menu_extra_players.part.h`).
+- Pick pages: one card grid, 2 columns x ceil(N/2) rows between the bars, figures fitted to the cell, one text size
+  (`EightViewCardForPage`, doc 85). At 12 players the rows are 6 deep: figures small, the roster squeezed.
+- Team Settings at 12 players is the weakest page: small flag buttons beside small figures
+  (`base-pages.jpg`, last picture). Check Teams at 12 is good: two columns of 6.
+- No menu code knows which screen a player is on. Doc 91's race split puts players 1..N/2 on the left TV in number
+  order; menus show one image, mirrored whole on the second TV.
+
+## 2. The flow with two TVs
+
+`a0-flow.jpg` shows it at 12 players. Pink = new page, blue = changed page, grey = the game's page as it is.
+
+1. **Main menu, Multiplayer box:** 2-12 players, as today.
+2. **Controller Registration** (shared): unchanged. Pairing can't know where a controller sits, so it stays one page.
+3. **How many screens?** (new, shared; `a1-how-many-screens.jpg`): the game's own two-picture-button page (VS /
+   Battle), with "Two Screens" over a picture of the split race and "One Screen" over the 12-screen grid. It comes
+   right after the controllers are confirmed, because the next page sorts those same controllers. Only shown at 5+
+   players and when a second display is there (or the switch is on); otherwise skipped.
+4. **Screen Settings** (new, shared; `b2-screen-settings-12.jpg`, `b1-screen-settings-8.jpg`): every player's
+   Controller Registration box, the one they just saw, in one of two panels, "Screen 1" and "Screen 2". Each panel
+   is laid out like that TV's race grid (3 x 2 at 9-12 players, 2 x 2 at 5-8; doc 91), so a player sees where their
+   screen will be. Left and right move your box to the other panel; A confirms it, B takes it back. A box still
+   moving is dimmed with the Vehicles page's arrows beside it, like a kart still being chosen. Default: players
+   1..N/2 on Screen 1, the rest on Screen 2 (doc 91's order). The OK bar (Check Teams') lights when everyone has
+   confirmed; then the game goes on. A panel can't take more than its grid has cells (6, or 4 at 5-8 players), the
+   same rule as the team page's 6 a team.
+5. **VS / Battle, Solo / Team, Rules** (shared): unchanged.
+6. **Characters, Team Settings, Vehicles, Drift** (per TV; `c1`-`c3`): each TV shows only its own players, laid out as
+   the game already lays out that many players (6 players at 12, 4 at 8), plus a **strip** of the other TV's players
+   (section 3). Both TVs are on the same page at the same time and move on together.
+7. **Check Teams** (shared): unchanged, everyone on one page: it is the moment to see both TVs' teams.
+8. **Cups / Courses** (shared), **Start Race**, then the race split across the two TVs (doc 91).
+
+## 3. Mockups
+
+All pictures are one TV, 1920 x 1080. Each starts from a frame the game drew (Mark, `MKW_TEST_RESOLUTION=3`, so
+2675 x 1368 frames, scaled down): parts are moved and scaled, not redrawn. The small pink lines at the top right
+of each picture say which frame and which parts. What isn't the game's is listed in section 4. Scripts:
+`92-two-screen-menus/src/` (they read the captures from `D:\mariokart_8_player\two-screen-work`; the captures come
+from `Launcher\Remote-Check.ps1 -Only TEAM12` with `MKW_TEST_MENU_PLAYERS=6` or 12, `MKW_TEST_RESOLUTION=3` and
+`MKW_CAPTURE_FRAMES`, or locally from `Launcher\Capture-MenuPages.ps1`).
+
+| Picture | What | Sizes at 1080p |
+|---|---|---|
+| `a1-how-many-screens` | The Multiplayer page with two new pictures and words | Buttons as the game's: 1146 x 314 (chosen) and 1036 x 282 px; words 50 / 44 px capitals; title "Multiplayer (12P)" |
+| `b2-screen-settings-12` | 6 + 6; players 6 and 9 still choosing | Boxes 164 x 167 px (0.72 of Controller Registration's 229 x 232); panels 590 x 460 px; headers 30 px capitals; OK bar 860 x 113 px, dim until all have confirmed |
+| `b1-screen-settings-8` | 4 + 4 in 2 x 2; player 4 still choosing | As above |
+| `c1-characters-tv1` | TV 1 at 12 players: its 6 players as the game draws 6 today, the other TV's 6 in the strip (7, 9, 10, 12 picked; 8 and 11 choosing) | Own name tags 28 px capitals (doc 85, unchanged); strip at y 826-890, 6 slots of 290 x 64 px from x 110, TV glyph at x 58; plates 290 x 48 px, names about 23 px capitals |
+| `c2-vehicles-tv1` | The same TV on Vehicles; the strip shows 7-12's name boxes from the 12-player page, arrows on those still choosing | Boxes 290 x 56 px in the strip, names about 22 px capitals |
+| `c3-drift-tv1` | The same TV on Drift; the strip shows 7-12's Modern / Classic pair | Pairs 290 x 46 px; text about 14 px capitals (too small, see section 5) |
+| `d1-waiting-tv1` | TV 1 has all picked; Screen 2 hasn't | Check Teams' OK bar at 640 x 96 px, y 600-696, between the card rows; "Waiting for Screen 2", 32 px capitals |
+
+What the 6-player pages already show (the game's own drawing, `c1`): the card grid gives each of 6 players a 3-row
+cell, but the **figures are drawn about 80 px tall at the screen's edges**, far smaller than the game's own 1-4
+player page (about 230 px, figure above its name tag, `base-pages.jpg` picture 5). The cards are fitted for 12; at 6
+they have room for the game's 4-player arrangement with three rows a side. That is a change to doc 85's fit, not
+new art, and is the first thing to try once per-TV pages exist (open question 2).
+
+Also seen: at `MKW_TEST_RESOLUTION=3` every menu frame has a 1 px grey line at x 534 in the title bar (painted out in
+the mockups). Not checked at the user's settings.
+
+## 4. What is new, and why
+
+Everything else on the pictures is the game's, in place or moved.
+
+| New | Why | Built from |
+|---|---|---|
+| "How many screens?" pictures and words | No page asks this | The VS / Battle page and its buttons |
+| Screen Settings page | Pairing can't tell which TV a controller is at, so players must say | Controller Registration boxes, Vehicles arrows, Check Teams OK bar, bottom-band hint |
+| The two panels and their "Screen 1 / Screen 2" headers with a TV glyph | The game has no "screen" idea or icon. The panels are a dark fill with a thin dim-gold line, like the Revise button | New |
+| TV glyph with the screen number beside each per-TV page's title | So nobody wonders which TV they are reading | New, in the title's grey |
+| The other TV's strip | The user's ask: see what the other TV is hovering over and picking | The game's own parts for those players: Check Teams plates (recoloured to the player's colour, darker while choosing), the 12-player page's name boxes and drift buttons |
+| "Waiting for Screen 2" | Neither page has a waiting state; the fork already holds the page until everyone has picked | Check Teams' OK bar, dimmed |
+
+Words on the pictures are in Arial Rounded MT Bold, standing in for the game's font. A real build would add message
+ids as `menu_texts.part.h` does and the game's font would draw them.
+
+## 5. How it could be built (outline, not a plan)
+
+- **Stage 1, menus stay one picture.** Ask "How many screens?" and run Screen Settings, then give doc 91 an
+  assignment map instead of its fixed 1..N/2 order (`CellAt` in `screens.part.h` orders by player number). That
+  alone lets players choose their TV; the menus stay mirrored as today.
+- **Stage 2, per-TV pick pages.** Keep the double-wide canvas on in the menus too (doc 91 turns it on at race
+  Activate only). The menu layer already widens above 16:9 (`MenuLayerHalfWidth`, up to +-608 units at 32:9). Each
+  half is then laid out as a 16:9 page: the card grid per half, and a second copy of the shared parts (title, bars,
+  roster), built natively as players 5-12's controls are now. Both TVs stay on the same page, so "everyone picked"
+  is the existing hold (`menu_extra_players.part.h`); the waiting bar is drawn by the half that is done.
+- Shared pages (Check Teams, Courses) draw once and are shown on both halves, as the mirror does today.
+
+## 6. Open questions
+
+1. **When to offer two screens.** Only with a second display connected, or always at 5+ players? Is 2 screens
+   worth it at 5-6 players (2 x 2 per TV, 1-2 empty cells), or only from 7?
+2. **Own figures at 6 a TV.** Use the game's 1-4 player arrangement (figure above name tag, about 230 px) instead
+   of the card grid's 80 px figures at the edge? That changes doc 85's fit for 6 or fewer players a page.
+3. **Odd counts.** 11 players: 6 + 5 or 5 + 6, and does the spare cell become a TV screen on the short side (doc 91
+   puts spare TV screens at the end, right TV)? 9: 5 + 4 or 6 + 3?
+4. **Moving into a full screen.** At 8 players each TV has 4 cells: should left / right swap with someone, or must
+   someone leave first? (The team page refuses a full team with the dull sound.)
+5. **Who drives the shared pages** (VS / Battle, rules, Cups / Courses): player 1 as now, or anyone? On which TV
+   does the cursor show, both?
+6. **Changing screens later.** Between races, from the race-end menu ("Change screens" beside "Next race"), or only
+   by backing out to Screen Settings?
+7. **Results and awards.** Doc 91 shows menus and results as one picture mirrored. Keep the results shared (both
+   TVs see the whole standings), or a per-TV results row for each TV's players?
+8. **The strip's size.** Character and vehicle names in it are about 22-23 px capitals; drift's Modern / Classic
+   about 14 px, below the 28 px rule. Two rows of three (each slot twice as wide) would need about 70 px more
+   height, taken from the card band. Or show only "picked" / "choosing" on the drift page.
+9. **Battle and Coin Runners** follow the same route (Team Settings per TV); arena select is shared like courses.
+10. **Online lobby / vote rows** were asked for as a model, but no code or doc has them; the mockups use Check
+    Teams plates, which say the same thing (face, name, player colour).
+
+## 7. Getting from mockup to the game faster (the user's question, Dec 12)
+
+The wall today: every new menu element is C++ that builds the game's controls by hand and places them in layout
+units, and every change but the tuning file's numbers needs a rebuild. A new kind of element (a panel, a strip, an
+icon, a new word) has no home: the game's look lives in its layout files, which we don't edit.
+
+What would keep the base-game look and remove the wall, all on things that already exist:
+
+1. **New layout files as data, not code.** The game builds every page from `.brlyt` / `.brctr` layouts, `.tpl`
+   textures and `.bmg` text in `.szs` archives. The runtime already layers folders over the disc
+   (`[paths] overlay_roots`, Riivolution `<file>` / `<folder>`, doc 51), and Pulsar packs (Retro Rewind) prove that
+   new Nintendo-style pages built this way look native. A Screen Settings panel or a TV icon would be a layout file
+   made with the existing Wii layout tools, using the game's own textures and font, loaded by the same constructors
+   we call today.
+2. **A page description instead of placement code.** Generalise `eight_view_layout.txt` (already re-read when it
+   changes) into a per-page file: which control and variant, where, how big, per-player rules. The C++ keeps the
+   behaviour (input, picks, holds); the file holds the look, and the game redraws as it is edited.
+3. **A preview boot.** `MKW_MENU_BOOT` walks to a page; add "hold page X with N players in these states" so a page
+   can be shown, captured and compared with a mockup without walking the menus. Mockups then become captures of
+   the game itself, as section 3 already is for the existing pages.
+
+Not recommended: a separate UI layer drawn by the runtime (ImGui-style). It is fast to build but would never look
+like the game.
