@@ -959,7 +959,9 @@ extern "C" void RegisterPad_AfterControlUpdate_80603ba4(CpuContext* ctx) {
             std::snprintf(line, sizeof(line), "Press the A Button on the %s player's controller.", Ordinal(5 + waiting));
             const CpuContext saved = *ctx;
             const uint32_t control = page + kRegisterPadInstruction;
-            const uint32_t message = CustomMessage(kInstructionStyleMessage, line);
+            // A positive index (EightViewCustomMessage), as the drift buttons (round 8): the instruction text
+            // pane takes the negative custom index as "not found" and stayed blank.
+            const uint32_t message = EightViewCustomMessage(kInstructionStyleMessage, line);
             ctx->gpr[3] = control;
             ctx->gpr[4] = message;
             ctx->gpr[5] = 0;
