@@ -14,7 +14,7 @@ Dec 11, 2026; the latest release, v0.9.7-8p.1, has 5 to 12 players.
    Everyone picks on the same page at once, each on their own card.
 4. Choose **VS Race**, **Balloon Battle** or **Coin Runners**, the rules and the course as usual.
 
-Grand Prix, Time Trials and online stay at 1 to 4 players.
+Grand Prix and Time Trials are 1 player and online is 1 to 2 players on one PC, as in the original game.
 
 ## What you see
 
@@ -58,10 +58,6 @@ report.
 Bigger gaps are on the [front page](../../README.md#what-doesnt-work-yet). Smaller ones, with their backlog ids:
 
 - 12-player Coin Runners can show a stray team marker (M17). Teams at 9 to 12 players are new and little played.
-- Computer racers sometimes use the same character as one of players 5 and up (B21).
-- When everyone else has finished, the last player is not finished automatically if they are player 5 or higher
-  (B23).
-- "FINISH!" sits too low on the left-hand screens with 8 players (B22).
 - A purple box sometimes appears on the TV screen (B4).
 - The join sound's rising notes sound bad with many players (B2).
 - GameCube adapters have not been tried with more than 4 players (B10). Rumble for players 9 to 12 is built but has

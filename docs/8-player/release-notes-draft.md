@@ -54,10 +54,15 @@ The last release stopped at 8 players. This one goes to 12, which is every kart 
 - A retrained build profile.
 - Based on upstream WiiCompiled 0.9.7.
 
+### Good to know
+
+- Grand Prix and Time Trials are 1 player and online is 1 to 2 players on one PC, as in the original game. The
+  extra players are for VS races, Balloon Battle and Coin Runners.
+
 ### Known issues
 
-- 12-player Coin Runners can show a stray team marker. Teams with 9 to 12 players are new and little played.
-- Grand Prix, Time Trials and online remain 1 to 4 players.
+- 12-player Coin Runners can sometimes show a stray team marker. Teams with 9 to 12 players are new and little
+  played.
 - Windows only. Retro Rewind is untested. GameCube adapters and Wii Remotes are untested beyond 4 players.
 - Rumble for players 9 to 12 has not been tried on real controllers yet.
 
