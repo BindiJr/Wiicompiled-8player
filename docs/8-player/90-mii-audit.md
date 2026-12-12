@@ -64,3 +64,53 @@ needs `MKW_UNLOCK_ALL=1`, since the test save has no Mii buttons). Players 5-N p
 
 Making Miis work for players 5-12 would mean a Mii slot per extra player (pick page, model bank, race data, name
 tags, results): a feature, not a fix.
+
+## Miis for all 12 players: study and plan (Dec 11, 2026)
+
+The user asked: "Can we not just make Miis work for all 12 players?" **Feasible.** The game already races 12 Miis
+online, and its own data has the room; only the pick pages stop at four. Addresses below are the USA build's (the
+generated code); hooks take PAL.
+
+### What the game already has for 12
+
+- **The Mii store.** The MiiGroup at SectionParams +392 is built with 12 slots (`SectionParams::__ct` 805CD184:
+  `Init(+392, 12, 36, ...)`), face pictures (48 and 32 px) allocated for every slot up front, about 80 KB in all.
+  Offline nothing fills slots 5-12.
+- **Into the race.** `SectionParams::CopyMiisToRacedata` (805CDBFC) loops all 12 slots, skips empty ones, and copies
+  slot r into menu racer r (Racedata +3116 + r*240). No player type or count check.
+- **In the race.** Every racer entry holds its own 184-byte Mii. The head model is made per racer from that Mii
+  (`DriverController::LoadModels` 807B8DC8, `MiiHeadsModel` 807CB874), a 128 px face. Name tags
+  (807E5A1C) and results rows (`FillName` 807EACCC) read MiiGroup[racer], bounded by the group's 12.
+  The award scene loops 12 racers. Nothing there is indexed by local player.
+- **An empty Mii is the crash** seen in the audit: a Mii character id with the racer's Mii not loaded (valid byte
+  +164 = 0) gives a null face model.
+
+### What stops at four
+
+| Limit | Where | Answer |
+|---|---|---|
+| "Which Mii did each player choose" | SectionParams +340, 4 entries | Players 5-12's choice lives in our pick store |
+| The Mii page (96) | One player at a time, by menu slot 1-4 | Players 5-12 choose on their own card: on a Mii button, left / right steps through the Miis, A takes it |
+| Card figure | `MenuDriverModelMgr` built for 4: Mii pointer, head and two bodies per slot, a heap each | First milestone shows the Mii's name on the card and no figure; a figure needs the Mii parts banked with the slot (step 4) |
+| Mii voices | 4-entry table at the voice manager +16992, counter unchecked (`CharacterActor::Link` 8085F66C) | First milestone caps a game at 4 Miis in all; `parked/mii-voices` has the table for 5-8, to finish and extend to 12 (step 3) |
+| "OK" text, name controls on the character page | messages 2555 + slot, 4 name controls | Ours already (cards) |
+
+### Memory
+
+Per Mii racer over an ordinary character: the head model and its face, estimated 40-100 KB (not measured), from the
+race heap; the body costs what a character's does. With 216-737 KB free at 12 screens, four Miis should fit and
+twelve may not: measure before lifting the cap, and move the face textures to MEM2 (as Lakitu and the Boos) if not.
+
+### Steps
+
+1. **Milestone 1: players 5-8 race as a Mii, VS.** Mii buttons open to players 5-8; a per-card chooser; the Mii
+   loaded into MiiGroup slot 5-8; character id from the Mii's size, sex and the outfit button; the game's own copy
+   into the race; at most 4 Miis in a game. Check: a test case where player 5 picks a Mii and the race shows it
+   with its name. Size: small (a day).
+2. Players 9-12, battle and Coin Runners, team modes: the same path, checked per mode. Small.
+3. Voices past four Miis: finish `parked/mii-voices`, extend to 12, lift the cap. Medium.
+4. Card figures for Miis (and a face picture on the card before that). Medium, the fiddly part.
+5. Race memory at 12 Miis: measure, MEM2 if needed. **The risky part**; time-boxed.
+
+Duplicates: the game lets two players take the same Mii (each gets a copy); kept. Online and ghosts: untouched,
+all of this is in the local pick pages and local race setup.
