@@ -11,6 +11,11 @@
 //   MKW_MENU_BOOT=cups        the cup select
 //   MKW_MENU_BOOT=race        on through the course select into the race
 //   MKW_MENU_BOOT=results     the race (end it with MKW_TEST_END_RACE), then stops on the results
+//   MKW_MENU_BOOT=page:<id>   any page of the multiplayer menus by its id (doc 92: previews), or by name:
+//                             vsbattle 128, mode 114 (Solo / Team Race), teams 131 (Team Settings, with mode=teams),
+//                             checkteams 116, drift 130, courses 111. Port 1 walks there as for the other targets and
+//                             stops; the stand-ins pick as usual, so the page holds with their picks made and port 1's
+//                             open. A page the walk never passes (e.g. 131 without mode=teams) is never reached.
 //   MKW_MENU_RULES=cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D,mode=teams
 //   (mode=teams: Team Race instead of Solo Race; the team page is confirmed with A like any other page;
 //   mii=1: player 1 walks to the first Mii button on the character select and picks the Mii page's first Mii;
@@ -43,7 +48,7 @@
 
 namespace {
 
-enum class Target { None, Connect, Characters, Karts, Rules, Cups, Race, Results };
+enum class Target { None, Connect, Characters, Karts, Rules, Cups, Race, Results, Page };
 
 struct TargetName {
     const char* name;
@@ -57,6 +62,15 @@ constexpr std::array<TargetName, 7> kTargets{{
     {"cups", Target::Cups},
     {"race", Target::Race},
     {"results", Target::Results},
+}};
+
+// MKW_MENU_BOOT=<name> for a page by id (Target::Page).
+struct PageName {
+    const char* name;
+    uint32_t page;
+};
+constexpr std::array<PageName, 6> kPageNames{{
+    {"vsbattle", 128}, {"mode", 114}, {"teams", 131}, {"checkteams", 116}, {"drift", 130}, {"courses", 111},
 }};
 
 // Page ids (Page +4). Checked in the menu boot's logs ("menu boot: page N up").
@@ -91,6 +105,7 @@ constexpr std::array<const char*, kRuleRows> kRuleNames{{"cc", "cpu", "vehicles"
 
 struct Config {
     Target target = Target::None;
+    uint32_t page = 0; // Target::Page: the page id
     std::array<int, kRuleRows> rules{{-1, -1, -1, -1, -1}}; // -1: leave the license's
     int course = -1;
     bool teams = false; // mode=teams: Team Race on the Solo / Team Race page
@@ -130,9 +145,23 @@ const Config& Get() {
                     c.target = n.target;
                 }
             }
+            for (const PageName& n : kPageNames) {
+                if (std::strcmp(t, n.name) == 0) {
+                    c.target = Target::Page;
+                    c.page = n.page;
+                }
+            }
+            if (std::strncmp(t, "page:", 5) == 0) {
+                char* end = nullptr;
+                const unsigned long id = std::strtoul(t + 5, &end, 0);
+                if (end != t + 5 && *end == 0 && id > 0 && id < 0x100) {
+                    c.target = Target::Page;
+                    c.page = static_cast<uint32_t>(id);
+                }
+            }
             if (c.target == Target::None) {
                 RT_LOGF("menu-boot", "MKW_MENU_BOOT=%s is not a page (connect, characters, karts, rules, cups, race, "
-                        "results); off%c", t, 10);
+                        "results, vsbattle, mode, teams, checkteams, drift, courses, page:<id>); off%c", t, 10);
             }
         }
         const char* r = EnvSwitches::Get("MKW_MENU_RULES");
@@ -179,6 +208,9 @@ const Config& Get() {
 }
 
 const char* TargetText(Target t) {
+    if (t == Target::Page) {
+        return "page";
+    }
     for (const TargetName& n : kTargets) {
         if (n.target == t) {
             return n.name;
@@ -195,6 +227,7 @@ uint32_t TargetPage(Target t) {
     case Target::Karts: return kPageMultiKartSelect;
     case Target::Rules: return kPageVsSettings;
     case Target::Cups: return kPageCupSelect;
+    case Target::Page: return Get().page;
     default: return 0;
     }
 }
