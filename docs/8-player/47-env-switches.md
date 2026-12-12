@@ -163,6 +163,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_EXTRA_PADS_FROM_PORT1` | test |  | `runtime/src/hle/input/pad.cpp:739` |
 | `MKW_HUMAN_PLAYERS` | test |  | `runtime/src/hle/boot_race.cpp:120` |
 | `MKW_MENU_BOOT` | test | yes | `runtime/src/hle/boot_menu.cpp` (T5: boot the multiplayer menus and walk them to a page; implies `MKW_SOLO_TESTING=1`) |
+| `MKW_MENU_LAYOUT_DATA` | opt-in | no | `runtime/src/hle/eight_view/menu_layout_data.cpp` (doc 92 section 7: the menus load our own control files from the menu archives when they are there; build them with `tools/ui-assets/build_ui_assets.py` into a folder `MKW_MODS_DIR` loads. Prototype: players 5-12's team buttons from `TeamSelect_12.brctr`) |
 | `MKW_MENU_RULES` | test | yes | `runtime/src/hle/boot_menu.cpp` (the license's VS rules for `MKW_MENU_BOOT`: `cpu=none,cc=150,items=frantic,vehicles=all,courses=choose,course=0x0D`) |
 | `MKW_MIRROR_WINDOW` | opt-in | no | `aurora-main/lib/mirror.cpp` (L4, doc 86: a second desktop window showing the native game image for an audience; `1` = Mailbox, else Immediate; or `mailbox`, `immediate`, `fifo` by name. Close or minimize it alone; no settings menu yet) |
 | `MKW_RACE_DETERMINISTIC` | test | yes | `runtime/src/hle/deterministic_clock.cpp:27` |

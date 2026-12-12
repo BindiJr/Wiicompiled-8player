@@ -67,6 +67,7 @@ project.lock.json
 /.vscode/
 /.idea/
 /tools/*
+!/tools/ui-assets/
 __pycache__/
 /TEMP/
 /tmp/
