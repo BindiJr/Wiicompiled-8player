@@ -77,7 +77,9 @@ So E2's points table choice is open for under-12 races too.
 - **Mii names.** The race scenario's Mii (+0x14) holds only an id (its 0xB8 bytes were zero past +0x10 even for a
   Mii racer), so rows say `Player N`. The results page gets the name elsewhere (CtrlRaceResult::FillName, USA
   0x807EACCC, formats message 9501 with a `Mii*`); reading that Mii is the follow-up.
-- Battle rounds: the same hook covers them if battle calls UpdatePoints; not run (no battle check here).
+- Battle rounds: the game calls UpdatePoints after a battle too, so a B8 balloon round wrote `_balloon` files with
+  teams (12 racers, CPUs as `CPU`). Its points (1 for one racer, 0 for the rest in a test-ended round) were not
+  checked against the battle results page.
 - More than one race in a set: the set logic (race number back to 0 = new file) is untested headless, where
   every run is one race. A playtest set of 2+ races is the check.
 - Tags per player (doc 93 3.3, an F10 field) and copy to clipboard: later.
