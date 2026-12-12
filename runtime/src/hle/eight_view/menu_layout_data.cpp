@@ -11,6 +11,8 @@
 #include "env_switches.h"
 #include "runtime_log.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -36,11 +38,12 @@ uint32_t Be32(const std::vector<uint8_t>& b, size_t at) {
     return at + 4 <= b.size() ? (uint32_t(b[at]) << 24 | uint32_t(b[at + 1]) << 16 | uint32_t(b[at + 2]) << 8 | b[at + 3]) : 0;
 }
 
-std::vector<uint8_t> Yaz0Decode(const std::vector<uint8_t>& src) {
+// Unpacks the first `limit` bytes (all of it by default): enough for a U8 archive's file list.
+std::vector<uint8_t> Yaz0Decode(const std::vector<uint8_t>& src, uint32_t limit = 0xFFFFFFFFu) {
     if (src.size() < 16 || std::memcmp(src.data(), "Yaz0", 4) != 0) {
         return src;
     }
-    const uint32_t size = Be32(src, 4);
+    const uint32_t size = std::min(Be32(src, 4), limit);
     std::vector<uint8_t> out;
     out.reserve(size);
     size_t i = 16;
@@ -136,15 +139,20 @@ bool MenuLayoutDataHas(const char* archive, const char* entry) {
     if (const auto it = s_known.find(key); it != s_known.end()) {
         return it->second;
     }
+    const auto started = std::chrono::steady_clock::now();
     bool has = false;
     const char* host = DVDResolveHostPathForTest(archive);
     if (host != nullptr) {
         std::ifstream f(host, std::ios::binary);
         const std::vector<uint8_t> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        has = U8Has(Yaz0Decode(raw), entry);
+        // The U8 file list (header, nodes, names) is at the start: unpack the header, then only up to the list's end.
+        const std::vector<uint8_t> head = Yaz0Decode(raw, 0x20);
+        const uint32_t listEnd = Be32(head, 4) + Be32(head, 8);
+        has = U8Has(Yaz0Decode(raw, listEnd), entry);
     }
-    RT_LOGF("eight-view", "menu layout data: %s %s in %s (%s)%c", entry, has ? "found" : "not found, the game's own is used",
-            archive, host != nullptr ? host : "no file", 10);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    RT_LOGF("eight-view", "menu layout data: %s %s in %s (%s, %.1f ms)%c", entry, has ? "found" : "not found, the game's own is used",
+            archive, host != nullptr ? host : "no file", ms, 10);
     s_known[key] = has;
     return has;
 }
