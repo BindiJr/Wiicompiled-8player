@@ -85,17 +85,77 @@ target, not a guarantee. The product goal is four modules / sixteen radio
 connections; the game's player limit is separate and must be confirmed on the
 active WiiCompiled branch.
 
+### Mapping review (Dec 12, 2026): Bluepad32 in, SDL out
+
+Checked against Bluepad32 `main` at d49ff7a (`uni_gamepad.h`) and SDL3's gamepad API. The firmware copies
+Bluepad32's bits; nothing is remapped per model in v1.
+
+| Bridge bit | Bluepad32 | SDL3 gamepad |
+|---|---|---|
+| 0-3 South, East, West, North | `BUTTON_A`, `_B`, `_X`, `_Y` (`buttons` bits 0-3; Bluepad32 names them by position, Xbox letters) | `SDL_GAMEPAD_BUTTON_SOUTH`, `_EAST`, `_WEST`, `_NORTH` |
+| 4, 5 shoulders | `BUTTON_SHOULDER_L`, `_R` (bits 4, 5) | `LEFT_SHOULDER`, `RIGHT_SHOULDER` |
+| 6, 7 trigger clicks | `BUTTON_TRIGGER_L`, `_R` (bits 6, 7) | none: SDL has trigger axes only; the host ignores these or uses them as a digital fallback |
+| 8, 9 stick clicks | `BUTTON_THUMB_L`, `_R` (bits 8, 9) | `LEFT_STICK`, `RIGHT_STICK` |
+| 10-13 D-pad Up, Down, Right, Left | `dpad` bits 0-3 (`DPAD_UP`, `_DOWN`, `_RIGHT`, `_LEFT`) | `DPAD_UP`, `DPAD_DOWN`, `DPAD_RIGHT`, `DPAD_LEFT` |
+| 14 System | `MISC_BUTTON_SYSTEM` (`misc_buttons` bit 0) | `GUIDE` |
+| 15 Select/Back | `MISC_BUTTON_SELECT` (bit 1) | `BACK` |
+| 16 Start | `MISC_BUTTON_START` (bit 2) | `START` |
+| 17 Capture | `MISC_BUTTON_CAPTURE` (bit 3) | `MISC1` |
+| Axes 0-3 | `axis_x`, `axis_y`, `axis_rx`, `axis_ry`, -512..511, Y down positive | `LEFTX`, `LEFTY`, `RIGHTX`, `RIGHTY`, -32768..32767, Y down positive: multiply by 64 |
+| Triggers 0, 1 | `brake` (left), `throttle` (right), 0..1023 | `LEFT_TRIGGER`, `RIGHT_TRIGGER`, 0..32767: multiply by 32 |
+| Battery | `battery`, 0 unknown, 1 empty .. 255 full | percent; the bridge sends `(battery - 1) * 100 / 254`, `0xFF` unknown |
+
+Open points: Nintendo pads print A/B and X/Y swapped against these positions (Bluepad32 reports positions, so South
+is the lower button on every model; the game's own per-model rules decide what a position means). Bluepad32 has
+no paddle, touchpad or gyro fields in the frame; v1 leaves them out.
+
 ## Layout
 
-- `firmware/`: protocol encoder used by the future Pico application.
-- `tools/bridge_monitor.py`: PC-side decoder and live serial monitor.
+- `firmware/`: the Pico 2 W application. `protocol.c/.h` frame encoder; `bridge_app.c` the Bluepad32 platform
+  (controller callbacks to frames, host commands to Bluepad32 calls); `main.c` the USB side.
+- `tools/bridge_monitor.py`: PC-side decoder, live monitor, and sender of test commands.
+
+## Firmware (stage 1B)
+
+Two contexts. Bluepad32's callbacks and every call into Bluepad32 / BTstack run in the BTstack context (the
+radio driver's background context); they never touch USB and never log per report: each frame is built there and
+put whole into an 8 KB byte queue. The main loop drains the queue into USB CDC, reads host frames, and hands
+commands back to the BTstack context (`btstack_run_loop_execute_on_main_thread`). When the queue is full a frame
+is dropped whole, so the host sees a sequence gap, never a torn frame.
+
+- The CDC port carries frames only. Text logs go to the UART pins (GP0/GP1, 115200), not to USB.
+- A host "has the port open" when it raises DTR (pyserial and .NET do by default). Until then frames are thrown
+  away; on DTR the module sends `HELLO`, then a `PAD_UP` for every connected pad, then live traffic.
+- `HEARTBEAT` four times a second; `LINK_STATS` once a second per pad (reports and the largest gap between two
+  reports in that second, measured on the module; RSSI not read yet, sent as 127).
+- `PAD_DOWN` reason is always 0 for now: Bluepad32's disconnect callback does not say why.
+- Commands: `RUMBLE` (weak, strong, duration), `PLAYER` (1-4 one LED each, above that the number in binary),
+  `PAIRING` (seconds; 0 stops scanning), `FORGET` (one Classic bond by address; `FF:FF:FF:FF:FF:FF` every bond).
+- Pairing is open from power-on in this stage (no host tool sends `PAIRING` yet). Stored bonds are kept across
+  power cycles (the stock example deleted them at every start).
+- Up to 4 pads (`CONFIG_BLUEPAD32_MAX_DEVICES` in Bluepad32's Pico W settings, used unchanged).
+
+### Building and flashing
+
+Tools (doc 72, stage 1A): Pico SDK 2.3.1, Arm GNU Toolchain 14.2 (arm-none-eabi), picotool and pioasm 2.3.1,
+CMake, Ninja, and Bluepad32 `main` at d49ff7a. With the Arm `bin`, CMake and Ninja on PATH:
+
+```powershell
+$env:PICO_SDK_PATH = 'D:\mariokart_8_player\pico-tools\pico-sdk'
+$env:BLUEPAD32_ROOT = 'D:\mariokart_8_player\pico-tools\bluepad32'
+cmake -S controller-bridge/firmware -B D:\mariokart_8_player\pico-tools\build-bridge -G Ninja -DCMAKE_BUILD_TYPE=Release `
+    -Dpicotool_DIR=D:\mariokart_8_player\pico-tools\picotool\picotool -Dpioasm_DIR=D:\mariokart_8_player\pico-tools\sdk-tools\pioasm
+cmake --build D:\mariokart_8_player\pico-tools\build-bridge
+```
+
+Flash: put the Pico in BOOTSEL mode and copy `controller_bridge.uf2` onto its drive. A Pico already running this
+firmware (or the stock example) goes to BOOTSEL without the button when its serial port is opened once at 1200
+baud.
 
 ## Hardware status
 
-Not built or flashed. Bluepad32/Pico SDK integration, pairing controls,
-controller callbacks, rumble/LED commands, and the 30-minute multi-pad run
-remain to be done with a Pico 2 W. The protocol is now concrete enough for that
-work to proceed without touching game code.
+Stage 1B runs on one Pico 2 W with one Xbox Wireless Controller (model 1708, Bluetooth Classic); results in doc
+72 section 8. Not done: more than one pad, a long run, LE pads, RSSI, the pairing-state reply, game integration.
 
 ## Alternate route under consideration: PC-hosted Bluetooth
 
@@ -132,7 +192,11 @@ the address, module ID, last state time, sequence gaps, and largest host-observe
 report gap. `PAD_STATE` traffic is counted but hidden by default; pass `--states`
 to print every state frame.
 Summary output defaults to once every five seconds; change it with
-`--summary-interval 2`. If a serial cable is unplugged, that port is reported
+`--summary-interval 2`. Each summary also shows every pad's latest buttons, sticks and
+triggers, the module's own count of reports and largest gap for the last second, and the totals of frames,
+bad CRCs and bad lengths. `--buttons` prints a state frame whenever a pad's buttons change;
+`--rumble-on-south` sends a `RUMBLE` to a pad when its South button goes down (the PC-to-module path);
+`--seconds N` stops after N seconds. If a serial cable is unplugged, that port is reported
 and removed from the live inventory; restart the monitor after reconnecting it.
 
 The port defaults to 115200 baud; USB CDC ignores the UART baud rate on most

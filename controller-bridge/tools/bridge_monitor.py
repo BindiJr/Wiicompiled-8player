@@ -165,6 +165,9 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float,
     events: queue.Queue[tuple] = queue.Queue()
     outgoing: dict[str, queue.Queue[bytes]] = {port: queue.Queue() for port in ports}
     last_buttons: dict[tuple[str, int], int] = {}
+    last_state: dict[tuple[str, int], tuple] = {}   # buttons, axes (LX LY RX RY LT RT), battery
+    last_stats: dict[tuple[str, int], tuple] = {}   # reports in the last second, largest gap ms (module's count)
+    totals = {"frames": 0, "states": 0, "bad_crc": 0, "bad_length": 0}
     stop_at = time.monotonic() + seconds if seconds > 0 else None
     threads = [threading.Thread(target=_read_port, args=(port, baud, events, outgoing[port]), daemon=True)
                for port in ports]
@@ -190,6 +193,15 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float,
                   f"{controller.address}  {controller.name}  "
                   f"last_state={age:.1f}s seq_gaps={controller.sequence_gaps} "
                   f"max_host_gap={controller.max_host_gap_ms:.1f}ms")
+            key = (controller.port, controller.handle)
+            if key in last_state:
+                buttons, axes, battery = last_state[key]
+                print(f"      buttons=0x{buttons:08X} sticks=({axes[0]},{axes[1]}) ({axes[2]},{axes[3]}) "
+                      f"triggers={axes[4]},{axes[5]} battery={'?' if battery == 0xFF else str(battery) + '%'}")
+            if key in last_stats:
+                print(f"      module's last second: {last_stats[key][0]} reports, largest gap {last_stats[key][1]} ms")
+        print(f"  frames={totals['frames']} states={totals['states']} bad_crc={totals['bad_crc']} "
+              f"bad_length={totals['bad_length']}")
         print(flush=True)
 
     try:
@@ -215,11 +227,16 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float,
                     print(f"[{port}] serial connected", flush=True)
                 elif event[0] == "decoder":
                     _, port, bad_crc, bad_length = event
+                    totals["bad_crc"] += bad_crc
+                    totals["bad_length"] += bad_length
                     print(f"[{module_label(port)}] decoder: bad_crc={bad_crc} bad_length={bad_length}",
                           file=sys.stderr, flush=True)
                 else:
                     _, port, frame, now = event
                     line = describe(frame)
+                    totals["frames"] += 1
+                    if frame.kind == 0x06 and len(frame.payload) == 6:
+                        last_stats[(port, frame.payload[0])] = struct.unpack_from("<HH", frame.payload, 1)
                     if frame.kind == 0x01 and len(frame.payload) == 19:
                         unique_id = struct.unpack_from("<Q", frame.payload, 4)[0]
                         module_ids[port] = f"{unique_id:016X}"
@@ -268,6 +285,8 @@ def run(ports: list[str], baud: int, show_states: bool, summary_interval: float,
                         if controller is not None and (controller.port, controller.handle) == key:
                             controller.last_seen = now
                         buttons = struct.unpack_from("<I", frame.payload, 7)[0]
+                        totals["states"] += 1
+                        last_state[key] = (buttons, struct.unpack_from("<4h2H", frame.payload, 11), frame.payload[23])
                         before = last_buttons.get(key, 0)
                         last_buttons[key] = buttons
                         if rumble_on_south and (buttons & 1) and not (before & 1):
