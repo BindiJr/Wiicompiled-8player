@@ -356,6 +356,7 @@ extern "C" void MainMenu_OnButtonClick_8085110c(CpuContext* ctx) {
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8085110C, MainMenu_OnButtonClick_8085110c, "MainMenu_OnButtonClick_8085110c");
 
+#include "menu_bmg_texts.h"
 // eight_view_menu.cpp's custom menu texts: each answers for its own ids and indexes first.
 bool EightViewMenuGetMsgId(CpuContext* ctx);
 bool EightViewMenuGetMessageById(CpuContext* ctx);
@@ -368,6 +369,16 @@ extern "C" void BMGHolder_GetMsgId_805f8c88(CpuContext* ctx) {
         return;
     }
     const uint32_t message = ctx->gpr[4];
+    // MKW_MENU_LAYOUT_DATA with our texts in the archives (menu_bmg_texts.h): the same texts as game messages.
+    const uint32_t realId = g_instructionPlayers != 0 ? MenuBmgInstructionId(g_instructionPlayers)
+                            : message >= kExtraMessageBase && IsMadeText(message - kExtraMessageBase)
+                                ? MenuBmgButtonId(message - kExtraMessageBase)
+                                : 0;
+    if (realId != 0) {
+        ctx->gpr[4] = realId;
+        MKW_GUEST_NEXT(805F8C88)(ctx);
+        return;
+    }
     if (g_instructionPlayers != 0) {
         // The instruction line of a 5-8 player button: the 4P button's line is looked up; its index
         // is kept for the text attributes and the text is replaced.

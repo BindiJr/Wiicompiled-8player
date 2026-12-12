@@ -3,6 +3,7 @@
 // unit, as before the split on Dec 3, 2026). Not a standalone header: don't include it anywhere else.
 // Shared state and helpers are in eight_view_menu.cpp above the includes.
 
+#include "menu_bmg_texts.h"
 namespace {
 // ---- Custom menu texts ----------------------------------------------------------------------------
 // Text the game has no message for ("the fifth player's controller"). Each gets a message id from
@@ -42,6 +43,9 @@ uint32_t CustomMessage16(uint32_t styleMessage, const std::array<uint16_t, 120>&
 }
 
 uint32_t CustomMessage(uint32_t styleMessage, const char* text) {
+    if (const uint32_t real = MenuBmgTextId(text); real != 0) { // MKW_MENU_LAYOUT_DATA: the same text as a game message
+        return real;
+    }
     std::array<uint16_t, 120> t{};
     for (uint32_t i = 0; text[i] != 0 && i + 1 < t.size(); ++i) {
         t[i] = static_cast<uint8_t>(text[i]);
