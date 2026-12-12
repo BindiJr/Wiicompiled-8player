@@ -114,3 +114,17 @@ twelve may not: measure before lifting the cap, and move the face textures to ME
 
 Duplicates: the game lets two players take the same Mii (each gets a copy); kept. Online and ghosts: untouched,
 all of this is in the local pick pages and local race setup.
+
+### Milestone 1: built (Dec 12, 2026)
+
+Players 5-12 pick a Mii on their own card: on a Mii button, A starts choosing, left / right steps through the
+console's Miis and then the six guests (the Mii's name on the card), A takes it, B goes back. The Mii goes into slot
+5-12 of the game's Mii store, the character id comes from its size, sex and the button's outfit, and the game's own
+copy puts it into the racer. At most four Miis in a game (the voice table); a fifth player is refused with the
+cancel sound. A Mii id without a loaded Mii still races the weight class's starter. `MKW_EXTRA_MIIS=0` turns it off.
+
+Checked on Mark (6c810ec6): MIIP5 (player 5 a Mii at 8 screens: the race shows the guest Mii on racer 5 with its
+name tag "Player"), MIIP5X12 (players 1 and 5 Miis at 12 screens: loads and finishes), M8, MII8, MII12, SOLO12,
+TEAM12, MBCHARS, MBBATTLE12 all pass. Not tested: choosing by hand with a pad (the test starts player 5 already
+choosing), more than two Miis, results and award rows with a player 5-12 Mii, battle / Coin Runners with one, the
+card's empty picture box while on a Mii.
