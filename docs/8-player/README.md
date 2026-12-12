@@ -109,6 +109,7 @@ not reused or renumbered.
 | [91](91-dual-display.md) | Players split across two displays | Double-wide race image, left half on the player window, right half on the mirror window; pictures, timing, what is untested; switch `MKW_DUAL_DISPLAY` | prototype, off by default (backlog L5) |
 | [92](92-two-screen-menus.md) | Menus for two TVs | How the base game builds its multiplayer menus, the flow and mockups for two TVs (How many screens?, Screen Settings, per-TV pick pages with the other TV's strip, waiting), what is new, open questions; pictures in `92-two-screen-menus/` | design, not built (doc 91 is the race split) |
 | [93](93-event-mode-study.md) | Running a Mario Kart local with this mod | Study: how competitive MK is run (formats, points, rulesets, start.gg, Smash locals), what the game gives at 12, the event-mode plan E0-E9, legal and hardware risks | study; nothing built, [org] decisions open |
+| [94](94-results-export.md) | Results export (E1) | CSV and table-maker text in the Results folder after every finished race; files, offsets, checks | built (w/results-export) |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
 reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), no `images/` folder: game screenshots are kept out of the repo since Dec 10, 2026 (docs name the picture that was there).
