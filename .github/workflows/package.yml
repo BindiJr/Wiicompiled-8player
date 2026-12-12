@@ -7,8 +7,8 @@ name: Package installers
 # that step requires the end user's own Mario Kart Wii dump (Assets/main.dol, Assets/StaticR.rel),
 # which is proprietary and not present in this repository or in CI.
 #
-# 8-player fork (BindiJr/Wiicompiled-8player): a v* tag builds and publishes the Windows setup only
-# (WiiCompiled8P-Setup.exe). Every push to eight-player-split-screen also builds it (no release), so a
+# 12-player fork (BindiJr/Wiicompiled-8player): a v* tag builds and publishes the Windows setup only
+# (WiiCompiled12P-Setup.exe). Every push to eight-player-split-screen also builds it (no release), so a
 # change that only builds in a hand-patched dev folder fails here, on GitHub, and not on release day.
 # The Linux and macOS jobs run only when started by hand: the fork's input and display code has only
 # been tested on Windows. See docs/8-player/35-installer.md.
@@ -112,8 +112,8 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: WiiCompiled8P-Setup-windows-x64
-          path: Launcher/dist/WiiCompiled8P-Setup.exe
+          name: WiiCompiled12P-Setup-windows-x64
+          path: Launcher/dist/WiiCompiled12P-Setup.exe
           if-no-files-found: error
           archive: false
 
@@ -328,7 +328,7 @@ jobs:
           set -euo pipefail
           ls -lR artifacts
           assets=()
-          for name in WiiCompiled8P-Setup.exe; do
+          for name in WiiCompiled12P-Setup.exe; do
             found="$(find artifacts -type f -name "$name" | head -n 1)"
             [ -n "$found" ] && [ -s "$found" ] || { echo "::error::missing release asset $name"; exit 1; }
             assets+=("$found")

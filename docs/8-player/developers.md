@@ -64,7 +64,7 @@ git submodule update --init aurora-main
 .\Launcher\Pre-Playtest-Check.ps1 -ExeDir "$env:LOCALAPPDATA\Programs\WiiCompiled\MyTest" -Only M8,M12
 ```
 
-You need your own disc image and an installed WiiCompiled 8P for its toolkit. Windows only; nobody has built the
+You need your own disc image and an installed WiiCompiled 12-Player for its toolkit. Windows only; nobody has built the
 fork on Linux or macOS.
 
 ## Reading the notes

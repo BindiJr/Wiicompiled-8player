@@ -182,7 +182,7 @@ internal static class ConsoleCommands
 
     public static async Task<int> Install(CommandLine command, CancellationToken cancellationToken = default)
     {
-        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log");
+        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled12P-setup.log");
         var logLock = new object();
         void Log(string message)
         {
@@ -274,7 +274,7 @@ internal static class ConsoleCommands
     public static async Task<int> RepairProducts(CommandLine command,
         CancellationToken cancellationToken = default)
     {
-        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled8P-repair.log");
+        var logPath = Path.Combine(Path.GetTempPath(), "WiiCompiled12P-repair.log");
         var logLock = new object();
         void Log(string message)
         {

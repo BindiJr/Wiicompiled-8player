@@ -12,7 +12,7 @@ internal static class InteractiveInstall
     public static int Run()
     {
         Console.Out.WriteLine($"{ProductInfo.Name} setup {ProductInfo.Version}");
-        Console.Out.WriteLine("Mario Kart Wii with up to 8 players in split screen.");
+        Console.Out.WriteLine("Mario Kart Wii with up to 12 players in split screen.");
         Console.Out.WriteLine();
         Console.Out.WriteLine("This setup contains no game. It builds the game on this PC from your own");
         Console.Out.WriteLine("Mario Kart Wii disc image. The first build takes several minutes.");
@@ -43,7 +43,7 @@ internal static class InteractiveInstall
         {
             Console.Out.WriteLine();
             Console.Out.WriteLine("Setup failed: " + ex.Message);
-            Console.Out.WriteLine("The full log is " + Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log"));
+            Console.Out.WriteLine("The full log is " + Path.Combine(Path.GetTempPath(), "WiiCompiled12P-setup.log"));
             return 1;
         }
 
@@ -54,7 +54,7 @@ internal static class InteractiveInstall
                 $"Done. Start the game from the \"{ProductInfo.Name}\" shortcut on your desktop or in the Start menu.");
         else
             Console.Out.WriteLine("Setup did not finish. The full log is " +
-                                  Path.Combine(Path.GetTempPath(), "WiiCompiled8P-setup.log"));
+                                  Path.Combine(Path.GetTempPath(), "WiiCompiled12P-setup.log"));
         return exitCode;
     }
 

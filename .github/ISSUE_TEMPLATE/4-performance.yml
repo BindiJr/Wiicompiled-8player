@@ -16,7 +16,7 @@ body:
     attributes:
       label: Before you continue
       options:
-        - label: I'm on the latest release of WiiCompiled 8P.
+        - label: I'm on the latest release of WiiCompiled 12-Player.
           required: true
         - label: I searched the existing issues and nobody has reported this yet.
           required: true
@@ -25,9 +25,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: WiiCompiled 8P version
+      label: WiiCompiled 12-Player version
       description: Filled in for you by *Report on GitHub*. Otherwise it's the first line of `console.log`, after `[runtime] WiiCompiled`.
-      placeholder: "e.g. 0.9.6-8p.3 (a80ceca)"
+      placeholder: "e.g. 0.9.7-12p.1 (a80ceca)"
     validations:
       required: true
   - type: dropdown

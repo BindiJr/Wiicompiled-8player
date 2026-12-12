@@ -61,7 +61,11 @@ internal static partial class SelfTests
                 ("0.9.5-8p.2", "0.9.5-8p.1", true), ("0.9.5-8p.10", "0.9.5-8p.9", true),
                 ("0.9.6-8p.1", "0.9.5-8p.7", true), ("0.9.5-8p.1", "0.9.5-8p.1", false),
                 ("0.9.5-8p.1", "0.9.5-8p.2", false), ("0.9.5-8p.1", "0.9.5", true),
-                ("0.9.4-8p.9", "0.9.5-8p.1", false), ("garbage", "0.9.5-8p.1", false)
+                ("0.9.4-8p.9", "0.9.5-8p.1", false), ("garbage", "0.9.5-8p.1", false),
+                ("0.9.7-12p.1", "0.9.7-8p.1", true), ("0.9.7-12p.1", "0.9.7-8p.9", true),
+                ("0.9.7-8p.9", "0.9.7-12p.1", false), ("0.9.7-12p.2", "0.9.7-12p.1", true),
+                ("0.9.7-12p.1", "0.9.7-12p.1", false), ("0.9.8-12p.1", "0.9.7-12p.5", true),
+                ("0.9.7-12p.1", "0.9.6-8p.4", true), ("0.9.6-12p.9", "0.9.7-8p.1", false)
             ];
             foreach (var (candidate, installed, newer) in cases)
                 if (UpdateCheck.IsNewer(candidate, installed) != newer)
@@ -89,6 +93,7 @@ internal static partial class SelfTests
         Test("Install move transient-lock policy", TestInstallMoveTransientLockPolicy, failures);
         Test("Install scratch recovery", TestInstallScratchRecovery, failures);
         Test("Shortcut cleanup is best effort", TestShortcutCleanupIsBestEffort, failures);
+        Test("Old-name shortcuts are replaced where they stand", TestLegacyShortcutsReplaced, failures);
         Test("Canonical Retro Rewind resolution", TestCanonicalRetroRewindResolution, failures);
         Test("Retro Rewind compile-inputs golden vector",
             TestCompileInputsFingerprintGoldenVector, failures);
@@ -695,6 +700,34 @@ internal static partial class SelfTests
                 throw new Exception("A failed portable install left its UserData directory behind.");
             if (PortableRoot.TryFind(options.InstallDirectory) is not null)
                 throw new Exception("A failed portable install captured later installs under its parent.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void TestLegacyShortcutsReplaced()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "mkwc-legacy-shortcuts-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // The desktop still has the old-name shortcut; the user deleted the Start Menu one.
+            var desktop = Directory.CreateDirectory(Path.Combine(root, "desktop")).FullName;
+            var startMenu = Directory.CreateDirectory(Path.Combine(root, "start")).FullName;
+            var legacy = Path.Combine(desktop, ProductIdentity.LegacyShortcutFileNames[0]);
+            File.WriteAllText(legacy, "old");
+            var unrelated = Path.Combine(desktop, "WiiCompiled.lnk");
+            File.WriteAllText(unrelated, "upstream");
+
+            ShellIntegration.ReplaceLegacyShortcuts([desktop, startMenu], path => File.WriteAllText(path, "new"));
+
+            if (File.Exists(legacy)) throw new Exception("The old-name shortcut was left behind.");
+            if (!File.Exists(Path.Combine(desktop, ProductIdentity.ShortcutFileName)))
+                throw new Exception("No new-name shortcut replaced the old one.");
+            if (Directory.EnumerateFileSystemEntries(startMenu).Any())
+                throw new Exception("A shortcut was created where the user had none.");
+            if (!File.Exists(unrelated)) throw new Exception("Another product's shortcut was removed.");
         }
         finally
         {

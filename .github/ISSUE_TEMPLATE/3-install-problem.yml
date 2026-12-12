@@ -1,12 +1,12 @@
 name: Install / update problem
-description: The WiiCompiled 8P setup fails, or the game won't start after installing.
+description: The WiiCompiled 12-Player setup fails, or the game won't start after installing.
 title: "[Install] "
 labels: ["setup"]
 body:
   - type: markdown
     attributes:
       value: |
-        **The setup log:** press `Win+R`, type `%TEMP%`, press Enter, and attach `WiiCompiled8P-setup.log` below (`WiiCompiled8P-repair.log` too if you ran a repair).
+        **The setup log:** press `Win+R`, type `%TEMP%`, press Enter, and attach `WiiCompiled12P-setup.log` below (`WiiCompiled12P-repair.log` too if you ran a repair).
 
         If setup finished but the game won't start, also attach `console.log` from the newest folder in `%LOCALAPPDATA%\WiiCompiled8P\Logs`.
   - type: checkboxes
@@ -43,7 +43,7 @@ body:
     id: logs
     attributes:
       label: Setup log
-      description: Drag & drop `%TEMP%\WiiCompiled8P-setup.log` here.
+      description: Drag & drop `%TEMP%\WiiCompiled12P-setup.log` here.
     validations:
       required: true
   - type: input

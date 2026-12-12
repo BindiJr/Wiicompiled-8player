@@ -1,6 +1,6 @@
 <img width="4190" height="1232" alt="wiicomplogofinalfinalfinalev2MADEBY_INKWRECK_plzcredit" src="https://github.com/user-attachments/assets/df7a3f2e-5336-479a-b4c0-968dd578726d" />
 
-# WiiCompiled 8P: Mario Kart Wii with up to 12 local players
+# WiiCompiled 12-Player: Mario Kart Wii with up to 12 local players
 
 > It's slop! Every last bit of it is slop! But it's the kind of slop that lets you play 12-player split-screen
 > Mario Kart Wii. I don't know the first thing about programming, so I can't vouch for the code, but it works on my
@@ -44,7 +44,7 @@ and their own controller. It was built for game nights with a room full of peopl
 
 ## Good to know
 
-- **Latest release:** [v0.9.7-8p.1](https://github.com/BindiJr/Wiicompiled-8player/releases/tag/v0.9.7-8p.1) (Dec 11, 2026), with 5 to 12 players.
+- **Latest release:** [v0.9.7-12p.1](https://github.com/BindiJr/Wiicompiled-8player/releases/tag/v0.9.7-12p.1) (Dec 11, 2026), with 5 to 12 players.
 - **Grand Prix and Time Trials** are 1 player and **online** is 1 to 2 players on one PC, as in the original
   game. The extra players are for VS races, Balloon Battle and Coin Runners.
 
@@ -60,16 +60,17 @@ Smaller known issues are on the [players page](docs/8-player/players.md#known-is
 
 ## Install
 
-1. Download `WiiCompiled8P-Setup.exe` from
+1. Download `WiiCompiled12P-Setup.exe` from
    [this repository's releases](https://github.com/BindiJr/Wiicompiled-8player/releases). Windows may warn about it
    because the setup is not signed.
 2. Run it and choose your own Mario Kart Wii disc image. It translates and compiles the game on your PC, which
    takes a while and needs about 20 GB free while it works.
-3. Start **WiiCompiled 8P**, connect the controllers, and pick "5-8 Players" or "9-12 Players" in the multiplayer
+3. Start **WiiCompiled 12-Player**, connect the controllers, and pick "5-8 Players" or "9-12 Players" in the multiplayer
    menu.
 
 It installs beside an ordinary WiiCompiled (`%LOCALAPPDATA%\Programs\WiiCompiled8P`, data in
-`%LOCALAPPDATA%\WiiCompiled8P`) and does not touch it. Wheel Wizard installs upstream, not this fork.
+`%LOCALAPPDATA%\WiiCompiled8P`) and does not touch it. The folders keep the mod's earlier name, "WiiCompiled 8P",
+so an older install upgrades in place with its settings. Wheel Wizard installs upstream, not this fork.
 
 ## Requirements
 

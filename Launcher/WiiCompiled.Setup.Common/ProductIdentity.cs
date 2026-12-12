@@ -1,14 +1,16 @@
 namespace WiiCompiled.Setup.Common;
 
 /// <summary>
-/// Who this setup is. The 8-player fork installs side by side with an ordinary WiiCompiled install, so
+/// Who this setup is. The 12-player fork (named "WiiCompiled 8P" until 0.9.7-8p.1) installs side by side with an ordinary WiiCompiled install, so
 /// every name another install could share is its own here: the install folder, the per-user data folder
 /// (which the runtime names in <c>runtime/include/runtime_config.h</c>, <c>kApplicationDirectoryName</c>),
-/// the Add/Remove Programs key and the shortcuts. See docs/8-player/35-installer.md.
+/// the Add/Remove Programs key and the shortcuts. The folders and the key keep their "WiiCompiled8P" names
+/// so an install made under the old name upgrades in place with its settings; only what the user reads
+/// (the display name, the shortcuts, the setup's file name) says 12-Player. See docs/8-player/35-installer.md.
 /// </summary>
 public static class ProductIdentity
 {
-    public const string DisplayName = "WiiCompiled 8P";
+    public const string DisplayName = "WiiCompiled 12-Player";
 
     /// <summary>Folder under <c>%LOCALAPPDATA%\Programs</c> a default install goes to.</summary>
     public const string InstallDirectoryName = "WiiCompiled8P";
@@ -22,7 +24,10 @@ public static class ProductIdentity
     /// <summary>Key name below <c>HKCU\...\CurrentVersion\Uninstall</c>.</summary>
     public const string UninstallKeyName = "WiiCompiled8P";
 
-    public const string ShortcutFileName = "WiiCompiled 8P.lnk";
+    public const string ShortcutFileName = "WiiCompiled 12-Player.lnk";
+
+    /// <summary>Shortcut names earlier releases created; setup replaces them and uninstall removes them.</summary>
+    public static readonly string[] LegacyShortcutFileNames = ["WiiCompiled 8P.lnk"];
 
     /// <summary>The GitHub repository whose releases carry this setup (owner/name).</summary>
     public const string ReleasesRepository = "BindiJr/Wiicompiled-8player";

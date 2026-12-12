@@ -1,4 +1,4 @@
-# 8-player docs: start here
+# WiiCompiled 12-Player docs: start here
 
 The fork is WiiCompiled with 8 local players (12 is the goal), each on its own screen. These docs were written
 by many sessions over about two weeks, so some are history. This page says which are current.

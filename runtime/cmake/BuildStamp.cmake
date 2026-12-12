@@ -6,7 +6,7 @@
 #   MKW_STAMP_SOURCE  a checkout: <it>/Launcher/Directory.Build.props has <Version>, git has the commit
 #   MKW_STAMP_OUTPUT  the header to write (only rewritten when the text changes, so no needless rebuild)
 #
-# Result: "0.9.6-8p.3 (a80ceca)", "0.9.6-8p.3 (a80ceca + local changes)", or "" when neither the
+# Result: "0.9.7-12p.1 (a80ceca)", "0.9.7-12p.1 (a80ceca + local changes)", or "" when neither the
 # props file nor git is there (the installer's per-user build: it then reads build-fingerprint.json).
 
 # A copied source tree (the shared BuildWorkspace) has neither; a build-stamp-source.txt there holds

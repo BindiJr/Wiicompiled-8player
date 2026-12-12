@@ -38,7 +38,7 @@ internal static class UpdateCheck
     private static string? FetchLatestTag()
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("WiiCompiled8P-Setup", "1"));
+        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("WiiCompiled12P-Setup", "1"));
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         using var response = http.GetAsync(LatestReleaseApi).GetAwaiter().GetResult();
         if (!response.IsSuccessStatusCode) return null;
@@ -49,32 +49,36 @@ internal static class UpdateCheck
     }
 
     /// <summary>
-    /// Compares <c>major.minor.patch[-8p.N]</c>: the upstream base version first, then the fork's release
-    /// number. A version without a suffix counts as older than the same base with one. Anything that
-    /// doesn't parse is never "newer".
+    /// Compares <c>major.minor.patch[-12p.N]</c>: the upstream base version first, then the fork's series
+    /// (releases up to 0.9.7-8p.1 were "8p", later ones "12p", and 12p is the newer series), then the
+    /// release number in it. A version without a suffix counts as older than the same base with one.
+    /// Anything that doesn't parse is never "newer".
     /// </summary>
     internal static bool IsNewer(string candidate, string installed)
     {
         if (!TryParse(candidate, out var a) || !TryParse(installed, out var b)) return false;
-        var byBase = a.Base.CompareTo(b.Base);
-        return byBase != 0 ? byBase > 0 : a.Fork > b.Fork;
+        return (a.Base, a.Series, a.Fork).CompareTo((b.Base, b.Series, b.Fork)) > 0;
     }
 
-    private static bool TryParse(string text, out (Version Base, int Fork) version)
+    private static bool TryParse(string text, out (Version Base, int Series, int Fork) version)
     {
         version = default;
         text = text.Split('+')[0];
         var dash = text.IndexOf('-');
         var core = dash < 0 ? text : text[..dash];
         if (!Version.TryParse(core, out var baseVersion)) return false;
+        var series = 0;
         var fork = 0;
         if (dash >= 0)
         {
             var suffix = text[(dash + 1)..];
             var dot = suffix.LastIndexOf('.');
             if (dot < 0 || !int.TryParse(suffix[(dot + 1)..], out fork)) return false;
+            // "8p" -> 8, "12p" -> 12; a label without a leading number sorts with the oldest series.
+            var digits = new string(suffix[..dot].TakeWhile(char.IsDigit).ToArray());
+            if (digits.Length != 0 && !int.TryParse(digits, out series)) return false;
         }
-        version = (baseVersion, fork);
+        version = (baseVersion, series, fork);
         return true;
     }
 }
