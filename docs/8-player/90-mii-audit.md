@@ -126,5 +126,17 @@ cancel sound. A Mii id without a loaded Mii still races the weight class's start
 Checked on Mark (6c810ec6): MIIP5 (player 5 a Mii at 8 screens: the race shows the guest Mii on racer 5 with its
 name tag "Player"), MIIP5X12 (players 1 and 5 Miis at 12 screens: loads and finishes), M8, MII8, MII12, SOLO12,
 TEAM12, MBCHARS, MBBATTLE12 all pass. Not tested: choosing by hand with a pad (the test starts player 5 already
-choosing), more than two Miis, results and award rows with a player 5-12 Mii, battle / Coin Runners with one, the
-card's empty picture box while on a Mii.
+choosing), more than two Miis.
+
+### Overnight additions (Dec 12, 2026)
+
+- **The Mii's face on the card.** While a player 5-12 chooses or has picked a Mii, their card's picture shows the
+  Mii's face (`ShowMiiFace`: the game's `LayoutUIControl::SetMiiPane` on the figure's picture pane, the store's
+  48 px face, after the figure control's own update; moving off the Mii puts the figure back by itself). No 3D Mii
+  figure yet (step 4 stays open: it needs the Mii head and two bodies per player banked with the model slots).
+- **Battle and Coin Runners:** MIIP5B and MIIP5C (player 5 a Mii, battle / Coin Runners at 8 screens) pass on Mark.
+- **Results:** MIIP5R passes; the results rows show player 5 as the Mii with its face and name. The end-of-cup award
+  scene was not reached (a cup's last race), so it is not checked.
+
+Checked on Mark (2aee6c6): MIIP5 (face on the card: picture `miiface-strip.png`), MIIP5R (results:
+`miires-strip.png`), and on b86fc5d MIIP5B, MIIP5C. Pictures in the conductor's notes folder, `mii-audit`.
