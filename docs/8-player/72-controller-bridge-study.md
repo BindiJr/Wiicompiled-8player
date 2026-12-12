@@ -384,7 +384,7 @@ framing, and PC monitor. Prove PAD_UP / PAD_STATE / PAD_DOWN, CRC recovery, host
 command. Keep Bluetooth callbacks short: Bluepad32/BTstack are not thread-safe, and raw-API callbacks run on
 the BTstack thread. Copy callback data to a queue; do not log or block on USB there.
 
-**Stage 1B result (Dec 12, 2026): the one-controller wire path works; the 10-minute run is still to do.**
+**Stage 1B result (Dec 12, 2026): the one-controller wire path works.**
 Project firmware `controller-bridge/firmware` (0.1.0, protocol 1) on the same Pico 2 W and Xbox 1708 pad, read by
 `controller-bridge/tools/bridge_monitor.py` (pyserial 3.5). How the firmware is built is in
 `controller-bridge/README.md`.
@@ -399,7 +399,8 @@ Project firmware `controller-bridge/firmware` (0.1.0, protocol 1) on the same Pi
 | Rumble from the PC | `--rumble-on-south`: 5 A presses, 5 `RUMBLE` frames sent, executed in the BTstack context. Whether the user felt all five was not confirmed |
 | Pad off / on | `PAD_DOWN`, then `PAD_UP` with the same address and handle about 20 frames later, twice |
 | Pico unplug / replug | The user: one press of the Xbox button and the pad was back, no pair button; the monitor showed the pad connected afterwards. The firmware keeps its bonds (the stock example deleted them at start), but the monitor was not recording at that moment, so key reuse against a silent re-pair is not shown by a log |
-| Not done | The 10-minute run with gap statistics; a second pad; `PLAYER`, `PAIRING`, `FORGET` are written and not exercised |
+| Longer run | About 3 minutes of ordinary play instead of 10 (the user judged 10 unnecessary): 4,885 state frames, 5,774 frames in all, 0 sequence gaps, 0 bad CRC. Up to 123 reports a second; gap between reports median 7.5 ms, 95% under 67 ms, largest 97 ms (the pad sends nothing while nothing changes, so long gaps under a held trigger are the pad's, not losses). Two `PAD_DOWN` / `PAD_UP` pairs, reason unknown (`PAD_DOWN` has no reason yet): the pad timing out or the user turning it off; not a lost USB frame |
+| Not done | A second pad; `PLAYER`, `PAIRING`, `FORGET` are written and not exercised; RSSI |
 
 Logs: `D:\mariokart_8_player\session-notes\bridge-1a\monitor-1b-*.log`. The game does not see the pad yet: that
 is Stage 2 (the user tried it in the game on Dec 12 and asked).
