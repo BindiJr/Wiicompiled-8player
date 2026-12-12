@@ -106,6 +106,7 @@ not reused or renumbered.
 | [88](88-broadcast-camera-review.md) | Broadcast camera review | Codex review of the TV director and tower against the code, with an order of work | review; three findings fixed Dec 11, the rest open |
 | [89](89-shell-camera-hooks.md) | Blue and red shell camera hooks | Codex study: where a camera pose could be installed, shell states, red shell launch; check script in `research/` | study (static evidence; target layout confirmed at run time) |
 | [90](90-mii-audit.md) | Miis and players 5-12 | Audit of the Mii pick, storage, card figures and race setup; test cases MII8 / MII12 | audit; report not reproduced, one guard added |
+| [91](91-dual-display.md) | Players split across two displays | Double-wide race image, left half on the player window, right half on the mirror window; pictures, timing, what is untested; switch `MKW_DUAL_DISPLAY` | prototype, off by default (backlog L5) |
 
 Other files here: `aurora-buffer-sizes.patch` and `aurora-render-worker-busy.patch` (aurora patches kept for
 reference), `51-mod-support-poc/` (proof-of-concept scripts for doc 51), no `images/` folder: game screenshots are kept out of the repo since Dec 10, 2026 (docs name the picture that was there).

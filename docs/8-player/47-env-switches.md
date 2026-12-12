@@ -197,6 +197,7 @@ otherwise assigned by hand from where the switch is read. "Read at" is the first
 | `MKW_CAPTURE_STEPS` | diagnostic | yes | `runtime/src/frame_capture.cpp:33` |
 | `MKW_DRAW_REPLAY_PROFILE` | diagnostic |  | `runtime/src/hle/draw_replay.cpp:277` |
 | `MKW_DRAW_REPLAY_STUDY` | diagnostic |  | `runtime/src/hle/draw_replay_study.cpp:45` |
+| `MKW_DUAL_DISPLAY` | opt-in | no | `runtime/src/hle/eight_view/screens.part.h` (`DualDisplay`) and `aurora-main/lib/mirror.cpp` (L5, doc 91: `1` splits a 5-12 player race across two displays: the race renders double-wide, the player window shows screens 1 to N/2, the mirror window (opened by this switch) the rest. Menus stay one image on both. Not in the settings menu) |
 | `MKW_DUMP_FST` | diagnostic |  | `runtime/src/hle/storage/dvd.cpp:743` |
 | `MKW_EIGHT_VIEW_ALERTLOG` | diagnostic |  | `runtime/src/hle/eight_view/divider.part.h:203` |
 | `MKW_EIGHT_VIEW_AUDIOLOG` | diagnostic |  | `runtime/src/hle/eight_view/audio_2d.part.h:194` |
