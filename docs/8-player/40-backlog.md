@@ -11,7 +11,7 @@ The conductor keeps this current; the user reorders. Within the 2-3 code-worker 
 |---|---|---|
 | 1 | ~~U2~~ merged Dec 12 (9f54eae; 8 screens 8.75 -> 7.88 ms, 12 screens 13.7 -> 12.1 ms). PGO retrain on it: new profile 0.26 ms slower, shipped profile kept. Left: #459's three safety rules (doc 75) | done |
 | 2 | ~~D1~~ draw replay default on Dec 12 (abeb02e; 8.24 -> 7.59 ms, `MKW_DRAW_REPLAY=0` kill switch); a bare exe now equals the played build (P14 done) | done |
-| 5 | **E1** results export (doc 93), then E2-E4 once the org has picked its points table and rules | org input for E2-E4 |
+| 5 | **E2-E4** (set format, presets, organiser panel) once the org has picked its points table and rules; Mii names in the results export | org input |
 | 6 | 12 players: clipped vehicle names on 16:9 (doc 85), **M16** team select in battle, **M17**, **M18** | free slot |
 | 7 | **G13** "Texture detail: Original / Sharp" setting | the user's answer on the texture sheet |
 | 8 | Module split (doc 79 group C), fork README, then mod support (doc 51) | after U2 |
@@ -92,10 +92,10 @@ The conductor keeps this current; the user reorders. Within the 2-3 code-worker 
 | Q8 | Bugs found by the consolidation audit (doc 79 section 2) | Input / 12 players | Group A merged in `f287fea0`: X1, X2, X3, X5 fixed; M8/M12/SOLO12 pass and ControllerRules 4/4. X4 remains. Rumble still needs a real-pad feel check. |
 | Q9 | Consolidation plan (doc 79 section 4) | Maintenance | ... translator; Pre-Playtest-Check M8, M12, and SOLO12 passed Dec 10. Keep the shared-kart/team old pick path until M13 works; Aurora setting aliases need a separate compatibility pass. D1, D2 and a clean timed baseline remain open. |
 | Q11 | Typed-structs leftovers (doc 27 "Progress") | Code health | Moved here from memory Dec 11, 2026. User: do it "when it is pertinent", not dropped. |
-| L5 | Players split across two displays (one double-wide image, half the players per TV) | Event (two TVs) | Started Dec 12 (session dual-display, opt-in switch); doc 91. Menus single-screen for now. |
+| L5 | Players split across two displays (one double-wide image, half the players per TV) | Event (two TVs) | **Prototype merged Dec 12** (fec1c6b, one map per display 06256ed), `MKW_DUAL_DISPLAY=1`, doc 91. 60 fps at Auto resolution, 33 fps at x4. Left: a real second display, 9-11 players' empty cells all on the right TV, battle/Coin Runners, the event PC's GPU. |
 | L6 | Two-screen menus: screen count, Screen 1/2 assignment in the team-select style, per-screen pick pages with a strip for the other screen | Event (two TVs) | Design study and mockups started Dec 12 (session two-screen-menus, doc 92); build only after the user has judged the mockups. |
 | E0 | 12-player VS solid: awards with 9-12 checked, any 12-player results bug fixed, a 12-race set played start to end | Event mode (doc 93) | Needs a playtest. |
-| E1 | Results export: CSV and table-maker text per race, in a Results folder | Event mode (doc 93) | Small, no shared files; first of the E rows. |
+| E1 | Results export: CSV and table-maker text per race, in a Results folder | Event mode (doc 93, 94) | **Done Dec 12** (41c3f10), on by default, `MKW_RESULTS_EXPORT=0` off. Left: Mii names in the rows (then tags), a playtest of a multi-race set, battle points vs the battle page. Found: 8 racers use 15-11-8-6-4-2-1-0. |
 | E2 | Set format: race count up to 12, points table choice, tie rule | Event mode (doc 93) | Needs the org's table and tie rule. |
 | E3 | Ruleset presets on the rules page, a file copied between PCs | Event mode (doc 93) | Needs the org's standard rules. |
 | E4 | TO panel in F10: standings, void/restart race, end set, tags, resume after a crash | Event mode (doc 93) | Needs the org's pause rule; touches settings_overlay (shared file). |
