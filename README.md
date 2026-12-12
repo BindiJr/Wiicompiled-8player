@@ -50,9 +50,7 @@ and their own controller. It was built for game nights with a room full of peopl
 - **Windows only.** The Linux and macOS notes further down are upstream's and have not been tried with the fork.
 - **Retro Rewind** has not been tested with the fork.
 - **GameCube adapters and Wii Remotes** have not been checked beyond 4 players.
-- The **published release is older than this page**: v0.9.6-8p.4 (Dec 8, 2026) has 5 to 8 players. 9 to 12 players
-  is on the `eight-player-split-screen` branch and comes with the next release
-  ([draft notes](docs/8-player/release-notes-draft.md)).
+- **Latest release:** [v0.9.7-8p.1](https://github.com/BindiJr/Wiicompiled-8player/releases/tag/v0.9.7-8p.1) (Dec 11, 2026), with 5 to 12 players.
 
 Smaller known issues are on the [players page](docs/8-player/players.md#known-issues).
 

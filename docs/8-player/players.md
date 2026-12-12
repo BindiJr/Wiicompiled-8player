@@ -2,7 +2,7 @@
 
 How to play WiiCompiled 8P with 5 to 12 people, what the settings do, and what is known to be wrong. Installing is
 on the [front page](../../README.md#install). This page describes the `eight-player-split-screen` branch on
-Dec 11, 2026; the published release (v0.9.6-8p.4) stops at 8 players.
+Dec 11, 2026; the latest release, v0.9.7-8p.1, has 5 to 12 players.
 
 ## Starting a game
 
