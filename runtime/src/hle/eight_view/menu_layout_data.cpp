@@ -6,6 +6,7 @@
 // and looks the entry up in its U8 table, so the menus ask for our files only when they are there.
 
 #include "menu_layout_data.h"
+#include "menu_bmg_texts.h"
 
 #include "env_switches.h"
 #include "runtime_log.h"
@@ -146,4 +147,32 @@ bool MenuLayoutDataHas(const char* archive, const char* entry) {
             archive, host != nullptr ? host : "no file", 10);
     s_known[key] = has;
     return has;
+}
+
+// Our texts as messages (menu_bmg_texts.h): on when every text archive the menus read has the marker.
+bool MenuBmgTextsOn() {
+    static const bool s_on = MenuLayoutDataHas("/Scene/UI/Title_U.szs", kMenuBmgMarker) &&
+                             MenuLayoutDataHas("/Scene/UI/MenuMulti_U.szs", kMenuBmgMarker) &&
+                             MenuLayoutDataHas("/Scene/UI/MenuSingle_U.szs", kMenuBmgMarker);
+    return s_on;
+}
+
+uint32_t MenuBmgTextId(const char* text) {
+    if (text == nullptr || !MenuBmgTextsOn()) {
+        return 0;
+    }
+    for (const MenuBmgText& t : kMenuBmgTexts) {
+        if (std::strcmp(t.text, text) == 0) {
+            return t.id;
+        }
+    }
+    return 0;
+}
+
+uint32_t MenuBmgButtonId(uint32_t count) {
+    return count >= 5 && count <= 14 && MenuBmgTextsOn() ? kMenuBmgButtonBase + count : 0;
+}
+
+uint32_t MenuBmgInstructionId(uint32_t count) {
+    return count >= 5 && count <= 14 && MenuBmgTextsOn() ? kMenuBmgInstructionBase + count : 0;
 }
