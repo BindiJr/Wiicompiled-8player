@@ -20,6 +20,9 @@ A 5-12 player race is split across two displays so each player gets a bigger vie
   (`Deactivate`). Everything else is the normal single image, and the mirror shows it whole (both displays the
   same, as with L4).
 - HUD, name balloons and dividers are per cell as before. The grid line on the seam is at the edge of both displays.
+- **One minimap per display** (user's pick, Dec 12, 2026): the shared controls (minimap and its icons, battle timer,
+  team score) are drawn twice, each copy centred in one display's half the way a single screen centres them, and
+  clipped to that half. Same size as the grid's single map (the 6x2 / 4x2 rows' map and topCentre scales).
 
 ## How it is built
 
@@ -28,6 +31,7 @@ A 5-12 player race is split across two displays so each player gets a bigger vie
 | Switch, grids, order | `runtime/src/hle/eight_view/screens.part.h` | `DualDisplay()`; `WideGrids()` forced on; `TwelveGridScreens` 12 always; `CellAt` half-major order; `AuroraSetDualCanvas` on at `Activate`, off at `Deactivate` |
 | Canvas | `aurora-main/lib/window.cpp`, `GXAurora.cpp/.h` | `set_dual_canvas`: `frame_buffer_size` doubles the window width and shown aspect (render target 2W x H); `AuroraGetSurfaceSize` reports the double width, so the game's canvas (dynamic aspect, EGG screen records) follows it at the next frame boundary |
 | Left half | `aurora-main/lib/aurora.cpp` | when the present source is double-wide (`mirror::is_split_source`), the player window presents a copy of its left half; the rest of the present path (resample, upscale, brightness, capture, probes) is unchanged |
+| Map per display | `hud.part.h` (`DrawSharedHud`), `hud_layout.part.h` (`GatherObstacles`) | the shared panes are moved +-halfW/2 and drawn once per half under a half-wide scissor; the HUD solver's map and top-centre obstacles are doubled the same way |
 | Right half | `aurora-main/lib/mirror.cpp/.hpp` | `MKW_DUAL_DISPLAY=1` also opens the mirror; `Frame::rightHalf` makes it present the right half; `half_of` copies a half (one `CopyTextureToTexture` per half per frame) |
 
 F7 and `MKW_CAPTURE_STEPS` captures of the player window save the whole double-wide frame; `-mirror.bmp` is the
@@ -41,6 +45,12 @@ right display as shown.
 - Pictures (shared notes, `dual-display/`): `12p-step001200.png` (the whole 12-player frame, 6x2: players 1-6 left
   in 3x2, 7-12 right), `12p-step001200-mirror.png` (the right display); same for 8 players (2x2 a side) and other
   steps. HUD colours confirm the order (P1 yellow, P2 blue, P3 pink, P4 green on the left).
+
+**Map per display (branch `w/dual-display-map`, Dec 12):** switch on: M12 PASS, M8 PASS, B8 PASS (battle timer and
+team score). Switch off: M8 PASS, M12 PASS. Visual-Check (deterministic race) against a build of the merge
+`2d34338`, switch off: 8 screens 7/7 steps identical, 12 screens 7/7 identical (max channel difference 0). Pictures
+in the shared notes, `dual-display/map/` (`12p-`, `8p-`, `b8-` frames, whole frame and `-mirror` right display):
+a whole map at the centre of each display, and the battle timer and team score at the top centre of each.
 
 ## Timing, 12 screens, switch off vs on
 
@@ -74,10 +84,8 @@ still to do. The `DualDisplay` test folder is left at resolution Auto.
 
 - **A real second display.** This PC has one; all runs were headless (the mirror hidden). Which display the mirror
   opens on, fullscreen on the second display, and two displays at different refresh rates are untested.
-- **The minimap is still the one shared minimap at the image centre, which is the seam:** half of it on each
-  display. Same for the battle timer and the other top-centre items. Fixing it means moving or duplicating it in
-  `hud.part.h` (not in this round's files). Choices for the user: one map per display (two draws), the map on one
-  display only, or none.
+- The per-display map keeps the grid's map scale (0.55 of the 4-player size at 6x2 and 4x2). A 3x2 display in the
+  single-screen six-screen layout uses 0.40; whether the dual map should be smaller is for the user's playtest.
 - Odd player counts are not balanced: TV screens fill the right display's last cells.
 - 2-4 players are not split. 6 players with the six-screen switch race in 4x2 instead of 3x2.
 - Interpolation (120 fps) with dual display, vsync/FIFO, MetalFX, battle and Coin Runners, results screens after a

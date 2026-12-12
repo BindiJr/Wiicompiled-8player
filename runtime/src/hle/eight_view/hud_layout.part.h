@@ -280,7 +280,7 @@ struct MapObstacle {
 MapObstacle g_mapObstacle;
 // This frame's obstacles for the solver: the minimap, and the battle timer / team score while they show (shared
 // controls at the top centre, drawn where the game puts them; their measured box at their root's place).
-std::array<LayerBox, 4> g_obstacles{};
+std::array<LayerBox, 8> g_obstacles{}; // dual display: each shared obstacle twice
 uint32_t g_obstacleCount = 0;
 // The battle timer and team score as they were drawn last frame (noted by DrawSharedHud after it has shrunk them
 // about the top centre): each one's box measured from its panes as they stand, at its root's place and scale. (Their
@@ -314,6 +314,22 @@ void GatherObstacles() {
     }
     for (uint32_t k = 0; k < g_topCentreLast.count && g_obstacleCount < g_obstacles.size(); ++k) {
         g_obstacles[g_obstacleCount++] = g_topCentreLast.box[k];
+    }
+    if (DualDisplay() && g_state.active) {
+        // The shared controls are drawn once per display, centred in each half (DrawSharedHud): the boxes noted at the
+        // canvas centre stand for a copy a quarter of the canvas to each side.
+        const uint32_t n = g_obstacleCount;
+        const float dx = g_hudHalfW * 0.5f;
+        g_obstacleCount = 0;
+        std::array<LayerBox, 8> centred = g_obstacles;
+        for (uint32_t k = 0; k < n && g_obstacleCount + 2 <= g_obstacles.size(); ++k) {
+            for (const float d : {-dx, dx}) {
+                LayerBox b = centred[k];
+                b.x0 += d;
+                b.x1 += d;
+                g_obstacles[g_obstacleCount++] = b;
+            }
+        }
     }
 }
 

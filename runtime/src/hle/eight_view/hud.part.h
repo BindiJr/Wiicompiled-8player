@@ -577,6 +577,12 @@ void DrawSharedHud(CpuContext* ctx) {
     ScratchVector<Saved, SavedTag> savedScratch;
     std::vector<Saved>& saved = savedScratch.Get();
     saved.reserve(g_hudControls.size());
+    // Dual display (doc 91): the shared controls' root panes (minimap, its icons, battle timer, team score), drawn
+    // once per display, each time moved to the centre of that display's half.
+    const bool perDisplayShared = DualDisplay() && g_state.active;
+    struct SharedTag;
+    ScratchVector<uint32_t, SharedTag> sharedScratch;
+    std::vector<uint32_t>& sharedPanes = sharedScratch.Get();
     for (const HudControl& c : g_hudControls) {
         if (UIControl(c.ctrl).Pass().Get() != pass) {
             continue;
@@ -685,6 +691,9 @@ void DrawSharedHud(CpuContext* ctx) {
             if (UIControl(c.ctrl).Hidden().Get() == 0) {
                 NoteTopCentreForSolver(pane, c.name); // hud_layout.part.h: the solver's obstacle, where it is drawn
             }
+            if (perDisplayShared) {
+                sharedPanes.push_back(pane);
+            }
             continue;
         }
         if (c.owner < 0 && !isMap) {
@@ -697,6 +706,9 @@ void DrawSharedHud(CpuContext* ctx) {
         if (isMap) {
             NoteMapForSolver(c.ctrl, s.v[0], s.v[1], s.v[3], mapScale, mapY); // hud_layout.part.h: the solver's obstacle
             moveMap(pane);
+            if (perDisplayShared) {
+                sharedPanes.push_back(pane);
+            }
             // Like the rank and lap, the map slides in by animating its "race_null" child (parked
             // 360 units down before the countdown). Shrunk with the map, that parked spot was
             // partly on screen, so its offset keeps the 4-player size.
@@ -743,6 +755,9 @@ void DrawSharedHud(CpuContext* ctx) {
                 if (parkedY < -halfH) {
                     // Twice as far: at its own distance the icon's highlight cone still showed.
                     Pane(childPane).TransY().Set(parkedY * 2.0f);
+                }
+                if (perDisplayShared) {
+                    sharedPanes.push_back(childPane);
                 }
             }
         } else {
@@ -961,7 +976,28 @@ void DrawSharedHud(CpuContext* ctx) {
     }
     GX__SetScissor_80173430(static_cast<uint32_t>(sl), static_cast<uint32_t>(st), static_cast<uint32_t>(sw),
                             static_cast<uint32_t>(sh));
-    drawWith(-1);
+    if (!perDisplayShared) {
+        drawWith(-1);
+        return;
+    }
+    // Dual display (doc 91, user's pick Dec 12, 2026: one map per display): the shared controls twice, each time
+    // centred in one half (+-halfW / 2 from the canvas centre, where a single screen centres them) and clipped to
+    // that half. The moved panes go back with `restore`.
+    struct SharedXTag;
+    ScratchVector<float, SharedXTag> sharedXScratch;
+    std::vector<float>& sharedX = sharedXScratch.Get();
+    for (const uint32_t p : sharedPanes) {
+        sharedX.push_back(Pane(p).TransX().Get());
+    }
+    for (const int side : {-1, 1}) {
+        for (size_t i = 0; i < sharedPanes.size(); ++i) {
+            Pane(sharedPanes[i]).TransX().Set(sharedX[i] + static_cast<float>(side) * halfW * 0.5f);
+        }
+        const float x0 = side < 0 ? vx : vx + vw * 0.5f;
+        GX__SetScissor_80173430(static_cast<uint32_t>(x0 + 0.5f), static_cast<uint32_t>(vy + 0.5f),
+                                static_cast<uint32_t>(vw * 0.5f + 0.5f), static_cast<uint32_t>(vh + 0.5f));
+        drawWith(-1);
+    }
 }
 
 bool g_drawingSharedHud = false; // inside RendererRaceUIOrtho::Draw with the 8-view HUD active
