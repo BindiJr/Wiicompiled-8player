@@ -9,13 +9,12 @@ The conductor keeps this current; the user reorders. Within the 2-3 code-worker 
 
 | # | Task | Needs |
 |---|---|---|
-| 1 | **U2** upstream merge (w/upstream-dec10b), then #459's three safety rules (doc 75), then a PGO retrain | Dec 12 U2 timing result |
-| 2 | **D1** draw replay: make it the default or delete it, then **P14** (a bare exe equals the played build) | Dec 12 replay timing result |
-| 5 | **L4** second-window mirror (Codex, `codex/mirror-window`) | U2 and D1 merged |
+| 1 | ~~U2~~ merged Dec 12 (9f54eae; 8 screens 8.75 -> 7.88 ms, 12 screens 13.7 -> 12.1 ms). PGO retrain on it: new profile 0.26 ms slower, shipped profile kept. Left: #459's three safety rules (doc 75) | done |
+| 2 | ~~D1~~ draw replay default on Dec 12 (abeb02e; 8.24 -> 7.59 ms, `MKW_DRAW_REPLAY=0` kill switch); a bare exe now equals the played build (P14 done) | done |
+| 5 | **L4** second-window mirror: worker `mirror-window` started Dec 12 (Codex off), doc 86 brief | in progress |
 | 6 | 12 players: clipped vehicle names on 16:9 (doc 85), **M16** team select in battle, **M17**, **M18** | free slot |
 | 7 | **G13** "Texture detail: Original / Sharp" setting | the user's answer on the texture sheet |
 | 8 | Module split (doc 79 group C), fork README, then mod support (doc 51) | after U2 |
-| 9 | **P10** native sound loops (`w/native-audio-loops`, about 0.1 ms, off by default): one timing pair, then merge under the 0.05 ms rule | timing slot |
 
 **Performance lane** (its own track): small exact wins under the 0.05 ms rule; nightly PGO (Dec 12 05:15); Q5 named addresses between other work.
 
@@ -86,7 +85,7 @@ The conductor keeps this current; the user reorders. Within the 2-3 code-worker 
 | G12 | Small look extras: | Graphics / look | Queued Dec 10, 2026, after G9. Later: boost/Star light splashes on the player's kart (event-driven, after the event). Contact AO stays parked. |
 | G13 | HD remaster pass: fix what high resolution reveals | Graphics / faithful | Queued Dec 10, 2026 (user: "Sure go for it"), after G11, ahead of G9 (atmosphere). |
 | L2 | Compare 3x3 (8 players + a TV screen) against 4x2 for 8 players on 16:9 | Layout / event readability | Queued Dec 10, 2026, study only. |
-| L4 | Second window: a mirror of the game image | Event (broadcast screen) | ... **starts after U2 is merged** (the present path changes with #465) and D1's verdict is in (Dec 12 morning). Owns those aurora files for that round; no other worker edits `lib/aurora.cpp`'s present path meanwhile. |
+| L4 | Second window: a mirror of the game image | Event (broadcast screen) | ... **started Dec 12 by a Claude worker (Codex off), branch `claude/mirror-window-*`;** was to start after U2 is merged (the present path changes with #465) and D1's verdict is in (Dec 12 morning). Owns those aurora files for that round; no other worker edits `lib/aurora.cpp`'s present path meanwhile. |
 | P3 | Cheap build/system experiments E1-E3 (doc 52): | Performance | Queued Dec 7, 2026; starts after the slow-start count, one night A/B each. |
 | P4 | Per-screen draw threads, design pass only (doc 52 section 3) | Performance / 12 players | Queued Dec 7, 2026, after P3. Biggest payoff, biggest risk. |
 | P5 | Draw replay round 2: | Performance / draw replay | Replaces P2 (the first-draw cost is not the limit, doc 33 A/B Dec 7). |
