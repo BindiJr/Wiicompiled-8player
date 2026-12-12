@@ -209,7 +209,7 @@ function Exit-TestSlot($Slot) {
 #   NAND         copied from the settings folder (the save, so the menus open as they do for the user)
 #   Cache        dawn_cache.db (+ its -wal) from -ShaderCacheFrom, a warm folder (default MergePlay), so the first
 #                race does not compile every shader; read only there. Without one there, the settings folder's Cache.
-# The settings folder is the first with a Config.toml of: <ExeDir>\UserData, %LOCALAPPDATA%\WiiCompiled12P or its old name WiiCompiled8P (the
+# The settings folder is the first with a Config.toml that sets dvd_root, of: <ExeDir>\UserData, %LOCALAPPDATA%\WiiCompiled12P or its old name WiiCompiled8P (the
 # installed game's, e.g. on the second PC, whose test copies have no UserData), MergePlay\UserData.
 # Returns the copy's folder, under -Root (default TestRuns\<script start>-<pid>).
 function New-TestCopy {
@@ -235,8 +235,10 @@ function New-TestCopy {
     if (-not $SettingsFrom) {
         $own = Join-Path $ExeDir 'UserData'
         $SettingsFrom = @($own, (Join-Path $env:LOCALAPPDATA 'WiiCompiled12P'), (Join-Path $env:LOCALAPPDATA 'WiiCompiled8P'), (Join-Path $script:TestSlotRoot 'MergePlay\UserData')) |
-            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Config.toml') } | Select-Object -First 1
-        if (-not $SettingsFrom) { throw "No Config.toml for the disc folder in $own, WiiCompiled12P or MergePlay" }
+            Where-Object { $c = Join-Path $_ 'Config.toml'
+                           (Test-Path -LiteralPath $c) -and (Select-String -LiteralPath $c -Pattern '^\s*dvd_root\s*=' -Quiet) } |
+            Select-Object -First 1   # a blank Config.toml (one a non-portable build just wrote) has no disc folder: skip it
+        if (-not $SettingsFrom) { throw "No Config.toml with a dvd_root in $own, WiiCompiled12P, WiiCompiled8P or MergePlay" }
     }
     $user = Join-Path $dir 'UserData'
     New-Item -ItemType Directory -Force -Path (Join-Path $user 'Cache') | Out-Null
